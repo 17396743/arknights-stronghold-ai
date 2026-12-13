@@ -8,7 +8,7 @@ StrongholdMAA V7 本地桌面与图形控制台后端服务（web_ui.py）
   - 15 大官方被动策略 + 2.8.01 主动策略、10 张官方地图、10 核心阵营可选避开多选（默认全开放）
   - 实时子进程管理 run_live.py（启动、紧急停止、毫秒级彩色日志流、实时截屏预览）
   - 实时 AI 记忆透视与手动纠错热覆盖同步（POST /api/ai-memory）
-  - 一键从 5090 拉取最新 Wave 16 (2.8.01) / V7 (1227 维 / 56 动作) 模型
+  - 一键从本机配置的训练机同步 ONNX 模型
 """
 
 from __future__ import annotations
@@ -897,7 +897,7 @@ class StrongholdWebController:
         self._job_guard = _WindowsJobGuard()
         self._proc: subprocess.Popen[bytes] | None = None
         self._log_reader: threading.Thread | None = None
-        self._sync_proc: subprocess.Popen[str] | None = None
+        self._sync_proc: subprocess.Popen[bytes] | None = None
         self._syncing: bool = False
         self._model_inspect_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._status: str = "idle"  # idle | running | stopping
@@ -2187,9 +2187,21 @@ class StrongholdWebController:
         return True, "实机任务已停止"
 
     def sync_model_from_5090(self) -> tuple[bool, str]:
+        source = os.environ.get("STRONGHOLD_MODEL_SOURCE", "").strip()
+        if not source:
+            try:
+                source = (self.root_dir / "config" / "model_source.local.txt").read_text(encoding="utf-8-sig").strip()
+            except FileNotFoundError:
+                return False, "同步前请设置 STRONGHOLD_MODEL_SOURCE 或填写 config/model_source.local.txt。"
+            except (OSError, UnicodeError):
+                return False, "无法读取本机模型同步配置，请检查文件权限和编码。"
+        source = source.rstrip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:[A-Za-z]:)?/[^\\\r\n]+", source):
+            return False, "模型同步地址格式错误，请使用 SSH 别名和远端 runs 绝对路径。"
+
         with self._lock:
             if self._syncing or (self._sync_proc is not None and self._sync_proc.poll() is None):
-                return False, "正在从 5090 同步模型，请稍候..."
+                return False, "正在同步模型，请稍候..."
             self._syncing = True
 
         def _worker() -> None:
@@ -2203,108 +2215,107 @@ class StrongholdWebController:
                         "全阵营自主择阵(2.8.01)",
                         "generalist_v7_2801.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v8_v311_solo20_free_gen_u1000/checkpoints/upd_0800.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v8_v311_pivot_generalist_w22/ppo_stage2/checkpoints/best.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v7_2801_generalist/checkpoints/best.onnx",
+                            "v8_v311_solo20_free_gen_u1000/checkpoints/upd_0800.onnx",
+                            "v8_v311_pivot_generalist_w22/ppo_stage2/checkpoints/best.onnx",
+                            "v7_2801_generalist/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "全阵营通用兜底",
                         "best.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v6_4_stable_ppo/checkpoints/best.onnx",
+                            "v6_4_stable_ppo/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "卡西米尔(2.8.01)",
                         "kazimierz_v7_grid.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v7_2801_kazimierz/checkpoints/best.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v7_big_kazimierz_nowaste/checkpoints/best.onnx",
+                            "v7_2801_kazimierz/checkpoints/best.onnx",
+                            "v7_big_kazimierz_nowaste/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "谢拉格(2.8.01)",
                         "kjerag_v7_grid.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v7_2801_kjerag/checkpoints/best.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v7_big_kjerag_nowaste/checkpoints/best.onnx",
+                            "v7_2801_kjerag/checkpoints/best.onnx",
+                            "v7_big_kjerag_nowaste/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "炎(2.8.01)",
                         "yan_v7_grid.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v7_2801_yan/checkpoints/best.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v7_big_yan_grid/checkpoints/best.onnx",
+                            "v7_2801_yan/checkpoints/best.onnx",
+                            "v7_big_yan_grid/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "伊比利亚(2.8.01)",
                         "iberia_v7_grid.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v7_2801_iberia/checkpoints/best.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v7_big_iberia_grid/checkpoints/best.onnx",
+                            "v7_2801_iberia/checkpoints/best.onnx",
+                            "v7_big_iberia_grid/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "阿戈尔(2.8.01)",
                         "aegir_v7_grid.onnx",
                         (
-                            "5090:D:/stronghold_rl_ai/runs/v7_2801_aegir/checkpoints/best.onnx",
-                            "5090:D:/stronghold_rl_ai/runs/v7_big_aegir_grid/checkpoints/best.onnx",
+                            "v7_2801_aegir/checkpoints/best.onnx",
+                            "v7_big_aegir_grid/checkpoints/best.onnx",
                         ),
                     ),
                     (
                         "乌萨斯(V7无废金)",
                         "ursus_v7_grid.onnx",
-                        ("5090:D:/stronghold_rl_ai/runs/v7_big_ursus_nowaste/checkpoints/best.onnx",),
+                        ("v7_big_ursus_nowaste/checkpoints/best.onnx",),
                     ),
                     (
                         "萨尔贡(V7无废金)",
                         "sargon_v7_grid.onnx",
-                        ("5090:D:/stronghold_rl_ai/runs/v7_big_sargon_nowaste/checkpoints/best.onnx",),
+                        ("v7_big_sargon_nowaste/checkpoints/best.onnx",),
                     ),
                     (
                         "莱塔尼亚(V7无废金)",
                         "leithanien_v7_grid.onnx",
-                        ("5090:D:/stronghold_rl_ai/runs/v7_big_leithanien_nowaste/checkpoints/best.onnx",),
+                        ("v7_big_leithanien_nowaste/checkpoints/best.onnx",),
                     ),
                     (
                         "维多利亚(V7)",
                         "victoria_v7_grid.onnx",
-                        ("5090:D:/stronghold_rl_ai/runs/v7_big_victoria_grid/checkpoints/best.onnx",),
+                        ("v7_big_victoria_grid/checkpoints/best.onnx",),
                     ),
                     (
                         "叙拉古(V7)",
                         "siracusa_v7_grid.onnx",
-                        ("5090:D:/stronghold_rl_ai/runs/v7_big_siracusa_grid/checkpoints/best.onnx",),
+                        ("v7_big_siracusa_grid/checkpoints/best.onnx",),
                     ),
                 ]
                 synced_count = 0
                 for label, local_name, remotes in sync_plan:
                     dst_file = self.model_path if local_name == "best.onnx" else (models_dir / local_name)
-                    for remote in remotes:
-                        self.append_log("info", f"📡 正在尝试从 5090 拉取 [{label}]：{remote} ...")
+                    for relative in remotes:
+                        self.append_log("info", f"📡 正在同步 [{label}] ...")
+                        # scp 的输出可能包含远端地址、本地用户目录和密钥文件名。
                         p = subprocess.Popen(
-                            ["scp", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", remote, str(tmp_dst)],
+                            ["scp", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "--", f"{source}/{relative}", str(tmp_dst)],
                             stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                         )
                         self._job_guard.bind(p)
                         with self._lock:
                             self._sync_proc = p
                         try:
-                            out = (p.communicate(timeout=90.0)[0] or "").strip()
+                            p.wait(timeout=90.0)
+                            reason = f"scp 退出码 {p.returncode}" if p.returncode else "文件为空或不存在"
                         except subprocess.TimeoutExpired:
                             p.kill()
                             p.wait()
-                            out = "scp 传输超时（90s）"
+                            reason = "scp 传输超时（90s）"
                         if p.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size > 0:
                             os.replace(str(tmp_dst), str(dst_file))
                             with self._lock:
@@ -2318,12 +2329,11 @@ class StrongholdWebController:
                             break
                         if tmp_dst.is_file():
                             tmp_dst.unlink(missing_ok=True)
-                        if out:
-                            self.append_log("warn", f"未拉取到 {label}：{out.splitlines()[-1]}")
+                        self.append_log("warn", f"未拉取到 {label}：{reason}")
                 if synced_count == 0:
-                    self.append_log("error", "❌ 未能从 5090 拉取到任何 V7/2.8.01 模型，请检查 SSH 连接或等待训练首次刷新纪录。")
+                    self.append_log("error", "❌ 未能拉取到模型，请检查同步配置、SSH 连接和训练进度。")
             except Exception as exc:
-                self.append_log("error", f"❌ 同步模型过程发生异常：{exc}")
+                self.append_log("error", f"❌ 同步模型过程发生异常：{type(exc).__name__}")
             finally:
                 if tmp_dst.is_file():
                     try:
@@ -2335,7 +2345,7 @@ class StrongholdWebController:
                     self._syncing = False
 
         threading.Thread(target=_worker, daemon=True).start()
-        return True, "已开始从 5090 同步最新 V7 ONNX 模型"
+        return True, "已开始从训练机同步 ONNX 模型"
 
     _ALLOWED_OVERRIDE_KEYS: frozenset[str] = frozenset({
         "ocr", "match", "shadow", "board", "bench", "bench_slots", "equip_bag", "equip_slots", "shop",

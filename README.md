@@ -48,7 +48,7 @@ arknights-stronghold-ai/
 │   ├── agent/                         # main / onnx_brain / preset_store / roi_store / vision / geometry / actions
 │   ├── data/operator_avatars/         # 可选本地自包含干员彩色头像（运行时不依赖任何第三方目录）
 │   ├── resource/                      # Pipeline JSON、流程模板图、61 策略头像库、OCR 词表
-│   ├── scripts/                       # 依赖安装、5090 模型同步与离线头像库构建工具
+│   ├── scripts/                       # 依赖安装、训练机模型同步与离线头像库构建工具
 │   └── tests/                         # 单元测试、Tier 5 对抗测试与 E2E 浏览器测试
 ├── stronghold_rl_ai/                  # V3_1_1 (2.8.01) 离线仿真环境、RulePolicy 规则老师与 V7/V8 PPO 训练管线
 │   ├── env.py / combat_sim.py         # 卫戍协议仿真环境与战斗模拟器

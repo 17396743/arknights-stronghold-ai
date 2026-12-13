@@ -35,6 +35,8 @@
 1. 双击 [`scripts/install_agent_deps.bat`](scripts/install_agent_deps.bat)（或执行 `pip install -r stronghold_maa/requirements.txt PySide6`）安装运行依赖；
 2. 从 [GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01) 下载 OCR 资源和所需的单人、联机权重包，直接解压到仓库根目录。单人模型位于 `models/`，联机专精位于 `models/coop/`。已有训练机的用户也可使用 [`scripts/sync_model_from_5090.bat`](scripts/sync_model_from_5090.bat) 同步权重。
 
+从自己的训练机同步时，在本机 `config/model_source.local.txt` 中写一行 SSH 别名和 runs 目录的绝对路径，例如 `training-box:/srv/project/runs`。Windows 远端路径使用正斜杠。同步脚本和 Web 控制台优先读取环境变量 `STRONGHOLD_MODEL_SOURCE`。Git 已忽略这份本地配置，认证由 SSH 管理，请勿在地址中填写密码。从 Release 下载权重可跳过此配置。
+
 ### 2. 四种启动方式
 - **独立桌面端（推荐）**：双击仓库根目录 `一键启动卫戍V7实机桌面端.bat`，或执行 `python -X utf8 stronghold_maa/desktop_app.py`；
 - **本地 Web 控制台（[`web_ui.py`](web_ui.py) + [`ui/index.html`](ui/index.html)）**：`python -X utf8 stronghold_maa/web_ui.py --port 8765`；

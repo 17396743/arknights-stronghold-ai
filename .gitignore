@@ -57,6 +57,7 @@ desktop.ini
 /stronghold_maa/debug/
 /stronghold_maa/presets/
 /stronghold_maa/data/operator_avatars/
+/stronghold_maa/config/*.local.*
 
 # 密钥、凭据、私钥与本地敏感数据库（严禁提交）
 .env
