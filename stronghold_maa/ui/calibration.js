@@ -461,12 +461,10 @@ async function captureFreshRoiFrame() {
   const btn = document.getElementById("btnRoiGrab");
   if (btn) btn.disabled = true;
   try {
-    const devEl = document.getElementById("selDevice");
-    const dev = devEl ? String(devEl.value || "auto") : "auto";
     const r = await fetch("/api/capture-frame", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ device: dev }),
+      body: JSON.stringify(selectedDevice()),
     });
     const data = await r.json();
     if (!r.ok || !data.ok) {

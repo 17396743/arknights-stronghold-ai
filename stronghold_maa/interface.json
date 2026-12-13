@@ -3,7 +3,7 @@
   "name": "StrongholdMAA",
   "label": "卫戍协议 · MAA原生强化学习助手",
   "version": "v1.0.0",
-  "url": "https://github.com/MaaXYZ/MFAAvalonia",
+  "description": "支持 [MFAAvalonia](https://github.com/MaaXYZ/MFAAvalonia) 外壳，可选择 MuMu、通用 ADB 或 PC 官服窗口。",
   "controller": [
     {
       "name": "MuMu / 安卓模拟器 (ADB + EmulatorExtras)",
@@ -24,6 +24,12 @@
         "mouse": "Seize",
         "keyboard": "Seize"
       }
+    },
+    {
+      "name": "通用 ADB / 安卓模拟器（雷电、夜神、蓝叠等）",
+      "description": "开启模拟器的 ADB 调试后，在客户端选择对应设备。MaaFramework 会自动选择截图和输入方式。",
+      "type": "Adb",
+      "adb": {}
     }
   ],
   "resource": [
@@ -72,6 +78,7 @@
   ],
   "option": {
     "决策大脑": {
+      "type": "select",
       "default_case": "V7 强化学习 ONNX 模型（1227/56逐格 · 兼容V6/无模型回退纯规则）",
       "cases": [
         {
@@ -113,6 +120,7 @@
       ]
     },
     "买卖牌操作模式": {
+      "type": "select",
       "default_case": "快捷键极速模式（D刷店 / X卖牌，模拟器自动回退触控）",
       "cases": [
         {
@@ -148,6 +156,7 @@
       ]
     },
     "执行模式": {
+      "type": "select",
       "default_case": "实机操作模式",
       "cases": [
         {
@@ -183,6 +192,7 @@
       ]
     },
     "自动点击准备就绪": {
+      "type": "select",
       "default_case": "开启（休整完自动开打）",
       "cases": [
         {

@@ -457,11 +457,18 @@
             <button type="button" class="btn btn-xs" onclick="scanDevices()">重新扫描</button>
           </div>
           <div class="field" style="margin-top:5px">
-            <select id="selDevice" aria-label="通道优先">
+            <select id="selDevice" aria-label="通道优先" onchange="scanDevices()">
               <option value="auto">自动（优先 ADB / MuMu）</option>
               <option value="adb">仅 ADB / 模拟器</option>
+              <option value="adb-generic">通用 ADB（安卓模拟器）</option>
               <option value="win32">仅 PC 官服 Win32 窗口</option>
             </select>
+          </div>
+          <div id="genericAdbField" class="field" hidden>
+            <label for="adbAddress">模拟器实例</label>
+            <input type="text" id="adbAddress" autocomplete="off" spellcheck="false" maxlength="24"
+                   aria-describedby="adbHelp" placeholder="自动选择唯一实例，也可填本机 ADB 端口">
+            <div id="adbHelp">请在模拟器中开启本地 ADB 调试。多开时点选下方实例，或填写端口号。</div>
           </div>
           <div id="deviceList" class="device-box">正在扫描本机模拟器与《明日方舟》窗口…</div>
         </div>
@@ -3480,19 +3487,48 @@
       renderEdAllVisual();
     }
 
+    function selectedDevice() {
+      const device = byId("selDevice").value;
+      return device === "adb-generic" ? { device, adb_address: byId("adbAddress").value.trim() } : { device };
+    }
+
+    let scanSequence = 0;
     async function scanDevices() {
+      const sequence = ++scanSequence;
+      const generic = selectedDevice().device === "adb-generic";
+      byId("genericAdbField").hidden = !generic;
       const box = document.getElementById("deviceList");
       const sum = document.getElementById("deviceSummaryTxt");
       if (box) box.textContent = "正在扫描设备…";
       try {
-        const res = await fetch("/api/devices");
+        const res = await fetch(generic ? "/api/devices?device=adb-generic" : "/api/devices");
         const d = await res.json();
+        if (sequence !== scanSequence) return;
+        if (!res.ok || d.ok === false) throw Error("scan failed");
         const adbs = d.adb || [];
         const wins = d.win32 || [];
         const lines = [];
         adbs.forEach(x => lines.push(`<div class="device-item"><span class="device-badge">ADB</span>${escHtml(x.name)} (${escHtml(x.detail)})</div>`));
         wins.forEach(x => lines.push(`<div class="device-item"><span class="device-badge">PC</span>${escHtml(x.name)}</div>`));
-        if (box) {
+        if (generic) {
+          box.replaceChildren();
+          if (!adbs.length) box.textContent = d.message || "未发现在线的本机模拟器";
+          const address = byId("adbAddress");
+          for (const x of adbs) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "btn btn-xs adb-instance";
+            button.textContent = x.name + " · " + x.detail;
+            button.onclick = () => {
+              address.value = x.detail;
+              address.dispatchEvent(new Event("input"));
+            };
+            box.appendChild(button);
+          }
+          address.oninput = () => [...box.querySelectorAll(".adb-instance")].forEach((b, i) =>
+            b.setAttribute("aria-pressed", String(address.value.trim() === adbs[i].detail)));
+          address.oninput();
+        } else if (box) {
           box.innerHTML = lines.length
             ? lines.join("")
             : `<span style="color:var(--amber)">未检测到运行中的模拟器或《明日方舟》PC 窗口</span>`;
@@ -3503,6 +3539,7 @@
           sum.style.color = total ? "var(--ok)" : "var(--amber)";
         }
       } catch (e) {
+        if (sequence !== scanSequence) return;
         if (box) box.innerHTML = `<span style="color:var(--danger)">扫描设备失败，请确认后台服务仍在运行</span>`;
         if (sum) sum.textContent = "扫描失败";
       } finally {
@@ -3555,7 +3592,7 @@
       const focusVal = document.getElementById("selRuleFocus") ? document.getElementById("selRuleFocus").value : "";
       const payload = {
         mode: currentMode,
-        device: document.getElementById("selDevice").value,
+        ...selectedDevice(),
         brain: brainVal,
         model_path: document.getElementById("selModel").value,
         focus_faction: brainVal === "rule" ? focusVal : "",
@@ -3642,14 +3679,13 @@
     }
 
     async function captureFrame() {
-      const device = document.getElementById("selDevice").value;
       if (byId("btnCapture").disabled) return;
       byId("btnCapture").disabled = true;
       try {
         const res = await fetch("/api/capture-frame", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ device }),
+          body: JSON.stringify(selectedDevice()),
         });
         const data = await res.json();
         showToast(data.message || "正在抓取实机画面…");

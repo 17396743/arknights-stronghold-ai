@@ -31,8 +31,12 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from agent import generic_adb
 from agent.runtime import LockBusy, debug_dir, file_lock
-from agent.main import StrongholdAgentController, cleanup_debug_cache, register_guarded_click, run_custom_action_safely
+from agent.main import (
+    StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
+    register_screen_self_check, run_custom_action_safely,
+)
 from agent.onnx_brain import DEFAULT_AVOID_COVENANTS
 
 _TOOLKIT_INITED = False
@@ -55,6 +59,9 @@ def _single_instance(fn):
 
 def _select_target(preference, windows, devices):
     if preference in ("auto", "adb") and devices:
+        if len(devices) > 1:
+            # 多开不能依赖枚举顺序，由通用通道复查在线实例并按地址选择。
+            return "", None
         return "adb", devices[0]
     if preference in ("auto", "win32") and windows:
         return "win32", windows[0]
@@ -123,6 +130,46 @@ def _build_controller(target_kind: str, target_obj: Any):
         mouse_method=MaaWin32InputMethodEnum.Seize,
         keyboard_method=MaaWin32InputMethodEnum.Seize,
     )
+
+
+def _connect_target(preference: str, windows, devices, adb_address: str = ""):
+    """返回 (实际通道, 控制器, 退出码)。重试只改变接入方式，不改变设备。"""
+    kind, target = _select_target(preference, windows, devices)
+    if adb_address and preference == "win32":
+        print("❌ PC 窗口模式不接受 ADB 地址。", flush=True)
+        return "", None, 2
+    if adb_address or preference == "adb-generic" or (target is None and preference in ("adb", "auto")):
+        try:
+            matches, error = generic_adb.scan(devices, adb_address)
+        except ValueError as exc:
+            print(f"❌ {exc}", flush=True)
+            return "", None, 2
+        if not matches:
+            print(f"❌ {error}", flush=True)
+            return "", None, 2
+        if len(matches) > 1:
+            print("❌ 检测到多个模拟器，请在「通用 ADB」中选择实例，或使用 --adb-address 指定。", flush=True)
+            return "", None, 2
+        ctrl = generic_adb.connect(matches[0])
+        return "adb-generic", ctrl, 0 if ctrl is not None else 3
+    if target is None:
+        print(f"❌ 未检测到指定通道的游戏设备（{preference}），请检查设备或切换通道。")
+        return "", None, 2
+
+    print(f"\n[连接中] 正在通过 {kind.upper()} 原生通道连接游戏...", flush=True)
+    try:
+        ctrl = _build_controller(kind, target)
+        if ctrl.post_connection().wait().succeeded:
+            if kind != "adb" or generic_adb.has_frame(ctrl):
+                return kind, ctrl, 0
+            print("[ADB] 原生截图未返回有效画面。", flush=True)
+    except Exception as exc:
+        print(f"[连接失败] {kind.upper()}（{type(exc).__name__}）", flush=True)
+    if kind == "adb" and getattr(target, "address", ""):
+        print("[连接重试] 正在对原设备尝试通用 ADB…", flush=True)
+        return _connect_target("adb-generic", [], devices, target.address)
+    print("❌ 控制器连接失败，请确认 PC 游戏窗口未最小化或模拟器已开启本地 ADB。")
+    return kind, None, 3
 
 
 def _register_local_resource(core: StrongholdAgentController):
@@ -227,21 +274,7 @@ def _register_local_resource(core: StrongholdAgentController):
             )
             return CustomAction.RunResult(success=ok)
 
-    @res.custom_action("Stronghold_ScreenSelfCheck")
-    class ScreenSelfCheckAction(CustomAction):
-        def run(self, context, argv):
-            cfg_sc = core._parse_param(getattr(argv, "custom_action_param", None))
-            sc_scale = float(cfg_sc.get("ui_scale", 1.0))
-            ok = run_custom_action_safely(
-                "Stronghold_ScreenSelfCheck",
-                lambda: core.run_screen_self_check(
-                    context,
-                    context.tasker.controller.post_screencap().wait().get(),
-                    ui_scale=sc_scale,
-                    strategy_id=cfg_sc.get("strategy_id"),
-                ),
-            )
-            return CustomAction.RunResult(success=ok)
+    register_screen_self_check(res, core)
 
     bundle_dir = _ROOT / "resource" / "base"
     if not res.post_bundle(str(bundle_dir)).wait().succeeded:
@@ -308,6 +341,7 @@ def run_task(
     mode: str,
     *,
     prefer_device: str = "auto",
+    adb_address: str = "",
     prefer_hotkeys: bool = True,
     ui_scale: float = 1.0,
     strategy_id: str | None = None,
@@ -352,19 +386,9 @@ def run_task(
     print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个")
     for idx, w in enumerate(windows):
         print(f"  [Win32 #{idx}] 标题={getattr(w, 'window_name', '')} | 类名={getattr(w, 'class_name', '')}")
-    for idx, d in enumerate(adb_devices):
-        print(f"  [ADB   #{idx}] 名称={getattr(d, 'name', '')} | 地址={getattr(d, 'address', '')}")
-
-    target_kind, target_obj = _select_target(prefer_device, windows, adb_devices)
-    if target_obj is None:
-        print(f"❌ 未检测到指定通道的游戏设备（{prefer_device}），请检查设备或切换通道。")
-        return 2
-
-    print(f"\n[连接中] 正在通过 {target_kind.upper()} 原生通道连接游戏...")
-    ctrl = _build_controller(target_kind, target_obj)
-    if not ctrl.post_connection().wait().succeeded:
-        print("❌ 控制器连接失败！若连接 PC 官服请确认以管理员身份或非最小化运行，若连接模拟器请确认已开启 ADB。")
-        return 3
+    target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address)
+    if error:
+        return error
 
     res = _register_local_resource(core)
     tasker = Tasker()
@@ -451,7 +475,8 @@ def main() -> int:
         default="menu",
         help="运行模式：check=画面自检 / dry=演练预览 / single=单回合辅助 / auto=全自动托管",
     )
-    parser.add_argument("--device", choices=["auto", "win32", "adb"], default="auto", help="设备类型")
+    parser.add_argument("--device", choices=["auto", "win32", "adb", "adb-generic"], default="auto", help="设备类型")
+    parser.add_argument("--adb-address", default="", help="通用 ADB 的本机端口、127.0.0.1:端口或 emulator-编号")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
@@ -483,6 +508,14 @@ def main() -> int:
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
     args = parser.parse_args()
+    if args.adb_address:
+        if args.device not in ("auto", "adb-generic"):
+            parser.error("--adb-address 请搭配 --device adb-generic 使用")
+        args.device = "adb-generic"
+        try:
+            args.adb_address = generic_adb.local_address(args.adb_address)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     raw_avoid = (args.avoid_covenants or "").strip()
     if raw_avoid.lower() in ("", "none", "off", "false"):
@@ -506,6 +539,7 @@ def main() -> int:
     return run_task(
         mode,
         prefer_device=args.device,
+        adb_address=args.adb_address,
         prefer_hotkeys=not args.no_hotkeys,
         ui_scale=args.ui_scale,
         strategy_id=args.strategy,

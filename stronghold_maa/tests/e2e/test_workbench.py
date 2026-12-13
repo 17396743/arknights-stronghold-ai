@@ -65,6 +65,61 @@ def test_start_once_and_reconnect(workbench, monkeypatch):
     page.wait_for("connected && !byId('btnStart').disabled")
 
 
+def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, monkeypatch):
+    page, ctrl = workbench
+    received = []
+
+    def fake_discover(*, generic=False):
+        devices = [
+            {"name": "模拟器一", "detail": "127.0.0.1:5555"},
+            {"name": "模拟器二", "detail": "emulator-5556"},
+        ]
+        return {"ok": True, "adb": devices if generic else [], "win32": []}
+
+    def fake_start(payload):
+        received.append(payload)
+        return False, "离线测试，不启动任务"
+
+    # 抓帧和启动均走真实 HTTP 路由，只在启动子进程之前截获请求。
+    monkeypatch.setattr(ctrl, "discover_devices", fake_discover)
+    monkeypatch.setattr(ctrl, "start_task", fake_start)
+    assert page.click("[data-mode=dry]")
+    assert page.click("#openSettings")
+    assert page.set_value("#selDevice", "adb-generic")
+    page.wait_for("document.querySelectorAll('#deviceList .adb-instance').length === 2")
+    assert page.eval_js("!byId('genericAdbField').hidden")
+    assert page.click("#deviceList .adb-instance:nth-child(2)")
+    assert page.eval_js("byId('adbAddress').value") == "emulator-5556"
+    assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert page.click("#btnCapture")
+    page.wait_for("!byId('btnCapture').disabled")
+    assert received == [
+        {"mode": "check", "device": "adb-generic", "adb_address": "emulator-5556", "reset_memory": False}
+    ]
+
+    assert page.click("#openSettings")
+    assert page.set_value("#adbAddress", " 62001 ")
+    assert page.eval_js("!document.querySelector('.adb-instance[aria-pressed=true]')")
+    assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert page.click("#btnStart")
+    page.wait_for("!pendingTask && !byId('btnStart').disabled")
+    assert (received[1]["mode"], received[1]["device"]) == ("dry", "adb-generic")
+    assert received[1]["adb_address"] == "62001"
+
+    for channel in ("auto", "adb", "win32"):
+        received.clear()
+        assert page.click("#openSettings")
+        assert page.set_value("#selDevice", channel)
+        page.wait_for("byId('genericAdbField').hidden && !document.querySelector('.adb-instance')")
+        assert page.click("#settingsDialog [aria-label='关闭设置']")
+        assert page.click("#btnCapture")
+        page.wait_for("!byId('btnCapture').disabled")
+        assert page.click("#btnStart")
+        page.wait_for("!pendingTask && !byId('btnStart').disabled")
+        assert [(p["mode"], p["device"]) for p in received] == [("check", channel), ("dry", channel)]
+        assert all(not p.get("adb_address") for p in received)
+
+
 def test_preview_sparse_and_empty_frames(workbench):
     page, ctrl = workbench
     state = {

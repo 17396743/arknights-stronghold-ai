@@ -140,6 +140,14 @@ class NativeMaaActions:
             and hasattr(self.ctrl, "post_touch_move")
             and hasattr(self.ctrl, "post_touch_up")
         )
+        # ADB Shell 也会暴露分段触控接口，只有执行任务后才知道设备是否支持按下。
+        if has_fine_touch:
+            down = self.ctrl.post_touch_down(p0.x, p0.y)
+            if down is not None and hasattr(down, "wait"):
+                down.wait()
+            if getattr(down, "succeeded", None) is False:
+                has_fine_touch = False
+                self._check_input()
         if not has_fine_touch:
             job = self.ctrl.post_swipe(p0.x, p0.y, p1.x, p1.y, max(120, move_ms))
             if job is not None and hasattr(job, "wait"):
@@ -150,10 +158,7 @@ class NativeMaaActions:
             if j is not None and hasattr(j, "wait"):
                 j.wait()
 
-        touched_down = False
         try:
-            _wait(self.ctrl.post_touch_down(p0.x, p0.y))
-            touched_down = True
             if hold_start_ms > 0:
                 time.sleep(hold_start_ms / 1000.0)
             n_steps = max(3, int(steps))
@@ -169,11 +174,10 @@ class NativeMaaActions:
             if hold_end_ms > 0:
                 time.sleep(hold_end_ms / 1000.0)
         finally:
-            if touched_down:
-                try:
-                    _wait(self.ctrl.post_touch_up())
-                except Exception:
-                    pass
+            try:
+                _wait(self.ctrl.post_touch_up())
+            except Exception:
+                pass
 
     def deploy_and_aim_on_tile(
         self,

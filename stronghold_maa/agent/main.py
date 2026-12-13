@@ -10542,6 +10542,29 @@ def register_guarded_click(registry: Any, core: StrongholdAgentController) -> No
             return CustomAction.RunResult(success=ok)
 
 
+def register_screen_self_check(registry: Any, core: StrongholdAgentController) -> None:
+    """单次自检必须把失败返回给任务，不能沿用托管动作出错后继续轮询的成功状态。"""
+    from maa.custom_action import CustomAction
+
+    @registry.custom_action("Stronghold_ScreenSelfCheck")
+    class ScreenSelfCheckAction(CustomAction):
+        def run(self, context, argv):
+            try:
+                cfg = core._parse_param(getattr(argv, "custom_action_param", None))
+                capture = context.tasker.controller.post_screencap().wait()
+                if not capture.succeeded:
+                    _safe_print("[StrongholdMAA 自检失败] 截屏任务失败，请检查设备连接和截屏方式")
+                    return CustomAction.RunResult(success=False)
+                report = core.run_screen_self_check(
+                    context, capture.get(), ui_scale=float(cfg.get("ui_scale", 1.0)),
+                    strategy_id=cfg.get("strategy_id"),
+                )
+                return CustomAction.RunResult(success=bool(report) and "error" not in report)
+            except Exception as exc:
+                _safe_print(f"[StrongholdMAA 自检失败] {exc}\n{traceback.format_exc()}")
+                return CustomAction.RunResult(success=False)
+
+
 def _register_maa_agent() -> None:
     """向 MaaFramework AgentServer 注册自定义识别与自定义动作。"""
     from maa.agent.agent_server import AgentServer
@@ -10646,21 +10669,7 @@ def _register_maa_agent() -> None:
             )
             return CustomAction.RunResult(success=ok)
 
-    @AgentServer.custom_action("Stronghold_ScreenSelfCheck")
-    class ScreenSelfCheckAction(CustomAction):
-        def run(self, context, argv):
-            cfg_sc = core._parse_param(getattr(argv, "custom_action_param", None))
-            sc_scale = float(cfg_sc.get("ui_scale", 1.0))
-            ok = run_custom_action_safely(
-                "Stronghold_ScreenSelfCheck",
-                lambda: core.run_screen_self_check(
-                    context,
-                    context.tasker.controller.post_screencap().wait().get(),
-                    ui_scale=sc_scale,
-                    strategy_id=cfg_sc.get("strategy_id"),
-                ),
-            )
-            return CustomAction.RunResult(success=ok)
+    register_screen_self_check(AgentServer, core)
 
 
 def main() -> int:

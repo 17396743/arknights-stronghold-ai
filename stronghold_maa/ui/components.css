@@ -435,6 +435,9 @@ input[type="search"]:focus-visible {
   margin-top: 8px;
 }
 .device-item { color: var(--ink-sub); }
+#adbHelp { color: var(--ink-dim); font-size: 11.5px; line-height: 1.6; margin-top: 5px; }
+.device-box .adb-instance { max-width: 100%; margin: 2px; white-space: normal; overflow-wrap: anywhere; }
+.device-box .adb-instance[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .device-badge {
   display: inline-block;
   padding: 0 5px;

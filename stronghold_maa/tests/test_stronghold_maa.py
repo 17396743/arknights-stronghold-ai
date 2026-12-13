@@ -98,9 +98,20 @@ class StrongholdMaaTests(unittest.TestCase):
         iface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         self.assertEqual(iface["interface_version"], 2)
         self.assertIn("agent", iface)
-        self.assertGreaterEqual(len(iface["controller"]), 2)
-        self.assertEqual(iface["controller"][0]["adb"]["screencap"], "EmulatorExtras")
-        self.assertEqual(iface["controller"][0]["adb"]["input"], "EmulatorExtras")
+        controllers = iface["controller"]
+        self.assertGreaterEqual(len(controllers), 3)
+        self.assertEqual(len({c["name"] for c in controllers}), len(controllers))
+        mumu, pc, generic = controllers[:3]
+        self.assertEqual(mumu["type"], "Adb")
+        self.assertEqual(mumu["adb"]["screencap"], "EmulatorExtras")
+        self.assertEqual(mumu["adb"]["input"], "EmulatorExtras")
+        self.assertEqual(pc["type"], "Win32")
+        self.assertEqual(pc["win32"]["class_regex"], "UnityWndClass")
+        self.assertEqual(pc["win32"]["screencap"], "FramePool")
+        self.assertIn("通用 ADB", generic["name"])
+        self.assertEqual(generic["type"], "Adb")
+        # PI V2 由 MaaFramework 为当前 ADB 设备自动选择截图和输入方式。
+        self.assertEqual(generic["adb"], {})
 
         pipe = json.loads((ROOT / "resource" / "base" / "pipeline" / "stronghold.json").read_text(encoding="utf-8"))
         for task in iface["task"]:

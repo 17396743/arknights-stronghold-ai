@@ -382,6 +382,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from agent import generic_adb
 from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
 from agent.geometry import StrongholdGeometry  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
@@ -1479,12 +1480,16 @@ class StrongholdWebController:
         items.sort(key=lambda pair: (pair[0], pair[1]["name"]))
         return [info for _, info in items]
 
-    def discover_devices(self) -> dict[str, Any]:
+    def discover_devices(self, *, generic: bool = False) -> dict[str, Any]:
         try:
             from run_live import _discover_targets
 
             # 控制台仅扫描设备，绝不调用 Toolkit.init_option 避免在桌面端进程内长期占用 debug/maafw.log 句柄
             wins, adbs = _discover_targets(init_toolkit=False)
+            message = ""
+            if generic:
+                adbs, message = generic_adb.scan(adbs)
+                wins = []
             win_list = [
                 {
                     "kind": "win32",
@@ -1501,7 +1506,7 @@ class StrongholdWebController:
                 }
                 for d in adbs
             ]
-            return {"ok": True, "win32": win_list, "adb": adb_list}
+            return {"ok": True, "win32": win_list, "adb": adb_list, "message": message}
         except Exception as exc:
             return {"ok": False, "win32": [], "adb": [], "error": str(exc)}
 
@@ -1923,12 +1928,12 @@ class StrongholdWebController:
             "cleared_running_sync": bool(is_running),
         }
 
-    def capture_frame(self, device: str = "auto") -> tuple[bool, str]:
+    def capture_frame(self, device: str = "auto", adb_address: str = "") -> tuple[bool, str]:
         """快速抓取一帧当前游戏实机画面（运行中则直接提示已开启实时画面流；保留当前记忆不重置）。"""
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return True, "任务运行中已开启实时截屏流（约每 1.2 秒自动刷新）！"
-        return self.start_task({"mode": "check", "device": device, "reset_memory": False})
+        return self.start_task({"mode": "check", "device": device, "adb_address": adb_address, "reset_memory": False})
 
     def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
         with self._lock:
@@ -1944,8 +1949,14 @@ class StrongholdWebController:
             if mode not in ("check", "dry", "single", "auto"):
                 return False, f"非法运行模式：{mode}"
             device = str(payload.get("device") or "auto")
-            if device not in ("auto", "adb", "win32"):
+            if device not in ("auto", "adb", "win32", "adb-generic"):
                 device = "auto"
+            try:
+                adb_address = generic_adb.local_address(str(payload.get("adb_address") or ""))
+            except ValueError as exc:
+                return False, str(exc)
+            if adb_address and device != "adb-generic":
+                return False, "指定模拟器实例时请选择「通用 ADB」。"
             raw_brain = str(payload.get("brain") or "onnx").strip()
             if raw_brain == "teacher":
                 brain = "rule"
@@ -2018,6 +2029,8 @@ class StrongholdWebController:
                 "--avoid-covenants",
                 (",".join(avoid_list) if avoid_list else "none"),
             ]
+            if adb_address:
+                cmd.extend(["--adb-address", adb_address])
             if focus_faction:
                 cmd.extend(["--focus-faction", focus_faction])
             if not prefer_hotkeys:
@@ -3935,7 +3948,8 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 self._send_json(ctrl.get_meta())
                 return
             if path == "/api/devices":
-                self._send_json(ctrl.discover_devices())
+                generic = parse_qs(parsed.query).get("device") == ["adb-generic"]
+                self._send_json(ctrl.discover_devices(generic=True) if generic else ctrl.discover_devices())
                 return
             if path == "/api/status":
                 qs = parse_qs(parsed.query)
@@ -4006,7 +4020,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     return
                 if path == "/api/capture-frame":
                     body = self._read_json()
-                    ok, msg = ctrl.capture_frame(str(body.get("device") or "auto"))
+                    ok, msg = ctrl.capture_frame(str(body.get("device") or "auto"), str(body.get("adb_address") or ""))
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/stop":

@@ -48,6 +48,25 @@
   ```
 - **MFAAvalonia 外壳（[`interface.json`](interface.json)）**：将本目录接入 MFAAvalonia 启动任务。
 
+### 通用 ADB
+
+桌面端和 Web 控制台提供独立的「通用 ADB（安卓模拟器）」通道。支持本机通过标准 ADB 提供截图与输入的安卓模拟器，也可用于原生通道截图失败的情况。MuMu 的原生通道仍可用。
+
+1. 在模拟器设置中开启**本地 ADB 调试**，启动游戏。如出现授权提示，请确认连接来自本机。
+2. 打开「设备与偏好 → 设备连接」，选择「通用 ADB（安卓模拟器）」并重新扫描。单开可留空，多开点选对应实例。没有列出时，填写模拟器设置中显示的 ADB 端口。不要把 `emulator-5554` 的编号当作 TCP 端口。
+3. 运行「画面自检」，核对截图是否来自目标实例，再开始托管。抓帧、校准和启动共用当前选择。连接或截屏失败时，脚本只对同一实例重试。通道切回「自动」后不再锁定手选实例。
+
+从仓库根目录运行以下命令也可自检。第二条以 `emulator-5554` 为示例，按实际情况替换为实例序列号或本机端口。
+
+```powershell
+python -X utf8 stronghold_maa/run_live.py --mode check --device adb-generic
+python -X utf8 stronghold_maa/run_live.py --mode check --device adb-generic --adb-address emulator-5554
+```
+
+通用通道仅列出在线的本地实例。它接受 `emulator-编号`、`127.0.0.1:端口`、`localhost:端口` 或端口号，不扫描未知端口。如果找不到 ADB，可将环境变量 `STRONGHOLD_ADB_PATH` 设为模拟器自带的 `adb.exe` 完整路径，再重启作战台。
+
+MFAAvalonia 用户可在外壳内选择「通用 ADB / 安卓模拟器」和目标设备。该入口由外壳和 MaaFramework 负责设备发现、截图与输入方式选择。
+
 ## 目录结构
 ```text
 stronghold_maa/
