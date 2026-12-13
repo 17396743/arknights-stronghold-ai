@@ -819,6 +819,33 @@ class StrongholdVision:
             return int(number), False
         return None, False
 
+    def solo_opening_point(self, context: Any, image: np.ndarray, *, start: bool) -> PixelPoint | None:
+        """只点击当前帧右下角的独立模拟或已选规程等级的开始按钮。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+
+        def labels(x: int, y: int, w: int, h: int):
+            roi = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
+                            round(w * vw / 1280), round(h * vh / 720))
+            for b in self._run_ocr(context, img, roi):
+                if (b.score >= 0.75 and roi.x <= b.cx < roi.x + roi.w
+                        and roi.y <= b.cy < roi.y + roi.h):
+                    yield re.sub(r"\s+", "", b.text), b
+
+        expected = "开始模拟" if start else "独立模拟"
+        hits = [box for text, box in labels(1080, 631, 186, 75) if text == expected]
+        if len(hits) != 1:
+            return None
+        if start:
+            # 其他模式也有「开始模拟」。只看左下角当前等级，右侧列表可能显示未选中的等级。
+            levels = [text for text, _ in labels(0, 595, 370, 125)]
+            if any("极速" in text for text in levels) or not any(
+                    re.fullmatch(r"规程等级(?:[1-9]|1[0-9]|20)", text) for text in levels):
+                return None
+        return PixelPoint(round(hits[0].cx), round(hits[0].cy))
+
     def purchase_phase_active(
         self, context: Any, image: np.ndarray, *, round_num: int | None, promo: bool = False,
     ) -> bool:

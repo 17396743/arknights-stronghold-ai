@@ -12,7 +12,7 @@
       "Stronghold_ExecuteRestTurn",
       "Stronghold_FlowReturnHome",
       "Stronghold_FlowReconnect",
-      "Stronghold_FlowEnterQuickSim",
+      "Stronghold_FlowEnterSoloSim",
       "Stronghold_FlowStartSimulation",
       "Stronghold_PickStrategy",
       "Stronghold_AutoStrategyConfirm",
@@ -248,17 +248,17 @@
       "Stronghold_AutoPlay"
     ]
   },
-  "Stronghold_FlowEnterQuickSim": {
-    "doc": "活动主页识别『极速模拟』入口图标并点击进入开局准备页",
-    "recognition": "TemplateMatch",
-    "template": "stronghold_flow/EnterQuickly.png",
-    "roi": [690, 530, 200, 190],
-    "threshold": 0.8,
+  "Stronghold_FlowEnterSoloSim": {
+    "doc": "只识别活动主页右下的独立模拟按钮，排除左侧极速模拟与上方模式页签",
+    "recognition": "OCR",
+    "expected": "^独立模拟$",
+    "roi": [1080, 631, 186, 75],
+    "threshold": 0.75,
     "action": "Custom",
     "custom_action": "Stronghold_MatchFlow",
     "custom_action_param": {
-      "step": "enter_quick",
-      "label": "极速模拟"
+      "step": "enter_solo",
+      "label": "独立模拟"
     },
     "post_delay": 2500,
     "next": [
@@ -266,7 +266,7 @@
     ]
   },
   "Stronghold_FlowStartSimulation": {
-    "doc": "识别极速模拟主界面的『开始模拟』按钮并点击启动新一局",
+    "doc": "仅在独立模拟难度页复核当前规程等级及开始按钮后，沿用已选等级开局",
     "recognition": "TemplateMatch",
     "template": "stronghold_flow/StartSimulation.png",
     "roi": [950, 535, 200, 185],

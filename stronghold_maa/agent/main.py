@@ -994,8 +994,6 @@ class StrongholdAgentController:
     FLOW_FALLBACK_TAPS = {
         "settlement": (1111, 655),
         "reconnect": (1135, 660),
-        "enter_quick": (790, 634),
-        "start_sim": (1048, 636),
         "confirm_info": (1084, 650),
     }
     # 首领终局波次（出怪表中 R14–R15 出现 BOSS）自动切换全员前压阵型
@@ -6670,6 +6668,9 @@ class StrongholdAgentController:
         cfg = self._parse_param(raw_param)
         step = str(cfg.get("step") or "").strip()
         label = str(cfg.get("label") or step)
+        # 兼容尚未重载资源的旧入口，禁止使用旧闪电图标的匹配框。
+        if step == "enter_quick":
+            step, label = "enter_solo", "独立模拟"
         dry_run = bool(cfg.get("dry_run", False))
         if self.read_manual_control()["paused"]:
             return {"step": step, "clicked": False, "reason": "paused"}
@@ -6718,7 +6719,14 @@ class StrongholdAgentController:
                 image = image2
 
         tap: tuple[int, int] | None = None
-        if box is not None:
+        if step in ("enter_solo", "start_sim"):
+            # 入口、开始按钮和结算返回在右下方相互重叠，必须以点击前的新截图为准。
+            point = self.vision.solo_opening_point(context, image, start=step == "start_sim")
+            if point is None:
+                _safe_print(f"[自动开局] 未确认独立模拟的『{label}』，等待下一帧复核")
+                return {"step": step, "clicked": False, "reason": "solo_unconfirmed"}
+            tap = (point.x, point.y)
+        elif box is not None:
             try:
                 bx = tuple(box)
                 if len(bx) >= 4 and int(bx[2]) > 0 and int(bx[3]) > 0:
@@ -6735,6 +6743,9 @@ class StrongholdAgentController:
         from agent.geometry import PixelPoint
 
         actor.click(PixelPoint(*tap), f"自动开局:{label}")
+        if step == "enter_solo" and not dry_run and self._last_turn_round > 0 and not self._match_settled:
+            # 结算动画被跳过时也可能直接回到首页，避免旧地图、禁选和阵容带进下一局。
+            self.reset_match_state()
 
         if self._flow_repeat >= 6 and self._flow_repeat % 6 == 0:
             dump_p = self._dump_debug_image(image, f"flow_stuck_{step}")

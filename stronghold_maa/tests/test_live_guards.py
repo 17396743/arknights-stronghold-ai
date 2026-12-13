@@ -1180,6 +1180,7 @@ def test_single_match_settles_once_without_return_or_reconnect_loss(game):
     ctrl, _, fake = game
     overrides = run_live._auto_flow_override(False, {})
     assert "Stronghold_FlowReconnect" not in overrides
+    assert overrides["Stronghold_FlowEnterSoloSim"]["enabled"] is False
     assert overrides["Stronghold_FlowStartSimulation"]["enabled"] is False
     ctrl._read_settlement_result = Mock(return_value="模拟完成")
     for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr", "Stronghold_SettlementReport"):
@@ -1206,6 +1207,73 @@ def test_single_match_starts_only_when_lobby_is_visible():
         assert nodes.get("Stronghold_FlowStartSimulation", {}).get("enabled", True) is hit
         assert nodes["Stronghold_FlowReturnHome"]["next"] == []
         assert not nodes["Stronghold_SettlementReport"]["custom_action_param"]["auto_next"]
+
+
+def test_single_match_recognizes_solo_button_by_ocr():
+    from maa.pipeline import JOCR, JRecognitionType
+
+    tasker = Mock()
+    tasker.controller.post_screencap.return_value.wait.return_value.get.return_value = np.zeros((720, 1280, 3))
+    tasker.resource.get_node_data.return_value = {
+        "recognition": {"type": "OCR", "param": {"expected": ["^独立模拟$"], "roi": [1080, 631, 186, 75]}}
+    }
+    tasker.post_recognition.return_value.wait.return_value.get.return_value.nodes = [Mock()]
+    assert run_live._at_opening_screen(tasker)
+    kind, param, _ = tasker.post_recognition.call_args.args
+    assert kind == JRecognitionType.OCR and isinstance(param, JOCR)
+    assert param.expected == ["^独立模拟$"]
+
+
+@pytest.mark.parametrize("step", ["enter_solo", "enter_quick"])
+def test_auto_next_ignores_old_quick_box_and_clears_stale_round_once(game, step):
+    ctrl, brain, fake = game
+    ctrl._last_turn_round = 12
+    ctrl.match_map_id = "m03"
+    ctrl.match_banned_core = {"大炎"}
+    ctrl.live_bench_slots = [(9, "真理")]
+    brain._last_synced_round = 12
+    boxes = [OcrBox("个人模拟", 952, 540, 100, 45), OcrBox("极速模拟", 819, 650, 136, 36)]
+    ctrl.vision._custom_ocr_fn = lambda *_: boxes
+    cfg = {**CFG, "step": step, "auto_next": True}
+    old_box = (757, 615, 66, 70)
+    assert not ctrl.execute_match_flow(None, fake, cfg, box=old_box)["clicked"]
+    assert not fake.clicks and ctrl.match_map_id == "m03"
+    boxes.append(OcrBox("独立模拟", 1104, 650, 136, 36))
+    assert ctrl.execute_match_flow(None, fake, cfg, box=old_box)["clicked"]
+    assert fake.clicks == [(1172, 668)]
+    assert ctrl._last_turn_round == 0 and not ctrl.match_map_id and not ctrl.match_banned_core
+    assert not ctrl.live_bench_slots and brain._last_synced_round == 1
+    assert ctrl._matches_finished == 0
+
+
+@pytest.mark.parametrize("level", ["极速模拟", "标准模拟", "规程等级0", "", "规程等级21"])
+def test_auto_start_requires_current_solo_level(game, level):
+    ctrl, _, fake = game
+    ctrl.vision._custom_ocr_fn = lambda *_: [
+        OcrBox("开始模拟", 1080, 640, 146, 36),
+        OcrBox(level, 20, 674, 100, 30),
+        OcrBox("规程等级14", 1000, 315, 200, 48),  # 右侧列表里的未选等级
+    ]
+    res = ctrl.execute_match_flow(None, fake, {"step": "start_sim"}, box=(1019, 626, 58, 68))
+    assert not res["clicked"] and not fake.clicks
+
+
+@pytest.mark.parametrize("w,h,level", [(960, 540, 1), (1280, 720, 14), (1920, 1080, 20)])
+def test_solo_opening_preserves_selected_level_and_scales_with_frame(game, w, h, level):
+    ctrl, _, fake = game
+    fake.image = np.full((h, w, 3), 100, np.uint8)
+    def box(text, x, y):
+        return OcrBox(text, round(w*x/1280)-32, round(h*y/720)-10, 64, 20)
+    labels = [box("独立模拟", 1172, 668)]
+    ctrl.vision._custom_ocr_fn = lambda *_: labels
+    enter = {"step": "enter_solo"}
+    start = {"step": "start_sim"}
+    ctrl.execute_match_flow(None, fake, enter)
+    assert not ctrl.execute_match_flow(None, fake, start)["clicked"]
+    labels[:] = [box("开始模拟", 1152, 658), box(f"规程等级{level}", 71, 689)]
+    assert not ctrl.execute_match_flow(None, fake, enter)["clicked"]
+    ctrl.execute_match_flow(None, fake, start)
+    assert fake.clicks == [(round(w*1172/1280), round(h*668/720)), (round(w*1152/1280), round(h*658/720))]
 
 
 def test_command_not_returned_until_queue_write_succeeds(game):

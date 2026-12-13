@@ -249,13 +249,18 @@ def _register_local_resource(core: StrongholdAgentController):
     return res
 
 
-_OPENING_NODES = ("Stronghold_FlowEnterQuickSim", "Stronghold_FlowStartSimulation",
+_OPENING_NODES = ("Stronghold_FlowEnterSoloSim", "Stronghold_FlowStartSimulation",
                   "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad")
 
 
 def _at_opening_screen(tasker: Any) -> bool:
     """仅在启动帧已是活动主页或开局准备页时，给单局任务开放开局步骤。"""
-    from maa.pipeline import JRecognitionType, JTemplateMatch
+    from maa.pipeline import JOCR, JRecognitionType, JTemplateMatch
+
+    recognizers = {
+        "OCR": (JRecognitionType.OCR, JOCR),
+        "TemplateMatch": (JRecognitionType.TemplateMatch, JTemplateMatch),
+    }
 
     try:
         image = tasker.controller.post_screencap().wait().get()
@@ -263,11 +268,10 @@ def _at_opening_screen(tasker: Any) -> bool:
             return False
         for name in _OPENING_NODES:
             recognition = tasker.resource.get_node_data(name)["recognition"]
-            if recognition["type"] != "TemplateMatch":
+            if recognition["type"] not in recognizers:
                 continue
-            job = tasker.post_recognition(
-                JRecognitionType.TemplateMatch, JTemplateMatch(**recognition["param"]), image,
-            )
+            kind, params = recognizers[recognition["type"]]
+            job = tasker.post_recognition(kind, params(**recognition["param"]), image)
             detail = job.wait().get()
             if detail and detail.nodes and detail.nodes[0].recognition.hit:
                 return True

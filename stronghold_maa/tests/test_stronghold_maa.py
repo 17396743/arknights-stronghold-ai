@@ -116,7 +116,7 @@ class StrongholdMaaTests(unittest.TestCase):
             "Stronghold_FlowReturnHome",
             "Stronghold_FlowReturnHomeOcr",
             "Stronghold_FlowReconnect",
-            "Stronghold_FlowEnterQuickSim",
+            "Stronghold_FlowEnterSoloSim",
             "Stronghold_FlowStartSimulation",
             "Stronghold_PickStrategy",
             "Stronghold_FlowConfirmInfo",
@@ -130,10 +130,15 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertIn(fn, next_nodes)
             self.assertIn(fn, pipe)
             self.assertGreater(next_nodes.index(fn), rest_idx)
+        self.assertNotIn("Stronghold_FlowEnterQuickSim", next_nodes)
+        solo = pipe["Stronghold_FlowEnterSoloSim"]
+        self.assertEqual(solo["recognition"], "OCR")
+        self.assertEqual(solo["expected"], "^独立模拟$")
+        self.assertEqual(solo["custom_action_param"]["step"], "enter_solo")
+        self.assertGreater(solo["roi"][0], 970)
         flow_img_dir = ROOT / "resource" / "base" / "image" / "stronghold_flow"
         for tpl_name in (
             "ReturnHome.png",
-            "EnterQuickly.png",
             "StartSimulation.png",
             "ReadyScreen.png",
             "CustomOpersConfirm.png",
@@ -1572,9 +1577,19 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertEqual(len(ctrl.clicks), 2)
             self.assertEqual(core._matches_finished, 1)
 
-            # 未传 box 时走 1280x720 兜底坐标
-            core.execute_match_flow(None, ctrl, {"step": "enter_quick", "label": "极速模拟"}, box=None)
-            self.assertEqual(ctrl.clicks[-1], (790, 634))
+            # 结算动画尚未退出时，不能用旧坐标盲点。回到首页后按当前文字位置点独立模拟。
+            self.assertFalse(core.execute_match_flow(None, ctrl, {"step": "enter_solo"})["clicked"])
+            self.assertEqual(len(ctrl.clicks), 2)
+            core.vision._custom_ocr_fn = lambda _im, _rect: [
+                OcrBox("极速模拟", 819, 650, 136, 36), OcrBox("独立模拟", 1104, 650, 136, 36),
+            ]
+            core.execute_match_flow(None, ctrl, {"step": "enter_solo"}, box=(757, 615, 66, 70))
+            self.assertEqual(ctrl.clicks[-1], (1172, 668))
+            core.vision._custom_ocr_fn = lambda _im, _rect: [
+                OcrBox("开始模拟", 1080, 640, 146, 36), OcrBox("规程等级14", 20, 674, 100, 30),
+            ]
+            core.execute_match_flow(None, ctrl, {"step": "start_sim"})
+            self.assertEqual(ctrl.clicks[-1], (1153, 658))
 
             # 纯图标策略页：第 1 次点首格+确认 -> 第 2 次只确认 -> 第 3 次起换格+确认 -> 无门控不命中
             core2 = StrongholdAgentController(data_dir=self.data_dir, preview_path=Path(tmpd) / "strat_prev.png")
