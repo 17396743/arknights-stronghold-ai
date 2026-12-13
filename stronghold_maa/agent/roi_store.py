@@ -167,7 +167,7 @@ def compute_preset_viewport(width: int, height: int, aspect_mode: str = "auto") 
 def detect_active_viewport(image: Any, *, dark_thresh: float = 28.0) -> tuple[int, int, int, int] | None:
     """
     自动检测截图四周的黑边 / 明日方舟宽屏暗边（如 19.5:9 / 20:9 / 21:9 左右带 `-` 刻度的暗条），
-    返回有效游戏画面像素矩形 (vx, vy, vw, vh)；标准 16:9 或全黑帧返回 None（不裁切）。
+    返回有效游戏画面像素矩形 (vx, vy, vw, vh)；无黑边的标准帧保持原尺寸，全黑帧返回 None。
     """
     if not isinstance(image, np.ndarray) or image.ndim < 2:
         return None
@@ -182,7 +182,25 @@ def detect_active_viewport(image: Any, *, dark_thresh: float = 28.0) -> tuple[in
     if float(mid.mean()) < 18.0:
         return None
 
-    # 标准 16:9 且无明显黑边：直接零裁切
+    # 有些采集源将 16:9 内容等比缩小后四周补黑，外框比例不能证明画面铺满。
+    # 仅接受四边均接近纯黑、对称且内部仍为 16:9 的边框，避免把暗色地图当成黑边。
+    if abs(ar - target) <= 0.045:
+        outer = (image[:5], image[-5:], image[:, :5], image[:, -5:])
+        if any(float(edge.mean()) > 8 for edge in outer):
+            return (0, 0, w, h)
+        lum = image.max(axis=2) if image.ndim == 3 else image
+        rows = np.flatnonzero(lum.mean(axis=1) > 12)
+        cols = np.flatnonzero(lum.mean(axis=0) > 12)
+        if rows.size and cols.size:
+            left, top = int(cols[0]), int(rows[0])
+            right, bottom = w - int(cols[-1]) - 1, h - int(rows[-1]) - 1
+            cw, ch = w - left - right, h - top - bottom
+            if (min(left, right, top, bottom) >= 6 and cw >= 0.60 * w and ch >= 0.60 * h
+                    and abs(left - right) <= 3 and abs(top - bottom) <= 3
+                    and abs(cw / ch - target) < 0.02):
+                return (left, top, cw, ch)
+        return (0, 0, w, h)
+
     if image.ndim == 3:
         lum = image.max(axis=2)
     else:

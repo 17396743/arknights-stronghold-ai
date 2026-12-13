@@ -623,6 +623,8 @@ class TestControllerSync(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ctrl = self._make_ctrl(Path(td))
             brain = ctrl._get_brain("rule", "rule:auto")
+            # 本用例固定前压至 (4, 2)，随机初始地图可能在此处没有可部署格。
+            brain.set_map("m04")
             img = np.zeros((720, 1280, 3), dtype=np.uint8)
             fc = _CallbackController(img)
             actor = NativeMaaActions(fc, self.geo, 1280, 720, dry_run=True)
@@ -945,6 +947,8 @@ class TestControllerSync(unittest.TestCase):
                     return [OcrBox(f"回合 {ocr_rnd['val']} 休整期", 440, 20, 200, 32)]
                 if rect.y < 160 and rect.x > 900:
                     return [OcrBox("准备就绪", 1140, 88, 95, 28)]
+                if rect == self.geo.roi_shop_strip(1280, 720):
+                    return [OcrBox("III", 241, 590, 37, 24)]
                 return []
 
             img = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -989,6 +993,9 @@ class TestControllerSync(unittest.TestCase):
             def ocr_mid(_im: np.ndarray, rect: PixelRect) -> list[OcrBox]:
                 if rect.y == 0:
                     return [OcrBox(f"回合 {rnd_state['round']} 休整期", 440, 20, 200, 32)]
+                # 模拟可读的售罄商店。商品和等级同时缺失时应让管线重识别，不会进入步间决策。
+                if rect == self.geo.roi_shop_strip(1280, 720):
+                    return [OcrBox("III", 241, 590, 37, 24)]
                 if rect.y < 160 and rect.x > 900:
                     return [OcrBox("准备就绪", 1140, 88, 95, 28)]
                 if rect.x > 1000 and rect.y > 580:
@@ -1010,7 +1017,7 @@ class TestControllerSync(unittest.TestCase):
                 seen_moneys.append(int(brain.env.money))
                 if len(seen_moneys) >= 3:
                     return ACT_END_TURTLE, 1.0
-                # 返回无副作用冻结避免真花光资金，测试连续相同 OCR 下步间覆盖重置熔断
+                # 选空槽不会花钱，测试连续相同 OCR 下步间覆盖重置熔断。
                 return ACT_BUY_START + 5, 1.0
 
             brain.predict_action = spy_predict  # type: ignore[method-assign]
@@ -1383,18 +1390,24 @@ class TestControllerSync(unittest.TestCase):
 
             # 强制 Phase B 换出带装的 (2,2) 风絮（模拟直接售出而非撤回）
             ctrl._try_recall_pair = lambda *a, **kw: (None, True, None)  # type: ignore[method-assign]
-            ctrl._pick_swap_pair = lambda *a, **kw: (0, "银灰", 99.0, (2, 2), "风絮", 10.0)  # type: ignore[method-assign]
-            ctrl.vision.read_state = lambda ctx, im, read_shop=True, k=1.0: LiveScreenState(  # type: ignore[method-assign]
+            swaps = iter([(0, "银灰", 99.0, (2, 2), "风絮", 10.0)])
+            ctrl._pick_swap_pair = lambda *a, **kw: next(swaps, None)  # type: ignore[method-assign]
+            ctrl.vision.read_state = lambda ctx, im, read_shop=True, k=1.0, controls_only=False: LiveScreenState(  # type: ignore[method-assign]
                 width=1280, height=720, is_rest_phase=True, is_ready=False, shop_expanded=True,
                 round_num=5, money=0, level=3, remaining_deploy=0,
             )
             brain.predict_action = lambda: (ACT_END_TURTLE, 1.0)  # type: ignore[method-assign]
 
+            # 演练不能卖掉实机干员。通过假控制器执行售出路径，继续检查同名干员装备。
+            # 黑帧本身没有商店标识，复扫须与上方模拟的展开态保持一致。
+            ctrl.vision.is_shop_expanded = lambda *a, **kw: True
+            fake = _CallbackController(np.zeros((720, 1280, 3), dtype=np.uint8))
             ctrl.execute_rest_turn(
                 None,
-                _CallbackController(np.zeros((720, 1280, 3), dtype=np.uint8)),
-                {"brain": "rule", "dry_run": True, "auto_ready": False, "max_actions_per_round": 1},
+                fake,
+                {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1},
             )
+            self.assertTrue(fake.swipes)
             snap_after = ctrl.build_ai_memory_snapshot()
             c12_after = next(c for c in snap_after["board"]["cells"] if c["col"] == 1 and c["row"] == 2)
             self.assertEqual(c12_after["name"], "风絮")
@@ -1500,13 +1513,15 @@ class TestControllerSync(unittest.TestCase):
             self.assertEqual(brain._override_ocr_round, 6)
             self.assertEqual(brain.env.round_num, 3)
             self.assertIn("买商店卡位#0", res["actions"][0])
-            self.assertEqual(brain.env.money, 22)
+            self.assertEqual(res["preview"]["money"], 22)
+            self.assertEqual(res["preview"]["purchased_slots"], [0])
+            self.assertEqual(brain.env.money, 25)
             self.assertIn("round", ctrl._override_locked_fields)
             self.assertIn("money", ctrl._override_locked_fields)
             snap = ctrl.build_ai_memory_snapshot()
             self.assertEqual(snap["ocr"]["round"], 3)
-            self.assertEqual(snap["ocr"]["money"], 22)
-            self.assertTrue(snap["shop"][0]["bought"])
+            self.assertEqual(snap["ocr"]["money"], 25)
+            self.assertFalse(snap["shop"][0]["bought"])
 
             # 推进到超越原始 OCR 回合 R7 后正常解锁
             rnd_box["round"] = 7

@@ -3,3530 +3,61 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0c0f14" />
-  <title>PRTS 卫戍协议 V7 战术控制台</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #0c0f14;
-      --surface: #131820;
-      --surface-2: #19202b;
-      --surface-3: #202938;
-      --well: #0a0d12;
-      --line: #273140;
-      --line-hi: #3c4c63;
-      --ink: #e8edf5;
-      --ink-sub: #b4c0d2;
-      --ink-dim: #7f8da3;
-      --accent: #22c1dc;
-      --accent-soft: rgba(34, 193, 220, 0.12);
-      --accent-line: rgba(34, 193, 220, 0.48);
-      --ok: #26b984;
-      --ok-soft: rgba(38, 185, 132, 0.13);
-      --ok-line: rgba(38, 185, 132, 0.48);
-      --amber: #e6a23c;
-      --amber-soft: rgba(230, 162, 60, 0.13);
-      --amber-line: rgba(230, 162, 60, 0.5);
-      --danger: #e25555;
-      --danger-soft: rgba(226, 85, 85, 0.14);
-      --danger-line: rgba(226, 85, 85, 0.52);
-      --violet: #a78bfa;
-      --tier-1: #64748b;
-      --tier-2: #4ade80;
-      --tier-3: #38bdf8;
-      --tier-4: #a78bfa;
-      --tier-5: #f59e0b;
-      --tier-6: #fb7185;
-      --radius-sm: 6px;
-      --radius: 9px;
-      --radius-lg: 12px;
-      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-      --mono: "Cascadia Mono", Consolas, "Courier New", ui-monospace, monospace;
-      --sans: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
-      --scrollbar-thumb: #3c4a60;
-      --scrollbar-track: #10141c;
-      --cyan: var(--accent);
-      --border: var(--line);
-      --muted: var(--ink-dim);
-      --panel: var(--surface);
-      --panel-2: var(--surface-2);
-      --green: var(--ok);
-      --red: var(--danger);
-    }
-
-    *, *::before, *::after { box-sizing: border-box; }
-
-    html {
-      font-size: 16px;
-      background: var(--bg);
-      color-scheme: dark;
-    }
-
-    @media (pointer: fine) {
-      html { overscroll-behavior: none; }
-    }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: var(--sans);
-      font-size: 13px;
-      line-height: 1.48;
-      color: var(--ink);
-      background: var(--bg);
-      background-image:
-        radial-gradient(ellipse 80% 50% at 62% -12%, rgba(34, 193, 220, 0.055), transparent 65%),
-        linear-gradient(rgba(255, 255, 255, 0.014) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.014) 1px, transparent 1px);
-      background-size: 100% 100%, 36px 36px, 36px 36px;
-      -webkit-tap-highlight-color: transparent;
-    }
-
-    /* 标准滚动条 + 旧版 WebKit 回退 */
-    .scroller, .terminal, .cselect-menu, .page-tabs, .op-subbar, .placed-list {
-      scrollbar-width: thin;
-      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-    }
-    @supports not (scrollbar-color: auto) {
-      .scroller, .terminal, .cselect-menu, .page-tabs, .op-subbar, .placed-list {
-        scrollbar-width: auto;
-      }
-      .scroller::-webkit-scrollbar,
-      .terminal::-webkit-scrollbar,
-      .cselect-menu::-webkit-scrollbar,
-      .page-tabs::-webkit-scrollbar,
-      .op-subbar::-webkit-scrollbar,
-      .placed-list::-webkit-scrollbar {
-        width: 7px;
-        height: 7px;
-      }
-      .scroller::-webkit-scrollbar-thumb,
-      .terminal::-webkit-scrollbar-thumb,
-      .cselect-menu::-webkit-scrollbar-thumb,
-      .page-tabs::-webkit-scrollbar-thumb,
-      .op-subbar::-webkit-scrollbar-thumb,
-      .placed-list::-webkit-scrollbar-thumb {
-        background: var(--scrollbar-thumb);
-        border-radius: 4px;
-      }
-      .scroller::-webkit-scrollbar-track,
-      .terminal::-webkit-scrollbar-track,
-      .cselect-menu::-webkit-scrollbar-track,
-      .page-tabs::-webkit-scrollbar-track,
-      .op-subbar::-webkit-scrollbar-track,
-      .placed-list::-webkit-scrollbar-track {
-        background: var(--scrollbar-track);
-      }
-    }
-
-    .tnum {
-      font-variant-numeric: tabular-nums;
-      font-feature-settings: "tnum";
-    }
-
-    .skip-link {
-      position: absolute;
-      left: -9999px;
-      top: 8px;
-      z-index: 1000;
-      padding: 6px 12px;
-      background: var(--accent);
-      color: #041016;
-      border-radius: var(--radius-sm);
-      font-weight: 700;
-      text-decoration: none;
-    }
-    .skip-link:focus { left: 12px; }
-
-    /* ── 单行紧凑顶栏（合并品牌 + 主分页 + 运行状态，高度 52px，绝不双层堆叠） ── */
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 40;
-      height: 52px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 0 20px;
-      background: #0f131a;
-      backdrop-filter: none;
-      border-bottom: 1px solid var(--line);
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-      flex: 0 0 auto;
-    }
-    .brand-mark {
-      width: 28px;
-      height: 28px;
-      border-radius: 6px;
-      background: var(--surface-2);
-      border: 1px solid var(--line-hi);
-      display: grid;
-      place-items: center;
-      color: var(--accent);
-      flex-shrink: 0;
-    }
-    .brand-text h1 {
-      margin: 0;
-      font-size: 14px;
-      font-weight: 700;
-      letter-spacing: -0.015em;
-      line-height: 1.2;
-      color: var(--ink);
-      white-space: nowrap;
-    }
-    .brand-text small {
-      display: block;
-      font-size: 11px;
-      color: var(--ink-dim);
-      line-height: 1.2;
-      white-space: nowrap;
-    }
-    @media (max-width: 1120px) {
-      .brand-text small { display: none; }
-    }
-
-    /* 单行无障碍 Tablist（遵循 Modern Web Guidance） */
-    .page-tabs {
-      display: flex;
-      align-items: stretch;
-      height: 100%;
-      gap: 2px;
-      overflow-x: auto;
-      white-space: nowrap;
-      flex: 0 1 auto;
-      min-width: 0;
-    }
-    .page-tabs [role="tab"] {
-      position: relative;
-      flex: 0 0 auto;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 0 16px;
-      border: 0;
-      background: transparent;
-      color: var(--ink-dim);
-      font-family: inherit;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      touch-action: manipulation;
-      transition: color 140ms var(--ease-out), background-color 140ms var(--ease-out);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .page-tabs [role="tab"]:hover {
-        color: var(--ink);
-        background: rgba(255, 255, 255, 0.03);
-      }
-    }
-    .page-tabs [role="tab"]:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: -3px;
-      border-radius: 5px;
-    }
-    .page-tabs [role="tab"][aria-selected="true"] {
-      color: var(--ink);
-    }
-    .page-tabs [role="tab"][aria-selected="true"]::after {
-      content: "";
-      position: absolute;
-      inset-inline: 10px;
-      inset-block-end: 0;
-      border-block-end: 2.5px solid var(--accent);
-      border-radius: 2px 2px 0 0;
-    }
-    .tab-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 19px;
-      height: 17px;
-      padding: 0 5px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      background: var(--surface-3);
-      color: var(--ink-sub);
-      border: 1px solid var(--line);
-    }
-    .tab-badge.is-live {
-      background: var(--accent-soft);
-      color: #8ee7f7;
-      border-color: var(--accent-line);
-    }
-
-    .top-right {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex: 0 0 auto;
-    }
-    .top-preset-chip {
-      display: none;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--accent-line);
-      background: var(--accent-soft);
-      color: #8ee7f7;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-      max-width: 190px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      transition: background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
-    }
-    .top-preset-chip.active { display: inline-flex; }
-    .top-preset-chip:active { transform: scale(0.97); }
-
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      height: 30px;
-      padding: 0 11px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ink-sub);
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      white-space: nowrap;
-    }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--ink-dim);
-      flex-shrink: 0;
-    }
-    .dot.running {
-      background: var(--ok);
-      box-shadow: 0 0 0 3px rgba(38, 185, 132, 0.28);
-    }
-    .dot.stopping { background: var(--amber); }
-
-    /* role="tabpanel" 自身零边距/零边框/零背景，保证 hidden="until-found" 彻底折叠 */
-    .tab-panel-shell {
-      padding: 0;
-      margin: 0;
-      border: 0;
-      background: transparent;
-    }
-
-    /* ── 按钮体系（扁平克制 + 显式属性过渡 + 按压反馈） ── */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      cursor: pointer;
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: var(--ink);
-      padding: 7px 12px;
-      border-radius: var(--radius-sm);
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.2;
-      white-space: nowrap;
-      touch-action: manipulation;
-      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out), opacity 140ms var(--ease-out);
-    }
-    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
-    .btn-xs { padding: 3px 7px; font-size: 11px; }
-    .btn-lg { padding: 10px 16px; font-size: 13px; border-radius: 7px; }
-    @media (hover: hover) and (pointer: fine) {
-      .btn:hover:not(:disabled) {
-        border-color: var(--line-hi);
-        background: var(--surface-3);
-      }
-    }
-    .btn:active:not(:disabled) { transform: scale(0.97); }
-    .btn:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #051319;
-      font-weight: 700;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-primary:hover:not(:disabled) {
-        background: #38cee6;
-        border-color: #38cee6;
-      }
-    }
-    .btn-danger {
-      background: rgba(226, 85, 85, 0.16);
-      border-color: var(--danger-line);
-      color: #fecaca;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-danger:hover:not(:disabled) {
-        background: var(--danger);
-        border-color: var(--danger);
-        color: #ffffff;
-      }
-    }
-    .btn-sync {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-      color: #8ee7f7;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-sync:hover:not(:disabled) {
-        background: rgba(34, 193, 220, 0.2);
-        border-color: var(--accent);
-      }
-    }
-    .btn-ok {
-      background: rgba(38, 185, 132, 0.18);
-      border-color: var(--ok-line);
-      color: #a7f3d0;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-ok:hover:not(:disabled) {
-        background: var(--ok);
-        border-color: var(--ok);
-        color: #041710;
-      }
-    }
-    .btn-warn {
-      background: rgba(230, 162, 60, 0.18);
-      border-color: var(--amber-line);
-      color: #fde68a;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-warn:hover:not(:disabled) {
-        background: var(--amber);
-        border-color: var(--amber);
-        color: #1a1204;
-      }
-    }
-    .btn-ghost {
-      background: transparent;
-      border-color: transparent;
-      color: var(--ink-dim);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-ghost:hover:not(:disabled) {
-        background: rgba(255, 255, 255, 0.05);
-        color: var(--ink);
-        border-color: transparent;
-      }
-    }
-
-    /* ── 主工作区布局（宽松呼吸感：332px 精简左栏 + 1fr 战术沙盘主舞台） ── */
-    .layout {
-      display: grid;
-      grid-template-columns: 332px minmax(0, 1fr);
-      gap: 20px;
-      padding: 18px 22px 28px;
-      max-width: 1580px;
-      margin: 0 auto;
-      align-items: start;
-    }
-    @media (max-width: 1040px) {
-      .layout { grid-template-columns: 1fr; gap: 14px; padding: 14px; }
-    }
-
-    .rail {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-width: 0;
-    }
-    @media (min-width: 1041px) {
-      .rail {
-        position: sticky;
-        top: 68px;
-      }
-    }
-
-    .stage-col {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      min-width: 0;
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 14px 15px;
-    }
-    .card.has-open-select { position: relative; z-index: 60; }
-    .card-title {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 12.5px;
-      font-weight: 700;
-      color: var(--ink);
-      letter-spacing: -0.01em;
-      margin: 0 0 11px;
-    }
-    .card-title-sub {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--ink-dim);
-    }
-
-    /* ── 左侧控制栏元素 ── */
-    .mode-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-    }
-    .mode-opt {
-      padding: 8px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      cursor: pointer;
-      text-align: left;
-      color: var(--ink);
-      font-family: inherit;
-      touch-action: manipulation;
-      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 110ms var(--ease-out);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .mode-opt:hover { border-color: var(--line-hi); background: var(--surface-3); }
-    }
-    .mode-opt:active { transform: scale(0.98); }
-    .mode-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .mode-opt.active {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-    }
-    .mode-opt b {
-      display: block;
-      font-size: 12.5px;
-      font-weight: 700;
-      line-height: 1.25;
-      color: var(--ink);
-    }
-    .mode-opt.active b { color: #8ee7f7; }
-    .mode-opt span {
-      display: block;
-      margin-top: 2px;
-      font-size: 11px;
-      color: var(--ink-dim);
-      line-height: 1.25;
-    }
-
-    .action-bar {
-      display: grid;
-      grid-template-columns: 1.45fr 1fr;
-      gap: 8px;
-      margin-top: 12px;
-    }
-
-    .rail-preset-box {
-      margin-top: 11px;
-      padding: 9px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--well);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 12px;
-    }
-    .rail-preset-box.is-enabled {
-      border-color: var(--accent-line);
-      background: rgba(34, 193, 220, 0.06);
-    }
-    .rail-preset-info {
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-    .rail-preset-info strong {
-      display: block;
-      font-size: 12px;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .rail-preset-info small {
-      display: block;
-      font-size: 11px;
-      color: var(--ink-dim);
-    }
-
-    .field { margin-top: 10px; }
-    .field:first-child { margin-top: 0; }
-    .field > label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--ink-dim);
-      margin-bottom: 5px;
-    }
-    .row-2 {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
-
-    select, input[type="text"], input[type="number"], input[type="search"] {
-      width: 100%;
-      padding: 7px 9px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: var(--ink);
-      font-family: inherit;
-      font-size: 12.5px;
-      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
-    }
-    select option { background: var(--surface-2); color: var(--ink); }
-    select:focus-visible,
-    input[type="text"]:focus-visible,
-    input[type="number"]:focus-visible,
-    input[type="search"]:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: -1px;
-      border-color: var(--accent);
-    }
-
-    /* 折叠次要设置（按需展开，彻底给左栏减负） */
-    .rail-fold {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: visible;
-    }
-    .rail-fold > summary {
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 10px 14px;
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--ink-sub);
-      cursor: pointer;
-      user-select: none;
-      touch-action: manipulation;
-      border-radius: var(--radius);
-      transition: color 140ms var(--ease-out), background-color 140ms var(--ease-out);
-    }
-    .rail-fold > summary::-webkit-details-marker { display: none; }
-    @media (hover: hover) and (pointer: fine) {
-      .rail-fold > summary:hover { color: var(--ink); background: rgba(255, 255, 255, 0.025); }
-    }
-    .rail-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .fold-caret {
-      font-size: 10px;
-      color: var(--ink-dim);
-      transition: transform 160ms var(--ease-out);
-      margin-left: 4px;
-    }
-    .rail-fold[open] > summary .fold-caret { transform: rotate(180deg); color: var(--accent); }
-    .rail-fold-body {
-      padding: 2px 14px 13px;
-      border-top: 1px solid rgba(39, 49, 64, 0.65);
-    }
-    .fold-meta {
-      font-size: 11px;
-      color: var(--ink-dim);
-      font-weight: 500;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .device-box {
-      font-size: 11.5px;
-      background: var(--well);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      padding: 8px 10px;
-      line-height: 1.65;
-      color: var(--ink-dim);
-      margin-top: 8px;
-    }
-    .device-item { color: var(--ink-sub); }
-    .device-badge {
-      display: inline-block;
-      padding: 0 5px;
-      border-radius: 3px;
-      font-size: 10px;
-      font-weight: 700;
-      margin-right: 6px;
-      background: var(--accent-soft);
-      color: #8ee7f7;
-      border: 1px solid var(--accent-line);
-    }
-
-    .chip-wrap {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 8px;
-    }
-    .chip {
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 11.5px;
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: var(--ink-sub);
-      cursor: pointer;
-      user-select: none;
-      touch-action: manipulation;
-      transition: border-color 130ms var(--ease-out), background-color 130ms var(--ease-out), color 130ms var(--ease-out), transform 100ms var(--ease-out);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .chip:hover { border-color: var(--line-hi); color: var(--ink); }
-    }
-    .chip:active { transform: scale(0.96); }
-    .chip.avoid {
-      border-color: var(--danger-line);
-      background: var(--danger-soft);
-      color: #fecaca;
-      font-weight: 700;
-    }
-    .chip.avoid::before { content: "禁 "; font-size: 10px; opacity: 0.9; }
-
-    .toggles {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-top: 10px;
-      font-size: 12px;
-      color: var(--ink-sub);
-    }
-    .toggles.inline {
-      flex-direction: row;
-      flex-wrap: wrap;
-      gap: 10px 16px;
-    }
-    .toggles label {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      cursor: pointer;
-      user-select: none;
-    }
-    input[type="checkbox"] {
-      accent-color: var(--accent);
-      width: 14px;
-      height: 14px;
-      cursor: pointer;
-    }
-
-    /* ── 纯页内深色自定义下拉框 (.cselect，兼容 QtWebEngine) ── */
-    .cselect { position: relative; width: 100%; }
-    .cselect.cselect-inline { display: inline-block; width: auto; min-width: 82px; vertical-align: middle; }
-    .cselect.open { z-index: 900; }
-    .cselect-native {
-      position: absolute !important;
-      width: 1px !important;
-      height: 1px !important;
-      opacity: 0 !important;
-      pointer-events: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      border: 0 !important;
-    }
-    .cselect-trigger {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: var(--ink);
-      font-family: inherit;
-      font-size: 12.5px;
-      line-height: 1.3;
-      cursor: pointer;
-      text-align: left;
-      user-select: none;
-      touch-action: manipulation;
-      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
-    }
-    .cselect.cselect-compact .cselect-trigger {
-      padding: 4px 8px;
-      font-size: 12px;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .cselect-trigger:hover { border-color: var(--line-hi); background: var(--surface-3); }
-    }
-    .cselect.open .cselect-trigger,
-    .cselect-trigger:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: -1px;
-      border-color: var(--accent);
-    }
-    .cselect-label {
-      flex: 1 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .cselect-arrow {
-      flex: 0 0 auto;
-      font-size: 10px;
-      color: var(--ink-dim);
-      transition: transform 150ms var(--ease-out), color 150ms var(--ease-out);
-    }
-    .cselect.open .cselect-arrow { transform: rotate(180deg); color: var(--accent); }
-    .cselect-menu {
-      display: none;
-      position: absolute;
-      left: 0;
-      top: calc(100% + 4px);
-      min-width: 100%;
-      width: max-content;
-      max-width: min(360px, 85vw);
-      max-height: 280px;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      background: #141a24;
-      border: 1px solid var(--line-hi);
-      border-radius: 8px;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.58);
-      padding: 4px;
-      z-index: 950;
-      transform-origin: top left;
-    }
-    .cselect.open .cselect-menu {
-      display: block;
-      animation: menuPop 140ms var(--ease-out);
-    }
-    .cselect.drop-up .cselect-menu {
-      top: auto;
-      bottom: calc(100% + 4px);
-      transform-origin: bottom left;
-    }
-    @keyframes menuPop {
-      from { opacity: 0; transform: scale(0.97) translateY(-2px); }
-      to { opacity: 1; transform: scale(1) translateY(0); }
-    }
-    .cselect-item {
-      padding: 6px 9px;
-      border-radius: 5px;
-      font-size: 12.5px;
-      color: var(--ink-sub);
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      transition: background-color 100ms ease, color 100ms ease;
-    }
-    .cselect.cselect-compact .cselect-item { padding: 5px 8px; font-size: 12px; }
-    @media (hover: hover) and (pointer: fine) {
-      .cselect-item:hover { background: rgba(255, 255, 255, 0.06); color: var(--ink); }
-    }
-    .cselect-item.active {
-      background: var(--accent-soft);
-      color: #8ee7f7;
-      font-weight: 700;
-    }
-    .cselect-item.active::after { content: "✓"; font-size: 11px; color: var(--accent); flex-shrink: 0; }
-
-    /* ── 顶部紧凑遥测条（取代厚重发光 KPI 卡片） ── */
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: hidden;
-    }
-    .kpi {
-      padding: 10px 14px;
-      border-right: 1px solid var(--line);
-      min-width: 0;
-    }
-    .kpi:last-child { border-right: 0; }
-    .kpi small {
-      display: block;
-      font-size: 11px;
-      color: var(--ink-dim);
-      margin-bottom: 2px;
-    }
-    .kpi strong {
-      display: block;
-      font-size: 17px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      line-height: 1.25;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .kpi strong.cyan { color: #7ee4f5; }
-    .kpi strong.amber { color: #f6c46b; }
-    .kpi strong.action-val { font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--ink-sub); }
-    @media (max-width: 720px) {
-      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .kpi:nth-child(2) { border-right: 0; }
-      .kpi:nth-child(1), .kpi:nth-child(2) { border-bottom: 1px solid var(--line); }
-    }
-
-    /* ── 核心主舞台：纯网页代码 60fps 实时战术沙盘（含一键切换实机原图） ── */
-    .stage-card {
-      position: relative;
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 14px 16px 16px;
-      /* 唯一视觉记忆点：Rhodes Island 战术测绘角标 */
-      background-image:
-        linear-gradient(var(--accent), var(--accent)),
-        linear-gradient(var(--accent), var(--accent)),
-        linear-gradient(var(--accent), var(--accent)),
-        linear-gradient(var(--accent), var(--accent));
-      background-size: 12px 2px, 2px 12px, 12px 2px, 2px 12px;
-      background-position: top left, top left, bottom right, bottom right;
-      background-repeat: no-repeat;
-    }
-
-    .stage-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-bottom: 12px;
-    }
-    .stage-head-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      min-width: 0;
-    }
-    .stage-head-right {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-
-    .seg-switch {
-      display: inline-flex;
-      padding: 2px;
-      border-radius: 7px;
-      background: var(--well);
-      border: 1px solid var(--line);
-      gap: 2px;
-    }
-    .seg-btn {
-      border: 0;
-      background: transparent;
-      color: var(--ink-dim);
-      padding: 4px 11px;
-      border-radius: 5px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      touch-action: manipulation;
-      transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
-    }
-    .seg-btn.active {
-      background: var(--surface-3);
-      color: var(--ink);
-      box-shadow: inset 0 0 0 1px var(--line-hi);
-    }
-    .seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-
-    .stage-map-label {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ink-sub);
-    }
-    .stage-hint {
-      font-size: 11px;
-      color: var(--ink-dim);
-    }
-
-    /* 摘要状态条 */
-    .mem-summary {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 11px;
-    }
-    .mem-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 8px;
-      border-radius: 5px;
-      font-size: 11px;
-      background: var(--well);
-      border: 1px solid var(--line);
-      color: var(--ink-dim);
-    }
-    .mem-pill b { color: var(--ink-sub); font-weight: 600; }
-    .mem-pill.hi { border-color: rgba(34, 193, 220, 0.35); color: #8ee7f7; }
-    .mem-pill.hi b { color: #d5f6fc; }
-    .mem-pill.ok { border-color: rgba(38, 185, 132, 0.38); color: #7ae2b8; }
-    .mem-pill.ok b { color: #d1fae5; }
-    .mem-pill.warn { border-color: rgba(230, 162, 60, 0.42); color: #f6c46b; }
-    .mem-pill.warn b { color: #fef3c7; }
-    .mem-pill.bad { border-color: rgba(226, 85, 85, 0.48); color: #fca5a5; background: rgba(226, 85, 85, 0.08); }
-
-    /* 16:9 沙盘/截图双层舞台容器 */
-    .stage-viewport {
-      position: relative;
-      width: 100%;
-      border-radius: var(--radius);
-      border: 1px solid var(--line);
-      background:
-        radial-gradient(circle at 8% 50%, rgba(34, 193, 220, 0.06), transparent 32%),
-        radial-gradient(circle at 92% 50%, rgba(226, 85, 85, 0.06), transparent 32%),
-        #090c11;
-      overflow: hidden;
-    }
-
-    /* 纯网页代码战术沙盘 */
-    .tactical-twin {
-      position: relative;
-      z-index: 4;
-      padding: 14px 14px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      transition: opacity 150ms var(--ease-out);
-    }
-    .stage-viewport.mode-shot .tactical-twin {
-      visibility: hidden;
-      pointer-events: none;
-    }
-
-    .twin-field-wrap {
-      position: relative;
-      display: grid;
-      grid-template-columns: 42px minmax(0, 1fr) 42px;
-      gap: 6px;
-      align-items: stretch;
-      min-height: 296px;
-    }
-    @media (max-width: 720px) {
-      .twin-field-wrap { grid-template-columns: 28px minmax(0, 1fr) 28px; min-height: 220px; }
-    }
-
-    .gate-col {
-      display: grid;
-      grid-template-rows: repeat(4, minmax(0, 1fr));
-      gap: 6px;
-      position: relative;
-      z-index: 2;
-    }
-    .gate-slot {
-      border-radius: 5px;
-      border: 1px dashed rgba(39, 49, 64, 0.55);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      font-size: 10px;
-      font-family: var(--mono);
-      color: rgba(127, 141, 163, 0.45);
-      user-select: none;
-    }
-    .gate-slot.is-defense {
-      border-style: solid;
-      border-color: var(--accent-line);
-      background: rgba(34, 193, 220, 0.14);
-      color: #8ee7f7;
-      font-weight: 700;
-    }
-    .gate-slot.is-spawn {
-      border-style: solid;
-      border-color: var(--danger-line);
-      background: rgba(226, 85, 85, 0.14);
-      color: #fca5a5;
-      font-weight: 700;
-    }
-
-    .twin-route-svg {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .route-path-glow {
-      fill: none;
-      stroke: rgba(230, 162, 60, 0.14);
-      stroke-width: 6;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }
-    .route-path-line {
-      fill: none;
-      stroke: rgba(230, 162, 60, 0.58);
-      stroke-width: 1.8;
-      stroke-dasharray: 6 7;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }
-    .route-path-line.alt {
-      stroke: rgba(34, 193, 220, 0.50);
-    }
-
-    /* 7×4 战术棋盘网格（#memBoardGrid 与 #presetBoardGrid 共用精致底盘） */
-    .mem-board-grid,
-    .preset-board-grid {
-      position: relative;
-      z-index: 2;
-      display: grid;
-      grid-template-columns: repeat(7, minmax(0, 1fr));
-      grid-template-rows: repeat(4, minmax(72px, 1fr));
-      gap: 6px;
-    }
-    .preset-board-grid {
-      grid-template-rows: repeat(4, minmax(84px, 1fr));
-    }
-
-    .mem-cell,
-    .p-cell {
-      position: relative;
-      border-radius: 7px;
-      border: 1px solid #263142;
-      background: rgba(18, 24, 34, 0.88);
-      padding: 5px 6px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 3px;
-      cursor: pointer;
-      overflow: hidden;
-      user-select: none;
-      touch-action: manipulation;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), transform 100ms var(--ease-out);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .mem-cell:hover,
-      .p-cell:hover {
-        border-color: var(--line-hi);
-      }
-    }
-    .mem-cell.t-high, .p-cell.t-high {
-      background: linear-gradient(180deg, rgba(44, 83, 148, 0.26), rgba(22, 36, 62, 0.88));
-      border-color: #36568a;
-    }
-    .mem-cell.t-sealed, .p-cell.t-sealed {
-      background: rgba(20, 140, 132, 0.14);
-      border-color: #266b68;
-    }
-    .mem-cell.t-route, .p-cell.t-route {
-      background: rgba(23, 28, 38, 0.86);
-      border-color: #353f52;
-    }
-    .mem-cell.t-obstacle, .p-cell.t-obstacle {
-      background: repeating-linear-gradient(
-        -45deg,
-        rgba(15, 19, 27, 0.92),
-        rgba(15, 19, 27, 0.92) 5px,
-        rgba(38, 46, 60, 0.45) 5px,
-        rgba(38, 46, 60, 0.45) 10px
-      );
-      border-color: #1f2734;
-      opacity: 0.62;
-    }
-    .mem-cell.has-live {
-      border-color: rgba(38, 185, 132, 0.62);
-      background-color: rgba(15, 36, 30, 0.92);
-    }
-    .mem-cell.has-plan:not(.has-live) {
-      border-style: dashed;
-      border-color: rgba(230, 162, 60, 0.6);
-    }
-    .mem-cell.in-range, .p-cell.in-range {
-      box-shadow: inset 0 0 0 1.5px rgba(34, 193, 220, 0.72);
-      background-image: linear-gradient(rgba(34, 193, 220, 0.17), rgba(34, 193, 220, 0.17));
-    }
-    .mem-cell.aim-ready { cursor: crosshair; }
-    .mem-cell.aim-ready:hover { border-color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
-
-    /* 预设网格交互高亮 */
-    .p-cell.has-unit {
-      border-color: var(--accent-line);
-      background: rgba(17, 30, 42, 0.94);
-    }
-    .p-cell.is-selected {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px rgba(34, 193, 220, 0.34);
-    }
-    .p-cell.is-illegal {
-      border-color: var(--danger);
-      box-shadow: inset 0 0 0 1.5px rgba(226, 85, 85, 0.65);
-    }
-    .p-cell.brush-ok {
-      border-color: rgba(38, 185, 132, 0.58);
-    }
-    .p-cell.brush-no {
-      opacity: 0.34;
-      cursor: not-allowed;
-    }
-    .p-cell.drag-over {
-      border-color: var(--accent);
-      background: rgba(34, 193, 220, 0.22);
-      transform: scale(1.02);
-    }
-
-    .cell-top, .mem-cell-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 2px;
-      font-family: var(--mono);
-      font-size: 9.5px;
-      color: var(--ink-dim);
-      line-height: 1;
-    }
-    .terrain-tag {
-      font-size: 9px;
-      padding: 1px 3px;
-      border-radius: 3px;
-      background: rgba(255, 255, 255, 0.05);
-      color: var(--ink-dim);
-    }
-    .t-high .terrain-tag { color: #93c5fd; background: rgba(59, 130, 246, 0.18); }
-    .t-sealed .terrain-tag { color: #5eead4; background: rgba(20, 184, 166, 0.16); }
-
-    .mem-sp {
-      padding: 1px 4px;
-      border-radius: 3px;
-      font-family: var(--sans);
-      font-weight: 700;
-      font-size: 9px;
-    }
-    .mem-sp.infection { background: rgba(226, 85, 85, 0.26); color: #fca5a5; }
-    .mem-sp.speedup { background: rgba(34, 193, 220, 0.24); color: #8ee7f7; }
-    .mem-sp.mire { background: rgba(180, 120, 16, 0.32); color: #fde68a; }
-    .mem-sp.hide { background: rgba(167, 139, 250, 0.26); color: #ddd6fe; }
-
-    /* 棋盘干员棋子 */
-    .unit-token {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-      padding: 2px 4px;
-      border-radius: 5px;
-      background: rgba(10, 14, 20, 0.72);
-      border: 1px solid rgba(38, 185, 132, 0.45);
-    }
-    .unit-token.anon {
-      border-color: rgba(56, 189, 248, 0.45);
-    }
-    .unit-token.preset-token {
-      border-color: var(--accent-line);
-      background: rgba(9, 18, 27, 0.78);
-    }
-    .unit-token.pri-must { border-left: 3px solid var(--accent); }
-    .unit-token.pri-high { border-left: 3px solid var(--amber); }
-    .unit-token.pri-flex { border-left: 3px solid var(--ink-dim); }
-
-    .op-av {
-      width: 24px;
-      height: 24px;
-      border-radius: 4px;
-      object-fit: cover;
-      background: var(--surface-3);
-      flex-shrink: 0;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-    }
-    .op-av-lg { width: 34px; height: 34px; border-radius: 6px; }
-    .op-av-sm { width: 20px; height: 20px; border-radius: 4px; }
-    .op-av-fallback {
-      width: 24px;
-      height: 24px;
-      border-radius: 4px;
-      background: var(--surface-3);
-      border: 1px solid var(--line-hi);
-      color: var(--ink-sub);
-      display: grid;
-      place-items: center;
-      font-size: 10px;
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-    .op-av-fallback.lg { width: 34px; height: 34px; font-size: 12px; border-radius: 6px; }
-    .op-av-fallback.sm { width: 20px; height: 20px; font-size: 9px; }
-
-    .unit-token-meta {
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-    .unit-token-name {
-      display: flex;
-      align-items: center;
-      gap: 2px;
-      font-size: 10.5px;
-      font-weight: 700;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      line-height: 1.25;
-      min-width: 0;
-    }
-    .unit-token-name > span:first-child {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-    .unit-token-name .star { color: var(--amber); font-size: 9.5px; flex-shrink: 0; }
-    .unit-token-sub {
-      font-size: 9.5px;
-      color: var(--ink-dim);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.25;
-    }
-    .cell-top-right {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      flex-shrink: 0;
-    }
-    .facing-pill {
-      display: inline-grid;
-      place-items: center;
-      width: 15px;
-      height: 15px;
-      border-radius: 3px;
-      background: rgba(34, 193, 220, 0.16);
-      color: #8ee7f7;
-      font-size: 10px;
-      font-weight: 800;
-      flex-shrink: 0;
-    }
-
-    .mem-unit-live { display: inline; }
-    .mem-unit-plan {
-      background: rgba(230, 162, 60, 0.12);
-      border: 1px dashed rgba(230, 162, 60, 0.55);
-      color: #fde68a;
-      border-radius: 4px;
-      padding: 1px 4px;
-      font-size: 9.5px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.25;
-    }
-    .preset-ghost {
-      display: flex;
-      align-items: center;
-      gap: 3px;
-      background: rgba(34, 193, 220, 0.09);
-      border: 1px dashed rgba(34, 193, 220, 0.56);
-      color: #9aeefd;
-      border-radius: 4px;
-      padding: 2px 5px;
-      font-size: 10px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.3;
-    }
-    .preset-ok-dot {
-      font-size: 9px;
-      font-weight: 700;
-      color: var(--ok);
-      margin-left: auto;
-    }
-    .mem-unit-eq {
-      font-size: 9px;
-      color: #93c5fd;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.15;
-    }
-
-    .twin-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      font-size: 11px;
-      color: var(--ink-dim);
-      padding-top: 4px;
-      border-top: 1px solid rgba(39, 49, 64, 0.55);
-    }
-    .legend-row {
-      display: inline-flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .legend-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-    }
-    .legend-swatch {
-      width: 9px;
-      height: 9px;
-      border-radius: 2px;
-      border: 1px solid var(--line-hi);
-      background: var(--surface-2);
-    }
-    .legend-swatch.sw-high { background: rgba(59, 130, 246, 0.35); border-color: #36568a; }
-    .legend-swatch.sw-sealed { background: rgba(20, 184, 166, 0.25); border-color: #266b68; }
-    .legend-swatch.sw-live { background: rgba(38, 185, 132, 0.35); border-color: var(--ok); }
-    .legend-swatch.sw-plan { background: transparent; border: 1px dashed var(--amber); }
-    .legend-swatch.sw-preset { background: rgba(34, 193, 220, 0.14); border: 1px dashed var(--accent); }
-
-    /* 实机原图层（默认 twin 模式下 visibility:hidden 零绘制零点击，仍保 16:9 rect 供 AR 叠层与 OBS 复用） */
-    .shot-frame {
-      position: absolute;
-      inset: 0;
-      z-index: 1;
-      visibility: hidden;
-      pointer-events: none;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #070a0f;
-      overflow: hidden;
-    }
-    .stage-viewport.mode-shot {
-      aspect-ratio: 16 / 9;
-    }
-    .stage-viewport.mode-shot .shot-frame {
-      visibility: visible;
-      pointer-events: auto;
-      z-index: 6;
-    }
-    .shot-frame.aim-mode {
-      box-shadow: inset 0 0 0 2px var(--accent);
-      cursor: crosshair;
-    }
-    #shotPlaceholder {
-      font-size: 12.5px;
-      color: var(--ink-dim);
-      padding: 20px;
-      text-align: center;
-    }
-    #shotImg {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      display: block;
-    }
-    .shot-overlay {
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      overflow: hidden;
-      z-index: 4;
-    }
-    .ar-tag {
-      position: absolute;
-      transform: translate(-50%, -50%);
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 10px;
-      font-weight: 700;
-      line-height: 1.25;
-      white-space: nowrap;
-      max-width: 112px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
-    }
-    .ar-board-live { background: rgba(6, 78, 59, 0.88); border: 1px solid #34d399; color: #ecfdf5; }
-    .ar-board-plan { background: rgba(120, 53, 15, 0.85); border: 1px dashed #fbbf24; color: #fef3c7; }
-    .ar-equip { background: rgba(30, 58, 138, 0.86); border: 1px solid #60a5fa; color: #eff6ff; }
-    .ar-equip-err { background: rgba(127, 29, 29, 0.92); border: 1px solid #f87171; color: #fee2e2; }
-    .ar-bench { background: rgba(15, 23, 42, 0.88); border: 1px solid #38bdf8; color: #e0f2fe; }
-    .ar-shop { transform: translate(0, 0); background: rgba(15, 23, 42, 0.9); border: 1px solid var(--accent); color: #e6eefb; text-align: center; }
-    .ar-shop.avoid { background: rgba(127, 29, 29, 0.9); border-color: #f87171; color: #fecaca; }
-    .ar-shop.uncertain { border-color: #fbbf24; color: #fde68a; }
-    .ar-shop.confirmed { border-color: #10b981; background: rgba(6, 78, 59, 0.9); color: #d1fae5; }
-    .ar-tag.confirmed { border-color: #10b981; }
-    .ar-tag.uncertain { border-color: #fbbf24; color: #fde68a; }
-    .ar-rect { position: absolute; border: 1.5px solid rgba(34, 193, 220, 0.72); border-radius: 4px; pointer-events: none; }
-    .ar-rect.confirmed { border-color: #10b981; background: rgba(16, 185, 129, 0.08); }
-    .ar-rect.uncertain { border: 1.5px dashed #fbbf24; background: rgba(245, 158, 11, 0.1); }
-    .ar-rect.avoid { border-color: #ef4444; background: rgba(239, 68, 68, 0.14); }
-    .ar-rect.occluded { border: 1.5px dashed #94a3b8; background: rgba(148, 163, 184, 0.16); }
-
-    .aim-dot {
-      position: absolute;
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      border: 2px solid var(--accent);
-      background: rgba(34, 193, 220, 0.28);
-      transform: translate(-50%, -50%);
-      pointer-events: none;
-      animation: aimPop 0.75s var(--ease-out) forwards;
-    }
-    @keyframes aimPop {
-      from { opacity: 1; transform: translate(-50%, -50%) scale(0.6); }
-      to { opacity: 0; transform: translate(-50%, -50%) scale(2.1); }
-    }
-
-    /* ── 舞台下方紧凑三槽区（商店 6 + 装备 5 + 整备 10） ── */
-    .mem-slots-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin-top: 12px;
-    }
-    .slots-top-row {
-      display: grid;
-      grid-template-columns: 1.25fr 0.75fr;
-      gap: 10px;
-    }
-    @media (max-width: 1120px) {
-      .slots-top-row { grid-template-columns: 1fr; }
-    }
-    .dock-strip {
-      background: var(--well);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      padding: 8px 10px;
-    }
-    .dock-strip-hdr {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--ink-dim);
-      margin-bottom: 6px;
-    }
-    .mem-shop-grid {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: 6px;
-    }
-    .mem-equip-grid {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 6px;
-    }
-    .mem-bench-grid {
-      display: grid;
-      grid-template-columns: repeat(10, minmax(0, 1fr));
-      gap: 5px;
-    }
-    @media (max-width: 1180px) {
-      .mem-shop-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .mem-bench-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    }
-    .slot-card {
-      position: relative;
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 5px 6px;
-      font-size: 10px;
-      line-height: 1.3;
-      color: var(--ink-dim);
-      min-height: 52px;
-      min-width: 0;
-    }
-    .slot-card b {
-      display: block;
-      color: var(--ink);
-      font-size: 11px;
-      font-weight: 700;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .slot-card.occ { border-color: rgba(34, 193, 220, 0.42); background: rgba(34, 193, 220, 0.05); }
-    .slot-card.confirmed { border-color: var(--ok-line); background: rgba(38, 185, 132, 0.08); }
-    .slot-card.anon { border-color: #38bdf8; border-style: dashed; color: #bae6fd; }
-    .slot-card.avoid { border-color: var(--danger-line); background: var(--danger-soft); color: #fecaca; }
-    .slot-card.warn { border-color: var(--amber-line); background: var(--amber-soft); color: #fde68a; }
-    .slot-card.bought { opacity: 0.38; }
-    .slot-card.is-preset-hit {
-      border-color: var(--accent);
-      box-shadow: inset 0 0 0 1px rgba(34, 193, 220, 0.45);
-    }
-    .slot-preset-tag {
-      display: inline-block;
-      padding: 0 3px;
-      border-radius: 3px;
-      background: var(--accent);
-      color: #04131a;
-      font-size: 9px;
-      font-weight: 800;
-      margin-left: 3px;
-    }
-
-    /* 舞台底栏：点图穿装小工具 */
-    .shot-tools {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-top: 10px;
-      flex-wrap: wrap;
-      font-size: 11.5px;
-      color: var(--ink-dim);
-    }
-    .shot-tools-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    /* ── 底部收纳工作台 Dock（日志 / 接管 / 账本 / 纠错 / 模型 五合一，彻底消灭竖向刷屏） ── */
-    .sub-dock {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: visible;
-    }
-    .sub-dock-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 0 12px;
-      border-bottom: 1px solid var(--line);
-      background: rgba(10, 13, 18, 0.45);
-      border-radius: var(--radius) var(--radius) 0 0;
-      overflow-x: auto;
-      white-space: nowrap;
-    }
-    .sub-dock-tabs {
-      display: inline-flex;
-      align-items: stretch;
-      gap: 2px;
-    }
-    .dock-tab {
-      position: relative;
-      border: 0;
-      background: transparent;
-      color: var(--ink-dim);
-      padding: 10px 12px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      touch-action: manipulation;
-      transition: color 130ms var(--ease-out);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .dock-tab:hover { color: var(--ink); }
-    }
-    .dock-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 4px; }
-    .dock-tab[aria-selected="true"] { color: var(--ink); }
-    .dock-tab[aria-selected="true"]::after {
-      content: "";
-      position: absolute;
-      inset-inline: 8px;
-      inset-block-end: 0;
-      border-block-end: 2px solid var(--accent);
-    }
-    .dock-pane-shell { padding: 0; margin: 0; border: 0; background: transparent; }
-    .dock-pane-inner { padding: 13px 15px; }
-
-    /* 终端日志 */
-    .terminal {
-      height: 210px;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      background: var(--well);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      padding: 10px 12px;
-      font-family: var(--mono);
-      font-size: 11.5px;
-      line-height: 1.62;
-      content-visibility: auto;
-      contain-intrinsic-size: auto 210px;
-    }
-    @supports not (content-visibility: auto) {
-      .terminal { contain: layout style paint; }
-    }
-    .log-line { white-space: pre-wrap; word-break: break-word; color: #c7d2e2; }
-    .log-time { color: #5b6980; margin-right: 7px; }
-    .lvl-ok { color: #4ade80; }
-    .lvl-warn { color: #fbbf24; }
-    .lvl-error { color: #f87171; }
-    .lvl-system { color: #5cd6eb; }
-
-    /* 手动接管 */
-    .manual-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-      margin-bottom: 11px;
-    }
-    .manual-pri-row {
-      display: flex;
-      gap: 8px;
-      margin-top: 11px;
-      align-items: center;
-    }
-
-    /* 影子账本 */
-    .mem-shadow-sec { font-size: 12px; color: var(--ink-dim); margin-bottom: 10px; line-height: 1.5; }
-    .mem-shadow-sec:last-child { margin-bottom: 0; }
-    .mem-chip-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
-    .mem-chip {
-      padding: 3px 8px;
-      border-radius: 5px;
-      font-size: 11px;
-      background: var(--surface-2);
-      border: 1px solid var(--line);
-      color: var(--ink-sub);
-    }
-    .mem-chip.active { border-color: var(--ok-line); background: var(--ok-soft); color: #a7f3d0; }
-    .mem-chip.elite { border-color: var(--amber-line); color: #fde68a; }
-    .mem-mismatch {
-      margin-bottom: 9px;
-      padding: 7px 10px;
-      border-radius: var(--radius-sm);
-      font-size: 11.5px;
-      background: var(--amber-soft);
-      border: 1px solid var(--amber-line);
-      color: #fde68a;
-    }
-
-    /* 记忆纠错编辑器 */
-    .ed-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-    .ed-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-    .ed-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
-    @media (max-width: 1080px) {
-      .ed-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .ed-grid-3 { grid-template-columns: 1fr; }
-      .ed-grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    }
-    .ed-field label { display: block; font-size: 11px; color: var(--ink-dim); margin-bottom: 3px; }
-    .ed-field input, .ed-field select { padding: 5px 7px; font-size: 12px; }
-    .ed-subbox {
-      background: var(--well);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      padding: 10px 11px;
-      margin-bottom: 10px;
-    }
-    .ed-shop-card {
-      background: var(--well);
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 6px;
-      font-size: 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .ed-shop-card input[type="text"], .ed-shop-card input[type="number"] { padding: 4px 5px; font-size: 11px; }
-    .ed-predict-box {
-      margin-top: 10px;
-      padding: 8px 10px;
-      border-radius: var(--radius-sm);
-      background: var(--accent-soft);
-      border: 1px solid var(--accent-line);
-      font-size: 12px;
-      color: #c7f4fc;
-    }
-
-    .model-info {
-      font-size: 12.5px;
-      line-height: 1.75;
-      color: var(--ink-sub);
-    }
-    .model-info b { color: var(--ink); }
-
-    /* ── 分页 2：预设阵容可视化摆阵工作台 ── */
-    .preset-wrap {
-      max-width: 1580px;
-      margin: 0 auto;
-      padding: 18px 22px 36px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    @media (max-width: 720px) { .preset-wrap { padding: 14px; } }
-
-    .preset-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      padding: 11px 15px;
-      border-radius: var(--radius);
-      background: var(--surface);
-      border: 1px solid var(--line);
-    }
-    .preset-bar-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-      min-width: 0;
-    }
-    .preset-switch-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 5px 11px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ink-sub);
-      cursor: pointer;
-      user-select: none;
-      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
-    }
-    .preset-switch-pill.is-on {
-      border-color: var(--ok-line);
-      background: var(--ok-soft);
-      color: #a7f3d0;
-    }
-
-    .preset-stage {
-      display: grid;
-      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
-      gap: 16px;
-      align-items: start;
-    }
-    @media (max-width: 1120px) {
-      .preset-stage { grid-template-columns: 1fr; }
-    }
-
-    .preset-board-panel {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 14px 16px;
-      background-image:
-        linear-gradient(var(--accent), var(--accent)),
-        linear-gradient(var(--accent), var(--accent)),
-        linear-gradient(var(--accent), var(--accent)),
-        linear-gradient(var(--accent), var(--accent));
-      background-size: 12px 2px, 2px 12px, 12px 2px, 2px 12px;
-      background-position: top left, top left, bottom right, bottom right;
-      background-repeat: no-repeat;
-    }
-    .brush-banner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 11px;
-      margin-bottom: 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--well);
-      font-size: 12px;
-      color: var(--ink-dim);
-      min-height: 36px;
-    }
-    .brush-banner.active {
-      border-color: var(--accent-line);
-      background: rgba(34, 193, 220, 0.08);
-      color: #c7f4fc;
-    }
-
-    .tile-inspector {
-      margin-top: 11px;
-      padding: 10px 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--well);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      font-size: 12px;
-    }
-    .facing-group {
-      display: inline-flex;
-      gap: 3px;
-    }
-    .facing-btn {
-      width: 28px;
-      height: 26px;
-      border-radius: 5px;
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: var(--ink-sub);
-      font-size: 13px;
-      font-weight: 700;
-      cursor: pointer;
-      display: grid;
-      place-items: center;
-      transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
-    }
-    .facing-btn.active {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-      color: #8ee7f7;
-    }
-
-    .preset-side {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-width: 0;
-    }
-    .syn-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .syn-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 4px 8px;
-      border-radius: 5px;
-      font-size: 11.5px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      color: var(--ink-dim);
-    }
-    .syn-pill.st1 {
-      border-color: var(--ok-line);
-      background: var(--ok-soft);
-      color: #a7f3d0;
-      font-weight: 600;
-    }
-    .syn-pill.st2 {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-      color: #9ef0ff;
-      font-weight: 700;
-    }
-    .syn-pill .syn-tag {
-      font-size: 10px;
-      padding: 0 4px;
-      border-radius: 3px;
-      background: rgba(255, 255, 255, 0.08);
-    }
-
-    .placed-list {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      max-height: 235px;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
-    .placed-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 6px 8px;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      font-size: 12px;
-      cursor: pointer;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
-    }
-    .placed-row.selected { border-color: var(--accent); background: rgba(34, 193, 220, 0.08); }
-    .placed-row-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
-    .placed-row-name { font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .placed-row-coord { font-family: var(--mono); font-size: 11px; color: var(--ink-dim); }
-    .pri-badge {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 1px 5px;
-      border-radius: 3px;
-    }
-    .pri-badge.must { background: var(--accent-soft); color: #8ee7f7; border: 1px solid var(--accent-line); }
-    .pri-badge.high { background: var(--amber-soft); color: #fde68a; border: 1px solid var(--amber-line); }
-    .pri-badge.flex { background: var(--surface-2); color: var(--ink-dim); border: 1px solid var(--line); }
-
-    .warn-box {
-      padding: 8px 11px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--amber-line);
-      background: var(--amber-soft);
-      color: #fde68a;
-      font-size: 11.5px;
-      line-height: 1.55;
-      display: none;
-    }
-    .warn-box.show { display: block; }
-
-    /* ── 分类干员选择库（多维分类，绝不堆在一个框里） ── */
-    .op-lib-card {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 15px 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 11px;
-    }
-    .op-lib-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .op-search-box {
-      width: 240px;
-      max-width: 100%;
-    }
-    .op-subbar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      overflow-x: auto;
-      padding-bottom: 3px;
-      white-space: nowrap;
-    }
-    .cat-pill {
-      flex: 0 0 auto;
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: var(--ink-sub);
-      padding: 5px 11px;
-      border-radius: 999px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      touch-action: manipulation;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .cat-pill:hover { border-color: var(--line-hi); color: var(--ink); }
-    }
-    .cat-pill.active {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-      color: #9ef0ff;
-    }
-    .cat-pill .cnt {
-      font-size: 10.5px;
-      color: var(--ink-dim);
-      font-weight: 500;
-    }
-    .cat-pill.active .cnt { color: #8ee7f7; }
-
-    .op-filter-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      font-size: 11.5px;
-      color: var(--ink-dim);
-      padding-bottom: 8px;
-      border-bottom: 1px solid rgba(39, 49, 64, 0.7);
-    }
-    .mini-pill-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      flex-wrap: wrap;
-    }
-    .mini-pill {
-      border: 1px solid var(--line);
-      background: var(--well);
-      color: var(--ink-dim);
-      padding: 3px 8px;
-      border-radius: 5px;
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-    }
-    .mini-pill.active {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-      color: #9ef0ff;
-    }
-
-    .op-groups-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-    .op-group {
-      border: 1px solid rgba(39, 49, 64, 0.78);
-      border-radius: var(--radius);
-      background: rgba(10, 13, 18, 0.55);
-      padding: 10px 12px 12px;
-      content-visibility: auto;
-      contain-intrinsic-size: auto 180px;
-    }
-    @supports not (content-visibility: auto) {
-      .op-group { contain: layout style paint; }
-    }
-    .op-group-hdr {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 9px;
-      padding-bottom: 6px;
-      border-bottom: 1px solid rgba(39, 49, 64, 0.6);
-      font-size: 12.5px;
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .op-group-hdr small {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--ink-dim);
-    }
-    .op-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(204px, 1fr));
-      gap: 8px;
-    }
-    .op-tile {
-      position: relative;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 8px;
-      border-radius: 7px;
-      border: 1px solid var(--line);
-      border-left-width: 3px;
-      background: var(--surface);
-      cursor: pointer;
-      text-align: left;
-      user-select: none;
-      min-width: 0;
-      touch-action: manipulation;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), transform 100ms var(--ease-out);
-    }
-    .op-tile[data-tier="1"] { border-left-color: var(--tier-1); }
-    .op-tile[data-tier="2"] { border-left-color: var(--tier-2); }
-    .op-tile[data-tier="3"] { border-left-color: var(--tier-3); }
-    .op-tile[data-tier="4"] { border-left-color: var(--tier-4); }
-    .op-tile[data-tier="5"] { border-left-color: var(--tier-5); }
-    .op-tile[data-tier="6"] { border-left-color: var(--tier-6); }
-    @media (hover: hover) and (pointer: fine) {
-      .op-tile:hover {
-        border-color: var(--line-hi);
-        background: var(--surface-2);
-      }
-    }
-    .op-tile:active { transform: scale(0.98); }
-    .op-tile.is-brush {
-      border-color: var(--accent);
-      background: rgba(34, 193, 220, 0.12);
-    }
-    .op-tile.is-placed {
-      background: rgba(38, 185, 132, 0.08);
-      border-color: rgba(38, 185, 132, 0.45);
-    }
-    .op-tile-info { min-width: 0; flex: 1 1 auto; }
-    .op-tile-name {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .op-tile-meta {
-      font-size: 10.5px;
-      color: var(--ink-dim);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      margin-top: 1px;
-    }
-    .op-diy-tag {
-      font-size: 9px;
-      padding: 0 3px;
-      border-radius: 3px;
-      background: rgba(230, 162, 60, 0.18);
-      color: #fde68a;
-      font-weight: 600;
-      flex-shrink: 0;
-    }
-    .op-state-tag {
-      font-size: 9px;
-      padding: 0 4px;
-      border-radius: 3px;
-      background: var(--ok-soft);
-      color: #a7f3d0;
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-    .op-res-btn {
-      flex-shrink: 0;
-      width: 22px;
-      height: 22px;
-      border-radius: 4px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      color: var(--ink-dim);
-      font-size: 12px;
-      line-height: 1;
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      transition: border-color 120ms var(--ease-out), color 120ms var(--ease-out), background-color 120ms var(--ease-out);
-    }
-    .op-res-btn.in-res {
-      border-color: var(--amber-line);
-      background: var(--amber-soft);
-      color: #fde68a;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .op-res-btn:hover { border-color: var(--accent); color: var(--accent); }
-    }
-
-    /* ── 分页 3：联机使用（统一克制战术风格） ── */
-    .coop-wrap {
-      max-width: 1580px;
-      margin: 0 auto;
-      padding: 18px 22px 36px;
-    }
-    .coop-banner {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-      padding: 13px 16px;
-      border-radius: var(--radius);
-      border: 1px solid var(--amber-line);
-      border-left: 3px solid var(--amber);
-      background: var(--surface);
-      margin-bottom: 14px;
-    }
-    .coop-banner-title { font-size: 14px; font-weight: 700; color: #fde68a; margin-bottom: 3px; }
-    .coop-banner-sub { font-size: 12px; line-height: 1.6; color: var(--ink-sub); max-width: 78ch; }
-    .coop-banner-pills { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-    .coop-pill-ok {
-      font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
-      background: var(--ok-soft); border: 1px solid var(--ok-line); color: #a7f3d0;
-    }
-    .coop-pill-info {
-      font-size: 11px; font-family: var(--mono); padding: 4px 10px; border-radius: 999px;
-      background: var(--well); border: 1px solid var(--line); color: var(--ink-dim);
-    }
-    .coop-toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      padding: 10px 14px;
-      border-radius: var(--radius);
-      border: 1px solid var(--line);
-      background: var(--surface);
-      margin-bottom: 14px;
-    }
-    .coop-toolbar-left, .coop-toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .coop-selected-tag {
-      font-size: 12px; color: var(--ink-dim); padding: 4px 10px;
-      border-radius: 6px; background: var(--well); border: 1px solid var(--line);
-    }
-    .coop-selected-tag b { color: #8ee7f7; }
-    .coop-filter-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-    .coop-filter-btn {
-      cursor: pointer; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
-      border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-dim);
-      font-family: inherit;
-      transition: border-color 130ms var(--ease-out), background-color 130ms var(--ease-out), color 130ms var(--ease-out);
-    }
-    .coop-filter-btn.active { border-color: var(--accent-line); background: var(--accent-soft); color: #9ef0ff; }
-    .coop-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(356px, 1fr));
-      gap: 14px;
-    }
-    .coop-card {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      padding: 14px 15px;
-      border-radius: var(--radius);
-      border: 1px solid var(--line);
-      background: var(--surface);
-      content-visibility: auto;
-      contain-intrinsic-size: auto 255px;
-      transition: border-color 140ms var(--ease-out);
-    }
-    @supports not (content-visibility: auto) {
-      .coop-card { contain: layout style paint; }
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .coop-card:hover { border-color: var(--line-hi); }
-    }
-    .coop-card.is-selected {
-      border-color: var(--accent);
-      box-shadow: inset 0 0 0 1px rgba(34, 193, 220, 0.32);
-    }
-    .coop-card-head { display: flex; flex-direction: column; gap: 6px; }
-    .coop-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .coop-card-title { font-size: 14.5px; font-weight: 700; color: var(--ink); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .coop-tier-tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 700; }
-    .coop-tier-1 { background: var(--ok-soft); color: #a7f3d0; border: 1px solid var(--ok-line); }
-    .coop-tier-2 { background: var(--amber-soft); color: #fde68a; border: 1px solid var(--amber-line); }
-    .coop-tier-3 { background: var(--surface-2); color: var(--ink-dim); border: 1px solid var(--line); }
-    .coop-sub-badge {
-      font-size: 10.5px; color: var(--ink-sub); background: var(--well);
-      border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; white-space: nowrap;
-    }
-    .coop-desc { font-size: 12px; color: var(--ink-dim); line-height: 1.5; }
-    .coop-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
-    .coop-metric {
-      background: var(--well); border: 1px solid rgba(39, 49, 64, 0.85);
-      border-radius: 5px; padding: 5px 4px; text-align: center; min-width: 0;
-    }
-    .coop-metric small { display: block; font-size: 10px; color: var(--ink-dim); margin-bottom: 1px; white-space: nowrap; }
-    .coop-metric strong { display: block; font-size: 11.5px; color: var(--ink); font-weight: 700; white-space: nowrap; letter-spacing: -0.01em; }
-    .coop-metric strong.hi-cyan { color: #8ee7f7; }
-    .coop-metric strong.hi-green { color: #6ee7b7; }
-    .coop-metric strong.hi-amber { color: #fde68a; }
-    .coop-metric strong.hi-red { color: #fca5a5; }
-    .coop-strats {
-      font-size: 11px; color: var(--ink-dim); line-height: 1.45;
-      background: var(--well); border-radius: 5px; padding: 5px 8px;
-    }
-    .coop-card-foot { display: grid; grid-template-columns: 1fr 1.25fr; gap: 7px; margin-top: auto; }
-    .coop-empty {
-      grid-column: 1 / -1; text-align: center; padding: 34px 20px; border-radius: var(--radius);
-      border: 1px dashed var(--line); background: var(--surface); color: var(--ink-dim); font-size: 13px; line-height: 1.8;
-    }
-
-    /* ── Toast（interruptible CSS transition + aria-live） ── */
-    .toast {
-      position: fixed;
-      right: 20px;
-      bottom: 20px;
-      z-index: 1200;
-      background: #18202c;
-      border: 1px solid var(--accent-line);
-      color: var(--ink);
-      padding: 9px 15px;
-      border-radius: 8px;
-      font-size: 12.5px;
-      font-weight: 500;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
-      opacity: 0;
-      transform: translateY(10px) scale(0.98);
-      pointer-events: none;
-      max-width: min(440px, calc(100vw - 40px));
-      transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
-    }
-    .toast.show { opacity: 1; transform: translateY(0) scale(1); }
-
-    /* ── 决策大脑双分区（单人兜底 | 4人叠层） ── */
-    .brain-zone-switch {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-      margin-top: 4px;
-    }
-    .brain-zone-btn {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-      padding: 8px 10px;
-      border-radius: 7px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      color: var(--ink-sub);
-      cursor: pointer;
-      text-align: left;
-      font-family: inherit;
-      touch-action: manipulation;
-      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 100ms var(--ease-out);
-    }
-    .brain-zone-btn b { font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 5px; }
-    .brain-zone-btn small { font-size: 10.5px; color: var(--ink-dim); line-height: 1.25; }
-    .brain-zone-btn:active { transform: scale(0.98); }
-    @media (hover: hover) and (pointer: fine) {
-      .brain-zone-btn:hover { border-color: var(--line-hi); background: var(--surface-2); }
-    }
-    .brain-zone-btn.active[data-zone="solo"] {
-      border-color: var(--accent-line);
-      background: rgba(34, 193, 220, 0.11);
-      color: #a8f2ff;
-    }
-    .brain-zone-btn.active[data-zone="solo"] small { color: rgba(168, 242, 255, 0.72); }
-    .brain-zone-btn.active[data-zone="coop"] {
-      border-color: var(--amber-line);
-      background: rgba(230, 162, 60, 0.12);
-      color: #fde68a;
-    }
-    .brain-zone-btn.active[data-zone="coop"] small { color: rgba(253, 230, 138, 0.78); }
-    .zone-cnt {
-      font-size: 10px;
-      font-weight: 600;
-      padding: 0 5px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      color: inherit;
-    }
-    .brain-zone-hint {
-      margin-top: 7px;
-      font-size: 11px;
-      color: var(--ink-dim);
-      line-height: 1.4;
-    }
-    .coop-inline-card {
-      margin-top: 9px;
-      padding: 9px 10px;
-      border-radius: 7px;
-      border: 1px solid rgba(230, 162, 60, 0.36);
-      background: rgba(230, 162, 60, 0.07);
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-    .coop-inline-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 11px;
-      color: #fde68a;
-      line-height: 1.3;
-    }
-    .coop-inline-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 4px;
-    }
-    .coop-inline-stat {
-      background: rgba(12, 15, 20, 0.72);
-      border: 1px solid rgba(39, 49, 64, 0.85);
-      border-radius: 4px;
-      padding: 4px 2px;
-      text-align: center;
-      min-width: 0;
-    }
-    .coop-inline-stat small { display: block; font-size: 9.5px; color: var(--ink-dim); white-space: nowrap; }
-    .coop-inline-stat strong { display: block; font-size: 11px; font-weight: 700; color: var(--ink); white-space: nowrap; }
-    .coop-inline-foot {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 10.5px;
-      color: var(--ink-dim);
-    }
-    .coop-link-btn {
-      border: 0;
-      background: none;
-      padding: 0;
-      color: #8ee7f7;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      font-family: inherit;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .coop-link-btn:hover { text-decoration: underline; }
-    }
-    .cselect-group {
-      padding: 5px 10px 3px;
-      font-size: 10px;
-      font-weight: 700;
-      color: var(--ink-dim);
-      letter-spacing: 0.04em;
-      border-top: 1px solid rgba(39, 49, 64, 0.65);
-      margin-top: 2px;
-      user-select: none;
-    }
-    .cselect-group:first-child { border-top: 0; margin-top: 0; }
-
-    /* ── 底部 Dock 内嵌 4 人叠层全阵营对比区 ── */
-    .dock-coop-sec {
-      margin-top: 12px;
-      padding-top: 12px;
-      border-top: 1px solid var(--line);
-    }
-    .dock-coop-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 10px;
-    }
-    #dpaneModel .coop-grid {
-      grid-template-columns: repeat(auto-fill, minmax(306px, 1fr));
-      gap: 10px;
-    }
-    #dpaneModel .coop-card {
-      padding: 11px 12px;
-      gap: 8px;
-    }
-    #dpaneModel .coop-metric {
-      padding: 4px 2px;
-    }
-    #dpaneModel .coop-metric strong {
-      font-size: 10px;
-      letter-spacing: -0.02em;
-    }
-
-    /* ── 预设阵容：右侧可拖放候补暂存池 ── */
-    .reserve-card {
-      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
-    }
-    .reserve-card.drop-target-active {
-      border-color: var(--accent);
-      background: rgba(34, 193, 220, 0.08);
-      box-shadow: inset 0 0 0 1px rgba(34, 193, 220, 0.35);
-    }
-    .reserve-hint {
-      font-size: 11px;
-      color: var(--ink-dim);
-      line-height: 1.4;
-      margin-bottom: 8px;
-    }
-    .reserve-tray {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
-      gap: 6px;
-      min-height: 44px;
-    }
-    .reserve-empty {
-      grid-column: 1 / -1;
-      padding: 10px 10px;
-      border: 1px dashed var(--line);
-      border-radius: 6px;
-      font-size: 11.5px;
-      color: var(--ink-dim);
-      text-align: center;
-      line-height: 1.45;
-    }
-    .res-chip {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      padding: 4px 6px;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      border-left-width: 3px;
-      background: var(--well);
-      color: var(--ink);
-      cursor: grab;
-      user-select: none;
-      min-width: 0;
-      touch-action: manipulation;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), opacity 120ms var(--ease-out), transform 100ms var(--ease-out);
-    }
-    .res-chip[data-tier="1"] { border-left-color: var(--tier-1); }
-    .res-chip[data-tier="2"] { border-left-color: var(--tier-2); }
-    .res-chip[data-tier="3"] { border-left-color: var(--tier-3); }
-    .res-chip[data-tier="4"] { border-left-color: var(--tier-4); }
-    .res-chip[data-tier="5"] { border-left-color: var(--tier-5); }
-    .res-chip[data-tier="6"] { border-left-color: var(--tier-6); }
-    @media (hover: hover) and (pointer: fine) {
-      .res-chip:hover { border-color: var(--line-hi); background: var(--surface-2); }
-    }
-    .res-chip:active { cursor: grabbing; transform: scale(0.97); }
-    .res-chip.is-brush {
-      border-color: var(--accent);
-      background: rgba(34, 193, 220, 0.14);
-      box-shadow: inset 0 0 0 1px rgba(34, 193, 220, 0.35);
-    }
-    .res-chip.is-dragging { opacity: 0.42; }
-    .res-chip-meta { min-width: 0; flex: 1 1 auto; }
-    .res-chip-name {
-      display: block;
-      font-size: 11.5px;
-      font-weight: 700;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.2;
-    }
-    .res-chip-sub {
-      display: block;
-      font-size: 9.5px;
-      color: var(--ink-dim);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.2;
-    }
-    .res-chip-del {
-      border: 0;
-      background: none;
-      color: var(--ink-dim);
-      cursor: pointer;
-      padding: 0 2px;
-      font-size: 13px;
-      line-height: 1;
-      flex-shrink: 0;
-      border-radius: 3px;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .res-chip-del:hover { color: #fca5a5; background: rgba(226, 85, 85, 0.16); }
-    }
-    .p-cell.drop-legal {
-      border-color: rgba(38, 185, 132, 0.65);
-      box-shadow: inset 0 0 0 1px rgba(38, 185, 132, 0.35);
-    }
-    .p-cell.drop-illegal {
-      opacity: 0.45;
-    }
-    .op-tile.in-reserve {
-      border-color: rgba(230, 162, 60, 0.48);
-      background: rgba(230, 162, 60, 0.06);
-    }
-    .op-res-tag {
-      font-size: 9.5px;
-      padding: 0 4px;
-      border-radius: 3px;
-      background: var(--amber-soft);
-      color: #fde68a;
-      border: 1px solid var(--amber-line);
-      flex-shrink: 0;
-    }
-    .preset-float-top {
-      position: fixed;
-      inset-inline: 0;
-      margin-inline: auto;
-      width: fit-content;
-      bottom: 22px;
-      z-index: 980;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 9px 16px;
-      border-radius: 999px;
-      border: 1px solid var(--accent-line);
-      background: #131820;
-      color: #9ef0ff;
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 700;
-      cursor: pointer;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-      backdrop-filter: none;
-      opacity: 0;
-      transform: translateY(10px);
-      pointer-events: none;
-      transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out), background-color 140ms var(--ease-out);
-    }
-    .preset-float-top.show {
-      opacity: 1;
-      transform: translateY(0);
-      pointer-events: auto;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .preset-float-top:hover { background: rgba(25, 36, 48, 0.98); }
-    }
-    .preset-float-top:active { transform: scale(0.97); }
-    @media (prefers-reduced-transparency: reduce) {
-      .preset-float-top { background: #131820; backdrop-filter: none; }
-    }
-
-    /* ── 启动重置记忆开关行 ── */
-    .rail-reset-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-top: 8px;
-      padding: 5px 8px;
-      border-radius: 6px;
-      background: var(--well);
-      border: 1px solid rgba(39, 49, 64, 0.72);
-      font-size: 11.5px;
-      color: var(--ink-sub);
-    }
-    .rail-reset-row label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      cursor: pointer;
-      user-select: none;
-      margin: 0;
-    }
-
-    /* ── 记忆纠错：可视化 7×4 网格、槽位与预设同款分类选卡器 ── */
-    .ed-layer-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-      margin: -2px 0 10px;
-      align-items: center;
-    }
-    .ed-layer-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 7px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      color: var(--ink-dim);
-      font-size: 10.5px;
-      font-family: inherit;
-      cursor: pointer;
-      touch-action: manipulation;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-    }
-    .ed-layer-chip.has-val {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-      color: #9ef0ff;
-      font-weight: 600;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .ed-layer-chip:hover { border-color: var(--line-hi); color: var(--ink); }
-    }
-    .ed-mini-board {
-      display: grid;
-      grid-template-columns: repeat(7, minmax(0, 1fr));
-      grid-template-rows: repeat(4, minmax(56px, auto));
-      gap: 5px;
-      margin-bottom: 8px;
-    }
-    .ed-bcell {
-      position: relative;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      padding: 4px 5px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 3px;
-      cursor: pointer;
-      min-width: 0;
-      user-select: none;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), box-shadow 120ms var(--ease-out);
-    }
-    .ed-bcell.t-high { background: rgba(48, 86, 140, 0.22); border-color: rgba(88, 140, 210, 0.35); }
-    .ed-bcell.t-sealed { background: rgba(24, 92, 88, 0.16); border-color: rgba(45, 160, 148, 0.3); }
-    .ed-bcell.t-obstacle {
-      background: repeating-linear-gradient(-45deg, rgba(20, 25, 34, 0.9), rgba(20, 25, 34, 0.9) 5px, rgba(35, 42, 54, 0.55) 5px, rgba(35, 42, 54, 0.55) 10px);
-      opacity: 0.58;
-    }
-    .ed-bcell.has-unit { border-color: rgba(38, 185, 132, 0.55); background: rgba(16, 42, 36, 0.35); }
-    .ed-bcell.is-target {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(34, 193, 220, 0.55), inset 0 0 12px rgba(34, 193, 220, 0.14);
-    }
-    .ed-bcell.drag-over {
-      border-color: #6ee7b7;
-      box-shadow: 0 0 0 2px rgba(38, 185, 132, 0.55);
-    }
-    .ed-bcell-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 9.5px;
-      color: var(--ink-dim);
-      font-family: var(--mono);
-      line-height: 1;
-    }
-    .ed-bcell-unit {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-    }
-    .ed-bcell-name {
-      font-size: 10.5px;
-      font-weight: 700;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.2;
-    }
-    .ed-bcell-eq {
-      font-size: 9px;
-      color: #93c5fd;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.15;
-    }
-    .ed-inspector {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-      padding: 7px 10px;
-      border-radius: 6px;
-      background: rgba(12, 16, 23, 0.86);
-      border: 1px solid var(--line);
-      font-size: 11.5px;
-    }
-    .ed-eq-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 6px;
-      border-radius: 4px;
-      background: rgba(59, 130, 246, 0.14);
-      border: 1px solid rgba(96, 165, 250, 0.42);
-      color: #bfdbfe;
-      font-size: 10.5px;
-    }
-    .ed-eq-pill button {
-      border: 0; background: none; color: inherit; cursor: pointer; padding: 0; font-size: 12px; line-height: 1;
-    }
-    .ed-vslots-wrap {
-      display: grid;
-      grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
-      gap: 10px;
-      margin-bottom: 10px;
-    }
-    @media (max-width: 1100px) {
-      .ed-vslots-wrap { grid-template-columns: 1fr; }
-    }
-    .ed-vslot-grid-10 {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 5px;
-    }
-    .ed-vslot-grid-5 {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 5px;
-    }
-    .ed-vslot {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      padding: 4px 5px;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      cursor: pointer;
-      min-width: 0;
-      min-height: 48px;
-      transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), box-shadow 120ms var(--ease-out);
-    }
-    .ed-vslot.occ { border-color: rgba(38, 185, 132, 0.48); background: rgba(16, 40, 34, 0.28); }
-    .ed-vslot.is-eq.occ { border-color: rgba(96, 165, 250, 0.5); background: rgba(30, 58, 138, 0.18); }
-    .ed-vslot.is-target {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(34, 193, 220, 0.52);
-      background: rgba(34, 193, 220, 0.1);
-    }
-    .ed-vslot-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 9.5px;
-      color: var(--ink-dim);
-      font-family: var(--mono);
-    }
-    .ed-vslot-acts {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-    }
-    .ed-vslot-acts button {
-      border: 0;
-      background: none;
-      color: var(--ink-dim);
-      cursor: pointer;
-      padding: 0 2px;
-      font-size: 11px;
-      line-height: 1;
-      border-radius: 2px;
-    }
-    .ed-vslot-acts button.is-star { color: var(--amber); }
-    .ed-vslot-body {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-    .ed-vslot-body span {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .ed-shop-card.is-target {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(34, 193, 220, 0.45);
-      background: rgba(34, 193, 220, 0.08);
-    }
-    .ed-shop-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 4px;
-    }
-    .ed-shop-pick-btn {
-      border: 1px solid var(--line);
-      background: var(--surface-2);
-      color: #8ee7f7;
-      border-radius: 4px;
-      padding: 1px 5px;
-      font-size: 9.5px;
-      font-family: inherit;
-      cursor: pointer;
-      line-height: 1.3;
-    }
-    .ed-shop-card.is-target .ed-shop-pick-btn {
-      border-color: var(--accent-line);
-      background: var(--accent-soft);
-    }
-    .ed-picker-box {
-      margin: 10px 0;
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--accent-line);
-      background: rgba(14, 19, 27, 0.92);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .ed-picker-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .ed-target-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: rgba(34, 193, 220, 0.14);
-      border: 1px solid var(--accent-line);
-      color: #9ef0ff;
-      font-size: 11.5px;
-      font-weight: 700;
-    }
-    .ed-picker-scroll {
-      max-height: 278px;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding-right: 4px;
-    }
-    .ed-pick-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
-      gap: 5px;
-    }
-    .ed-pick-tile {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 6px;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      border-left-width: 3px;
-      background: var(--surface);
-      color: var(--ink);
-      cursor: pointer;
-      text-align: left;
-      font-family: inherit;
-      min-width: 0;
-      touch-action: manipulation;
-      transition: border-color 110ms var(--ease-out), background-color 110ms var(--ease-out), transform 90ms var(--ease-out);
-    }
-    .ed-pick-tile[data-tier="1"] { border-left-color: var(--tier-1); }
-    .ed-pick-tile[data-tier="2"] { border-left-color: var(--tier-2); }
-    .ed-pick-tile[data-tier="3"] { border-left-color: var(--tier-3); }
-    .ed-pick-tile[data-tier="4"] { border-left-color: var(--tier-4); }
-    .ed-pick-tile[data-tier="5"] { border-left-color: var(--tier-5); }
-    .ed-pick-tile[data-tier="6"] { border-left-color: var(--tier-6); }
-    @media (hover: hover) and (pointer: fine) {
-      .ed-pick-tile:hover { border-color: var(--accent-line); background: var(--surface-2); }
-    }
-    .ed-pick-tile:active { transform: scale(0.97); }
-    .ed-pick-info { min-width: 0; flex: 1 1 auto; }
-    .ed-pick-name {
-      display: block;
-      font-size: 11px;
-      font-weight: 700;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.2;
-    }
-    .ed-pick-sub {
-      display: block;
-      font-size: 9.5px;
-      color: var(--ink-dim);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.2;
-    }
-    .ed-raw-fold {
-      margin: 8px 0 10px;
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      background: var(--well);
-      padding: 6px 10px;
-    }
-    .ed-raw-fold summary {
-      cursor: pointer;
-      font-size: 11px;
-      color: var(--ink-dim);
-      user-select: none;
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .ed-raw-fold[open] summary { margin-bottom: 8px; color: var(--ink-sub); }
-
-    /* ── 原生 <dialog> 静帧识别区与比例校准弹窗（Modern Web Guidance 规范 · 零模糊/零无限动画） ── */
-    dialog:modal {
-      overscroll-behavior: contain;
-    }
-    dialog::backdrop {
-      overflow: hidden;
-      overscroll-behavior: contain;
-      background: rgba(7, 10, 16, 0.82);
-    }
-    #roiEditorDialog {
-      margin: auto;
-      padding: 0;
-      border: 1px solid #2b3a4f;
-      border-radius: 10px;
-      background: #101620;
-      color: var(--ink, #e6edf7);
-      width: min(1320px, 95vw);
-      height: min(820px, 92vh);
-      max-width: 95vw;
-      max-height: 92vh;
-      overflow: hidden;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
-    }
-    #roiEditorDialog[open] {
-      display: flex;
-      flex-direction: row;
-    }
-    .roi-dlg-side {
-      width: 318px;
-      flex: 0 0 318px;
-      background: #121a26;
-      border-right: 1px solid #243245;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-    .roi-dlg-head {
-      padding: 14px 16px 10px;
-      border-bottom: 1px solid #223042;
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .roi-dlg-head h1 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 700;
-      color: #f0f6ff;
-      line-height: 1.3;
-    }
-    .roi-dlg-sub {
-      margin-top: 3px;
-      font-size: 11px;
-      color: #8ea2bd;
-    }
-    .roi-dlg-body {
-      flex: 1 1 auto;
-      overflow-y: auto;
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 11px;
-      min-height: 0;
-    }
-    .roi-sec-label {
-      font-size: 11px;
-      font-weight: 600;
-      color: #9cb2cf;
-      margin-bottom: 4px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-    }
-    .roi-native-sel {
-      width: 100%;
-      padding: 6px 9px;
-      border-radius: 6px;
-      border: 1px solid #2e4058;
-      background: #0b1018;
-      color: #e8f0fb;
-      font-size: 12px;
-      line-height: 1.4;
-    }
-    .roi-native-sel:focus-visible {
-      outline: 2px solid #38bdf8;
-      outline-offset: 1px;
-    }
-    .roi-cam-row {
-      display: flex;
-      gap: 6px;
-    }
-    .roi-cam-row .btn {
-      flex: 1 1 0;
-    }
-    .roi-node-list {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      max-height: 265px;
-      overflow-y: auto;
-      padding-right: 2px;
-    }
-    .roi-node-btn {
-      width: 100%;
-      text-align: left;
-      padding: 6px 8px;
-      border-radius: 6px;
-      border: 1px solid transparent;
-      background: #0d131d;
-      color: #cfdbee;
-      font-size: 12px;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-    }
-    .roi-node-btn:hover {
-      background: #172233;
-      border-color: #2b3d56;
-    }
-    .roi-node-btn.active {
-      background: #173049;
-      border-color: #38bdf8;
-      color: #f4f9ff;
-      font-weight: 600;
-    }
-    .roi-node-btn.is-vp {
-      border-left: 3px solid #f59e0b;
-    }
-    .roi-node-title {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .roi-node-key {
-      font-size: 10px;
-      color: #7d93b0;
-      font-weight: 400;
-      margin-left: 4px;
-    }
-    .roi-badge-mod {
-      flex: 0 0 auto;
-      font-size: 10px;
-      padding: 1px 5px;
-      border-radius: 4px;
-      background: rgba(56, 189, 248, 0.18);
-      color: #7dd3fc;
-      border: 1px solid rgba(56, 189, 248, 0.42);
-    }
-    .roi-coord-card {
-      background: #0b1018;
-      border: 1px solid #223042;
-      border-radius: 7px;
-      padding: 9px 10px;
-    }
-    .roi-coord-readout {
-      font-size: 11px;
-      color: #93c5fd;
-      line-height: 1.45;
-      word-break: break-all;
-      margin-bottom: 7px;
-    }
-    .roi-coord-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-    }
-    .roi-coord-field {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 11px;
-      color: #9bb0ca;
-    }
-    .roi-coord-field input {
-      width: 100%;
-      min-width: 0;
-      padding: 3px 6px;
-      border-radius: 4px;
-      border: 1px solid #2b3d55;
-      background: #111824;
-      color: #eaf2fd;
-      font-size: 11px;
-      font-variant-numeric: tabular-nums;
-    }
-    .roi-help-box {
-      font-size: 11px;
-      line-height: 1.5;
-      color: #889db8;
-      background: #0c121b;
-      border: 1px solid #1e2a3b;
-      border-radius: 6px;
-      padding: 8px 10px;
-    }
-    .roi-dlg-foot {
-      padding: 10px 14px 12px;
-      border-top: 1px solid #223042;
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-    .roi-foot-row {
-      display: flex;
-      gap: 6px;
-    }
-    .roi-foot-row .btn {
-      flex: 1 1 0;
-      justify-content: center;
-    }
-    .roi-dlg-main {
-      flex: 1 1 auto;
-      min-width: 0;
-      min-height: 0;
-      background: #090d14;
-      display: flex;
-      flex-direction: column;
-      padding: 12px;
-      gap: 8px;
-    }
-    .roi-stage-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      font-size: 11px;
-      color: #95abc7;
-      flex: 0 0 auto;
-    }
-    .roi-stage-outer {
-      flex: 1 1 auto;
-      min-height: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      overflow: hidden;
-      background: #06090e;
-      border: 1px solid #1e2b3c;
-      border-radius: 8px;
-      padding: 8px;
-    }
-    .roi-stage-inner {
-      position: relative;
-      max-width: 100%;
-      max-height: 100%;
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      background-color: #0e1520;
-      background-image:
-        linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
-      background-size: 5% 10%;
-      user-select: none;
-      touch-action: none;
-    }
-    .roi-stage-inner img {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: fill;
-      display: block;
-      pointer-events: none;
-    }
-    .roi-stage-empty {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      padding: 20px;
-      font-size: 12px;
-      color: #8ba0bb;
-      pointer-events: none;
-    }
-    .roi-boxes-layer {
-      position: absolute;
-      inset: 0;
-      overflow: hidden;
-    }
-    .roi-box {
-      position: absolute;
-      box-sizing: border-box;
-      border: 1px solid rgba(59, 130, 246, 0.72);
-      background: rgba(37, 99, 235, 0.14);
-      cursor: pointer;
-      z-index: 2;
-    }
-    .roi-box.is-viewport {
-      border: 2px dashed rgba(245, 158, 11, 0.85);
-      background: rgba(245, 158, 11, 0.04);
-      z-index: 1;
-    }
-    .roi-box.is-modified {
-      border-color: rgba(56, 189, 248, 0.9);
-    }
-    .roi-box.is-active {
-      border: 2px solid #7dd3fc;
-      background: rgba(56, 189, 248, 0.24);
-      cursor: move;
-      z-index: 10;
-    }
-    .roi-box.is-viewport.is-active {
-      border: 2px solid #fbbf24;
-      background: rgba(251, 191, 36, 0.10);
-      z-index: 9;
-    }
-    .roi-box-tag {
-      position: absolute;
-      left: 2px;
-      top: 2px;
-      font-size: 10px;
-      line-height: 1.25;
-      padding: 1px 4px;
-      border-radius: 3px;
-      background: rgba(9, 13, 20, 0.82);
-      color: #dbeafe;
-      white-space: nowrap;
-      pointer-events: none;
-      max-width: calc(100% - 4px);
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .roi-box.is-viewport .roi-box-tag {
-      color: #fde68a;
-    }
-    .roi-handle {
-      position: absolute;
-      width: 10px;
-      height: 10px;
-      background: #f8fafc;
-      border: 1.5px solid #0284c7;
-      border-radius: 2px;
-      box-sizing: border-box;
-      z-index: 12;
-      touch-action: none;
-    }
-    .roi-box.is-viewport .roi-handle {
-      border-color: #d97706;
-    }
-    .roi-handle[data-dir="nw"] { left: -5px; top: -5px; cursor: nwse-resize; }
-    .roi-handle[data-dir="n"]  { left: calc(50% - 5px); top: -5px; cursor: ns-resize; }
-    .roi-handle[data-dir="ne"] { right: -5px; top: -5px; cursor: nesw-resize; }
-    .roi-handle[data-dir="e"]  { right: -5px; top: calc(50% - 5px); cursor: ew-resize; }
-    .roi-handle[data-dir="se"] { right: -5px; bottom: -5px; cursor: nwse-resize; }
-    .roi-handle[data-dir="s"]  { left: calc(50% - 5px); bottom: -5px; cursor: ns-resize; }
-    .roi-handle[data-dir="sw"] { left: -5px; bottom: -5px; cursor: nesw-resize; }
-    .roi-handle[data-dir="w"]  { left: -5px; top: calc(50% - 5px); cursor: ew-resize; }
-    @media (max-width: 900px) {
-      #roiEditorDialog[open] {
-        flex-direction: column;
-      }
-      .roi-dlg-side {
-        width: 100%;
-        flex: 0 0 46%;
-        border-right: none;
-        border-bottom: 1px solid #243245;
-      }
-    }
-
-    /* ── 无障碍动效与透明度偏好 ── */
-    @media (prefers-reduced-motion: reduce) {
-      .dot.running, .route-path-line, .aim-dot { animation: none !important; }
-      .cselect.open .cselect-menu { animation: none !important; }
-      .btn, .mode-opt, .chip, .op-tile, .res-chip, .brain-zone-btn, .preset-float-top, .toast, .p-cell, .mem-cell {
-        transition-duration: 0.01ms !important;
-        transform: none !important;
-      }
-    }
-    @media (prefers-reduced-transparency: reduce) {
-      .topbar { background: #11151d; backdrop-filter: none; }
-    }
-  </style>
+  <meta name="theme-color" content="#10151b"/>
+  <title>卫戍协议强化学习实机助手 · 作战台</title>
+  <style>html { color-scheme: dark }</style>
+  <link rel="stylesheet" href="/ui/components.css">
+  <link rel="stylesheet" href="/ui/console.css">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">跳至主内容</a>
-
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <path d="M8 1.5L14 5V11L8 14.5L2 11V5L8 1.5Z" stroke="currentColor" stroke-width="1.4"/>
-          <circle cx="8" cy="8" r="2.1" fill="currentColor"/>
+    <div class="top-inner">
+      <div class="brand">
+        <svg viewBox="0 0 40 40" width="38" height="38" fill="currentColor" aria-hidden="true">
+          <path d="M3 10 20 2l17 8-6 3-11-5-11 5zM3 14l14 7v7L3 21zm34 0-14 7v7l14-7z"/>
+          <path d="m5 26 15 7 15-7-15 13zM13 15l7-3 7 3-7 4z"/>
         </svg>
+        <div><h1>卫戍协议</h1><small>STRONGHOLD</small></div>
       </div>
-      <div class="brand-text">
-        <h1>卫戍协议强化学习实机助手</h1>
-        <small>PRTS V7 逐格决策与实时战术沙盘</small>
+      <nav class="page-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="工作区">
+        <button id="tabMain" role="tab" aria-selected="true" focusgroupstart onclick="switchMainTab('main')"><i data-icon="grid"></i>作战台</button>
+        <button id="tabPreset" role="tab" aria-selected="false" onclick="switchMainTab('preset')"><i data-icon="layers"></i>阵容编排 <span id="presetCountBadge">0</span></button>
+      </nav>
+      <div class="top-right">
+        <button id="topPresetChip" class="top-preset-chip" onclick="switchMainTab('preset')"><span id="topPresetChipTxt"></span></button>
+        <span class="status-pill" role="status"><i id="statusDot" class="dot"></i><span id="statusText">连接中</span></span>
+        <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
+        <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        <button class="icon-btn" id="openSettings" title="设备和偏好设置" aria-label="打开设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
       </div>
-    </div>
-
-    <div class="page-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="控制台功能分页">
-      <button type="button" id="tabMain" role="tab" aria-selected="true" focusgroupstart onclick="switchMainTab('main')">常规托管</button>
-      <button type="button" id="tabPreset" role="tab" aria-selected="false" onclick="switchMainTab('preset')">预设阵容 <span id="presetCountBadge" class="tab-badge tnum">0</span></button>
-    </div>
-
-    <div class="top-right">
-      <button type="button" id="topPresetChip" class="top-preset-chip" title="点击前往管理当前启用的预设阵容" onclick="switchMainTab('preset')">
-        <span aria-hidden="true">●</span>
-        <span id="topPresetChipTxt">预设未启用</span>
-      </button>
-      <div class="status-pill" aria-live="polite">
-        <span id="statusDot" class="dot" aria-hidden="true"></span>
-        <span id="statusText">待命中</span>
-      </div>
-      <button type="button" id="btnCleanCache" class="btn btn-sm" onclick="cleanCache()" title="清理 debug 临时日志与截图（不影响已保存预设）">
-        清理缓存 <span id="cacheSizeTxt" class="tnum" style="color:var(--ink-dim)">0.0&nbsp;MB</span>
-      </button>
     </div>
   </header>
-
-  <!-- ==================== 分页 1：常规托管 ==================== -->
   <div id="panelMain" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabMain">
   <main id="mainContent" class="layout">
-    <!-- 左侧精简控制栏 -->
-    <section class="rail" aria-label="任务配置与启动">
-      <div class="card">
-        <div class="card-title">
-          <span>运行控制</span>
-          <span class="card-title-sub">选择模式后直接启动</span>
+    <aside class="rail card" aria-label="任务配置与启动">
+      <div class="rail-section">
+        <div class="section-title"><h2>任务配置</h2>
+          <button class="link device-link" onclick="openSettingsPanel()"><i data-icon="screen"></i><span id="deviceSummaryTxt">扫描设备</span><i data-icon="right"></i></button>
         </div>
-        <div class="mode-grid" id="modeGrid">
-          <button type="button" class="mode-opt active" data-mode="check" onclick="selectMode('check')">
-            <b>画面自检</b>
-            <span>只截屏识图，不触控</span>
-          </button>
-          <button type="button" class="mode-opt" data-mode="dry" onclick="selectMode('dry')">
-            <b>演练预览</b>
-            <span>推演决策，不点击</span>
-          </button>
-          <button type="button" class="mode-opt" data-mode="single" onclick="selectMode('single')">
-            <b>单回合辅助</b>
-            <span>买牌摆阵后等你就绪</span>
-          </button>
-          <button type="button" class="mode-opt" data-mode="auto" onclick="selectMode('auto')">
-            <b>全自动托管</b>
-            <span>运营、摆阵与开打</span>
-          </button>
-        </div>
-
-        <div class="action-bar">
-          <button type="button" id="btnStart" class="btn btn-primary btn-lg" onclick="startTask()">启动实机任务</button>
-          <button type="button" id="btnStop" class="btn btn-danger btn-lg" onclick="stopTask()" disabled>紧急停止</button>
-        </div>
-
-        <div class="rail-reset-row">
-          <label title="每次点击启动任务前自动清空上次残留的 AI 记忆与手动覆盖（保留预设阵容）">
-            <input type="checkbox" id="chkResetMemoryOnStart" checked />
-            <span>启动前重置上次记忆</span>
-          </label>
-          <button type="button" id="btnResetMemoryNow" class="btn btn-xs btn-ghost" onclick="resetMemoryNow()" title="立即清空上次残留的 AI 记忆（不影响预设阵容）">立即重置</button>
-        </div>
-
-        <div id="railPresetBox" class="rail-preset-box">
-          <div class="rail-preset-info">
-            <strong id="railPresetName">未启用预设阵容</strong>
-            <small id="railPresetMeta">当前由 AI 自主买牌与摆阵</small>
-          </div>
-          <button type="button" id="btnRailPresetToggle" class="btn btn-xs" onclick="toggleQuickPresetFromRail()">去配置</button>
+        <div id="modeGrid" class="mode-grid" aria-label="运行模式">
+          <button class="mode-opt active" data-mode="check" onclick="selectMode('check')"><i data-icon="scan"></i><b>画面自检</b><small>只识别画面</small></button>
+          <button class="mode-opt" data-mode="dry" onclick="selectMode('dry')"><i data-icon="eye"></i><b>演练预览</b><small>推演下一步</small></button>
+          <button class="mode-opt" data-mode="single" onclick="selectMode('single')"><i data-icon="step"></i><b>单回合辅助</b><small>就绪前暂停</small></button>
+          <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>异常自动恢复</small></button>
         </div>
       </div>
-
-      <div class="card">
-        <div class="card-title">
-          <span>大脑与局内设定</span>
-          <span id="brainZoneTag" class="card-title-sub">单人稳血</span>
-        </div>
-        <div class="field" style="margin-top:0">
-          <label>决策大脑分区</label>
-          <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="决策大脑分区">
-            <button type="button" id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">
-              <b>单人兜底 <span id="soloCountBadge" class="zone-cnt tnum">0</span></b>
-              <small>稳血通关 · 模型/规则</small>
-            </button>
-            <button type="button" id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">
-              <b>4人叠层 <span id="coopCountBadge" class="zone-cnt tnum">0</span></b>
-              <small>Wave 18 · 锁血冲Boss</small>
-            </button>
-          </div>
+      <div class="rail-section">
+        <div class="section-title"><h2>决策策略</h2><button class="link" onclick="openSettingsPanel('avoidPanel')">避开阵营 <span id="avoidBadge"></span><i data-icon="right"></i></button></div>
+        <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="组队模式">
+          <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人兜底 <small id="soloCountBadge">0</small></button>
+          <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">4人叠层 <small id="coopCountBadge">0</small></button>
         </div>
         <div class="field" id="fieldBrainEngine">
           <label for="selBrain">推理引擎</label>
           <select id="selBrain" onchange="onBrainChange()">
-            <option value="onnx">ONNX 强化学习大模型</option>
-            <option value="rule">纯规则专家引擎（全十阵营 · 免模型）</option>
+            <option value="onnx">ONNX 强化学习</option>
+            <option value="rule">纯规则专家引擎</option>
           </select>
         </div>
         <div class="field" id="fieldModel">
@@ -3536,7 +67,7 @@
           </select>
         </div>
         <div class="field" id="fieldRuleFocus" style="display:none">
-          <label for="selRuleFocus">纯规则阵营模式</label>
+          <label for="selRuleFocus">目标阵营</label>
           <select id="selRuleFocus" onchange="renderSelectedModelInfo()">
             <option value="">通才全自动</option>
           </select>
@@ -3549,7 +80,7 @@
           <div class="coop-inline-grid tnum" id="coopInlineStats"></div>
           <div id="coopInlineDesc" style="display:none;font-size:10.5px;line-height:1.45;color:var(--ink-dim)"></div>
           <div class="coop-inline-foot">
-            <span>伊桑即买即卖已启用</span>
+            <span>预设保护优先</span>
             <button type="button" class="coop-link-btn" onclick="openCoopCompareDock()">对比 10 阵营指标 ↗</button>
           </div>
         </div>
@@ -3563,102 +94,49 @@
           <div class="field" style="margin-top:0">
             <label for="selMap">本局地图</label>
             <select id="selMap" onchange="onSelMapChange()">
-              <option value="">自动 / 默认地图</option>
+              <option value="">自动识别</option>
             </select>
           </div>
         </div>
+
       </div>
-
-      <details class="rail-fold">
-        <summary>
-          <span>设备连接</span>
-          <span class="fold-meta"><span id="deviceSummaryTxt">扫描中…</span><span class="fold-caret" aria-hidden="true">▾</span></span>
-        </summary>
-        <div class="rail-fold-body">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
-            <span style="font-size:11.5px;color:var(--ink-dim)">通道优先</span>
-            <button type="button" class="btn btn-xs" onclick="scanDevices()">重新扫描</button>
-          </div>
-          <div class="field" style="margin-top:5px">
-            <select id="selDevice" aria-label="通道优先">
-              <option value="auto">自动（优先 ADB / MuMu）</option>
-              <option value="adb">仅 ADB / 模拟器</option>
-              <option value="win32">仅 PC 官服 Win32 窗口</option>
-            </select>
-          </div>
-          <div id="deviceList" class="device-box">正在扫描本机模拟器与《明日方舟》窗口…</div>
+      <div class="rail-section rail-bottom">
+        <div id="railPresetBox" class="rail-preset-box">
+          <i data-icon="layers"></i>
+          <div class="rail-preset-info"><strong id="railPresetName">预设阵容</strong><small id="railPresetMeta">自主买牌与摆阵</small></div>
+          <button id="btnRailPresetToggle" class="btn btn-xs" onclick="toggleQuickPresetFromRail()">配置</button>
         </div>
-      </details>
-
-      <details class="rail-fold">
-        <summary>
-          <span>避开阵营</span>
-          <span class="fold-meta"><span id="avoidCount">未禁用任何阵营</span><span class="fold-caret" aria-hidden="true">▾</span></span>
-        </summary>
-        <div class="rail-fold-body">
-          <div id="avoidChips" class="chip-wrap"></div>
+        <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
+        <div class="action-bar">
+          <button id="btnStart" data-endpoint="/api/start" class="btn btn-primary" onclick="startTask()" disabled><i data-icon="play"></i><span id="startLabel">开始自检</span></button>
+          <button id="btnStop" class="btn btn-danger" onclick="stopTask()" disabled><i data-icon="stop"></i>停止</button>
         </div>
-      </details>
-
-      <details class="rail-fold">
-        <summary>
-          <span>触控与缩放偏好</span>
-          <span class="fold-meta">快捷键 · 自动续局<span class="fold-caret" aria-hidden="true">▾</span></span>
-        </summary>
-        <div class="rail-fold-body">
-          <div class="toggles">
-            <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / F 冻结 / X 卖牌）</label>
-            <label><input type="checkbox" id="chkAutoNext" name="auto_next" data-field="auto_next" checked /> 局末自动开下一局</label>
-          </div>
-          <div class="field" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px">
-            <label for="selScale" style="margin:0">游戏 UI 缩放</label>
-            <select id="selScale" style="width:auto;padding:3px 8px;font-size:12px">
-              <option value="1.0">100%</option>
-              <option value="0.9">90%</option>
-            </select>
-          </div>
-        </div>
-      </details>
-    </section>
-
-    <!-- 右侧主舞台：紧凑遥测条 + 纯代码战术沙盘 + 按需切换底栏 -->
+        <div id="modeHint"></div>
+      </div>
+    </aside>
     <section class="stage-col" aria-label="实时战术沙盘与日志">
-      <div class="kpi-grid">
-        <div class="kpi"><small>当前回合</small><strong id="kpiRound" class="cyan tnum">-</strong></div>
-        <div class="kpi"><small>资金 / 调度等级</small><strong id="kpiMoney" class="amber tnum">- / -</strong></div>
-        <div class="kpi"><small>本回合步数</small><strong id="kpiSteps" class="tnum">0</strong></div>
-        <div class="kpi"><small>最新 AI 决策</small><strong id="kpiAction" class="action-val">等待启动</strong></div>
-      </div>
-
-      <!-- 主视觉焦点：实时网页战术沙盘（默认 0 截图轮询零卡顿，一键切实机原图） -->
+      <section class="kpi-grid card" aria-label="本局数据">
+        <div class="kpi"><i data-icon="round"></i><div><small>当前回合</small><strong id="kpiRound">-</strong></div></div>
+        <div class="kpi"><i data-icon="coin"></i><div><small>资金 / 调度等级</small><strong id="kpiMoney">- 金 / - 本</strong></div></div>
+        <div class="kpi"><i data-icon="pulse"></i><div><small>本回合步数</small><strong id="kpiSteps">0</strong></div></div>
+        <button class="kpi decision" onclick="switchDockTab('shadow')"><i data-icon="brain"></i><div><small>最近决策</small><strong id="kpiAction">等待任务启动</strong></div><i data-icon="right"></i></button>
+      </section>
       <div class="stage-card card">
         <div class="stage-head">
-          <div class="stage-head-left">
-            <div class="seg-switch" role="group" aria-label="画面表达模式">
-              <button type="button" id="btnViewTwin" class="seg-btn active" onclick="setLiveViewMode('twin')">战术沙盘</button>
-              <button type="button" id="btnViewShot" class="seg-btn" onclick="setLiveViewMode('shot')">实机原图</button>
-            </div>
-            <span id="stageMapLabel" class="stage-map-label">实时直绘 · 悬停干员可看攻击范围</span>
-            <span id="memUpdatedTag" class="stage-hint">等待数据同步</span>
+          <div class="view-switch">
+            <button id="btnViewTwin" class="seg-btn active" onclick="setLiveViewMode('twin')"><i data-icon="map"></i>战术沙盘</button>
+            <button id="btnViewShot" class="seg-btn" onclick="setLiveViewMode('shot')"><i data-icon="screen"></i>实机画面</button>
           </div>
-          <div class="stage-head-right">
-            <span id="shotHint" class="stage-hint">沙盘模式 · 零图片回传</span>
-            <button type="button" id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
-            <button type="button" id="btnToggleOverlay" class="btn btn-xs btn-sync" onclick="toggleShotOverlay()">识别叠层: 开</button>
-            <button type="button" id="btnCapture" class="btn btn-xs" onclick="captureFrame()">抓一帧</button>
-            <button type="button" id="btnRoiEditor" class="btn btn-xs" onclick="openRoiEditor()">校准识别区</button>
-            <button type="button" id="btnToggleMem" class="btn btn-xs" onclick="toggleMemoryPanel()">收起</button>
+          <div class="stage-tools">
+            <button id="btnCapture" class="link" onclick="captureFrame()"><i data-icon="camera"></i>抓一帧</button>
+            <button id="btnRoiEditor" class="link" onclick="openRoiEditor()"><i data-icon="scan"></i>校准识别区</button>
+            <button id="btnToggleMem" class="icon-btn" onclick="toggleMemoryPanel()" title="展开或收起沙盘" aria-label="展开或收起沙盘"><i data-icon="up"></i></button>
           </div>
         </div>
-
         <div id="memBody">
-          <div id="memSummaryBar" class="mem-summary">
-            <div class="mem-pill">点击「抓一帧」或启动任务后，此处将实时直绘当前棋盘、商店、装备、整备与盟约层数；也可先在左侧切换地图预览官方地形与路线。</div>
-          </div>
-
           <div id="stageViewport" class="stage-viewport">
-            <!-- 纯网页代码 60fps 战术沙盘 -->
             <div id="tacticalTwin" class="tactical-twin">
+              <div class="map-readout"><div><i data-icon="pin"></i><strong id="stageMapLabel">加载地图</strong><span id="mapState">预览</span><span id="mapHealth"></span></div><span id="memUpdatedTag">等待本局数据</span></div>
               <div class="twin-field-wrap" id="twinFieldWrap">
                 <svg id="twinRouteSvg" class="twin-route-svg" viewBox="0 0 900 400" preserveAspectRatio="none" aria-hidden="true"></svg>
                 <div id="twinLeftGates" class="gate-col" aria-label="蓝门防线"></div>
@@ -3667,9 +145,9 @@
               </div>
               <div class="twin-footer">
                 <div class="legend-row">
-                  <span class="legend-item"><span class="legend-swatch sw-high"></span>高台 H</span>
-                  <span class="legend-item"><span class="legend-swatch sw-sealed"></span>封锁地面 S</span>
-                  <span class="legend-item"><span class="legend-swatch sw-live"></span>实机在场</span>
+                  <span class="legend-item"><span class="legend-swatch sw-high"></span>高台</span>
+                  <span class="legend-item"><span class="legend-swatch sw-sealed"></span>封锁地面</span>
+                  <span class="legend-item"><span class="legend-swatch sw-live"></span>已部署</span>
                   <span class="legend-item"><span class="legend-swatch sw-plan"></span>AI 规划</span>
                   <span class="legend-item"><span class="legend-swatch sw-preset"></span>预设目标</span>
                 </div>
@@ -3677,75 +155,49 @@
               </div>
             </div>
 
-            <!-- 实机原图与 AR 叠层（按需显示，默认保留几何尺寸兼容 AR 叠层与 OBS） -->
             <div class="shot-frame" id="shotBox" onclick="onShotBoxClick(event)">
-              <div id="shotPlaceholder">暂无实机截图，点击右上角「抓一帧」或启动任务即可按需拉取（默认 JPEG 轻量预览）</div>
+              <div id="shotPlaceholder">点击「抓一帧」查看实机画面</div>
               <img id="shotImg" alt="最新实机画面" width="1280" height="720" style="display:none" />
               <div id="shotOverlay" class="shot-overlay"></div>
             </div>
           </div>
 
-          <div class="shot-tools">
-            <div class="shot-tools-group">
-              <label for="selEquipSlot">点格/点图穿装：</label>
-              <select id="selEquipSlot" style="width:auto;padding:3px 8px;font-size:12px">
-                <option value="4">装备 #4（最右）</option>
-                <option value="3">装备 #3</option>
-                <option value="2">装备 #2</option>
-                <option value="1">装备 #1</option>
-                <option value="0">装备 #0（最左）</option>
-              </select>
-              <button type="button" id="btnAimEquip" class="btn btn-xs" onclick="toggleAimEquip()">开启点格穿装</button>
-            </div>
-            <div class="shot-tools-group" id="shotAutoStreamWrap" style="display:none">
-              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
-                <input type="checkbox" id="chkShotAutoStream" checked onchange="onShotStreamToggle()" />
-                原图自动刷新（轻量 JPEG）
-              </label>
-            </div>
-          </div>
 
-          <!-- 紧凑商店 / 装备 / 整备三区 -->
-          <div class="mem-slots-wrap">
-            <div class="slots-top-row">
-              <div class="dock-strip">
-                <div class="dock-strip-hdr">
-                  <span>商店 6 卡位 (#0–#5)</span>
-                  <span>红=避开 · 黄=待查 · 青=预设命中</span>
-                </div>
-                <div id="memShopGrid" class="mem-shop-grid"></div>
-              </div>
-              <div class="dock-strip">
-                <div class="dock-strip-hdr">
-                  <span>第 4 行装备区 (#0–#4)</span>
-                  <span>详情查名缓存</span>
-                </div>
-                <div id="memEquipGrid" class="mem-equip-grid"></div>
-              </div>
+          <div class="image-options">
+            <span id="shotHint"></span>
+            <label id="shotAutoStreamWrap"><input type="checkbox" id="chkShotAutoStream" checked onchange="onShotStreamToggle()">自动刷新</label>
+            <button id="btnToggleOverlay" class="btn btn-xs btn-sync" onclick="toggleShotOverlay()">识别叠层: 开</button>
+          </div>
+          <div id="previewInfo" hidden></div>
+          <div class="supplies">
+            <div class="stock shop">
+              <h3><i data-icon="shop"></i>商店 <small>06</small></h3>
+              <div id="memShopGrid" class="mem-shop-grid"></div>
             </div>
-            <div class="dock-strip">
-              <div class="dock-strip-hdr">
-                <span>整备区 10 格 (#0–#9)</span>
-                <span>实线=已知干员 · 虚线=视觉占位</span>
-              </div>
+            <div class="stock equipment">
+              <h3><i data-icon="box"></i>装备 <small>05</small>
+              <button class="link" id="equipTools" onclick="openEquipPanel()">穿装 <i data-icon="right"></i></button></h3>
+              <div id="memEquipGrid" class="mem-equip-grid"></div>
+            </div>
+            <div class="stock bench">
+              <h3><i data-icon="group"></i>整备区 <small>10</small></h3>
               <div id="memBenchGrid" class="mem-bench-grid"></div>
             </div>
           </div>
         </div>
       </div>
-
       <!-- 底部五合一收纳工作台 -->
-      <div class="sub-dock card" style="padding:0">
+      <div class="sub-dock card" id="utilityDock" style="padding:0">
         <div class="sub-dock-bar">
           <div class="sub-dock-tabs" role="tablist" aria-label="辅助监控面板">
             <button type="button" id="dtabLogs" class="dock-tab" role="tab" aria-selected="true" onclick="switchDockTab('logs')">实时日志</button>
             <button type="button" id="dtabManual" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('manual')">人工接管</button>
-            <button type="button" id="dtabShadow" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('shadow')">影子账本</button>
+            <button type="button" id="dtabShadow" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('shadow')">局内详情</button>
             <button type="button" id="dtabEditor" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('editor')">记忆纠错</button>
-            <button type="button" id="dtabModel" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('model')">模型状态</button>
+            <button type="button" id="dtabModel" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('model')">模型库</button>
           </div>
           <div style="display:flex;align-items:center;gap:6px;padding:4px 0">
-            <span id="manualBadge" style="font-size:11px;color:var(--ok)">自动托管中</span>
+                <span id="manualBadge" style="font-size:11px;color:var(--ink-dim)">待命中</span>
             <button type="button" id="btnDockClearLogs" class="btn btn-xs btn-ghost" onclick="clearLogs()">清屏</button>
           </div>
         </div>
@@ -3758,6 +210,19 @@
 
         <div id="dpaneManual" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabManual" hidden="until-found">
           <div class="dock-pane-inner">
+            <div class="shot-tools">
+            <div class="shot-tools-group">
+              <label for="selEquipSlot">点格/点图穿装：</label>
+              <select id="selEquipSlot" style="width:auto;padding:3px 8px;font-size:12px">
+                <option value="4">装备 #4（最右）</option>
+                <option value="3">装备 #3</option>
+                <option value="2">装备 #2</option>
+                <option value="1">装备 #1</option>
+                <option value="0">装备 #0（最左）</option>
+              </select>
+              <button type="button" id="btnAimEquip" class="btn btn-xs" onclick="toggleAimEquip()">开启点格穿装</button>
+            </div>
+</div>
             <div class="manual-actions">
               <button type="button" id="btnPauseToggle" class="btn btn-warn" onclick="toggleManualPause()">暂停接管（我来手操）</button>
               <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">纠正完毕 · 立刻开打</button>
@@ -3781,9 +246,13 @@
         </div>
 
         <div id="dpaneShadow" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabShadow" hidden="until-found">
+          <div class="context">
+            <div id="decisionNote">暂无决策记录</div>
+            <div id="memSummaryBar" class="mem-summary">等待本局数据</div>
+          </div>
           <div class="dock-pane-inner">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12px">
-              <b style="color:var(--ink)">影子大脑内部账本 (StrongholdRLEnv)</b>
+              <b>阵容和盟约</b>
               <span id="memShadowCap" class="tnum" style="color:var(--ink-dim);font-size:11px">人口上限 8</span>
             </div>
             <div id="memShadowBox"><span style="color:var(--ink-dim);font-size:12px">暂无影子账本快照</span></div>
@@ -3975,6 +444,65 @@
   </main>
   </div>
 
+  <dialog id="settingsDialog" aria-labelledby="settingsTitle">
+    <div class="section-title"><h2 id="settingsTitle">设备与偏好</h2><button class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button></div>
+      <details class="rail-fold" open>
+        <summary>
+          <span>设备连接</span>
+          <span class="fold-meta"><span id="deviceDetails">扫描中…</span><span class="fold-caret" aria-hidden="true">▾</span></span>
+        </summary>
+        <div class="rail-fold-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
+            <span style="font-size:11.5px;color:var(--ink-dim)">通道优先</span>
+            <button type="button" class="btn btn-xs" onclick="scanDevices()">重新扫描</button>
+          </div>
+          <div class="field" style="margin-top:5px">
+            <select id="selDevice" aria-label="通道优先">
+              <option value="auto">自动（优先 ADB / MuMu）</option>
+              <option value="adb">仅 ADB / 模拟器</option>
+              <option value="win32">仅 PC 官服 Win32 窗口</option>
+            </select>
+          </div>
+          <div id="deviceList" class="device-box">正在扫描本机模拟器与《明日方舟》窗口…</div>
+        </div>
+      </details>
+
+      <details class="rail-fold" id="avoidPanel" open>
+        <summary>
+          <span>避开阵营</span>
+          <span class="fold-meta"><span id="avoidCount">未禁用任何阵营</span><span class="fold-caret" aria-hidden="true">▾</span></span>
+        </summary>
+        <div class="rail-fold-body">
+          <div id="avoidChips" class="chip-wrap"></div>
+        </div>
+      </details>
+
+      <details class="rail-fold" open>
+        <summary>
+          <span>触控与缩放偏好</span>
+          <span class="fold-meta">快捷键 · 自动续局<span class="fold-caret" aria-hidden="true">▾</span></span>
+        </summary>
+        <div class="rail-fold-body">
+          <div class="toggles">
+            <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / F 冻结 / X 卖牌）</label>
+            <label><input type="checkbox" id="chkAutoNext" name="auto_next" data-field="auto_next" checked /> 局末自动开下一局</label>
+          </div>
+          <div class="field" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px">
+            <label for="selScale" style="margin:0">游戏 UI 缩放</label>
+            <select id="selScale" style="width:auto;padding:3px 8px;font-size:12px">
+              <option value="1.0">100%</option>
+              <option value="0.9">90%</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+    <div class="maintenance">
+      <button id="btnResetMemoryNow" class="btn btn-sm" onclick="resetMemoryNow()">重置记忆</button>
+      <button id="btnCleanCache" class="btn btn-sm" onclick="cleanCache()">清理缓存 <span id="cacheSizeTxt">0 MB</span></button>
+      <button class="btn btn-primary" onclick="this.closest('dialog').close()">完成</button>
+    </div>
+  </dialog>
   <!-- ==================== 分页 2：预设阵容可视化摆阵 ==================== -->
   <div id="panelPreset" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabPreset" hidden="until-found">
     <div class="preset-wrap">
@@ -4005,16 +533,16 @@
             <span id="txtPresetEnabled">启用指导 AI</span>
           </label>
           <button type="button" id="btnSavePreset" class="btn btn-sm btn-sync" onclick="saveCurrentPreset(false)">保存预设</button>
-          <button type="button" id="btnSaveAndGo" class="btn btn-sm btn-primary" onclick="saveCurrentPreset(true)">保存启用并托管</button>
+          <button type="button" id="btnSaveAndGo" class="btn btn-sm btn-primary" onclick="saveCurrentPreset(true)">保存并启用</button>
         </div>
       </div>
 
-      <!-- 上半区：虚拟网格底地图 + 右侧阵容清单与实时盟约 -->
+      <!-- 上半区：部署地图 + 右侧阵容清单与实时盟约 -->
       <div class="preset-stage">
         <div class="preset-board-panel">
           <div class="stage-head" style="margin-bottom:9px">
             <div class="stage-head-left">
-              <b style="font-size:13.5px">虚拟网格底地图</b>
+              <b style="font-size:13.5px">部署地图</b>
               <div style="width:190px">
                 <select id="selPresetMap" aria-label="预览底图" onchange="onPresetMapChange()">
                   <option value="m01">m01 · 沙漠（中央木箱）</option>
@@ -4079,13 +607,16 @@
                ondragleave="onReserveZoneDragLeave(event,this)"
                ondrop="onReserveZoneDrop(event,this)">
             <div class="card-title">
-              <span>候补 / 拖放暂存池</span>
+              <span>候补干员</span>
               <span style="display:inline-flex;align-items:center;gap:6px">
                 <span id="presetReserveCount" class="card-title-sub tnum">0 / 16</span>
                 <button type="button" id="btnClearReserve" class="btn btn-xs btn-ghost" style="display:none" onclick="clearPresetReserve()" title="清空右侧候补池">清空</button>
               </span>
             </div>
-            <div class="reserve-hint">从下方先批量选入此处，再直接<strong>拖进左侧棋盘</strong>（或点击后点格放置）；也可把棋盘干员拖回暂存。未上场者 AI 会顺手买过渡。</div>
+            <label for="quickOperator" class="quick-add">快速选人</label>
+            <input type="search" id="quickOperator" placeholder="输入干员名或阵营，直接加入候补" autocomplete="off"/>
+            <div id="quickMatches"></div>
+            <div class="reserve-hint">将候补拖到棋盘上，或点选后放置。AI 也会购买候补干员。</div>
             <div id="presetReserveList" class="reserve-tray">
               <div class="reserve-empty">点击下方干员卡片即可快速收入候补池，无需上下反复翻页拖放</div>
             </div>
@@ -4297,6 +828,7 @@
 
     let manualPaused = false;
     let lastTaskStatus = "idle";
+    let lastTaskMode = "";
     let aimEquipMode = false;
     let equipPrioritySynced = false;
     let showShotOverlay = true;
@@ -4382,6 +914,7 @@
     function showToast(msg) {
       const el = document.getElementById("toast");
       if (!el) return;
+      (document.querySelector("dialog[open]") || document.body).appendChild(el);
       el.textContent = String(msg || "");
       el.classList.add("show");
       if (toastTimer) clearTimeout(toastTimer);
@@ -4450,128 +983,11 @@
     }
 
     // ── 官方地图网格解析（garrison_maps.json col -2..9 -> idx = col + 2, row 0..4） ──
-    function getMapMeta(mapId) {
-      if (mapId && mapById.has(mapId)) return mapById.get(mapId);
-      return allMaps[0] || null;
-    }
-
-    function buildMapTerrainInfo(mapObj) {
-      const routeSet = new Set();
-      const specialMap = new Map();
-      const leftGates = [false, false, false, false];
-      const rightGates = [false, false, false, false];
-      const cells = [];
-
-      if (mapObj && Array.isArray(mapObj.routes)) {
-        mapObj.routes.forEach(rt => {
-          (Array.isArray(rt.cells) ? rt.cells : []).forEach(pt => {
-            if (Array.isArray(pt) && pt.length >= 2) {
-              routeSet.add(`${pt[0]},${pt[1]}`);
-            }
-          });
-        });
-      }
-      if (mapObj && mapObj.terrain && typeof mapObj.terrain === "object") {
-        Object.entries(mapObj.terrain).forEach(([kind, pts]) => {
-          (Array.isArray(pts) ? pts : []).forEach(pt => {
-            if (Array.isArray(pt) && pt.length >= 2) {
-              specialMap.set(`${pt[0]},${pt[1]}`, kind);
-            }
-          });
-        });
-      }
-
-      const rows = (mapObj && Array.isArray(mapObj.cells)) ? mapObj.cells : [];
-      for (let r = 0; r < 4; r++) {
-        const line = String(rows[r] || "");
-        // 蓝门通常在 col -1 (idx 1) 或 col -2 (idx 0)
-        if (line[1] === "D" || line[0] === "D") leftGates[r] = true;
-        // 红门通常在 col 7 (idx 9) 或 col 8 (idx 10)
-        if (line[9] === "S" || line[10] === "S" || line[11] === "S") rightGates[r] = true;
-        for (let c = 0; c < 7; c++) {
-          const ch = line[c + 2] || "G";
-          const key = `${c},${r}`;
-          const sp = specialMap.get(key) || "";
-          let kind = "route";
-          if (ch === "X") kind = "obstacle";
-          else if (ch === "H") kind = "high";
-          else if (ch === "G" || ch === "T") {
-            kind = routeSet.has(key) ? "route" : "sealed";
-          }
-          cells.push({ col: c, row: r, ch, terrain_kind: kind, special: sp });
-        }
-      }
-      return { cells, leftGates, rightGates, routeSet, specialMap };
-    }
-
-    function renderGatesAndRoutes(leftId, rightId, svgId, mapObj) {
-      const info = buildMapTerrainInfo(mapObj);
-      const leftEl = document.getElementById(leftId);
-      const rightEl = document.getElementById(rightId);
-      if (leftEl) {
-        leftEl.innerHTML = info.leftGates.map((isD, r) =>
-          `<div class="gate-slot${isD ? " is-defense" : ""}" title="${isD ? `蓝门防御点 (-1,${r})` : `左边界 R${r}`}">${isD ? "蓝门" : `R${r}`}</div>`
-        ).join("");
-      }
-      if (rightEl) {
-        rightEl.innerHTML = info.rightGates.map((isS, r) =>
-          `<div class="gate-slot${isS ? " is-spawn" : ""}" title="${isS ? `红门出怪口 (7,${r})` : `右边界 R${r}`}">${isS ? "红门" : `R${r}`}</div>`
-        ).join("");
-      }
-      const svg = document.getElementById(svgId);
-      if (svg) {
-        const routes = (mapObj && Array.isArray(mapObj.routes)) ? mapObj.routes : [];
-        // 坐标系映射：col -1 -> x=24, col 0..6 -> x=50..850 (9列等分简化视图 900x400), col 7 -> x=876
-        const mapX = (c) => {
-          if (c <= -1) return 22;
-          if (c >= 7) return 878;
-          return 52 + (c + 0.5) * (796 / 7);
-        };
-        const mapY = (r) => (Math.max(0, Math.min(3, r)) + 0.5) * 100;
-        const paths = [];
-        routes.forEach((rt, idx) => {
-          const pts = (Array.isArray(rt.cells) ? rt.cells : [])
-            .filter(p => Array.isArray(p) && p.length >= 2)
-            .map(p => `${mapX(Number(p[0])).toFixed(1)},${mapY(Number(p[1])).toFixed(1)}`);
-          if (pts.length >= 2) {
-            const d = "M " + pts.join(" L ");
-            paths.push(`<path class="route-path-glow" d="${d}" />`);
-            paths.push(`<path class="route-path-line${idx % 2 === 1 ? " alt" : ""}" d="${d}" />`);
-          }
-        });
-        svg.innerHTML = paths.join("");
-      }
-      return info;
-    }
-
-    // ── 双线性估算 (col,row) -> 游戏归一化坐标（用于沙盘点格穿装兜底） ──
-    function estimateCellNormPoint(col, row, shopExpanded) {
-      const cam = (shopExpanded ? mapCameras.expanded : mapCameras.collapsed) || mapCameras.collapsed;
-      if (Array.isArray(cam) && cam.length >= 4) {
-        const byKey = {};
-        cam.forEach(pair => {
-          if (Array.isArray(pair) && pair.length >= 2) {
-            byKey[`${pair[0][0]},${pair[0][1]}`] = pair[1];
-          }
-        });
-        const tl = byKey["0,0"], tr = byKey["6,0"], bl = byKey["0,4"], br = byKey["6,4"];
-        if (tl && tr && bl && br) {
-          const u = (col + 0.5) / 7;
-          const v = (row + 0.5) / 4;
-          const topX = tl[0] + (tr[0] - tl[0]) * u;
-          const topY = tl[1] + (tr[1] - tl[1]) * u;
-          const botX = bl[0] + (br[0] - bl[0]) * u;
-          const botY = bl[1] + (br[1] - bl[1]) * u;
-          return [topX + (botX - topX) * v, topY + (botY - topY) * v];
-        }
-      }
-      return [0.35 + ((col + 0.5) / 7) * 0.36, 0.27 + ((row + 0.5) / 4) * 0.36];
-    }
-
-    // ── 主分页与底部 Dock 分页（无障碍 Tab + 方向键 + beforematch） ──
     function switchMainTab(tabKey, focusTab) {
       const next = tabKey === "preset" ? "preset" : "main";
       activeMainTab = next;
+      syncControls();
+      window.scrollTo(0,0);
       const map = [
         ["main", "tabMain", "panelMain"],
         ["preset", "tabPreset", "panelPreset"],
@@ -4607,6 +1023,10 @@
       const valid = ["logs", "manual", "shadow", "editor", "model"];
       const next = valid.includes(tabKey) ? tabKey : "logs";
       activeDockTab = next;
+      requestAnimationFrame(() => {
+        const dock = byId("utilityDock");
+        if (dock.getBoundingClientRect().bottom > innerHeight) dock.scrollIntoView({block:"start"});
+      });
       const items = [
         ["logs", "dtabLogs", "dpaneLogs"],
         ["manual", "dtabManual", "dpaneManual"],
@@ -4761,7 +1181,10 @@
       const body = document.getElementById("memBody");
       const btn = document.getElementById("btnToggleMem");
       if (body) body.style.display = memPanelCollapsed ? "none" : "";
-      if (btn) btn.textContent = memPanelCollapsed ? "展开" : "收起";
+      if (btn) {
+        btn.style.transform = memPanelCollapsed ? "rotate(180deg)" : "";
+        btn.setAttribute("aria-expanded", String(!memPanelCollapsed));
+      }
     }
 
     // ── AR 识别叠层测算（严格保留接口供 T5-A1 / T2-F8-03 / OBS 复用） ──
@@ -4977,142 +1400,20 @@
         }
         const eqSlot = parseInt((document.getElementById("selEquipSlot") || {}).value || "4", 10);
         sendManualCmd("manual_equip", { eq_slot: eqSlot, norm_x: nx, norm_y: ny });
-        showToast(`已下发点格穿装：装备 #${eqSlot} 到棋盘 (${col},${row})`);
+
         return;
       }
       pickBoardCellForEditor(col, row);
       switchDockTab("editor", false);
     }
 
-    function renderLiveBoardTwin(mem) {
-      const selMapVal = String((document.getElementById("selMap") || {}).value || "").trim();
-      const mapId = (mem && mem.match && mem.match.map_id) || selMapVal || (activePresetLive && activePresetLive.map_id) || "m01";
-      const mapObj = getMapMeta(mapId);
-      const mapLbl = document.getElementById("stageMapLabel");
-      if (mapLbl) {
-        const isUnverifiedMap = Boolean(mem && mem.match && mem.match.map_locked === false && !selMapVal);
-        if (isUnverifiedMap) {
-          mapLbl.textContent = `地图待识别（参考 ${mapObj ? mapObj.id : mapId}）`;
-        } else {
-          mapLbl.textContent = mapObj ? `${mapObj.id} ${mapObj.name}` : "默认战术地图";
-        }
-      }
-
-      const info = renderGatesAndRoutes("twinLeftGates", "twinRightGates", "twinRouteSvg", mapObj);
-      const baseByXy = new Map();
-      info.cells.forEach(tc => baseByXy.set(`${tc.col},${tc.row}`, tc));
-
-      const liveByXy = new Map();
-      if (mem && mem.board && Array.isArray(mem.board.cells)) {
-        mem.board.cells.forEach(c => {
-          liveByXy.set(`${Number(c.col) || 0},${Number(c.row) || 0}`, c);
-        });
-      }
-
-      const activePreset = (mem && mem.preset && mem.preset.enabled) ? mem.preset : activePresetLive;
-      const presetByXy = new Map();
-      if (activePreset && Array.isArray(activePreset.units)) {
-        activePreset.units.forEach(u => presetByXy.set(`${Number(u.col) || 0},${Number(u.row) || 0}`, u));
-      }
-
-      const boardGrid = document.getElementById("memBoardGrid");
-      if (!boardGrid) return;
-
-      const htmlParts = [];
-      let exactMatched = 0;
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 7; c++) {
-          const key = `${c},${r}`;
-          const base = baseByXy.get(key) || { terrain_kind: "route", special: "" };
-          const lc = liveByXy.get(key) || {};
-          const tk = lc.terrain_kind || base.terrain_kind || "route";
-          const sp = lc.special || base.special || "";
-          const spBadge = sp ? `<span class="mem-sp ${escHtml(sp)}">${escHtml(SPECIAL_CN[sp] || sp)}</span>` : "";
-
-          const unitName = lc.name || lc.live_unit || "";
-          const isLive = Boolean(lc.live_occupied || unitName);
-          const isElite = (lc.elite !== undefined && lc.elite !== null) ? Boolean(lc.elite) : Boolean(lc.live_elite);
-          const facing = lc.facing || lc.live_facing || "right";
-          const equips = Array.isArray(lc.equips) ? lc.equips : [];
-          const pTarget = presetByXy.get(key) || null;
-          const isExactPreset = Boolean(pTarget && isLive && unitName === pTarget.name);
-          if (isExactPreset) exactMatched += 1;
-
-          let body = "";
-          let topFaceBadge = "";
-          if (isLive) {
-            const arr = facingArrow(facing);
-            topFaceBadge = `<span class="facing-pill" title="朝向 ${escHtml(arr || "→")}">${escHtml(arr || "→")}</span>`;
-            const av = unitName ? renderAvatarHtml(unitName, "sm") : `<span class="op-av-fallback sm">?</span>`;
-            const star = isElite ? `<span class="star">★</span>` : "";
-            const okDot = isExactPreset ? `<span class="preset-ok-dot" title="已按预设精确就位">✓</span>` : "";
-            const meta = unitName ? `${lc.live_role || (opByName.get(unitName) || {}).profession || ""}${lc.live_tier || (opByName.get(unitName) || {}).tier || ""}` : "未记名";
-            body += `<div class="unit-token${unitName ? "" : " anon"}" title="${escHtml(unitName || "占位")}${isElite ? "★" : ""} ${arr}">` +
-              `${av}<div class="unit-token-meta">` +
-              `<div class="unit-token-name"><span class="mem-unit-live">${escHtml(unitName || "占位")}</span>${star}${okDot}</div>` +
-              `<div class="unit-token-sub">${escHtml(meta)}</div>` +
-              `</div></div>`;
-            if (equips.length) {
-              body += `<div class="mem-unit-eq" title="${escHtml(equips.join(" + "))}">${escHtml(equips.join(" · "))}</div>`;
-            }
-          }
-          if (pTarget && !isExactPreset) {
-            const pLbl = `预设 ${pTarget.name}${pTarget.elite_goal ? "★" : ""} ${facingArrow(pTarget.facing)}`;
-            body += `<div class="preset-ghost" title="${escHtml(pLbl)}">${escHtml(pLbl)}</div>`;
-          } else if (lc.planned_unit && (!isLive || lc.planned_unit !== unitName)) {
-            const pLbl = `${isLive ? "拟:" : "→"}${lc.planned_unit}${lc.planned_elite ? "★" : ""}${facingArrow(lc.planned_facing)}`;
-            body += `<div class="mem-unit-plan" title="${escHtml(pLbl)}">${escHtml(pLbl)}</div>`;
-          }
-
-          const hoverName = unitName || (pTarget ? pTarget.name : (lc.planned_unit || ""));
-          const hoverFacing = unitName ? facing : (pTarget ? pTarget.facing : (lc.planned_facing || "right"));
-          const cls = `mem-cell t-${escHtml(tk)}${isLive ? " has-live" : ""}${lc.planned_unit ? " has-plan" : ""}${aimEquipMode ? " aim-ready" : ""}`;
-          const hoverAttrs = hoverName
-            ? ` onmouseenter='highlightBoardRange("memBoardGrid",${c},${r},${jsAttr(hoverName)},${jsAttr(hoverFacing)})' onmouseleave='clearBoardRange("memBoardGrid")'`
-            : "";
-          htmlParts.push(
-            `<div class="${cls}" data-xy="${key}" onclick="onLiveBoardCellClick(${c},${r})"${hoverAttrs}>` +
-            `<div class="mem-cell-top"><span>${c},${r} <span class="terrain-tag">${escHtml(TERRAIN_TAG[tk] || "G")}</span></span><span class="cell-top-right">${spBadge}${topFaceBadge}</span></div>` +
-            `<div style="display:flex;flex-direction:column;gap:2px;min-width:0">${body}</div>` +
-            `</div>`
-          );
-        }
-      }
-      boardGrid.innerHTML = htmlParts.join("");
-
-      const prog = document.getElementById("twinPresetProgress");
-      if (prog) {
-        if (activePreset && Array.isArray(activePreset.units) && activePreset.units.length) {
-          const tot = activePreset.units.length;
-          const owned = activePreset.owned !== undefined ? activePreset.owned : exactMatched;
-          prog.textContent = `预设「${activePreset.name}」：已持有 ${owned}/${tot} · 精确就位 ${exactMatched}/${tot}`;
-          prog.style.color = "#8ee7f7";
-        } else {
-          prog.textContent = aimEquipMode ? "点格穿装已开启：直接点击任意干员格位" : "悬停干员预览攻击范围 · 点击格位纠错";
-          prog.style.color = aimEquipMode ? "#8ee7f7" : "";
-        }
-      }
-    }
-
-    function renderEmptySlotsPlaceholders() {
-      const shopGrid = document.getElementById("memShopGrid");
-      if (shopGrid && !shopGrid.children.length) {
-        shopGrid.innerHTML = Array.from({ length: 6 }, (_, i) =>
-          `<div class="slot-card"><span class="tnum">#${i}</span><b style="color:var(--ink-dim)">待同步</b><div>-</div></div>`
-        ).join("");
-      }
-      const eqGrid = document.getElementById("memEquipGrid");
-      if (eqGrid && !eqGrid.children.length) {
-        eqGrid.innerHTML = Array.from({ length: 5 }, (_, i) =>
-          `<div class="slot-card"><span class="tnum">#${i}</span><b style="color:var(--ink-dim)">空</b><div>-</div></div>`
-        ).join("");
-      }
-      const benchGrid = document.getElementById("memBenchGrid");
-      if (benchGrid && !benchGrid.children.length) {
-        benchGrid.innerHTML = Array.from({ length: 10 }, (_, i) =>
-          `<div class="slot-card"><span class="tnum">#${i}</span><b style="color:var(--ink-dim)">空</b></div>`
-        ).join("");
-      }
+    function renderLiveCounters(ocr, metrics = {}) {
+      // 同时供快照更新和常规轮询使用，避免下一次轮询又把旧回合写回来。
+      const m = ocr?.unrecognized_check ? {} : metrics;
+      const value = key => ocr?.[key] ?? (m[key] !== "-" ? m[key] : null);
+      const round = ocr?.is_question_round ? "?" : value("round");
+      document.getElementById("kpiRound").textContent = round == null ? "-" : `R${round}`;
+      document.getElementById("kpiMoney").textContent = `${value("money") ?? "-"} 金 / ${value("level") ?? "-"} 本`;
     }
 
     function renderAiMemory(mem) {
@@ -5126,24 +1427,18 @@
       const board = mem.board || {};
       const shadow = mem.shadow || {};
 
-      const kpiRound = document.getElementById("kpiRound");
-      if (kpiRound) {
-        if (ocr.is_question_round) kpiRound.textContent = "R?";
-        else if (ocr.round !== undefined && ocr.round !== null) kpiRound.textContent = `R${ocr.round}`;
-      }
-      const kpiMoney = document.getElementById("kpiMoney");
-      if (kpiMoney && (ocr.money !== undefined || ocr.level !== undefined)) {
-        kpiMoney.textContent = `${ocr.money ?? "-"} 金 / ${ocr.level ?? "-"} 本`;
-      }
+      renderLiveCounters(ocr);
 
       // 1) 顶部摘要胶囊
       const summary = document.getElementById("memSummaryBar");
-      if (summary) {
+      if (summary && ocr.unrecognized_check) {
+        summary.innerHTML = '<div class="mem-pill warn">画面自检 · 未识别到局内数据</div><div class="mem-pill">棋盘和影子账本仅供参考</div>';
+      } else if (summary) {
         const pills = [];
         if (match.map_locked) {
           pills.push(`<div class="mem-pill ok">地图 <b>${escHtml(match.map_id || "?")} ${escHtml(match.map_name || "未知")}</b>（已锁）</div>`);
         } else {
-          pills.push(`<div class="mem-pill warn">地图 <b>待识别</b>（默认参考 ${escHtml(match.map_id || "m02")}）</div>`);
+          pills.push('<div class="mem-pill warn">地图 <b>待识别</b> · 可在「本局地图」手动确认</div>');
         }
         pills.push(`<div class="mem-pill hi">策略 <b>${escHtml(match.strategy_name || match.strategy_id || "待识别")}</b></div>`);
         const posLabel = match.posture === "boss_push" ? "首领前压" : "蓝门铁桶";
@@ -5228,88 +1523,7 @@
         shBox.innerHTML = blocks.join("");
       }
 
-      // 4) 商店 6 卡位（高亮命中当前预设阵容的目标卡！）
-      const activePreset = (mem.preset && mem.preset.enabled) ? mem.preset : activePresetLive;
-      const presetTargetNames = new Set();
-      if (activePreset) {
-        (activePreset.units || []).forEach(u => presetTargetNames.add(u.name));
-        (activePreset.reserve_ops || []).forEach(n => presetTargetNames.add(n));
-      }
-
-      const shopGrid = document.getElementById("memShopGrid");
-      if (shopGrid) {
-        const arr = Array.isArray(mem.shop) ? mem.shop : [];
-        if (arr.length) {
-          shopGrid.innerHTML = arr.map(sc => {
-            const name = sc.name || sc.synced_name || sc.ocr_name || "";
-            const isConfirmed = sc.inspect_status === "confirmed";
-            const isPresetHit = Boolean(!sc.bought && name && presetTargetNames.has(name));
-            let cls = "slot-card";
-            if (sc.bought) cls += " bought";
-            else if (sc.avoid_blocked) cls += " avoid";
-            else if (sc.uncertain) cls += " warn";
-            else if (isConfirmed) cls += " confirmed occ";
-            else if (name) cls += " occ";
-            if (isPresetHit) cls += " is-preset-hit";
-            const rawPrice = sc.cost !== null && sc.cost !== undefined
-              ? sc.cost
-              : (sc.synced_price !== null && sc.synced_price !== undefined ? sc.synced_price : sc.ocr_price);
-            const priceTxt = rawPrice !== null && rawPrice !== undefined ? `${rawPrice}金` : "-";
-            const covTxt = Array.isArray(sc.covenants) ? sc.covenants.join("/") : "";
-            const kindVal = sc.kind || sc.synced_kind;
-            const sub = sc.bought ? "已买/空" : (name ? `${kindVal === "equipment" ? "装备" : "干员"}${sc.synced_tier ? sc.synced_tier + "阶" : ""} · ${priceTxt}` : "空");
-            const confTxt = sc.confidence ? `${Math.round(sc.confidence * 100)}%` : "";
-            const tag2 = sc.avoid_blocked ? "避开" : (sc.uncertain ? `待查 ${confTxt}` : (isConfirmed ? `✓ ${covTxt || "已确认"}` : (covTxt || confTxt)));
-            const hitBadge = isPresetHit ? `<span class="slot-preset-tag">预设</span>` : "";
-            return `<div class="${cls}"><div style="display:flex;align-items:center;justify-content:space-between"><span class="tnum">#${sc.slot}</span>${hitBadge}</div><b title="${escHtml(name || "空")}">${escHtml(name || "空")}</b><div class="tnum">${escHtml(sub)}</div><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(tag2)}</div></div>`;
-          }).join("");
-        }
-      }
-
-      // 5) 装备区 5 格
-      const eqGrid = document.getElementById("memEquipGrid");
-      if (eqGrid) {
-        const eqRoleCn = { dps: "输出装", tank: "坦装", special: "神器", any: "通用" };
-        const arr = Array.isArray(mem.equip_slots) ? mem.equip_slots : [];
-        if (arr.length) {
-          eqGrid.innerHTML = arr.map(eq => {
-            const isOpErr = eq.inspected_kind === "operator";
-            const eqName = eq.inspected_name || eq.name || "";
-            const isOccluded = Boolean(eq.occluded) && !eqName && !eq.visual_occupied;
-            let cls = "slot-card";
-            if (isOpErr) cls += " avoid";
-            else if (isOccluded) cls += " warn";
-            else if (eq.inspect_status === "confirmed") cls += " confirmed occ";
-            else if (eqName) cls += " occ";
-            else if (eq.visual_occupied) cls += " anon";
-            const title = eqName || (isOccluded ? "遮挡" : (eq.visual_occupied ? "待查" : "空"));
-            const eqRole = eq.equip_role || eq.role;
-            const sub = isOpErr ? "误判干员" : (isOccluded ? "整备遮挡" : (eqName ? (eqRoleCn[eqRole] || "通用") : (eq.visual_occupied ? "已占位" : "-")));
-            return `<div class="${cls}"><span class="tnum">#${eq.slot}</span><b title="${escHtml(title)}">${escHtml(title)}</b><div>${escHtml(sub)}</div></div>`;
-          }).join("");
-        }
-      }
-
-      // 6) 整备区 10 格
-      const benchGrid = document.getElementById("memBenchGrid");
-      if (benchGrid) {
-        const arr = Array.isArray(mem.bench_slots) ? mem.bench_slots : [];
-        if (arr.length) {
-          benchGrid.innerHTML = arr.map(b => {
-            const bName = b.name || b.tracked_name || "";
-            const bOcc = Boolean(b.occupied || b.visual_occupied || bName);
-            const isPresetHit = Boolean(bName && presetTargetNames.has(bName));
-            let cls = "slot-card";
-            if (bName) cls += " occ";
-            else if (bOcc) cls += " anon";
-            if (isPresetHit) cls += " is-preset-hit";
-            const title = bName ? `${bName}${b.elite ? "★" : ""}` : (bOcc ? "有人" : "空");
-            const sub = bName ? `${b.role || ""}${b.tier ? b.tier + "阶" : ""}` : (bOcc ? "未记名" : "-");
-            return `<div class="${cls}"><span class="tnum">#${b.slot}</span><b title="${escHtml(title)}">${escHtml(title)}</b><div>${escHtml(sub)}</div></div>`;
-          }).join("");
-        }
-      }
-
+      renderSupplies(mem);
       renderShotOverlay(mem);
 
       const editorEl = document.getElementById("memEditorCard");
@@ -5346,6 +1560,7 @@
       document.querySelectorAll(".cselect.open").forEach(w => {
         if (w === exceptWrap) return;
         w.classList.remove("open", "drop-up");
+        w.querySelector(".cselect-trigger").setAttribute("aria-expanded", "false");
         const card = w.closest(".card, .preset-bar, .preset-board-panel");
         if (card) card.classList.remove("has-open-select");
       });
@@ -5357,15 +1572,24 @@
       const opts = [...sel.options];
       const curOpt = opts.find(o => o.value === sel.value) || opts[0];
       labelEl.textContent = curOpt ? curOpt.textContent : "";
+      sel._cselect.trigger.title = labelEl.textContent;
+      sel._cselect.trigger.disabled = sel.disabled;
+      const name = sel.labels?.[0]?.textContent || sel.getAttribute("aria-label") || "";
+      sel._cselect.trigger.setAttribute("aria-label", name + " " + labelEl.textContent);
       menu.innerHTML = "";
       const appendOptItem = (o) => {
         const item = document.createElement("div");
         item.className = "cselect-item" + (o.value === sel.value ? " active" : "");
         item.dataset.value = o.value;
+        item.setAttribute("role", "option");
+        item.tabIndex = -1;
+        item.setAttribute("aria-selected", String(o.value === sel.value));
         item.textContent = o.textContent;
         item.onclick = (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
+          if (o.disabled || sel.disabled) return;
+          sel._cselect.trigger.focus({preventScroll:true});
           const changed = sel.value !== o.value;
           sel.value = o.value;
           syncCustomSelect(sel);
@@ -5423,6 +1647,33 @@
       wrap.appendChild(menu);
 
       sel._cselect = { wrap, trigger, labelEl, menu };
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-expanded", "false");
+      menu.setAttribute("role", "listbox");
+      wrap.addEventListener("keydown", ev => {
+        if (ev.key === "Tab") { closeAllCustomSelects(); return; }
+        if (ev.key === "Escape" && wrap.classList.contains("open")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeAllCustomSelects();
+          trigger.focus();
+          return;
+        }
+        const current = ev.target.closest(".cselect-item");
+        if (current && ["Enter"," "].includes(ev.key)) {
+          ev.preventDefault();
+          current.click();
+          return;
+        }
+        if (!["ArrowDown","ArrowUp","Home","End"].includes(ev.key)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!wrap.classList.contains("open")) trigger.click();
+        const options = [...menu.querySelectorAll(".cselect-item")];
+        const i = options.indexOf(current || menu.querySelector(".active"));
+        const next = ev.key === "Home" ? 0 : ev.key === "End" ? options.length-1 : i+(ev.key === "ArrowUp" ? -1 : 1);
+        options[Math.max(0, Math.min(next, options.length-1))]?.focus();
+      });
 
       trigger.onclick = (ev) => {
         ev.preventDefault();
@@ -5436,12 +1687,19 @@
           const spaceBelow = window.innerHeight - rect.bottom;
           wrap.classList.toggle("drop-up", spaceBelow < 220 && rect.top > 240);
           wrap.classList.add("open");
+          trigger.setAttribute("aria-expanded", "true");
+          const above = wrap.classList.contains("drop-up");
+          menu.style.maxHeight = Math.min(300, (above ? rect.top : spaceBelow) - 12) + "px";
+          menu.style.left = "0px";
+          const overflow = menu.getBoundingClientRect().right - document.documentElement.clientWidth + 12;
+          if (overflow > 0) menu.style.left = -Math.min(overflow,rect.left-8) + "px";
           const card = wrap.closest(".card, .preset-bar, .preset-board-panel");
           if (card) card.classList.add("has-open-select");
           const act = menu.querySelector(".cselect-item.active");
-          if (act) act.scrollIntoView({ block: "nearest" });
+          if (act) menu.scrollTop = Math.max(0, act.offsetTop - menu.clientHeight / 2);
         } else {
           wrap.classList.remove("open", "drop-up");
+          trigger.setAttribute("aria-expanded", "false");
           const card = wrap.closest(".card, .preset-bar, .preset-board-panel");
           if (card) card.classList.remove("has-open-select");
         }
@@ -5584,6 +1842,12 @@
         } else if (brainZone === "solo" && isValidSoloModelId(selModel.value)) {
           lastSoloModelId = selModel.value;
         }
+      }
+      const engine = byId("selBrain");
+      if (brainZone === "solo") engine.dataset.solo = engine.value;
+      if (brainZone === "coop" && next === "solo") {
+        engine.value = engine.dataset.solo || "onnx";
+        syncCustomSelect(engine);
       }
       brainZone = next;
       const bSolo = document.getElementById("btnZoneSolo");
@@ -5909,7 +2173,7 @@
           railBtn.className = "btn btn-xs";
         } else {
           railName.textContent = "未启用预设阵容";
-          railMeta.textContent = "当前由 AI 自主买牌与摆阵";
+          railMeta.textContent = "AI 自主买牌与摆阵";
           railBtn.textContent = "去摆阵";
           railBtn.className = "btn btn-xs";
         }
@@ -6625,7 +2889,7 @@
         return;
       }
       presetDraft.units = imported.slice(0, 12);
-      if (latestAiMemory.match && latestAiMemory.match.map_id && mapById.has(latestAiMemory.match.map_id)) {
+      if (latestAiMemory.match?.map_locked !== false && mapById.has(latestAiMemory.match?.map_id)) {
         presetDraft.map_id = latestAiMemory.match.map_id;
         const mp = document.getElementById("selPresetMap");
         if (mp) { mp.value = presetDraft.map_id; syncCustomSelect(mp); }
@@ -6841,7 +3105,7 @@
         }
       }
 
-      // 4) 候补 / 拖放暂存池（支持直接拖拽进左侧棋盘、点击选为画笔、右键或点 × 移出）
+      // 4) 候补干员（支持直接拖拽进左侧棋盘、点击选为画笔、右键或点 × 移出）
       const rCnt = document.getElementById("presetReserveCount");
       if (rCnt) rCnt.textContent = `${presetDraft.reserve_ops.length} / 16`;
       const clrBtn = document.getElementById("btnClearReserve");
@@ -7060,7 +3324,9 @@
 
     // ── 常规配置、设备扫描、启停与热指令 ──
     function selectMode(mode) {
+      if (!Object.hasOwn(modes, mode)) return;
       currentMode = mode;
+      syncControls();
       document.querySelectorAll(".mode-opt").forEach(el => {
         el.classList.toggle("active", el.dataset.mode === mode);
       });
@@ -7082,6 +3348,7 @@
         };
         wrap.appendChild(chip);
       });
+      byId("avoidBadge").textContent = avoidSet.size || "";
       const cnt = document.getElementById("avoidCount");
       if (cnt) {
         cnt.textContent = avoidSet.size > 0 ? `已避开 ${avoidSet.size} 个：${[...avoidSet].join("、")}` : "未禁用任何阵营";
@@ -7091,6 +3358,7 @@
 
     async function loadMeta() {
       const res = await fetch("/api/meta");
+      if (!res.ok) throw new Error(String(res.status));
       const data = await res.json();
 
       allStrategies = Array.isArray(data.strategies) ? data.strategies : [];
@@ -7121,7 +3389,7 @@
 
       const selMap = document.getElementById("selMap");
       const oldMap = selMap.value;
-      selMap.innerHTML = '<option value="">自动 / 默认地图</option>';
+      selMap.innerHTML = '<option value="">自动识别</option>';
       allMaps.forEach(m => {
         const opt = document.createElement("option");
         opt.value = m.id;
@@ -7208,6 +3476,7 @@
       }
       renderEmptySlotsPlaceholders();
       renderLiveBoardTwin(latestAiMemory);
+      if (latestAiMemory) renderSupplies(latestAiMemory);
       renderEdAllVisual();
     }
 
@@ -7236,6 +3505,8 @@
       } catch (e) {
         if (box) box.innerHTML = `<span style="color:var(--danger)">扫描设备失败，请确认后台服务仍在运行</span>`;
         if (sum) sum.textContent = "扫描失败";
+      } finally {
+        byId("deviceDetails").textContent = sum.textContent;
       }
     }
 
@@ -7243,12 +3514,12 @@
       const selMap = document.getElementById("selMap");
       const mid = String((selMap && selMap.value) || "").trim();
       const edMap = document.getElementById("edMapId");
-      if (edMap) {
+      if (edMap && !memEditorDirty) {
         edMap.value = mid;
         syncCustomSelect(edMap);
       }
       renderLiveBoardTwin(latestAiMemory);
-      if (lastTaskStatus === "running" || (latestAiMemory && !latestAiMemory.empty)) {
+      if (lastTaskStatus === "running") {
         try {
           const body = mid ? { match: { map_id: mid } } : { unlock: ["map_id"] };
           const res = await fetch("/api/ai-memory", {
@@ -7275,7 +3546,7 @@
         }
       } else if (mid) {
         const mapObj = allMaps.find(m => m.id === mid);
-        showToast(`已切换预览与锁定地图：${mapObj ? `${mapObj.id} ${mapObj.name}` : mid}`);
+        showToast(`下次启动使用地图 ${mapObj ? `${mapObj.id} ${mapObj.name}` : mid}`);
       }
     }
 
@@ -7296,25 +3567,12 @@
         reset_memory: document.getElementById("chkResetMemoryOnStart") ? document.getElementById("chkResetMemoryOnStart").checked : true,
         ui_scale: parseFloat(document.getElementById("selScale").value || "1.0"),
       };
-      try {
-        const res = await fetch("/api/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (data.ok && payload.reset_memory) {
-          clearAiMemoryView(true);
-        }
-        showToast(data.message || (data.ok ? "已启动" : "启动失败"));
-        pollStatus();
-      } catch (e) {
-        showToast("启动请求失败，请检查本地控制台服务");
-      }
+      await submitTask("start", payload);
     }
 
     function clearAiMemoryView(clearEditorAlso) {
       latestAiMemory = null;
+      renderDecision(null, {});
       lastMemSig = "";
       const kR = document.getElementById("kpiRound"); if (kR) kR.textContent = "-";
       const kM = document.getElementById("kpiMoney"); if (kM) kM.textContent = "- 金 / - 本";
@@ -7380,18 +3638,13 @@
     }
 
     async function stopTask() {
-      try {
-        const res = await fetch("/api/stop", { method: "POST" });
-        const data = await res.json();
-        showToast(data.message || (data.ok ? "任务已停止" : "停止失败，请重试"));
-        pollStatus();
-      } catch (e) {
-        showToast("停止请求失败，请检查本地控制台服务");
-      }
+      await submitTask("stop");
     }
 
     async function captureFrame() {
       const device = document.getElementById("selDevice").value;
+      if (byId("btnCapture").disabled) return;
+      byId("btnCapture").disabled = true;
       try {
         const res = await fetch("/api/capture-frame", {
           method: "POST",
@@ -7400,18 +3653,28 @@
         });
         const data = await res.json();
         showToast(data.message || "正在抓取实机画面…");
-        if (latestAvailableShotTs && liveViewMode === "shot") {
-          fetchScreenshotFrame(latestAvailableShotTs + 1, "", true);
+        if (res.ok && data.ok) {
+          if (memPanelCollapsed) toggleMemoryPanel();
+          setLiveViewMode("shot");
         }
         pollStatus();
       } catch (e) {
         showToast("抓屏请求失败");
+      } finally {
+        byId("btnCapture").disabled = false;
       }
     }
 
     async function clearLogs() {
-      await fetch("/api/clear-logs", { method: "POST" });
-      document.getElementById("terminal").innerHTML = "";
+      try {
+        const result = await fetch("/api/clear-logs", {method:"POST"});
+        if (!result.ok) throw new Error();
+        statusEpoch++;
+        byId("terminal").replaceChildren();
+        pollStatus();
+      } catch {
+        showToast("清屏失败，请检查本地服务");
+      }
     }
 
     async function cleanCache() {
@@ -7432,6 +3695,18 @@
       }
     }
 
+    function manualBadgeState(status, mode, mc) {
+      if (status === "stopping") return ["停止中…", "var(--amber)"];
+      if (status !== "running") return ["待命中", "var(--ink-dim)"];
+      if (mode === "check") return ["画面自检中", "var(--ink-dim)"];
+      if (mode === "dry") return ["演练预览中", "var(--ink-dim)"];
+      if (mc.paused) return ["人工接管暂停中", "var(--amber)"];
+      if (mc.pause_before_ready) return ["摆完暂停等纠正", "#8ee7f7"];
+      if (mode === "single") return ["单回合辅助中", "var(--ok)"];
+      if (mode === "auto") return ["自动托管中", "var(--ok)"];
+      return ["运行中", "var(--ink-dim)"];
+    }
+
     function applyManualState(mc) {
       if (!mc) return;
       manualPaused = !!mc.paused;
@@ -7447,16 +3722,9 @@
         qBtn.className = manualPaused ? "btn btn-xs btn-ok" : "btn btn-xs btn-warn";
       }
       if (badge) {
-        if (manualPaused) {
-          badge.textContent = "人工接管暂停中";
-          badge.style.color = "var(--amber)";
-        } else if (mc.pause_before_ready) {
-          badge.textContent = "摆完暂停等纠正";
-          badge.style.color = "#8ee7f7";
-        } else {
-          badge.textContent = "自动托管中";
-          badge.style.color = "var(--ok)";
-        }
+        const [label, color] = manualBadgeState(lastTaskStatus, lastTaskMode, mc);
+        badge.textContent = label;
+        badge.style.color = color;
       }
       const setC = (id, val) => { const el = document.getElementById(id); if (el) el.checked = val; };
       setC("chkPauseBeforeReady", !!mc.pause_before_ready);
@@ -7501,10 +3769,11 @@
           body: JSON.stringify({ cmd, ...extra }),
         });
         const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || data.message || "指令被拒绝");
         showToast(data.message || "已下发手动纠正指令");
         pollStatus();
       } catch (e) {
-        showToast("下发手动纠正指令失败");
+        showToast("下发指令失败 · " + e.message);
       }
     }
 
@@ -7518,6 +3787,7 @@
         btn.className = aimEquipMode ? "btn btn-xs btn-sync" : "btn btn-xs";
       }
       renderLiveBoardTwin(latestAiMemory);
+      if (aimEquipMode) byId("stageViewport").scrollIntoView({block:"center"});
       showToast(aimEquipMode ? "已开启点格穿装：直接点击沙盘或原图中的干员格位即可拖装" : "已关闭点格穿装");
     }
 
@@ -7762,7 +4032,7 @@
 
     function getEdMapObj() {
       const mEd = String((document.getElementById("edMapId") || {}).value || "").trim();
-      const mLive = latestAiMemory && latestAiMemory.match && latestAiMemory.match.map_id;
+      const mLive = latestAiMemory?.match?.map_locked !== false && latestAiMemory?.match?.map_id;
       const mSel = String((document.getElementById("selMap") || {}).value || "").trim();
       return getMapMeta(mEd || mLive || mSel || "m01");
     }
@@ -8420,7 +4690,7 @@
       edFrozenBaseline = frzChecked;
       edFrozenTouched = false;
       setVal("edStrategyId", match.strategy_id || "");
-      setVal("edMapId", match.map_id || "");
+      setVal("edMapId", match.map_locked === false ? "" : match.map_id || "");
       const layObj = match.layers || ocr.covenant_layers || {};
       const layText = Object.entries(layObj).map(([k, v]) => `${k}:${v}`).join(", ");
       setVal("edLayers", layText);
@@ -8689,649 +4959,9 @@
     }
 
     // ── 轻量状态轮询（默认沙盘模式仅同步 KB 级 JSON，不反复拉取大 PNG） ──
-    async function pollStatus() {
-      if (pollingInFlight) return;
-      pollingInFlight = true;
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      try {
-        const res = await fetch('/api/status?since=' + lastSeq, { signal: controller.signal, cache: "no-store" });
-        if (!res.ok) throw new Error(String(res.status));
-        const d = await res.json();
-        const restarted = (logSession && d.log_session && d.log_session !== logSession)
-          || (Number.isFinite(d.last_seq) && d.last_seq < lastSeq);
-        logSession = d.log_session || null;
-        if (restarted) {
-          lastSeq = 0;
-          // 新服务可能已写入超过旧序号的日志，必须从头补取一次。
-          if (d.last_seq && (!d.logs?.length || d.logs[0].seq > 1)) {
-            const replay = await fetch("/api/status?since=0", { signal: controller.signal, cache: "no-store" });
-            if (!replay.ok) throw new Error(String(replay.status));
-            Object.assign(d, await replay.json());
-            logSession = d.log_session || null;
-          }
-        }
-        const freshLogs = (d.logs || []).filter(item => (item.seq || 0) > lastSeq);
-        lastSeq = d.last_seq ?? freshLogs.at(-1)?.seq ?? lastSeq;
-        appendLogs(freshLogs);
-
-        lastTaskStatus = String(d.status || "idle");
-        const running = d.status === "running";
-        const stopping = d.status === "stopping";
-        const dot = document.getElementById("statusDot");
-        if (dot) dot.className = "dot" + (running ? " running" : (stopping ? " stopping" : ""));
-        const stTxt = document.getElementById("statusText");
-        if (stTxt) stTxt.textContent = running ? "运行中" : (stopping ? "停止中…" : "待命中");
-        document.getElementById("btnStart").disabled = running || stopping;
-        document.getElementById("btnStop").disabled = !running;
-        const qPause = document.getElementById("btnQuickPause");
-        if (qPause) qPause.style.display = running ? "" : "none";
-
-        const cacheEl = document.getElementById("cacheSizeTxt");
-        if (cacheEl && d.cache_mb !== undefined && d.cache_mb !== null) {
-          cacheEl.textContent = `${Number(d.cache_mb).toFixed(1)}\u00a0MB`;
-        }
-
-        if (d.active_preset !== undefined) {
-          const prevId = activePresetLive ? activePresetLive.id : "";
-          const nextId = d.active_preset ? d.active_preset.id : "";
-          const nextCnt = d.active_preset ? (d.active_preset.units || []).length : 0;
-          const prevCnt = activePresetLive ? (activePresetLive.units || []).length : 0;
-          activePresetLive = d.active_preset || null;
-          if (d.preset_summary) {
-            presetsState.enabled = Boolean(d.preset_summary.enabled);
-            if (d.preset_summary.active_id) presetsState.active_id = d.preset_summary.active_id;
-          }
-          if (prevId !== nextId || prevCnt !== nextCnt) {
-            syncPresetStatusBadges();
-            renderLiveBoardTwin(latestAiMemory);
-          }
-        }
-
-        const m = d.metrics || {};
-        const memOcr = (d.ai_memory && d.ai_memory.ocr) || (latestAiMemory && latestAiMemory.ocr) || null;
-        if (memOcr && memOcr.is_question_round) {
-          document.getElementById("kpiRound").textContent = "R?";
-        } else if (m.round && m.round !== "-") {
-          document.getElementById("kpiRound").textContent = m.round === "?" ? "R?" : `R${m.round}`;
-        } else if (memOcr && memOcr.round !== undefined && memOcr.round !== null) {
-          document.getElementById("kpiRound").textContent = `R${memOcr.round}`;
-        } else {
-          document.getElementById("kpiRound").textContent = "-";
-        }
-        if ((m.money !== undefined && m.money !== "-") || (m.level !== undefined && m.level !== "-")) {
-          document.getElementById("kpiMoney").textContent = `${m.money} 金 / ${m.level} 本`;
-        } else if (memOcr && (memOcr.money !== undefined || memOcr.level !== undefined)) {
-          document.getElementById("kpiMoney").textContent = `${memOcr.money ?? "-"} 金 / ${memOcr.level ?? "-"} 本`;
-        } else {
-          document.getElementById("kpiMoney").textContent = "- 金 / - 本";
-        }
-        document.getElementById("kpiSteps").textContent = String(m.steps || 0);
-        document.getElementById("kpiAction").textContent = m.last_action || "等待启动";
-        if (d.manual) applyManualState(d.manual);
-
-        if (d.ai_memory && !d.ai_memory.empty) {
-          const sig = (d.ai_memory.ts !== undefined && d.ai_memory.ts !== null)
-            ? String(d.ai_memory.ts)
-            : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop]);
-          if (sig !== lastMemSig) {
-            lastMemSig = sig;
-            renderAiMemory(d.ai_memory);
-          }
-        } else if (latestAiMemory !== null) {
-          clearAiMemoryView(false);
-        }
-
-        if (d.screenshot_ts) {
-          latestAvailableShotTs = d.screenshot_ts;
-          const autoStream = Boolean((document.getElementById("chkShotAutoStream") || {}).checked !== false);
-          // 仅在（1）首次载入初始化几何尺寸，或（2）用户主动切到「实机原图」且开启自动流时拉取图片
-          if (lastShotTs === 0) {
-            fetchScreenshotFrame(d.screenshot_ts, d.screenshot_time || "", false);
-          } else if (liveViewMode === "shot" && autoStream && d.screenshot_ts !== lastShotTs) {
-            fetchScreenshotFrame(d.screenshot_ts, d.screenshot_time || "", true);
-          }
-        }
-      } catch (e) {
-      } finally {
-        clearTimeout(timeout);
-        pollingInFlight = false;
-      }
-    }
-
-    // ── 静帧识别区域（ROI）与长宽比校准弹窗（零轮询 · PointerEvent 8手柄拖拽） ──
-    const ROI_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
-    let roiState = {
-      nodes: [],
-      aspectMode: "auto",
-      shopExpanded: true,
-      frameW: 1280,
-      frameH: 720,
-      hasScreenshot: false,
-      autoViewport: null,
-      defaults: {},
-      viewportOverride: null,
-      roiOverrides: {},
-      activeKey: "viewport",
-      dirty: false,
-    };
-    let roiDragState = null;
-
-    function _clampRoiRect(rc, minSpan) {
-      const ms = minSpan || 0.015;
-      let nx = Number(rc[0]);
-      let ny = Number(rc[1]);
-      let nw = Number(rc[2]);
-      let nh = Number(rc[3]);
-      if (!Number.isFinite(nx)) nx = 0;
-      if (!Number.isFinite(ny)) ny = 0;
-      if (!Number.isFinite(nw)) nw = ms;
-      if (!Number.isFinite(nh)) nh = ms;
-      nx = Math.max(0, Math.min(1 - ms, nx));
-      ny = Math.max(0, Math.min(1 - ms, ny));
-      nw = Math.max(ms, Math.min(1 - nx, nw));
-      nh = Math.max(ms, Math.min(1 - ny, nh));
-      return [
-        Math.round(nx * 1e6) / 1e6,
-        Math.round(ny * 1e6) / 1e6,
-        Math.round(nw * 1e6) / 1e6,
-        Math.round(nh * 1e6) / 1e6,
-      ];
-    }
-
-    function _getRoiRect(key) {
-      if (key === "viewport") {
-        return roiState.viewportOverride || roiState.defaults.viewport || [0, 0, 1, 1];
-      }
-      return roiState.roiOverrides[key] || roiState.defaults[key] || [0.1, 0.1, 0.2, 0.1];
-    }
-
-    function _isRoiModified(key) {
-      return key === "viewport" ? Boolean(roiState.viewportOverride) : Boolean(roiState.roiOverrides[key]);
-    }
-
-    function _setRoiRect(key, rc) {
-      const minSpan = key === "viewport" ? 0.35 : 0.015;
-      const clean = _clampRoiRect(rc, minSpan);
-      if (key === "viewport") {
-        if (clean[0] <= 0.002 && clean[1] <= 0.002 && clean[2] >= 0.996 && clean[3] >= 0.996) {
-          roiState.viewportOverride = null;
-        } else {
-          roiState.viewportOverride = clean;
-          if (roiState.aspectMode === "16:9") {
-            roiState.aspectMode = "custom";
-            const sel = document.getElementById("roiAspectSel");
-            if (sel) sel.value = "custom";
-          }
-        }
-      } else {
-        roiState.roiOverrides[key] = clean;
-      }
-      roiState.dirty = true;
-    }
-
-    function _updateRoiStageAspect() {
-      const inner = document.getElementById("roiStageInner");
-      const outer = inner ? inner.parentElement : null;
-      if (!inner || !outer) return;
-      const w = Math.max(16, Number(roiState.frameW) || 1280);
-      const h = Math.max(16, Number(roiState.frameH) || 720);
-      const ar = w / h;
-      const availW = Math.max(120, outer.clientWidth - 16);
-      const availH = Math.max(120, outer.clientHeight - 16);
-      let boxW = availW;
-      let boxH = boxW / ar;
-      if (boxH > availH) {
-        boxH = availH;
-        boxW = boxH * ar;
-      }
-      inner.style.width = `${Math.floor(boxW)}px`;
-      inner.style.height = `${Math.floor(boxH)}px`;
-      inner.style.aspectRatio = `${w} / ${h}`;
-      const infoEl = document.getElementById("roiFrameInfo");
-      if (infoEl) {
-        infoEl.textContent = `参考帧：${w}×${h}（比例 ${ar.toFixed(3)} · ${roiState.hasScreenshot ? "已加载静帧" : "参考网格"}）`;
-      }
-    }
-
-    function _loadRoiSnapshotImage() {
-      const img = document.getElementById("roiStageImg");
-      const empty = document.getElementById("roiStageEmpty");
-      if (!img || !empty) return;
-      if (!roiState.hasScreenshot) {
-        img.style.display = "none";
-        img.removeAttribute("src");
-        empty.style.display = "flex";
-        return;
-      }
-      img.onload = () => {
-        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          roiState.frameW = img.naturalWidth;
-          roiState.frameH = img.naturalHeight;
-        }
-        img.style.display = "block";
-        empty.style.display = "none";
-        _updateRoiStageAspect();
-      };
-      img.onerror = () => {
-        img.style.display = "none";
-        empty.style.display = "flex";
-      };
-      img.src = `/api/screenshot?fmt=jpeg&q=88&t=${Date.now()}`;
-    }
-
-    function _applyRoiPayload(data, keepDraft) {
-      if (!data || !data.ok) return;
-      roiState.nodes = Array.isArray(data.nodes) ? data.nodes : roiState.nodes;
-      const fr = data.frame || {};
-      roiState.frameW = Number(fr.width) || 1280;
-      roiState.frameH = Number(fr.height) || 720;
-      roiState.hasScreenshot = Boolean(fr.has_screenshot);
-      roiState.autoViewport = Array.isArray(fr.auto_viewport) ? fr.auto_viewport : null;
-      roiState.defaults = data.defaults || {};
-
-      const sel = document.getElementById("roiAspectSel");
-      if (sel && Array.isArray(data.aspect_presets) && data.aspect_presets.length) {
-        const prevVal = keepDraft ? roiState.aspectMode : String((data.config && data.config.aspect_mode) || "auto");
-        sel.innerHTML = data.aspect_presets
-          .map(p => `<option value="${escHtml(p.id)}">${escHtml(p.label)}</option>`)
-          .join("");
-        sel.value = prevVal;
-      }
-
-      if (!keepDraft) {
-        const cfg = data.config || {};
-        roiState.aspectMode = String(cfg.aspect_mode || "auto");
-        roiState.viewportOverride = Array.isArray(cfg.viewport) ? cfg.viewport.slice(0, 4) : null;
-        roiState.roiOverrides = {};
-        if (cfg.rois && typeof cfg.rois === "object") {
-          for (const [k, v] of Object.entries(cfg.rois)) {
-            if (Array.isArray(v) && v.length === 4) {
-              roiState.roiOverrides[k] = v.slice(0, 4);
-            }
-          }
-        }
-        roiState.dirty = false;
-        if (sel) sel.value = roiState.aspectMode;
-      }
-
-      const cntHint = document.getElementById("roiNodeCountHint");
-      if (cntHint) cntHint.textContent = `${roiState.nodes.length} 个可编辑节点 · 静帧预览`;
-      const autoTag = document.getElementById("roiAutoVpTag");
-      if (autoTag) {
-        if (roiState.autoViewport && (roiState.autoViewport[0] > 0.005 || roiState.autoViewport[1] > 0.005)) {
-          autoTag.textContent = `检测到黑边 (${(roiState.autoViewport[2] * 100).toFixed(1)}%×${(roiState.autoViewport[3] * 100).toFixed(1)}%)`;
-        } else {
-          autoTag.textContent = roiState.hasScreenshot ? "无明显黑边" : "";
-        }
-      }
-      const btnExp = document.getElementById("btnRoiCamExp");
-      const btnCol = document.getElementById("btnRoiCamCol");
-      if (btnExp) btnExp.classList.toggle("btn-sync", Boolean(roiState.shopExpanded));
-      if (btnCol) btnCol.classList.toggle("btn-sync", !roiState.shopExpanded);
-
-      _updateRoiStageAspect();
-      renderRoiNodeList();
-      renderRoiBoxes();
-      syncRoiCoordInputs();
-    }
-
-    function renderRoiNodeList() {
-      const box = document.getElementById("roiNodeList");
-      if (!box) return;
-      let modCnt = roiState.viewportOverride ? 1 : 0;
-      modCnt += Object.keys(roiState.roiOverrides).length;
-      const modTag = document.getElementById("roiModCountTag");
-      if (modTag) modTag.textContent = `${modCnt} 项自定义`;
-      box.innerHTML = roiState.nodes.map(n => {
-        const isAct = n.key === roiState.activeKey;
-        const isMod = _isRoiModified(n.key);
-        const isVp = n.key === "viewport";
-        return `<button type="button" class="roi-node-btn${isAct ? " active" : ""}${isVp ? " is-vp" : ""}" onclick="selectRoiNode(${jsAttr(n.key)})">`
-          + `<span class="roi-node-title">${escHtml(n.label)}<span class="roi-node-key">(${escHtml(n.key)})</span></span>`
-          + (isMod ? `<span class="roi-badge-mod">已改</span>` : "")
-          + `</button>`;
-      }).join("");
-    }
-
-    function syncRoiCoordInputs() {
-      const key = roiState.activeKey || "viewport";
-      const meta = roiState.nodes.find(n => n.key === key) || { label: key, hint: "" };
-      const rc = _getRoiRect(key);
-      const nameEl = document.getElementById("roiActiveNodeName");
-      if (nameEl) nameEl.textContent = `当前：${meta.label}`;
-      const hintEl = document.getElementById("roiActiveNodeHint");
-      if (hintEl) hintEl.textContent = meta.hint || "";
-      const roEl = document.getElementById("roiCoordReadout");
-      if (roEl) {
-        roEl.textContent = `X=${(rc[0] * 100).toFixed(2)}%, Y=${(rc[1] * 100).toFixed(2)}%, W=${(rc[2] * 100).toFixed(2)}%, H=${(rc[3] * 100).toFixed(2)}%`;
-      }
-      const inX = document.getElementById("roiInX");
-      const inY = document.getElementById("roiInY");
-      const inW = document.getElementById("roiInW");
-      const inH = document.getElementById("roiInH");
-      if (inX) inX.value = (rc[0] * 100).toFixed(2);
-      if (inY) inY.value = (rc[1] * 100).toFixed(2);
-      if (inW) inW.value = (rc[2] * 100).toFixed(2);
-      if (inH) inH.value = (rc[3] * 100).toFixed(2);
-      const stEl = document.getElementById("roiSaveStatus");
-      if (stEl) {
-        stEl.textContent = roiState.dirty
-          ? "有未保存更改，请点击左下角「保存生效」"
-          : "修改后点击左下角「保存生效」写入 presets/roi_overrides.json";
-      }
-    }
-
-    function renderRoiBoxes() {
-      const layer = document.getElementById("roiBoxesLayer");
-      if (!layer) return;
-      layer.innerHTML = "";
-      for (const n of roiState.nodes) {
-        const key = n.key;
-        const rc = _getRoiRect(key);
-        const isAct = key === roiState.activeKey;
-        const isVp = key === "viewport";
-        const isMod = _isRoiModified(key);
-        const div = document.createElement("div");
-        div.className = "roi-box"
-          + (isVp ? " is-viewport" : "")
-          + (isMod ? " is-modified" : "")
-          + (isAct ? " is-active" : "");
-        div.dataset.key = key;
-        div.style.left = `${rc[0] * 100}%`;
-        div.style.top = `${rc[1] * 100}%`;
-        div.style.width = `${rc[2] * 100}%`;
-        div.style.height = `${rc[3] * 100}%`;
-
-        const tag = document.createElement("span");
-        tag.className = "roi-box-tag";
-        tag.textContent = isVp ? "有效画面" : n.label.replace(/（.*?）/g, "");
-        div.appendChild(tag);
-
-        div.addEventListener("pointerdown", (ev) => {
-          if (ev.target && ev.target.classList && ev.target.classList.contains("roi-handle")) return;
-          ev.stopPropagation();
-          if (roiState.activeKey !== key) {
-            roiState.activeKey = key;
-            renderRoiNodeList();
-            renderRoiBoxes();
-            syncRoiCoordInputs();
-            const freshBox = layer.querySelector(`.roi-box[data-key="${key}"]`);
-            if (freshBox) _beginRoiDrag(ev, freshBox, key, "move");
-            return;
-          }
-          _beginRoiDrag(ev, div, key, "move");
-        });
-
-        if (isAct) {
-          for (const dir of ROI_HANDLES) {
-            const hd = document.createElement("span");
-            hd.className = "roi-handle";
-            hd.dataset.dir = dir;
-            hd.addEventListener("pointerdown", (ev) => {
-              ev.stopPropagation();
-              _beginRoiDrag(ev, hd, key, dir);
-            });
-            div.appendChild(hd);
-          }
-        }
-        layer.appendChild(div);
-      }
-    }
-
-    function _beginRoiDrag(ev, captureEl, key, mode) {
-      const inner = document.getElementById("roiStageInner");
-      if (!inner) return;
-      const bounds = inner.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
-      const startRect = _getRoiRect(key).slice(0, 4);
-      roiDragState = {
-        key,
-        mode,
-        pointerId: ev.pointerId,
-        captureEl,
-        startX: ev.clientX,
-        startY: ev.clientY,
-        boundsW: bounds.width,
-        boundsH: bounds.height,
-        startRect,
-      };
-      try {
-        captureEl.setPointerCapture(ev.pointerId);
-      } catch (_e) {}
-      const onMove = (mev) => {
-        if (!roiDragState || mev.pointerId !== roiDragState.pointerId) return;
-        const dx = (mev.clientX - roiDragState.startX) / roiDragState.boundsW;
-        const dy = (mev.clientY - roiDragState.startY) / roiDragState.boundsH;
-        const minSpan = roiDragState.key === "viewport" ? 0.35 : 0.015;
-        let [x, y, w, h] = roiDragState.startRect;
-        let x2 = x + w;
-        let y2 = y + h;
-        const m = roiDragState.mode;
-        if (m === "move") {
-          x = Math.max(0, Math.min(1 - w, x + dx));
-          y = Math.max(0, Math.min(1 - h, y + dy));
-          _setRoiRect(roiDragState.key, [x, y, w, h]);
-        } else {
-          if (m.includes("w")) x = Math.max(0, Math.min(x2 - minSpan, x + dx));
-          if (m.includes("e")) x2 = Math.min(1, Math.max(x + minSpan, x2 + dx));
-          if (m.includes("n")) y = Math.max(0, Math.min(y2 - minSpan, y + dy));
-          if (m.includes("s")) y2 = Math.min(1, Math.max(y + minSpan, y2 + dy));
-          _setRoiRect(roiDragState.key, [x, y, x2 - x, y2 - y]);
-        }
-        const layer = document.getElementById("roiBoxesLayer");
-        const activeDiv = layer ? layer.querySelector(`.roi-box[data-key="${roiDragState.key}"]`) : null;
-        const cur = _getRoiRect(roiDragState.key);
-        if (activeDiv) {
-          activeDiv.style.left = `${cur[0] * 100}%`;
-          activeDiv.style.top = `${cur[1] * 100}%`;
-          activeDiv.style.width = `${cur[2] * 100}%`;
-          activeDiv.style.height = `${cur[3] * 100}%`;
-          activeDiv.classList.toggle("is-modified", _isRoiModified(roiDragState.key));
-        }
-        syncRoiCoordInputs();
-      };
-      const onEnd = (uev) => {
-        if (!roiDragState || uev.pointerId !== roiDragState.pointerId) return;
-        try {
-          roiDragState.captureEl.releasePointerCapture(uev.pointerId);
-        } catch (_e) {}
-        captureEl.removeEventListener("pointermove", onMove);
-        captureEl.removeEventListener("pointerup", onEnd);
-        captureEl.removeEventListener("pointercancel", onEnd);
-        roiDragState = null;
-        renderRoiNodeList();
-      };
-      captureEl.addEventListener("pointermove", onMove);
-      captureEl.addEventListener("pointerup", onEnd);
-      captureEl.addEventListener("pointercancel", onEnd);
-    }
-
-    function selectRoiNode(key) {
-      roiState.activeKey = String(key || "viewport");
-      renderRoiNodeList();
-      renderRoiBoxes();
-      syncRoiCoordInputs();
-    }
-
-    function onRoiCoordInputChange() {
-      const x = (parseFloat((document.getElementById("roiInX") || {}).value) || 0) / 100;
-      const y = (parseFloat((document.getElementById("roiInY") || {}).value) || 0) / 100;
-      const w = (parseFloat((document.getElementById("roiInW") || {}).value) || 0) / 100;
-      const h = (parseFloat((document.getElementById("roiInH") || {}).value) || 0) / 100;
-      _setRoiRect(roiState.activeKey, [x, y, w, h]);
-      renderRoiNodeList();
-      renderRoiBoxes();
-      syncRoiCoordInputs();
-    }
-
-    async function _fetchRoiConfig(aspectPreview, keepDraft) {
-      const qs = new URLSearchParams();
-      if (aspectPreview) qs.set("aspect_mode", aspectPreview);
-      qs.set("shop_expanded", roiState.shopExpanded ? "1" : "0");
-      const r = await fetch(`/api/roi-config?${qs.toString()}`, { cache: "no-store" });
-      const data = await r.json();
-      if (!r.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${r.status}`);
-      }
-      _applyRoiPayload(data, keepDraft);
-      return data;
-    }
-
-    async function openRoiEditor() {
-      const dlg = document.getElementById("roiEditorDialog");
-      if (!dlg) return;
-      if (!dlg._roiCloseBound) {
-        dlg._roiCloseBound = true;
-        dlg.addEventListener("close", () => {
-          dlg.returnValue = "";
-          roiDragState = null;
-        });
-      }
-      if (!dlg.open) dlg.showModal();
-      try {
-        await _fetchRoiConfig("", false);
-        _loadRoiSnapshotImage();
-      } catch (e) {
-        showToast(`读取识别区配置失败：${e.message || e}`);
-      }
-    }
-
-    function closeRoiEditor() {
-      const dlg = document.getElementById("roiEditorDialog");
-      if (dlg && dlg.open) dlg.close("cancel");
-    }
-
-    async function onRoiAspectChange() {
-      const sel = document.getElementById("roiAspectSel");
-      const mode = sel ? String(sel.value || "auto") : "auto";
-      roiState.aspectMode = mode;
-      if (mode === "16:9") {
-        roiState.viewportOverride = null;
-      }
-      roiState.dirty = true;
-      try {
-        await _fetchRoiConfig(mode, true);
-      } catch (e) {
-        showToast(`切换比例预览失败：${e.message || e}`);
-      }
-    }
-
-    async function onRoiCamModeChange(expanded) {
-      roiState.shopExpanded = Boolean(expanded);
-      try {
-        await _fetchRoiConfig(roiState.aspectMode, true);
-      } catch (e) {
-        showToast(`切换参考视角失败：${e.message || e}`);
-      }
-    }
-
-    function resetCurrentRoiNode() {
-      const key = roiState.activeKey;
-      if (key === "viewport") {
-        roiState.viewportOverride = null;
-      } else {
-        delete roiState.roiOverrides[key];
-      }
-      roiState.dirty = true;
-      renderRoiNodeList();
-      renderRoiBoxes();
-      syncRoiCoordInputs();
-    }
-
-    async function resetAllRoiNodes() {
-      try {
-        const r = await fetch("/api/roi-config/reset", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ aspect_mode: roiState.aspectMode || "auto" }),
-        });
-        const data = await r.json();
-        if (!r.ok || !data.ok) {
-          showToast(`重置失败：${data.error || r.status}`);
-          return;
-        }
-        _applyRoiPayload(data, false);
-        showToast("已重置全部识别区为默认坐标");
-      } catch (e) {
-        showToast(`重置失败：${e.message || e}`);
-      }
-    }
-
-    async function captureFreshRoiFrame() {
-      const btn = document.getElementById("btnRoiGrab");
-      if (btn) btn.disabled = true;
-      try {
-        const devEl = document.getElementById("selDevice");
-        const dev = devEl ? String(devEl.value || "auto") : "auto";
-        const r = await fetch("/api/capture-frame", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ device: dev }),
-        });
-        const data = await r.json();
-        if (!r.ok || !data.ok) {
-          showToast(data.message || data.error || "抓帧失败，请确认模拟器或游戏窗口已连接");
-          return;
-        }
-        await _fetchRoiConfig(roiState.aspectMode, true);
-        _loadRoiSnapshotImage();
-        showToast("已抓取最新静帧");
-      } catch (e) {
-        showToast(`抓帧失败：${e.message || e}`);
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    }
-
-    async function saveRoiConfig() {
-      const btn = document.getElementById("btnRoiSave");
-      if (btn) btn.disabled = true;
-      try {
-        const payload = {
-          aspect_mode: roiState.aspectMode || "auto",
-          viewport: roiState.viewportOverride,
-          rois: roiState.roiOverrides,
-        };
-        const r = await fetch("/api/roi-config", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const data = await r.json();
-        if (!r.ok || !data.ok) {
-          showToast(`保存失败：${data.error || r.status}`);
-          return;
-        }
-        _applyRoiPayload(data, false);
-        showToast("识别区与比例配置已保存并热生效");
-        const dlg = document.getElementById("roiEditorDialog");
-        if (dlg && dlg.open) dlg.close("save");
-      } catch (e) {
-        showToast(`保存失败：${e.message || e}`);
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    }
-
-    window.addEventListener("resize", () => {
-      renderShotOverlay(latestAiMemory);
-      const roiDlg = document.getElementById("roiEditorDialog");
-      if (roiDlg && roiDlg.open) _updateRoiStageAspect();
-    });
-    enhanceAllSelects();
-    initMainTabs();
-    initMemEditor();
-    renderEmptySlotsPlaceholders();
-    loadMeta();
-    scanDevices();
-    pollStatus();
-    setInterval(() => {
-      if (!document.hidden) pollStatus();
-    }, 800);
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) pollStatus();
-    });
   </script>
+  <script src="/ui/board.js"></script>
+  <script src="/ui/calibration.js"></script>
+  <script src="/ui/console.js"></script>
 </body>
 </html>

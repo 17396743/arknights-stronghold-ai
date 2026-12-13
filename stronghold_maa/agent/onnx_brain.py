@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import sys
 from pathlib import Path
@@ -282,6 +283,7 @@ class OnnxStrongholdBrain:
         self.last_ethan_action_note: str = ""
         self.custom_preset: dict[str, Any] | None = None
         self.last_preset_action_note: str = ""
+        self.last_decision: dict[str, Any] = {}
         # 动态转型接力状态（pivot_coop / pivot_solo）：前期规则等核，命中核心锚点后热切专精 ONNX
         self.pivot_mode: str | None = None
         self._pivot_teacher: Any = None
@@ -417,7 +419,7 @@ class OnnxStrongholdBrain:
             return True
         return False
 
-    def _find_weakest_non_preset_bench_sell(self, mask: np.ndarray) -> int | None:
+    def _find_weakest_non_preset_bench_sell(self, mask: np.ndarray, *, min_gain: int = 0) -> int | None:
         """在整备区找出最弱的未穿装非预设干员售出动作，找不到返回 None。"""
         best_act: int | None = None
         best_key: tuple[int, int, float, int] | None = None
@@ -425,7 +427,7 @@ class OnnxStrongholdBrain:
             a_id = ACT_SELL_START + idx
             if a_id >= mask.shape[0] or not bool(mask[a_id]):
                 continue
-            if u.equips or self._is_preset_protected_unit(u.spec.name):
+            if u.equips or u.sell_value() < min_gain or self._is_preset_protected_unit(u.spec.name):
                 continue
             if u.spec.name == "伊桑":
                 continue
@@ -474,24 +476,20 @@ class OnnxStrongholdBrain:
                 not self.env.in_promo_shop
                 and auto_sell
                 and bkt >= 4
-                and (eff_price > self.env.money or len(self.env.bench) >= BENCH_CAPACITY)
+                and (eff_price > self.env.money or (len(self.env.bench) >= BENCH_CAPACITY and len(self.env.board) >= self.env.deploy_cap))
             ):
-                if blocked_high is None or (bkt, int(card.tier)) > (blocked_high[0], blocked_high[1]):
-                    blocked_high = (bkt, int(card.tier), card.name, eff_price)
+                # 只把一步可完成的售出方案纳入优先级，避免高价目标挡住可买的次选。
+                sale = self._find_weakest_non_preset_bench_sell(mask, min_gain=eff_price - self.env.money)
+                if sale is not None and (blocked_high is None or (bkt, int(card.tier)) > blocked_high[:2]):
+                    blocked_high = (bkt, int(card.tier), card.name, sale)
 
         if best_buy is not None:
             return best_buy[1], best_buy[2]
-
         if blocked_high is not None:
-            sell_act = self._find_weakest_non_preset_bench_sell(mask)
-            if sell_act is not None:
-                s_idx = sell_act - ACT_SELL_START
-                s_name = self.env.bench[s_idx].spec.name
-                _b, _t, want_nm, want_p = blocked_high
-                # 若是缺钱，需确认卖掉该卡至少能凑到目标费用（按保守 1 金/高阶按阶估算）
-                est_gain = max(1, int(self.env.bench[s_idx].spec.tier) - 1) if self.env.bench[s_idx].spec.tier >= 2 else 1
-                if len(self.env.bench) >= BENCH_CAPACITY or (self.env.money + est_gain) >= want_p:
-                    return sell_act, f"[预设阵容·腾位凑钱] 售出整备#{s_idx}「{s_name}」以购入预设目标「{want_nm}」"
+            _, _, want_nm, sell_act = blocked_high
+            idx = sell_act - ACT_SELL_START
+            unit = self.env.bench[idx]
+            return sell_act, f"[预设阵容·腾位凑钱] 售出整备#{idx}「{unit.spec.name}」收回 {unit.sell_value()} 金，准备购买「{want_nm}」"
         return None
 
     def _guard_preset_sell(
@@ -501,27 +499,27 @@ class OnnxStrongholdBrain:
         masked_logits: np.ndarray | None = None,
     ) -> tuple[int, str | None]:
         """拦截 AI 误卖仍在预设保护名单内的整备区干员。"""
-        if not self.custom_preset or self.env.in_promo_shop:
+        if not self.custom_preset:
             return act, None
         if not (ACT_SELL_START <= act < ACT_SELL_START + len(self.env.bench)):
             return act, None
         u = self.env.bench[act - ACT_SELL_START]
         if not self._is_preset_protected_unit(u.spec.name):
             return act, None
-        # 若整备已满且场上全员均受保护无可替代售出，放行防止死锁
+        # 满整备晋升也须尊重保护。没有替代动作时停止自动采购。
         alt_mask = mask.copy()
         for idx, bu in enumerate(self.env.bench):
             sa = ACT_SELL_START + idx
             if sa < alt_mask.shape[0] and self._is_preset_protected_unit(bu.spec.name):
                 alt_mask[sa] = False
         if not alt_mask.any():
-            return act, None
+            return ACT_END_BALANCED, f"[预设阵容·禁卖保护] 无可安全出售的替补，保留「{u.spec.name}」"
         if masked_logits is not None:
             alt_logits = np.where(alt_mask, masked_logits, -1e9)
             alt_act = int(np.argmax(alt_logits))
             if 0 <= alt_act < alt_mask.shape[0] and bool(alt_mask[alt_act]) and not bool(np.all(alt_logits <= -1e8)):
                 return alt_act, f"[预设阵容·禁卖保护] 已拦截误卖「{u.spec.name}」，改执行 {self.action_name(alt_act)}"
-        weak_sell = self._find_weakest_non_preset_bench_sell(alt_mask)
+        weak_sell = self._find_weakest_non_preset_bench_sell(alt_mask) if self.env.in_promo_shop else None
         if weak_sell is not None:
             return weak_sell, f"[预设阵容·禁卖保护] 已拦截误卖「{u.spec.name}」，改卖非预设替补#{weak_sell - ACT_SELL_START}"
         if ACT_END_BALANCED < alt_mask.shape[0] and bool(alt_mask[ACT_END_BALANCED]):
@@ -554,10 +552,10 @@ class OnnxStrongholdBrain:
             return act, None
         min_tier = min(missing_tiers)
         max_tier = max(missing_tiers)
-        ref_cost = int(getattr(self.env, "refresh_cost", 2) or 2)
+        ref_cost = int(self.env.refresh_cost)
         if int(getattr(self.env, "free_refreshes", 0) or 0) > 0:
             ref_cost = 0
-        can_refresh = ACT_REFRESH < mask.shape[0] and bool(mask[ACT_REFRESH])
+        can_refresh = not self.env.frozen and ACT_REFRESH < mask.shape[0] and bool(mask[ACT_REFRESH])
         can_upgrade = ACT_UPGRADE < mask.shape[0] and bool(mask[ACT_UPGRADE])
         cannot_guard = self.env.strategy_id == "band_cannot" and self.env.round_num < 14
         min_keep = 5 if cannot_guard else 3
@@ -1110,6 +1108,7 @@ class OnnxStrongholdBrain:
                         self._override_ocr_round = r_in
                     elif self._override_ocr_round > self._override_round:
                         self._override_ocr_round = self._override_round
+                self.last_decision = {}
                 self.env.done = False
                 self.env.steps_this_round = 0
                 self.env.refreshes_this_round = 0
@@ -1153,6 +1152,7 @@ class OnnxStrongholdBrain:
             # 跨回合同步估算被动休整/战斗叠层（含折桠/乌啾转永久乌萨斯层），避免影子环境整局 0 层误导模型在低本死刷！
             self._advance_shadow_layers(r_in - self._last_synced_round)
         self.env.done = False
+        self.last_decision = {}
         self.env.steps_this_round = 0
         self.env.refreshes_this_round = 0
         if hasattr(self.env, "paid_refreshes_this_round"):
@@ -1166,6 +1166,7 @@ class OnnxStrongholdBrain:
             self._refresh_wave_preview(r_in)
 
     def _reset_shadow_env(self) -> None:
+        self.last_decision = {}
         self.env.reset(seed=2026)
         if self.env.in_strategy_pick:
             self.env.step(ACT_PICK_STRAT_START)
@@ -1623,10 +1624,8 @@ class OnnxStrongholdBrain:
         if "layers" in self._override_locked_fields:
             return
         steps = max(1, min(3, int(rounds_elapsed)))
-        roster_locked = ("board" in self._override_locked_fields) or ("bench" in self._override_locked_fields)
+        # 叠层按刚打完的真实阵容结算。重新选人会把上一回合弹回的干员虚记上场。
         for _ in range(steps):
-            if not roster_locked:
-                self.env._auto_select_roster()
             counts = self.env._covenant_counts()
             active = dict(self.env._active_covenants(counts))
             active_set = set(active.keys())
@@ -1805,6 +1804,8 @@ class OnnxStrongholdBrain:
                     cores = card.op_spec.core_covenants
                     if cores and all(c in self.avoid_covenants for c in cores):
                         filtered[act] = False
+        if self.env.frozen and not self.env.in_promo_shop:
+            filtered[ACT_REFRESH] = False
         # 实机去噪：屏蔽无意义的冻结开关（商店无未买卡、已冻结防重复解冻、或手里资金 >= 4 仍在大买特刷时冻了马上会被刷掉）
         if ACT_FREEZE < filtered.shape[0] and filtered[ACT_FREEZE]:
             has_unbought = any((not c.bought) and c.name for c in self.env.shop)
@@ -1919,6 +1920,8 @@ class OnnxStrongholdBrain:
         self,
         board_unit_records: dict[tuple[int, int], str],
         board_unit_meta: dict[tuple[int, int], dict[str, Any]] | None = None,
+        *,
+        verified_empty: bool = False,
     ) -> bool:
         """
         将影子环境的 env.board / env.bench 与实机已确认站位（board_unit_records）逐名对齐：
@@ -1926,8 +1929,17 @@ class OnnxStrongholdBrain:
           - 保留既有精锐态与装备属性，未上场的影子干员退回 env.bench（受 BENCH_CAPACITY 上限保护）；
           - 若用户已手动锁定 board，则不覆盖。
         """
-        if "board" in self._override_locked_fields or not board_unit_records:
+        if "board" in self._override_locked_fields:
             return False
+        if not board_unit_records:
+            # 只有 HUD 确认全空且整备仍在时才撤销规划器的预排阵容。
+            if (not verified_empty or "bench" in self._override_locked_fields
+                    or len(self.env.bench) + len(self.env.board) > BENCH_CAPACITY):
+                return False
+            self.env.bench.extend(self.env.board)
+            self.env.board = []
+            self.env.last_placement = TacticalPlacer.summarize_placements(self.env.map_data, [])
+            return True
         meta_map = board_unit_meta or {}
         live_entries: list[tuple[tuple[int, int], str, dict[str, Any]]] = []
         for cell, raw_nm in sorted(board_unit_records.items()):
@@ -2023,61 +2035,92 @@ class OnnxStrongholdBrain:
                 mask[ACT_END_TURTLE] = True
             return mask
 
-        # 仅在选择动作时覆盖，不能泄漏到训练、env.step 或下一次决策。
+        # 凑钱、冻结和预设的候选搜索也会直接读商店。临时隐藏已失败的卡位，
+        # 避免卖出替补后仍然无法购买。保留卡位编号和原始识别结果。
+        hidden = [card for card in env.shop if ACT_BUY_START + card.slot in blocked and not card.bought]
         env.action_mask = live_mask
         try:
+            for card in hidden:
+                card.bought = True
             return self.predict_action()
         finally:
+            for card in hidden:
+                card.bought = False
             if previous is None:
                 del env.action_mask
             else:
                 env.action_mask = previous
 
     def predict_action(self) -> tuple[int, float]:
-        """返回 (最优合法动作 ID, 策略置信度/价值参考)；本回合被封锁升本时临时屏蔽升本动作。"""
-        if self.upgrade_blocked_round == self.env.round_num:
-            prev_cost = self.env.upgrade_cost
-            self.env.upgrade_cost = 99
-            try:
-                return self._predict_action_impl()
-            finally:
-                self.env.upgrade_cost = prev_cost
-        return self._predict_action_impl()
+        """记录实际输出的动作及原因。禁止升本时临时提高价格，结束后还原。"""
+        env = self.env
+        prev_cost = env.upgrade_cost
+        self.teacher.last_reason = ""
+        if self.upgrade_blocked_round == env.round_num:
+            env.upgrade_cost = max(99, env.money + 1)
+        try:
+            action, value = self._predict_action_impl()
+        finally:
+            env.upgrade_cost = prev_cost
+        label = self.action_name(action)
+        if ACT_BUY_START <= action < ACT_BUY_START + len(env.shop):
+            label += " " + env.shop[action - ACT_BUY_START].name
+        elif ACT_SELL_START <= action < ACT_SELL_START + len(env.bench):
+            label += " " + env.bench[action - ACT_SELL_START].spec.name
+        self.last_decision = {
+            "round": int(env.round_num), "action": int(action), "label": label,
+            "reason": (self.last_preset_action_note or self.last_ethan_action_note
+                       or self.last_pivot_action_note or self.teacher.last_reason or ("ONNX 模型决策" if self.session is not None else "规则决策")),
+        }
+        return action, value
+
+    def _select_rule_action(self, mask: np.ndarray, *, pivot: bool = False) -> int:
+        """统一规则和转型规则的可用动作。在计算卖牌预算之前排除受保护的整备位。"""
+        env = self.env
+        legal = mask.copy()
+        if self.custom_preset:
+            for idx, unit in enumerate(env.bench):
+                if self._is_preset_protected_unit(unit.spec.name):
+                    legal[ACT_SELL_START + idx] = False
+        if not legal.any():
+            self.last_preset_action_note = "[预设阵容·禁卖保护] 无可安全出售的替补，暂停采购"
+            return ACT_END_BALANCED
+
+        # 非法购买有可能只是差钱，不能全部隐藏。只有明确避开的卡不参与选阵与凑钱。
+        hidden = []
+        if self.avoid_covenants and not env.in_promo_shop:
+            for card in env.shop:
+                if card.bought or card.op_spec is None:
+                    continue
+                cores = card.op_spec.core_covenants
+                if cores and all(c in self.avoid_covenants for c in cores):
+                    hidden.append(card)
+        previous = env.__dict__.get("action_mask")
+        env.action_mask = legal.copy
+        try:
+            for card in hidden:
+                card.bought = True
+            if pivot:
+                act = int(self._pivot_teacher.select_action(env, allow_pivot_update=False))
+            else:
+                act = self.teacher.select_action(env)
+        finally:
+            for card in hidden:
+                card.bought = False
+            if previous is None:
+                del env.action_mask
+            else:
+                env.action_mask = previous
+        if 0 <= act < len(legal) and legal[act]:
+            return act
+        self.teacher.last_reason = "原动作不可用，改用合法动作"
+        for alternate in (ACT_END_TURTLE, ACT_END_BALANCED):
+            if legal[alternate]:
+                return alternate
+        return int(np.flatnonzero(legal)[0])
 
     def _predict_action_with_teacher(self, mask: np.ndarray) -> tuple[int, float]:
-        """使用纯规则老师引擎选择动作，严格遵守避开阵营过滤与合法动作掩码。"""
-        hidden: list[int] = []
-        if self.avoid_covenants and not self.env.in_promo_shop:
-            for s, card in enumerate(self.env.shop):
-                if (
-                    not card.bought
-                    and card.kind == "operator"
-                    and card.op_spec is not None
-                    and card.op_spec.core_covenants
-                    and all(c in self.avoid_covenants for c in card.op_spec.core_covenants)
-                ):
-                    card.bought = True
-                    hidden.append(s)
-        try:
-            act = self.teacher.select_action(self.env)
-            # 若规则触发了被实机去噪掩码拦截的动作（如资金充裕时的无效冻结），跳过冻结再选一次
-            if (act < 0 or act >= mask.shape[0] or not bool(mask[act])) and act == ACT_FREEZE:
-                prev_frz = self.env.frozen
-                self.env.frozen = True
-                try:
-                    act = self.teacher.select_action(self.env)
-                finally:
-                    self.env.frozen = prev_frz
-            if act < 0 or act >= mask.shape[0] or not bool(mask[act]):
-                if ACT_END_TURTLE < mask.shape[0] and bool(mask[ACT_END_TURTLE]):
-                    act = ACT_END_TURTLE
-                else:
-                    valid = np.flatnonzero(mask)
-                    act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
-            return act, 1.0
-        finally:
-            for s in hidden:
-                self.env.shop[s].bought = False
+        return self._select_rule_action(mask), 1.0
 
     def _refresh_ethan_round_counter(self) -> None:
         cur_r = int(getattr(self.env, "round_num", 1) or 1)
@@ -2145,6 +2188,7 @@ class OnnxStrongholdBrain:
                 unit.spec.name == "伊桑"
                 and not unit.equips
                 and not self._is_preset_board_unit("伊桑")
+                and not self._is_preset_protected_unit("伊桑")
                 and act_id < mask.shape[0]
                 and bool(mask[act_id])
             ):
@@ -2253,39 +2297,8 @@ class OnnxStrongholdBrain:
         if self._pivot_teacher is None:
             act_fb, _ = self._predict_action_with_teacher(mask)
             return act_fb, "默认规则老师"
-        hidden: list[int] = []
-        if self.avoid_covenants and not self.env.in_promo_shop:
-            for s, card in enumerate(self.env.shop):
-                if (
-                    not card.bought
-                    and card.kind == "operator"
-                    and card.op_spec is not None
-                    and card.op_spec.core_covenants
-                    and all(c in self.avoid_covenants for c in card.op_spec.core_covenants)
-                ):
-                    card.bought = True
-                    hidden.append(s)
-        try:
-            act = int(self._pivot_teacher.select_action(self.env, allow_pivot_update=False))
-            tag = str(getattr(self._pivot_teacher, "last_action_tag", "") or "")
-            if (act < 0 or act >= mask.shape[0] or not bool(mask[act])) and act == ACT_FREEZE:
-                prev_frz = self.env.frozen
-                self.env.frozen = True
-                try:
-                    act = int(self._pivot_teacher.select_action(self.env, allow_pivot_update=False))
-                    tag = str(getattr(self._pivot_teacher, "last_action_tag", "") or tag)
-                finally:
-                    self.env.frozen = prev_frz
-            if act < 0 or act >= mask.shape[0] or not bool(mask[act]):
-                if ACT_END_TURTLE < mask.shape[0] and bool(mask[ACT_END_TURTLE]):
-                    act = ACT_END_TURTLE
-                else:
-                    valid = np.flatnonzero(mask)
-                    act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
-            return act, tag
-        finally:
-            for s in hidden:
-                self.env.shop[s].bought = False
+        action = self._select_rule_action(mask, pivot=True)
+        return action, str(getattr(self._pivot_teacher, "last_action_tag", "") or "")
 
     def _apply_pivot_sell_guard(
         self,
@@ -2518,24 +2531,17 @@ class OnnxStrongholdBrain:
                 self.model_loaded_path = None
                 self._model_focus_hint = self._pivot_locked_faction
                 self.is_v7_tile_model = False
+                self.is_v8_model = False
                 self._sync_env_v7_mode()
-                fb_mask = self._apply_avoid_mask(self.env.action_mask())
-                prev_env_focus = self.env.focus_faction
-                self.env.focus_faction = self._pivot_locked_faction
-                try:
-                    fb_act, fb_tag = self._predict_action_with_pivot_teacher(fb_mask)
-                finally:
-                    self.env.focus_faction = prev_env_focus
-                self.last_pivot_action_tag = fb_tag
-                fb_act, _, _ = self._apply_pivot_sell_guard(fb_act, fb_mask, None)
-                return fb_act, 1.0
-            self.session = None
-            self.model_loaded_path = None
-            self._model_focus_hint = None
-            self.is_v7_tile_model = False
-            self._sync_env_v7_mode()
-            fb_mask = self._apply_avoid_mask(self.env.action_mask())
-            return self._predict_action_with_teacher(fb_mask)
+            else:
+                self.session = None
+                self.model_loaded_path = None
+                self._model_focus_hint = None
+                self.is_v7_tile_model = False
+                self.is_v8_model = False
+                self._sync_env_v7_mode()
+            # 会话已卸载，走与正常规则模式相同的完整预设、转型和禁卖检查。
+            return self._predict_action_impl()
         val = float(value[0]) if np.ndim(value) > 0 else float(value)
         # 伊桑即买即卖最高优先拦截（置于 session.run 成功之后，确保 ORT 异常回退逻辑不受影响）
         ethan_sell = self._find_instant_sell_ethan_action(mask)
@@ -2734,6 +2740,12 @@ class OnnxStrongholdBrain:
                 return best_eq_act
 
         return None
+
+    def fork_for_preview(self) -> OnnxStrongholdBrain:
+        """独立复制推演状态。只共享只读目录和不可复制的 ONNX 推理会话。"""
+        shared = [self.env.catalog, self.session]
+        shared.extend(item.get("session") for item in self._pivot_sess_cache.values())
+        return copy.deepcopy(self, {id(obj): obj for obj in shared if obj is not None})
 
     def apply_shadow_action(self, action: int) -> None:
         """在影子环境中同步推进非终结动作，确保多步连买/升本/穿装状态一致（拦截拜松单步误触发全店扫货；锁定阵容时不触发自动重排）。"""

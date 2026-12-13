@@ -171,6 +171,7 @@
       "model_path": "models/best.onnx",
       "dry_run": false,
       "auto_ready": true,
+      "auto_recover": true,
       "max_actions_per_round": 28
     },
     "post_delay": 1000,
@@ -221,11 +222,11 @@
     ]
   },
   "Stronghold_SettlementReport": {
-    "doc": "单局模式仅登记 S.W.E.E.P. 报告，保持结算画面并结束任务",
+    "doc": "单局结算按胜负标题兜底。活动主页也有 S.W.E.E.P. 报告入口，不能据此判定已结算。",
     "enabled": false,
     "recognition": "OCR",
-    "expected": "S[. ]*W[. ]*E[. ]*E[. ]*P[. ]*报告",
-    "roi": [920, 0, 360, 210],
+    "expected": "模拟(完成|中断)",
+    "roi": [65, 156, 450, 160],
     "action": "Custom",
     "custom_action": "Stronghold_MatchFlow",
     "custom_action_param": {"step": "settlement", "auto_next": false},

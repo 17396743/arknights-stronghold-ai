@@ -391,6 +391,7 @@ class StrongholdRulePolicy:
 
     def __init__(self, *, debug: bool = False):
         self.debug = debug
+        self.last_reason = ""
         self._locked_faction: str | None = None
         self._last_round_seen: int = 99
         self._planned_v7_posture: str = "blue_turtle"
@@ -398,6 +399,7 @@ class StrongholdRulePolicy:
         self._v7_plan_sig: tuple[int, int, int] = (-1, -1, -1)
 
     def reset_episode_state(self) -> None:
+        self.last_reason = ""
         self._locked_faction = None
         self._last_round_seen = 0
         self._planned_v7_posture = "blue_turtle"
@@ -409,97 +411,83 @@ class StrongholdRulePolicy:
         return FACTION_PROFILES.get(primary, FACTION_PROFILES["乌萨斯"])
 
     def select_action(self, env: StrongholdRLEnv) -> int:
+        """保留训练接口。决策理由独立于动作，不改变环境和模型输入。"""
         mask = env.action_mask()
-
-        # V7 逐格部署阶段：四步协同前瞻规划全队落格并返回精确合法棋盘格动作 (28..55)
-        if getattr(env, "in_placement_phase", False):
-            return self._pick_v7_placement_tile(env, mask)
-
         if env.in_strategy_pick or env.round_num < self._last_round_seen:
             self.reset_episode_state()
         self._last_round_seen = env.round_num
+        if env.done:
+            action, reason = ACT_END_BALANCED, "对局已结束"
+        elif env.in_placement_phase:
+            action, reason = self._pick_v7_placement_tile(env, mask), "按地形和队伍站位部署"
+        elif env.in_strategy_pick:
+            action, reason = self._pick_strategy(env, mask), "结合禁选阵营选择开局策略"
+        else:
+            primary = self._resolve_primary_faction(env)
+            if env.in_promo_shop:
+                action = self._pick_promo_action(env, mask, primary)
+                reason = "领取免费晋升" if ACT_BUY_START <= action < ACT_BUY_START + SHOP_SLOTS else "为晋升腾位"
+            else:
+                action, reason = self._plan_rest(env, mask, primary, self._compute_gold_reserve(env))
+        self.last_reason = reason
+        return action
 
-        # 0. Turn 0 开局选策
-        if env.in_strategy_pick:
-            return self._pick_strategy(env, mask)
-
-        primary = self._resolve_primary_faction(env)
-        reserve = self._compute_gold_reserve(env)
-
-        # 1. 0 元三选一晋升商店
-        if env.in_promo_shop:
-            return self._pick_promo_action(env, mask, primary)
-
-        # 1b. 伊桑即买即卖强优先：整备区存在伊桑且当前人数最多盟约已锁定为主阵营时立刻卖出抽体系卡（防止占满整备或误攒三合一）
+    def _plan_rest(
+        self, env: StrongholdRLEnv, mask: np.ndarray, primary: str, reserve: int
+    ) -> tuple[int, str]:
+        """按优先级规划一次休整动作。每步按当前可用资金、锁定状态和实际可售位重算。"""
         if env.level >= 2 and env.bench:
-            top_c_eth_now = env._most_common_covenant(exclude_name="伊桑", prefer_active=True)
-            if top_c_eth_now == primary:
-                for _ei, _eu in enumerate(env.bench):
-                    _ea = ACT_SELL_START + _ei
-                    if _eu.spec.name == "伊桑" and _ea < mask.shape[0] and mask[_ea]:
-                        return _ea
+            if env._most_common_covenant(exclude_name="伊桑", prefer_active=True) == primary:
+                for idx, unit in enumerate(env.bench):
+                    action = ACT_SELL_START + idx
+                    if unit.spec.name == "伊桑" and mask[action]:
+                        return action, f"售出伊桑，抽取{primary}干员"
 
-        # 2. 必抢神器与正期望消耗品（含持有高价值对子时秒抢『拟态物质』直升精锐）
-        eco_act = self._pick_urgent_consumable_or_artifact(env, mask, primary, reserve)
-        if eco_act >= 0:
-            return eco_act
+        action = self._pick_urgent_consumable_or_artifact(env, mask, primary, reserve)
+        if action >= 0:
+            return action, "优先获取人口或经济道具"
+        action = self._handle_equipment(env, mask, primary, reserve)
+        if action >= 0:
+            return action, "处理装备与合成"
+        action = self._clean_bench_and_cashout(env, mask, primary)
+        if action >= 0:
+            return action, "整理整备区，回收资金"
 
-        # 3. 禁疗毒装销毁、顶级装备二合一与精准边际战力穿戴路由
-        eq_act = self._handle_equipment(env, mask, primary, reserve)
-        if eq_act >= 0:
-            return eq_act
+        buys = self._score_shop_cards(env, mask, primary, reserve)
+        if buys and buys[0][0] >= 84.0:
+            return buys[0][2], "优先购买高价值卡"
+        action = self._sell_to_afford_key_card(env, mask, primary)
+        if action >= 0:
+            return action, "变现闲置干员以购买关键卡"
+        if self._should_upgrade_now(env, mask, primary, reserve, buys):
+            return ACT_UPGRADE, "免费提升调度等级" if env.upgrade_cost == 0 else "提升调度等级，解锁高阶卡"
+        threshold = 34.0 if env.round_num <= 4 else (38.0 if sum(u.elite for u in env.board) < 5 else 42.0)
+        if buys and buys[0][0] >= threshold:
+            return buys[0][2], f"补强{primary}阵容"
 
-        # 4. 整备区纯净清理、套现与反劫持解救
-        clean_act = self._clean_bench_and_cashout(env, mask, primary)
-        if clean_act >= 0:
-            return clean_act
+        # 关键卡差钱时连免费刷新也会换掉卡面。先保留本店，再考虑低优先级消费。
+        if self._has_unaffordable_critical_lock(env, primary):
+            if mask[ACT_FREEZE] and not env.frozen:
+                return ACT_FREEZE, "资金不足，保留关键卡到下回合"
+            if env.frozen:
+                return self._pick_posture(env, mask), "保留已冻结的关键卡"
 
-        # 5. 对商店可买卡牌打分
-        scored_buys = self._score_shop_cards(env, mask, primary, reserve)
+        if self._should_refresh_now(env, mask, primary, reserve, buys):
+            action = self._find_free_roll_operator_buy(env, mask, primary, reserve)
+            if action >= 0:
+                return action, "先购买能提供刷新收益的干员"
+            return ACT_REFRESH, "使用免费刷新" if env.free_refreshes or not env.refresh_cost else f"继续搜索{primary}阵容"
 
-        # 5a. 超高优先必买卡
-        if scored_buys and scored_buys[0][0] >= 84.0:
-            return scored_buys[0][2]
-
-        # 5b. 缺 1~4 金买下关键三合一/6核核心/魔王/Mon3tr/变形同构转职搭档/高阶拟态物质 -> 卖闲置整备位凑钱！
-        sell_key = self._sell_to_afford_key_card(env, mask, primary)
-        if sell_key >= 0:
-            return sell_key
-
-        # 6. 双阶段精准升本（含沙洲梦魇减费跳本与残血防裸升护本）
-        if self._should_upgrade_now(env, mask, primary, reserve, scored_buys):
-            return ACT_UPGRADE
-
-        # 7. 购买中高价值卡
-        el_board = sum(1 for u in env.board if u.elite)
-        buy_th = 34.0 if env.round_num <= 4 else (38.0 if el_board < 5 else 42.0)
-        if scored_buys and scored_buys[0][0] >= buy_th:
-            return scored_buys[0][2]
-
-        # 8. 积极 D 牌刷新（含差钱关键牌护锁与 avail==2 尾款让渡）
-        if self._should_refresh_now(env, mask, primary, reserve, scored_buys):
-            nindong_act = self._find_free_roll_operator_buy(env, mask, primary, reserve)
-            if nindong_act >= 0:
-                return nindong_act
-            return ACT_REFRESH
-
-        # 9. 回合末榨干尾款（0 浪费金）
-        tail_act = self._spend_remaining_gold(env, mask, primary, reserve, scored_buys)
-        if tail_act >= 0:
-            return tail_act
-
-        # 9b. 坎诺特（利滚利）回合末差 1 金凑满 5 金吃利息时，变现 1 张闲置 0 星散卡
+        action = self._spend_remaining_gold(env, mask, primary, reserve, buys)
+        if action >= 0:
+            return action, "使用预留资金以外的余款"
         if env.strategy_id == "band_cannot" and env.round_num < 14 and env.money == 4:
-            topup_sell = self._sell_disposable_for_cannot_interest(env, mask, primary)
-            if topup_sell >= 0:
-                return topup_sell
-
-        # 10. 冻结下回合必买卡
+            action = self._sell_disposable_for_cannot_interest(env, mask, primary)
+            if action >= 0:
+                return action, "凑满 5 金获取利息"
         if self._should_freeze_shop(env, mask, primary):
-            return ACT_FREEZE
-
-        # 11. 公开地图特殊地形 + 咽喉保护评估择优阵型
-        return self._pick_posture(env, mask)
+            return ACT_FREEZE, "保留有价值的商店卡"
+        return self._pick_posture(env, mask), "结束采购，按敌方波次摆阵"
 
     # =========================================================================
     # 0. Ban 表动态感知开局选策
@@ -1142,11 +1130,9 @@ class StrongholdRulePolicy:
                     return act
                 eff_p = env._effective_card_price(card)
                 if env.money < eff_p and env.bench:
-                    avail_sell = sum(u.sell_value() for u in env.bench if self._is_disposable_unit(env, u, primary, strict=False))
-                    if env.money + avail_sell >= eff_p:
-                        sell_a = self._pick_weakest_sell(env, mask, primary, only_disposable=True)
-                        if sell_a >= 0:
-                            return sell_a
+                    sale = self._fund_purchase(env, mask, primary, eff_p - env.money)
+                    if sale >= 0:
+                        return sale
 
         all_u = env._all_units()
         elite_names = {u.spec.name for u in all_u if u.elite}
@@ -2490,6 +2476,33 @@ class StrongholdRulePolicy:
     # =========================================================================
     # 6b. 卖闲置整备位凑钱买关键卡
     # =========================================================================
+    def _fund_purchase(
+        self, env: StrongholdRLEnv, mask: np.ndarray, primary: str, deficit: int,
+        exclude_name: str | None = None,
+    ) -> int:
+        """资金预算只包含本步允许卖出的闲置卡，且须给后续购买留出一步。"""
+        candidates = mask.copy()
+        sales = {}
+        for idx, unit in enumerate(env.bench):
+            action = ACT_SELL_START + idx
+            if not mask[action]:
+                continue
+            if unit.spec.name == exclude_name or not self._is_disposable_unit(env, unit, primary, strict=False):
+                candidates[action] = False
+                continue
+            sales[action] = unit.sell_value()
+        remaining = 45 - env.steps_this_round - 1
+        if remaining <= 0 or sum(sales.values()) < deficit:
+            return -1
+        if remaining < len(sales):
+            for action, gain in sales.items():
+                rest = sorted((v for a, v in sales.items() if a != action), reverse=True)
+                if gain + sum(rest[:remaining - 1]) < deficit:
+                    candidates[action] = False
+            if not candidates[ACT_SELL_START:ACT_SELL_START + BENCH_CAPACITY].any():
+                return -1
+        return self._pick_weakest_sell(env, candidates, primary)
+
     def _sell_to_afford_key_card(
         self,
         env: StrongholdRLEnv,
@@ -2537,15 +2550,9 @@ class StrongholdRulePolicy:
                 is_urgent_heal = (env.round_num >= 5 and not has_any_healer and op.is_healer and op.max_targets >= 3)
 
                 if is_instant_merge or is_missing_6core or is_god or is_urgent_heal:
-                    disposable_gold = sum(
-                        u.sell_value()
-                        for u in env.bench
-                        if u.spec.name != op.name and self._is_disposable_unit(env, u, primary, strict=False)
-                    )
-                    if disposable_gold >= deficit:
-                        sell_a = self._pick_weakest_sell(env, mask, primary, exclude_name=op.name, only_disposable=True)
-                        if sell_a >= 0:
-                            return sell_a
+                    sale = self._fund_purchase(env, mask, primary, deficit, op.name)
+                    if sale >= 0:
+                        return sale
 
             elif card.kind == "equipment" and card.eq_spec is not None:
                 is_valid_combo = primary_cnt < 6 and (
@@ -2572,15 +2579,9 @@ class StrongholdRulePolicy:
                 )
                 if is_valid_combo or is_valid_mimic or is_final_s_eq or is_kaz_tutor:
                     exclude_nm = best_mimic.name if best_mimic is not None else None
-                    disposable_gold = sum(
-                        u.sell_value()
-                        for u in env.bench
-                        if u.spec.name != exclude_nm and self._is_disposable_unit(env, u, primary, strict=False)
-                    )
-                    if disposable_gold >= deficit:
-                        sell_a = self._pick_weakest_sell(env, mask, primary, exclude_name=exclude_nm, only_disposable=True)
-                        if sell_a >= 0:
-                            return sell_a
+                    sale = self._fund_purchase(env, mask, primary, deficit, exclude_nm)
+                    if sale >= 0:
+                        return sale
         return -1
 
     # =========================================================================
@@ -2815,12 +2816,7 @@ class StrongholdRulePolicy:
                     if mask[a] and env.shop[s].kind == "equipment" and env.shop[s].eq_spec is not None:
                         if self._kaz_is_good_battle_equip(env.shop[s].eq_spec) and env._effective_card_price(env.shop[s]) <= avail:
                             return False
-        if env.free_refreshes <= 0 and avail <= 2 and self._has_unaffordable_critical_lock(env, primary):
-            return False
-
-        if env.free_refreshes > 0:
-            if avail == 0 and self._has_unaffordable_critical_lock(env, primary):
-                return False
+        if env.free_refreshes > 0 or env.refresh_cost == 0:
             return True
         if env.strategy_id == "band_siracusa" and not env._siracusa_refunded_this_round and env.money >= env.refresh_cost:
             return True
@@ -2934,10 +2930,6 @@ class StrongholdRulePolicy:
             if (env.level == 1 and env.round_num >= 3 and env.upgrade_cost <= 3) or (env.level >= 2 and env.upgrade_cost <= 3) or env.round_num >= 10:
                 return ACT_UPGRADE
 
-        if (not env.frozen) and mask[ACT_REFRESH] and surplus >= env.refresh_cost and env.paid_refreshes_this_round < 12:
-            if not self._has_shop_worth_freezing(env, primary):
-                return ACT_REFRESH
-
         allow_early_flex = not self._primary_has_multi_t1(env, primary)
         filtered_buys: list[tuple[float, int, int]] = []
         for sc, eff_p, act in scored_buys:
@@ -2965,6 +2957,11 @@ class StrongholdRulePolicy:
             if sc > 0.0 and env.money - eff_p >= reserve and env.shop[act - ACT_BUY_START].kind == "equipment":
                 return act
 
+        # 尾款尝试搜下一轮可锁的卡。最后一轮、已冻结或没有购买/锁店机会时不空刷。
+        if not env.frozen and mask[ACT_REFRESH] and surplus >= env.refresh_cost:
+            can_keep = env.round_num < TOTAL_ROUNDS and env.steps_this_round < 44
+            if (surplus > env.refresh_cost or can_keep) and not self._has_shop_worth_freezing(env, primary):
+                return ACT_REFRESH
         return -1
 
     def _sell_disposable_for_cannot_interest(

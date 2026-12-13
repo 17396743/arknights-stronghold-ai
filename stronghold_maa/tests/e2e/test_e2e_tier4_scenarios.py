@@ -210,8 +210,10 @@ def test_t4_02_complex_2801_rest_turn_closure_freeze_m12_and_overlay(
     assert snap["ocr"].get("hp") == 24
     assert (snap["ocr"].get("covenant_layers") or {}).get("炎") == 9
     assert snap["ocr"]["round"] == 5 and snap["ocr"]["level"] == 4 and snap["ocr"]["remaining_deploy_raw"] == 2
-    # OCR 原始可放数为 2，模拟部署后前端使用的有效值须同步扣减。
-    assert snap["ocr"]["remaining_deploy"] == snap["ocr"]["remaining_deploy_eff"] == 0
+    # 预览只写入独立计划，实机棋盘和实机可放数均不得被模拟部署改动。
+    assert snap["ocr"]["remaining_deploy"] == snap["ocr"]["remaining_deploy_eff"] == 2
+    assert snap["preview"]["input_count"] == 0 and not dev.clicks and not dev.swipes
+    assert snap["preview"]["actions"] and snap["board"]["live_count"] == 0
     assert snap["match"]["map_id"] == "m12"
     assert not any(c.get("terrain_kind") == "high" for c in snap["board"]["cells"])
     eq0 = next((e for e in snap["equip_slots"] if e["slot"] == 0), None)
@@ -588,7 +590,7 @@ def test_t4_06_full_regression_and_readonly_zero_pollution(
     stronghold_debug_baseline: dict[str, tuple[int, str]],
     tmp_path: Path,
 ) -> None:
-    """T4-06: 校验 E2E 与单测全量回归期间 stronghold_maa/debug/ 零污染、只读目录零修改与 118 例 E2E 收集。"""
+    """T4-06: 校验 E2E 与单测全量回归期间 stronghold_maa/debug/ 零污染、只读目录零修改与四层 E2E 及工作台测试的收集。"""
     # 1) 先校验 E2E 夹具与前置用例本身未污染仓库工作区 stronghold_maa/debug/ 与只读目录
     dbg_dir = MAA_ROOT / "debug"
     before_unit_dbg = snapshot_tree_hashes(dbg_dir, ignore_names=("__pycache__", ".pytest_cache", "maafw.log"))
@@ -645,7 +647,13 @@ def test_t4_06_full_regression_and_readonly_zero_pollution(
             encoding="utf-8",
             timeout=30.0,
         )
-        assert col.returncode == 0 and "118 tests collected" in col.stdout, f"E2E 收集异常:\n{col.stdout}\n{col.stderr}"
+        assert col.returncode == 0, f"E2E 收集异常:\n{col.stdout}\n{col.stderr}"
+
+        # 单独核对各层基线，新增工作台或其他测试不能掩盖原有用例丢失。
+        for tier, count in enumerate((50, 50, 12, 6), start=1):
+            cases = [line for line in col.stdout.splitlines() if f"test_e2e_tier{tier}_" in line and "::" in line]
+            assert len(cases) >= count, f"Tier {tier} 收集到 {len(cases)} 个用例，至少需要 {count} 个"
+        assert col.stdout.count("test_workbench.py::") >= 4
 
     # 3) 全部回归完成后再次确认 stronghold_maa/debug/ 与第三方只读目录及 2.8.01 数据目录零修改
     after_unit_dbg = snapshot_tree_hashes(dbg_dir, ignore_names=("__pycache__", ".pytest_cache", "maafw.log"))

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import os
 from functools import wraps
 import sys
 from pathlib import Path
@@ -62,6 +63,9 @@ def _select_target(preference, windows, devices):
 
 def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any]]:
     global _TOOLKIT_INITED
+    # find_adb_devices 会启动 MuMuManager 等外部 Qt 程序，它们不支持测试用的 offscreen 平台。
+    if os.environ.get("STRONGHOLD_TEST_NO_DEVICES") == "1":
+        return [], []
     from maa.toolkit import Toolkit
 
     if init_toolkit and not _TOOLKIT_INITED:
@@ -234,6 +238,7 @@ def _register_local_resource(core: StrongholdAgentController):
                     context,
                     context.tasker.controller.post_screencap().wait().get(),
                     ui_scale=sc_scale,
+                    strategy_id=cfg_sc.get("strategy_id"),
                 ),
             )
             return CustomAction.RunResult(success=ok)
@@ -244,7 +249,34 @@ def _register_local_resource(core: StrongholdAgentController):
     return res
 
 
-def _auto_flow_override(auto_next: bool, common: dict[str, Any]) -> dict[str, Any]:
+_OPENING_NODES = ("Stronghold_FlowEnterQuickSim", "Stronghold_FlowStartSimulation",
+                  "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad")
+
+
+def _at_opening_screen(tasker: Any) -> bool:
+    """仅在启动帧已是活动主页或开局准备页时，给单局任务开放开局步骤。"""
+    from maa.pipeline import JRecognitionType, JTemplateMatch
+
+    try:
+        image = tasker.controller.post_screencap().wait().get()
+        if image is None or not image.size:
+            return False
+        for name in _OPENING_NODES:
+            recognition = tasker.resource.get_node_data(name)["recognition"]
+            if recognition["type"] != "TemplateMatch":
+                continue
+            job = tasker.post_recognition(
+                JRecognitionType.TemplateMatch, JTemplateMatch(**recognition["param"]), image,
+            )
+            detail = job.wait().get()
+            if detail and detail.nodes and detail.nodes[0].recognition.hit:
+                return True
+    except Exception as exc:
+        print(f"[单局] 检查开局页失败，保留局内接管模式：{exc}", flush=True)
+    return False
+
+
+def _auto_flow_override(auto_next: bool, common: dict[str, Any], *, at_opening: bool = False) -> dict[str, Any]:
     # 确认准备弹窗在 OCR 与实际点击之间也可能被用户接管。
     nodes = {
         name: {"action": "Custom", "custom_action": "Stronghold_GuardedClick",
@@ -255,10 +287,9 @@ def _auto_flow_override(auto_next: bool, common: dict[str, Any]) -> dict[str, An
         nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
         return nodes
     # 保留断线重连和本局选策。结算节点记账后终止管线，不点击返回主页。
-    for name in ("Stronghold_FlowEnterQuickSim", "Stronghold_FlowStartSimulation",
-                 "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad",
-                 "Stronghold_FlowConfirmInfoOcr"):
-        nodes[name] = {"enabled": False}
+    if not at_opening:
+        for name in (*_OPENING_NODES, "Stronghold_FlowConfirmInfoOcr"):
+            nodes[name] = {"enabled": False}
     nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
     for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr", "Stronghold_SettlementReport"):
         nodes[name] = {
@@ -307,7 +338,7 @@ def run_task(
     cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in ("rule", "teacher") else model_path
     print(f"🐱 StrongholdMAA V7 (2.8.01) 实机助手 | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
     print(
-        f"   模式: {mode} | 策略: {strategy_id or '默认'} | 地图: {map_id or '默认'} | "
+        f"   模式: {mode} | 策略: {strategy_id or '默认'} | 地图: {map_id or '自动识别'} | "
         f"自动避开: {sorted(brain.avoid_covenants) or '无'} | 快捷键: {prefer_hotkeys} | UI缩放: {int(ui_scale * 100)}% | 自动连开下一局: {auto_next}",
         flush=True,
     )
@@ -355,7 +386,7 @@ def run_task(
         entry = "Stronghold_ScreenSelfCheck"
         override = {
             "Stronghold_ScreenSelfCheck": {
-                "custom_action_param": {"ui_scale": ui_scale}
+                "custom_action_param": {"ui_scale": ui_scale, "strategy_id": strategy_id}
             }
         }
     elif mode == "dry":
@@ -385,10 +416,13 @@ def run_task(
                 "custom_action_param": {**common_param, "dry_run": False}
             },
             "Stronghold_ExecuteRestTurn": {
-                "custom_action_param": {**common_param, "dry_run": False, "auto_ready": True}
+                "custom_action_param": {**common_param, "dry_run": False, "auto_ready": True, "auto_recover": True}
             },
         }
-        override.update(_auto_flow_override(auto_next, common_param))
+        at_opening = not auto_next and _at_opening_screen(tasker)
+        if not auto_next:
+            print("[单局] " + ("从开局界面启动" if at_opening else "接管当前对局") + "，结算后保留报告", flush=True)
+        override.update(_auto_flow_override(auto_next, common_param, at_opening=at_opening))
 
     print(f"🚀 已启动任务 [{entry}]（按 Ctrl+C 可随时安全停止）...\n")
     try:

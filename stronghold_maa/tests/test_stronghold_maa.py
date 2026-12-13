@@ -246,9 +246,12 @@ class StrongholdMaaTests(unittest.TestCase):
 
             # 2) 实机模式（mock controller）：正常发出买卡点击、部署拖拽、定朝向拖拽与就绪点击
             ctrl_live = _FakeController(img)
+            # 每次购买双击后扣 2 金。固定回报 4 金会正确触发两次未成交保护。
+            core.vision.read_money = lambda *a, **kw: max(0, 4 - 2 * (len(ctrl_live.clicks) // 2))
             res_live = core.execute_rest_turn(None, ctrl_live, {"brain": "teacher", "dry_run": False, "auto_ready": True, "max_actions_per_round": 4})
             self.assertGreater(len(ctrl_live.clicks), 0)
             self.assertEqual(res_live["posture"], "blue_turtle")
+            self.assertEqual(sum("买商店卡位" in a for a in res_live["actions"]), 2)
 
 
     def test_ban_covenant_detection_and_onnx_obs_sync(self) -> None:

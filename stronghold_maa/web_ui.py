@@ -17,6 +17,7 @@ import argparse
 import atexit
 import ctypes
 import datetime as dt
+import io
 import json
 import math
 import os
@@ -27,6 +28,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Iterator
 from ctypes import wintypes
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -230,6 +232,59 @@ def _read_onnx_input_dims_fast(model_path: Path) -> tuple[int, int]:
         else 0
     )
     return obs_dim, num_actions
+
+
+def _live_output_lines(proc: subprocess.Popen[bytes]) -> Iterator[str]:
+    """只等待任务进程，退出后排空管道，不等待继承了写句柄的辅助进程。"""
+    stream = proc.stdout
+    if stream is None:
+        return
+    if not isinstance(stream, io.FileIO):
+        # 内存流没有可轮询的系统管道。
+        for line in stream:
+            yield line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+        return
+
+    fd = stream.fileno()
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+        handle = msvcrt.get_osfhandle(fd)
+    else:
+        os.set_blocking(fd, False)
+
+    pending = bytearray()
+    drain_until = None
+    while True:
+        # 先查询退出状态再读，避免在最后一次写入和进程结束之间漏掉尾行。
+        if drain_until is None and proc.poll() is not None:
+            drain_until = time.monotonic() + 0.5
+        try:
+            size = 65536
+            if os.name == "nt":
+                # Windows 的匿名管道在旧版 Python 中不能设置成非阻塞。
+                available, _ = _winapi.PeekNamedPipe(handle, 0)
+                size = min(size, available)
+            chunk = stream.read(size) if size else None
+        except BrokenPipeError:
+            break
+        if chunk == b"":
+            break
+        if chunk is None:
+            if drain_until is not None:
+                break
+            time.sleep(0.03)
+            continue
+        pending.extend(chunk)
+        parts = pending.split(b"\n")
+        pending = parts.pop()
+        for line in parts:
+            yield line.decode("utf-8", "replace")
+        # 即使辅助进程持续输出，也要为本次任务的收尾设置上限。
+        if drain_until is not None and time.monotonic() >= drain_until:
+            break
+    if pending:
+        yield pending.decode("utf-8", "replace")
 
 
 class _WindowsJobGuard:
@@ -840,7 +895,7 @@ class StrongholdWebController:
         self._cache_mb: float = 0.0
         self._cache_scan_ts: float = 0.0
         self._job_guard = _WindowsJobGuard()
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
         self._log_reader: threading.Thread | None = None
         self._sync_proc: subprocess.Popen[str] | None = None
         self._syncing: bool = False
@@ -869,7 +924,7 @@ class StrongholdWebController:
         if reset_memory_on_init and not live_task_running(self.debug_dir):
             self.reset_session_memory(reason="程序启动自动重置", log_if_empty=False)
         self._get_debug_cache_mb(force=True)
-        self.append_log("system", "🐱 PRTS 卫戍协议 V7 控制台已就绪！默认全十阵营开放，支持启动自动重置旧记忆与可视化 AI 记忆纠错。")
+        self.append_log("system", "作战台已就绪。选择任务模式后即可启动。")
 
     def _default_manual_control(self) -> dict[str, Any]:
         return {
@@ -1490,12 +1545,8 @@ class StrongholdWebController:
                 raw_json = line.split("[StrongholdMAA 自检报告]", 1)[1].strip()
                 rep = json.loads(raw_json)
                 self._live_metrics["self_check"] = rep
-                if rep.get("round") is not None:
-                    self._live_metrics["round"] = str(rep["round"])
-                if rep.get("money") is not None:
-                    self._live_metrics["money"] = str(rep["money"])
-                if rep.get("level") is not None:
-                    self._live_metrics["level"] = str(rep["level"])
+                for key in ("round", "money", "level"):
+                    self._live_metrics[key] = str(rep[key]) if rep.get(key) is not None else "-"
                 self._live_metrics["last_action"] = f"自检完成 ({rep.get('resolution', '?')})"
             except Exception:
                 pass
@@ -1991,6 +2042,8 @@ class StrongholdWebController:
                 with control_lock(self.control_file):
                     mc_reset = self.get_manual_control()
                     mc_reset.update(paused=False, pending_commands=[])
+                    if mode == "auto":
+                        mc_reset["pause_before_ready"] = False
                     self._write_manual_control(mc_reset)
             except OSError as exc:
                 return False, f"初始化手动控制失败：{exc}"
@@ -2000,10 +2053,8 @@ class StrongholdWebController:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+                # 使用原始二进制管道，避免按行读取时因半行或未关闭的写端永久阻塞。
+                bufsize=0,
                 env=env,
                 creationflags=creationflags,
             )
@@ -2024,6 +2075,9 @@ class StrongholdWebController:
                 "avoid_covenants": avoid_list,
             }
             self._live_metrics["steps"] = 0
+            self._live_metrics["self_check"] = None
+            if mode == "check":
+                self._live_metrics.update(round="-", money="-", level="-")
             self._live_metrics["last_action"] = f"已启动 ({mode})"
             proc = self._proc
 
@@ -2065,24 +2119,34 @@ class StrongholdWebController:
             return "ok"
         return "info"
 
-    def _pump_process_output(self, proc: subprocess.Popen[str]) -> None:
-        assert proc.stdout is not None
+    def _pump_process_output(self, proc: subprocess.Popen[bytes]) -> None:
         try:
-            for raw in proc.stdout:
+            for raw in _live_output_lines(proc):
                 line = raw.rstrip("\r\n")
                 if not line or self._is_noisy_mumu_ipc_line(line):
                     continue
                 self.append_log(self._process_log_level(line), line)
+        except (OSError, ValueError) as exc:
+            self.append_log("error", f"实机日志读取失败：{exc}")
         finally:
+            if proc.stdout is not None and hasattr(proc.stdout, "close"):
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             code = proc.wait()
             with self._lock:
-                cleanup_debug_cache(self.debug_dir)
-                self._get_debug_cache_mb(force=True)
-                self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
-                if self._proc is proc:
-                    self._proc = None
-                    self._log_reader = None
-                    self._status = "idle"
+                try:
+                    self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
+                    cleanup_debug_cache(self.debug_dir)
+                    self._get_debug_cache_mb(force=True)
+                except OSError as exc:
+                    self.append_log("warn", f"实机收尾清理失败：{exc}")
+                finally:
+                    if self._proc is proc:
+                        self._proc = None
+                        self._log_reader = None
+                        self._status = "idle"
 
     def stop_task(self) -> tuple[bool, str]:
         with self._lock:
@@ -2864,8 +2928,12 @@ class StrongholdWebController:
         core_set = set(self._catalog.core_covenants)
         add_set = set(self._catalog.additional_covenants)
 
-        if "map_id" not in locked and match_d.get("map_id") in self._catalog.maps:
-            ctrl.match_map_id = str(match_d["map_id"])
+        if "map_id" not in locked:
+            # 旧快照在未识图时也会填入影子环境的随机初始地图。纠正其他字段不能把它锁定。
+            if match_d.get("map_locked") is False:
+                ctrl.match_map_id = None
+            elif match_d.get("map_id") in self._catalog.maps:
+                ctrl.match_map_id = str(match_d["map_id"])
         if "strategy_id" not in locked and "strategy_id" in match_d:
             sid = str(match_d.get("strategy_id") or "").strip()
             if sid == "":
@@ -3839,6 +3907,19 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_bytes(b"UI file missing", "text/plain; charset=utf-8", HTTPStatus.NOT_FOUND)
                     return
                 self._send_bytes(html_path.read_bytes(), "text/html; charset=utf-8")
+                return
+            # 仅允许发布工作台随附文件，不能将任意 URL 拼接到本地目录。
+            if path in {"/ui/console.css", "/ui/components.css", "/ui/board.js",
+                        "/ui/calibration.js", "/ui/console.js"}:
+                name = path.rsplit("/", 1)[1]
+                asset = ctrl.ui_dir / name
+                if not asset.is_file():
+                    asset = _ROOT / "ui" / name
+                if not asset.is_file():
+                    self._send_bytes(b"UI asset missing", "text/plain", HTTPStatus.NOT_FOUND)
+                    return
+                mime = "text/css" if name.endswith(".css") else "text/javascript"
+                self._send_bytes(asset.read_bytes(), mime + "; charset=utf-8")
                 return
             if path == "/api/meta":
                 self._send_json(ctrl.get_meta())

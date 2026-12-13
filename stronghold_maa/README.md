@@ -2,6 +2,21 @@
 
 本项目基于 **MaaFramework**、**ONNX Runtime** 与 **PySide6** 构建《明日方舟》「卫戍协议：盟约」实机自动化代理，完整适配 **V8（2119 维 96-Token 观测 / 56 维逐格选位动作）**、**V7（1227 维 / 56 动作）** 与 **2.8.01 (`act3autochess@V3_1_1`) 官方数据**（向下兼容 V6 `879/28` 与纯规则专家引擎），并与任何第三方参考仓库完全解耦、100% 自包含可独立运行。
 
+## 作战台
+
+选择「自动托管」后，程序会连续买牌、部署和就绪。启动新托管任务会关闭上次的「每回合摆完暂停」。运行过程中仍可主动暂停、停止或重新勾选该选项。
+
+只跑一局时，取消勾选「局末自动开下一局」，或使用 `python -X utf8 run_live.py --mode auto --device adb --no-auto-next`。启动时若识别到活动首页、极速模拟入口或开局准备界面，程序会自动开局。若已在对局中，则接管当前对局。结算后保留胜负报告并退出任务。
+
+晋升选卡中断后，程序会检查两帧是否选中了同一张卡，确认仍在同一回合后取消残留选中，再读三张卡。若干员立绘同时覆盖落点和正上方格，程序会检查整备槽和剩余部署人数，再通过详情核对干员姓名。关闭「点击查名」时，程序不会主动打开详情核对。
+
+自动托管遇到卡面变化会复读，连续变化则跳过该卡。地图暂时无法锁定时，只尝试所有地图均允许该干员部署的空格，不做换人和前压。若交易、落格或模型出现异常，程序不会重复提交不确定的操作。它会重新检查画面，在连续两帧确认可以就绪后继续战斗，下回合恢复正常决策。遇到战斗、晋升或无法确认的遮罩时，主循环等待可识别的画面。日志中可搜索「托管恢复」。
+
+- 首次使用建议从「画面自检」开始。右上角的设置按钮可以切换设备通道、调整 UI 缩放、选择避开的阵营以及关闭自动续局。
+- 「演练预览」只读取一帧，使用独立副本推演。沙盘顶部显示实机读数，沙盘下方列出演练动作与预计余款。遇到刷新、晋升或升本会停止推演，等待下一张真实画面。
+- 选择「单人兜底」下的「纯规则专家引擎」可直接按阵营运行。点击「最近决策」进入「局内详情」，查看规则理由和盟约。点棋盘格可打开「记忆纠错」。
+- 「阵容编排」右侧可以按干员名或核心阵营快速选人。选中后点击合法格位放置，「保存并启用」返回作战台，启动任务仍需单独点击。单回合辅助与自动托管会向游戏发送操作。
+
 ## 核心能力
 - **零本地 PyTorch 依赖**：通过 [`agent/onnx_brain.py`](agent/onnx_brain.py) 使用 `onnxruntime` 在 CPU 上毫秒级推理 V8/V7 通才、十阵营联机/单人专精模型与 `pivot_coop` 动态转型接力，未加载模型或切到 `rule` 模式时无缝使用 2.8.01 `RulePolicy / TeacherPolicy` 纯规则引擎；
 - **完整适配 2.8.01 版本数据与召唤物处理**：内置全部官方干员、装备、盟约、地图、波次与 35 项召唤物档案（`stronghold_rl_ai/data/summons.json`），支持整备区召唤物自动识别、防误卖保护与回合末自动补摆；
@@ -16,7 +31,7 @@
 
 ### 1. 安装依赖
 1. 双击 [`scripts/install_agent_deps.bat`](scripts/install_agent_deps.bat)（或执行 `pip install -r stronghold_maa/requirements.txt PySide6`）安装运行依赖；
-2. 将模型权重放至 `models/`（及联机专精放至 `models/coop/`），或按需使用 [`scripts/sync_model_from_5090.bat`](scripts/sync_model_from_5090.bat) 同步训练机权重。
+2. 从 [GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01) 下载 OCR 资源和所需的单人、联机权重包，直接解压到仓库根目录。单人模型位于 `models/`，联机专精位于 `models/coop/`。已有训练机的用户也可使用 [`scripts/sync_model_from_5090.bat`](scripts/sync_model_from_5090.bat) 同步权重。
 
 ### 2. 四种启动方式
 - **独立桌面端（推荐）**：双击仓库根目录 `一键启动卫戍V7实机桌面端.bat`，或执行 `python -X utf8 stronghold_maa/desktop_app.py`；
@@ -36,7 +51,12 @@ stronghold_maa/
 ├── web_ui.py                        # 本地 HTTP/JSON 控制服务与 REST API
 ├── run_live.py                      # MaaFramework 原生直连 CLI 启动器
 ├── interface.json                   # Project Interface V2（MFAAvalonia 菜单声明）
-├── ui/index.html                    # PRTS 控制台单页前端
+├── ui/
+│   ├── index.html                   # 工作台、模型、阵容与记忆编辑器
+│   ├── console.js                   # 任务、状态同步、快捷操作
+│   ├── board.js                     # 沙盘、路径、干员和库存
+│   ├── calibration.js               # 识别区域与比例校准
+│   └── components.css / console.css # 通用组件与响应式布局
 ├── agent/
 │   ├── main.py                      # AgentServer 入口、主控调度、召唤物处理与闭环修复
 │   ├── geometry.py                  # 官方 16:9 透视单应矩阵投影 + 展开/收起镜头补偿

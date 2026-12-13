@@ -288,6 +288,20 @@ class NativeMaaActions:
             self.click(self.geo.open_or_close_shop_btn(self.w, self.h, self.k), "展开商店")
             self._sleep(360)
 
+    def select_shop_card(
+        self,
+        slot: int,
+        *,
+        shop_expanded: bool,
+        card_name: str = "",
+        tap_point: tuple[int, int] | None = None,
+    ) -> PixelPoint:
+        """只点一次，实机控制器在确认按钮出现后另行付款。"""
+        self.ensure_shop_open(shop_expanded)
+        pt = PixelPoint(*tap_point) if tap_point is not None else self.geo.shop_card_tap(slot, self.w, self.h, self.k)
+        self.click(pt, f"选中卡位{slot}:{card_name}")
+        return pt
+
     def buy_shop_card(
         self,
         slot: int,
@@ -296,10 +310,8 @@ class NativeMaaActions:
         card_name: str = "",
         tap_point: tuple[int, int] | None = None,
     ) -> None:
-        self.ensure_shop_open(shop_expanded)
-        pt = PixelPoint(*tap_point) if tap_point is not None else self.geo.shop_card_tap(slot, self.w, self.h, self.k)
-        # 高速双连击买卡（第一次选中，间隔 double_click_interval_ms 后第二次确认购买）
-        self.click(pt, f"选中卡位{slot}:{card_name}")
+        """无视觉回调的动作序列。实机采购通过 select_shop_card 分两步核实。"""
+        pt = self.select_shop_card(slot, shop_expanded=shop_expanded, card_name=card_name, tap_point=tap_point)
         self._sleep(self.timings.double_click_interval_ms)
         self.click(pt, f"确认购买卡位{slot}:{card_name}")
         self._sleep(self.timings.post_buy_wait_ms)
@@ -497,8 +509,9 @@ class NativeMaaActions:
         *,
         shop_expanded: bool,
         unit_name: str = "",
+        grip: PixelPoint | None = None,
     ) -> None:
-        origin = self.geo.bench_slot_point(bench_idx, self.w, self.h, shop_expanded=shop_expanded, k=self.k)
+        origin = grip or self.geo.bench_slot_point(bench_idx, self.w, self.h, shop_expanded=shop_expanded, k=self.k)
         target = self.geo.deploy_drag_target(to_col, to_row, self.w, self.h, shop_expanded=shop_expanded)
         _p0, aim_end = self.geo.facing_aim_segment(to_col, to_row, facing, self.w, self.h)
         # 严格对齐明日方舟卫戍协议两段式落格定朝向：先拖到 2.5D 目标格松手落格，再原地顺势沿 2.5D 方向滑出锁朝向！
@@ -664,14 +677,15 @@ class NativeMaaActions:
                     occ_set.add((int(cell[0]), int(cell[1])))
 
         chosen_pt: PixelPoint | None = None
-        cam = getattr(eff_geo, "expanded" if shop_expanded else "collapsed", None)
-        if cam is not None and hasattr(cam, "project_norm"):
+        if hasattr(eff_geo, "board_cell_point"):
+            vx, vy, vw, vh = eff_geo.resolve_viewport(self.w, self.h)
             for col, row in self.EMPTY_BOARD_TAP_CANDIDATES:
                 if (col, row) in occ_set:
                     continue
-                nx, ny = cam.project_norm(col + 0.5, row + 0.5)
+                pt = eff_geo.board_cell_point(col, row, self.w, self.h, shop_expanded=shop_expanded)
+                nx, ny = (pt.x - vx) / vw, (pt.y - vy) / vh
                 if 0.42 <= nx <= 0.78 and 0.16 <= ny <= 0.55:
-                    chosen_pt = PixelPoint(int(round(nx * self.w)), int(round(ny * self.h)))
+                    chosen_pt = pt
                     break
 
         if chosen_pt is None:

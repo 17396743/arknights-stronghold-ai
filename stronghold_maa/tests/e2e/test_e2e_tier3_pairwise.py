@@ -863,17 +863,18 @@ def test_t3_12_f6_x_f9_vision_hp_covenant_plus_locked_money_override(isolated_ro
     dev = FakeScreenDevice(current_image=img)
     turn_res = ctrl.execute_rest_turn(None, dev, {"brain": "rule", "dry_run": True, "max_actions_per_round": 1})
     assert dev.clicks == []
-    # OCR 读数 money=1 不足以刷新商店，仅在手动锁定 money=19 未被冲刷时才会执行 2 金刷新并余 17 金
+    # 预览在独立副本里估算刷新费用，不能把未发送的点击扣到锁定的实机余额上。
     assert turn_res["actions"] == ["刷新商店"]
-    assert brain.env.money == 17
+    assert brain.env.money == 19
+    assert turn_res["preview"]["money_after_refresh"] == 19 - brain.env.refresh_cost
     assert brain.env.hp == 18
     assert brain.env.layers.get("炎") == 6
 
     snap = json.loads(state_path.read_text(encoding="utf-8"))
     assert snap["ocr"]["is_question_round"] is True
     assert snap["ocr"]["hp"] == 18
-    assert snap["ocr"]["money"] == 17
-    assert snap["shadow"]["money"] == 17
+    assert snap["ocr"]["money"] == snap["shadow"]["money"] == 19
+    assert snap["preview"] == turn_res["preview"]
     assert snap["match"]["layers"].get("炎") == 6
     cell = next(c for c in snap["board"]["cells"] if c["col"] == 2 and c["row"] == 1)
     assert cell["name"] == "镜匠" and cell["elite"] is True and cell["facing"] == "left" and cell["equips"] == ["坚守盾牌"]

@@ -1,17 +1,23 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V7 (2.8.01) RL 训练与实机桌面端
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8 (2.8.01) RL 训练与实机桌面端
 
-> 基于 **PPO 强化学习 + 规则专家引擎 + MaaFramework + PySide6** 构建的《明日方舟》「卫戍协议：盟约」离线仿真训练与低延迟实机托管工作台，完整适配 **2.8.01 版本数据**与 **V7（1227 维观测 / 56 维动作逐格选位）** 架构。
+> 基于 **PPO 强化学习 + 规则专家引擎 + MaaFramework + PySide6** 构建的《明日方舟》「卫戍协议：盟约」离线仿真与实机托管工作台。支持 **2.8.01 版本数据**与 **V8（2119 维观测 / 56 维动作）** 模型，并兼容 V7 与旧版兜底模型。
 
 ---
+
+## 作战台与阵容编排
+
+桌面端与 Web 端共用同一套界面，原有启动入口保持不变。任务配置、沙盘和实时日志集中在「作战台」，设备与触控偏好收在右上角设置里。「阵容编排」支持按干员名或阵营直接搜索、加入候补和落位。详见[作战台使用说明](stronghold_maa/README.md#作战台)。
+
+纯规则决策会记录动作与理由。购买前根据可出售的整备位、实际返金和剩余步数计算能否凑够资金。演练结果单独显示，不会改写实机余额或部署位。
 
 ## 核心特性
 
 - **双分区决策大脑（单页秒切，互不干扰）**
-  - **单人兜底（13 个 ONNX 模型 + 纯规则引擎）**：含全能自主择阵 `generalist_v7_2801.onnx`（评测 `68.0%` / 双 Ban `72.0%`）、十阵营 V7 专精模型、`ursus_dream6.onnx` 与 V6 通用兜底 `best.onnx`；支持零模型直接运行 `RulePolicy` 纯规则专家引擎。
-  - **4人叠层（Wave 18 · 10 个 ONNX 模型）**：在 `R1–R14` 锁血 + 敌人强度 `+20`（Boss 血量 `1.50×` / 禁敌方加速）下专训，十阵营均过 R15 Boss 率 **`59.2%`**（较旧版 **`+29.0pp`**，较规则老师 **`+23.9pp`**），均专精层数 **`339.7`**，6 核率 **`92.5%`**。仅推荐多人车队有队友兜底时选用；支持在底部 Dock「模型状态」一键对比全部 10 阵营指标。
+  - **单人兜底（13 个 ONNX 模型 + 纯规则引擎）** 包含 V8 单人 20 难通才、9 个 V8 阵营专精、卡西米尔 V7 专精和 2 个旧版兜底模型。也可单独使用 `RulePolicy`。
+  - **4 人叠层（Wave 22 · 10 个 ONNX 模型）** 提供十阵营的 V8 联机专精模型，可在「模型库」查看各阵营指标。
 - **零卡顿纯代码实时战术沙盘**
   - 默认以 **60fps 纯 HTML/CSS/SVG** 渲染全部 10 张官方地图（`m01`–`m06`、`m09`–`m12`），展示高台 `H` / 地面 `G` / 封锁地面 `S` / 障碍 `X`、蓝门/红门、敌军行进路线、特殊地形（`源石`/`加速`/`沼泽`/`隐匿`）、干员头像、朝向、精锐星标 `★`、装备、悬停真实旋转攻击范围与商店高亮，**彻底取消持续全屏 PNG 轮询卡顿**。
-  - 需要核对实机画面时可一键切至 **`实机原图`**，按需拉取轻量 JPEG 预览（`/api/screenshot?fmt=jpeg&q=78`）与 AR 识别叠层。
+  - 需要核对实机画面时可一键切至 **`实机画面`**，按需拉取轻量 JPEG 预览（`/api/screenshot?fmt=jpeg&q=78`）与 AR 识别叠层。
 - **自定义「预设阵容」可视化摆阵与 AI 联动**
   - **虚拟底图摆阵**：支持点击画笔、HTML5 拖拽互换、右键移除、键盘 `R` 旋转朝向 / `Delete` 移除 / `Esc` 取消、地形冲突检测与一键修正、从当前实机导入、实时 1 档 / 2 档官方盟约激活计算。
   - **多维分类干员库（217 名，绝不混堆）**：支持按 **核心阵营 / 职业 / 费用阶数 / 次要盟约** 4 维分组，叠加定位、阶数、卡池（常规 142 / 5 阶自选 75）与实时搜索。
@@ -20,7 +26,7 @@
 - **伊桑动态阵营即买即卖 + 预设守门保护**
   - 常规/联机对局中支持伊桑动态等效阵营即买即卖抽体系卡；若当前启用的预设阵容把 **伊桑** 摆上了棋盘，则自动暂停即买即卖防误卖。
 - **启动自动重置旧记忆 + 免打字可视化 AI 记忆纠错**
-  - 打开桌面端 / Web 端及点击「启动实机任务」前默认自动清空上次残留的 `ai_memory_state.json` 与 `memory_override.json`（保留预设阵容与偏好开关；局中续跑可取消勾选）。
+  - 勾选「启动前重置记忆」时，启动任务前自动清空上次残留的 `ai_memory_state.json` 与 `memory_override.json`（保留预设阵容与偏好开关；局中续跑可取消勾选）。
   - 底部 Dock「记忆纠错」内置 `7×4` 虚拟网格、10 格整备、5 格装备、6 格商店（自动填官方费用）、10 核心盟约层数快选胶囊（`+1` / `Shift+10` / 右键清零），以及 **217 干员 + 70 装备** 分类点选与拖拽库，全程免打字。
 - **零本地 PyTorch 推理**
   - 实机端仅依赖 `onnxruntime` CPU 毫秒级推理，原生支持 MuMu 12（ADB `EmulatorExtras`）与 PC 官服（Win32 `FramePool + Seize`），兼容 `D` 刷店 / `X` 卖牌快捷键与纯触控降级。
@@ -38,7 +44,7 @@ arknights-stronghold-ai/
 │   ├── web_ui.py                      # 本地 HTTP/JSON 控制服务与 REST API
 │   ├── run_live.py                    # MaaFramework 原生直连 CLI 启动器
 │   ├── interface.json                 # MFAAvalonia Project Interface V2 声明
-│   ├── ui/index.html                  # PRTS 战术控制台单页前端
+│   ├── ui/                            # 工作台页面、状态同步、沙盘、校准与样式
 │   ├── agent/                         # main / onnx_brain / preset_store / roi_store / vision / geometry / actions
 │   ├── data/operator_avatars/         # 可选本地自包含干员彩色头像（运行时不依赖任何第三方目录）
 │   ├── resource/                      # Pipeline JSON、流程模板图、61 策略头像库、OCR 词表
@@ -64,28 +70,28 @@ arknights-stronghold-ai/
 ### 1. 克隆仓库并安装依赖（Python 3.11 到 3.14，无需 PyTorch）
 
 ```powershell
-git clone https://github.com/bluenight258/arknights-stronghold-ai.git
+git clone --branch v8.0-2.8.01 --depth 1 https://github.com/bluenight258/arknights-stronghold-ai.git
 cd arknights-stronghold-ai
 pip install -r stronghold_maa/requirements.txt PySide6
 ```
 
 ### 2. 下载模型权重与 OCR 资源（GitHub Release）
 
-本仓库 Git 历史仅保留纯源码与轻量配置（约 10 MB）；大体积 `.onnx` 模型权重托管在 **[Releases (`v7.0-2.8.01`)](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v7.0-2.8.01)**：
+请在 **[GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01)** 下载与本版配套的附件。为兼容现有配置，V8 权重沿用原来的 `*_v7_*.onnx` 文件名，无需改名。
 
 | 附件文件名 | 内容说明 | 解压后位置 |
 | :--- | :--- | :--- |
-| `models_solo_v7_2801.zip` | 13 个单人兜底模型（含 `generalist_v7_2801.onnx`、十阵营 V7、`best.onnx`） | `stronghold_maa/models/*.onnx` |
-| `models_coop_wave18.zip` | 10 个 4 人叠层 Wave 18 模型（`*_v7_sb.onnx`） | `stronghold_maa/models/coop/*.onnx` |
+| `models_solo_v8_2801.zip` | 13 个单人模型，含 `generalist_v7_2801.onnx`、十阵营专精和两个兜底模型 | `stronghold_maa/models/*.onnx` |
+| `models_coop_wave22.zip` | 10 个 4 人叠层 Wave 22 模型（`*_v7_sb.onnx`） | `stronghold_maa/models/coop/*.onnx` |
 | `ocr_resource_ppocrv4.zip` | PP-OCRv4 识别模型（`det.onnx` / `rec.onnx` / `keys.txt`） | `stronghold_maa/resource/base/model/ocr/` |
-| `SHA256SUMS.txt` | 全部压缩包与 23 个 `.onnx` 的 SHA256 校验值 | 可选核验 |
+| `SHA256SUMS.txt` | 3 个压缩包、23 个策略模型、2 个 OCR 模型和字典的 SHA-256 校验值 | 可选核验 |
 
-将压缩包**直接解压到仓库根目录**即可：
+将下载的压缩包放在**仓库根目录**，按需执行以下解压命令。升级前请备份同名的自训练权重。
 
 ```powershell
 python -m zipfile -e ocr_resource_ppocrv4.zip .
-python -m zipfile -e models_solo_v7_2801.zip .
-python -m zipfile -e models_coop_wave18.zip .
+python -m zipfile -e models_solo_v8_2801.zip .
+python -m zipfile -e models_coop_wave22.zip .
 ```
 
 > **提示**：不下载 `.onnx` 模型时，也可以在「单人兜底」分区切换推理引擎为 **纯规则专家引擎** 免模型运行；若希望在前端显示干员彩色头像，可将干员 PNG 头像放入 `stronghold_maa/data/operator_avatars/`（或通过环境变量 `STRONGHOLD_AVATAR_DIR` 指定路径；未放入时自动降级为哑光职业文字徽章，运行时绝不依赖任何外部参考仓库）。

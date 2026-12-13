@@ -86,6 +86,17 @@ class BoardHomography:
         out = cv2.perspectiveTransform(pt, self.matrix)
         return float(out[0, 0, 0]), float(out[0, 0, 1])
 
+    @staticmethod
+    def aspect_scale(width: int, height: int) -> tuple[float, float]:
+        """与地图取样共用同一投影比例。窄屏上下补偿，宽屏左右补偿。"""
+        ratio = width / max(height, 1)
+        normal = 16.0 / 9.0
+        if ratio < normal - 0.02:
+            return 1.0, ratio / normal
+        if ratio > normal + 0.02:
+            return normal / ratio, 1.0
+        return 1.0, 1.0
+
     def project_px(
         self,
         col: float,
@@ -97,6 +108,8 @@ class BoardHomography:
         offset_y: int = 0,
     ) -> PixelPoint:
         nx, ny = self.project_norm(col, row)
+        sx, sy = self.aspect_scale(width, height)
+        nx, ny = 0.5 + (nx - 0.5) * sx, 0.5 + (ny - 0.5) * sy
         return PixelPoint(offset_x + int(round(nx * width)), offset_y + int(round(ny * height)))
 
 
@@ -117,6 +130,7 @@ class StrongholdGeometry:
         self._manual_roi_cfg: dict[str, Any] | None = None
         # 自动黑边检测缓存：(frame_w, frame_h, vx, vy, vw, vh)
         self._auto_vp_cache: tuple[int, int, int, int, int, int] | None = None
+        self._shifted_hand_frame: tuple[int, int] | None = None
 
     def get_roi_config(self) -> dict[str, Any]:
         if self._manual_roi_cfg is not None:
@@ -128,11 +142,13 @@ class StrongholdGeometry:
     def set_roi_config(self, raw_cfg: dict[str, Any] | None) -> dict[str, Any]:
         """在内存中覆盖 ROI 配置（传入 None 则恢复跟随磁盘 presets/roi_overrides.json）。"""
         if raw_cfg is None:
+            self._shifted_hand_frame = None
             self._manual_roi_cfg = None
             return self.get_roi_config()
         norm, err = normalize_and_validate_roi_config(raw_cfg)
         if err is not None or norm is None:
             raise ValueError(err or "非法 ROI 配置")
+        self._shifted_hand_frame = None
         self._manual_roi_cfg = norm
         return norm
 
@@ -143,13 +159,68 @@ class StrongholdGeometry:
         w = max(1, min(fw - x, int(vw)))
         h = max(1, min(fh - y, int(vh)))
         self._auto_vp_cache = (fw, fh, x, y, w, h)
+        self._shifted_hand_frame = None
 
     def clear_active_viewport(self) -> None:
         self._auto_vp_cache = None
+        self._shifted_hand_frame = None
 
-    def update_viewport_from_image(self, image: Any) -> tuple[int, int, int, int]:
+    def bench_shifted_right(self, w: int, h: int) -> bool:
+        """当前展开态镜头是否右移半格，导致第 9 格右半边被冻结按钮遮挡。"""
+        return self._shifted_hand_frame == (w, h)
+
+    @staticmethod
+    def _hand_shifted_right(image: np.ndarray, hand: PixelRect) -> bool:
+        """用当前帧的等级牌或地砖接缝判断整备区是否向右移动半格。"""
+        if (image.ndim != 3 or image.shape[2] < 3 or image.dtype != np.uint8
+                or hand.h < 24 or hand.w < 100):
+            return False
+        width = hand.w / 10
+        y = hand.y - round(hand.h * 0.74)
+        radius = round(hand.h * 0.32)
+        if y < radius or hand.x + hand.w + width / 2 > image.shape[1]:
+            return False
+        band = image[y - radius:y + radius, hand.x:hand.x + hand.w, :3]
+        dark = cv2.inRange(band, (0, 0, 0), (82, 82, 82))
+        contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        shifted = set()
+        for contour in contours:
+            x, top, w, h = cv2.boundingRect(contour)
+            if not (0.24 * width <= w <= 0.35 * width and 0.24 * width <= h <= 0.35 * width
+                    and abs(top + h / 2 - radius) <= 0.10 * width
+                    and cv2.contourArea(contour) >= 0.72 * w * h):
+                continue
+            # 深色底板内部还须存在亮色等级字样，排除冰面接缝和实心暗块。
+            if np.count_nonzero(dark[top:top+h, x:x+w] == 0) < 0.06 * w * h:
+                continue
+            pos = (x + w / 2) / width
+            if abs(pos % 1 - 0.13) < 0.08:
+                return False
+            if abs(pos % 1 - 0.63) < 0.08:
+                shifted.add(int(pos))
+        if len(shifted) >= 2:
+            return True
+
+        # 空整备区或等级牌被遮挡时，比较两种镜头下的地砖接缝。
+        # 统一到每格 40 列，仅看中间 8 格，避开左侧场景和右侧冻结按钮。
+        band = image[hand.y + round(hand.h * 0.25):hand.y + round(hand.h * 0.84),
+                     hand.x:hand.x + hand.w, :3]
+        strip = cv2.resize(cv2.cvtColor(band, cv2.COLOR_BGR2GRAY), (400, 16), interpolation=cv2.INTER_AREA)
+
+        def seam_count(start: int) -> int:
+            cells = strip[:, start:start + 320].reshape(16, 8, 40)
+            center = cells[:, :, 16:24].min(axis=2)
+            sides = np.minimum(cells[:, :, 6:12].mean(axis=2), cells[:, :, 28:34].mean(axis=2))
+            # 接缝必须在至少 12 行中持续比两侧都暗，排除局部阴影。
+            return int(np.count_nonzero(np.count_nonzero(sides - center > 30, axis=0) >= 12))
+
+        # 右移后接缝落在原格心。两种位置都有密集竖纹时保持默认坐标。
+        return seam_count(40) >= 5 and seam_count(20) <= 2
+
+    def update_viewport_from_image(self, image: Any, *, k: float = 1.0) -> tuple[int, int, int, int]:
         """从实机截图刷新自动黑边视口缓存，并返回最终生效的 (vx, vy, vw, vh)。"""
-        if not isinstance(image, np.ndarray) or image.ndim < 2:
+        self._shifted_hand_frame = None
+        if not isinstance(image, np.ndarray) or image.ndim < 2 or not image.size:
             return (0, 0, 1280, 720)
         h, w = image.shape[:2]
         cfg = self.get_roi_config()
@@ -157,6 +228,9 @@ class StrongholdGeometry:
             det = detect_active_viewport(image)
             if det is not None:
                 self.set_active_viewport(w, h, *det)
+        if (not (cfg.get("rois") or {}).get("hand_area")
+                and self._hand_shifted_right(image, self.roi_hand_area(w, h, k))):
+            self._shifted_hand_frame = (w, h)
         return self.resolve_viewport(w, h)
 
     def resolve_viewport(self, width: int, height: int, *, ignore_overrides: bool = False) -> tuple[int, int, int, int]:
@@ -285,13 +359,14 @@ class StrongholdGeometry:
     def blank_dismiss_point(self, w: int, h: int) -> PixelPoint:
         return self.center_point(w, h, 1240.0, 240.0)
 
-    # ── 商店 6 卡位与升级按钮矩形（对齐 ShopLayout.cs）────────────────────────────
+    # ── 商店 6 卡位与升级按钮矩形（对齐 ShopLayout.cs：原公式以 90% UI 为 k_rel=1.0，此处将 ui_scale 折算为 k/0.9）──
     def shop_card_rect(self, slot: int, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> PixelRect:
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         top, bottom = (815.0, 1065.0) if theme == "terminal" else ((815.0, 1068.0) if theme == "ursus" else (808.0, 1070.0))
         bs = self.base_scale(vw, vh)
-        s = bs * k
-        anchor = (k - 1.0) * bs
+        k_rel = max(0.75, float(k) / 0.9)
+        s = bs * k_rel
+        anchor = (k_rel - 1.0) * bs
         left = vx + vw - 960.0 * s + (-599.0 + slot * 220.0) * s - 72.0 * anchor
         y_top = vy + vh - (1080.0 - top) * s - 36.0 * anchor
         rw = 210.0 * s
@@ -305,7 +380,7 @@ class StrongholdGeometry:
     def upgrade_btn_fallback(self, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> PixelPoint:
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         first = self.shop_card_rect(0, w, h, k, theme)
-        s = self.base_scale(vw, vh) * k
+        s = self.base_scale(vw, vh) * max(0.75, float(k) / 0.9)
         return PixelPoint(int(round(first.x - 85.0 * s)), int(round(vy + vh - 140.0 * s)))
 
     # ── 棋盘格 / 整备区 / 第 4 行装备区坐标 ──────────────────────────────────────
@@ -332,7 +407,7 @@ class StrongholdGeometry:
     def bench_slot_point(self, bench_idx: int, w: int, h: int, *, shop_expanded: bool, k: float = 1.0) -> PixelPoint:
         """整备区 0..9 号位（从左到右，游戏新买干员默认从最右 9 号位向左排队）身体正中坐标。"""
         idx = max(0, min(9, int(bench_idx)))
-        hand = self.roi_hand_area(w, h, k)
+        hand = self.roi_hand_area(w, h, k, shop_expanded=shop_expanded)
         slot_w = hand.w / 10.0
         cx = hand.x + int(round((idx + 0.5) * slot_w))
         if shop_expanded:
@@ -375,8 +450,7 @@ class StrongholdGeometry:
         计算拖向棋盘目标格时的最终松手坐标：
         商店展开态按住干员拖动时游戏会自动收起商店并切换为 collapsed 镜头，因此落点直接对准 collapsed 格心。
         """
-        vx, vy, vw, vh = self.resolve_viewport(w, h)
-        return self.collapsed.project_px(to_col + 0.5, to_row + 0.5, vw, vh, offset_x=vx, offset_y=vy)
+        return self.board_cell_point(to_col, to_row, w, h, shop_expanded=False)
 
     def facing_aim_segment(
         self,
@@ -393,17 +467,15 @@ class StrongholdGeometry:
         dc = -1 if f_norm == "left" else (1 if f_norm == "right" else 0)
         dr = -1 if f_norm == "up" else (1 if f_norm == "down" else 0)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
-        sx, sy = self.collapsed.project_norm(col + 0.5, row + 0.5)
-        ex, ey = self.collapsed.project_norm(col + 0.5 + dc, row + 0.5 + dr)
-        dx = (ex - sx) * vw
-        dy = (ey - sy) * vh
+        p0 = self.deploy_drag_target(col, row, w, h, shop_expanded=False)
+        adjacent = self.collapsed.project_px(col + 0.5 + dc, row + 0.5 + dr, vw, vh, offset_x=vx, offset_y=vy)
+        dx, dy = adjacent.x - p0.x, adjacent.y - p0.y
         norm = max(1e-6, math.hypot(dx, dy))
         dist_px = (210.0 if dc == 0 else 225.0) * self.base_scale(vw, vh)
-        p0 = PixelPoint(vx + int(round(sx * vw)), vy + int(round(sy * vh)))
-        tx = max(24, min(w - 24, int(round(vx + sx * vw + dx / norm * dist_px))))
-        ty = max(24, min(h - 24, int(round(vy + sy * vh + dy / norm * dist_px))))
-        p1 = PixelPoint(tx, ty)
-        return p0, p1
+        pad = max(1, round(24 * self.base_scale(vw, vh)))
+        tx = max(vx + pad, min(vx + vw - pad, int(round(p0.x + dx / norm * dist_px))))
+        ty = max(vy + pad, min(vy + vh - pad, int(round(p0.y + dy / norm * dist_px))))
+        return p0, PixelPoint(tx, ty)
 
     # ── OCR 核心识别区域（对齐 EconomyReader.cs & ActionCompiler.cs）────────────
     def roi_top_banner(self, w: int, h: int, *, _ignore_override: bool = False) -> PixelRect:
@@ -470,13 +542,18 @@ class StrongholdGeometry:
         norm = (0.3625, 0.7037, 0.2740, 0.0435) if k <= 0.95 else (0.3460, 0.6687, 0.3073, 0.0514)
         return self._norm_rect(w, h, norm)
 
-    def roi_hand_area(self, w: int, h: int, k: float = 1.0, *, _ignore_override: bool = False) -> PixelRect:
+    def roi_hand_area(
+        self, w: int, h: int, k: float = 1.0, *, shop_expanded: bool = True, _ignore_override: bool = False,
+    ) -> PixelRect:
         """展开态整备区 10 格横条 ROI（实测 1280x720: x=154..963, y=446..512，避开上方第 4 行装备区与右侧冻结按钮）。"""
         ovr = self._override_rect("hand_area", w, h, ignore_overrides=_ignore_override)
         if ovr is not None:
             return ovr
         norm = (0.1234, 0.6250, 0.6280, 0.0950) if k <= 0.95 else (0.1200, 0.6200, 0.6320, 0.0920)
-        return self._norm_rect(w, h, norm, ignore_overrides=_ignore_override)
+        rect = self._norm_rect(w, h, norm, ignore_overrides=_ignore_override)
+        if shop_expanded and not _ignore_override and self.bench_shifted_right(w, h):
+            return PixelRect(rect.x + round(rect.w / 20), rect.y, rect.w, rect.h)
+        return rect
 
     def roi_shop_display(self, w: int, h: int, k: float = 1.0) -> PixelRect:
         """商店 6 卡显示条 ROI（对齐 MaaAutoReverse SHOP_DISPLAY_ROI，用于 6 分区刷新检测）。"""
@@ -493,6 +570,16 @@ class StrongholdGeometry:
 
     def shop_card_norm_rect(self, slot: int, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> list[float]:
         return self.shop_card_rect(slot, w, h, k, theme=theme).to_norm_rect(w, h)
+
+    def board_corners(self, w: int, h: int, *, shop_expanded: bool) -> tuple[PixelPoint, ...]:
+        """7×4 棋盘在当前视口的左上、右上、右下、左下四角，含手动校准。"""
+        vx, vy, vw, vh = self.resolve_viewport(w, h)
+        cam = self.expanded if shop_expanded else self.collapsed
+        return tuple(
+            self._remap_board_pt(cam.project_px(x, y, vw, vh, offset_x=vx, offset_y=vy),
+                                 w, h, shop_expanded=shop_expanded)
+            for x, y in ((0, 0), (7, 0), (7, 4), (0, 4))
+        )
 
     def board_cell_rect(self, col: int, row: int, w: int, h: int, *, shop_expanded: bool = True) -> PixelRect:
         """单应投影棋盘格 (col 0..6, row 0..3) 四角外接矩形。"""
@@ -517,7 +604,7 @@ class StrongholdGeometry:
     def bench_slot_rect(self, bench_idx: int, w: int, h: int, *, shop_expanded: bool = True, k: float = 1.0) -> PixelRect:
         """整备区 0..9 号位边界矩形。"""
         idx = max(0, min(9, int(bench_idx)))
-        hand = self.roi_hand_area(w, h, k)
+        hand = self.roi_hand_area(w, h, k, shop_expanded=shop_expanded)
         slot_w = hand.w / 10.0
         x1 = hand.x + int(round(idx * slot_w))
         x2 = hand.x + int(round((idx + 1) * slot_w))
@@ -576,7 +663,8 @@ class StrongholdGeometry:
         s = min(vw / 1280.0, vh / 720.0)
         x = vx + int(round((vw - 1280.0 * s) * 0.5 + 748.0 * s))
         y = vy + int(round(16.0 * s))
-        rw = max(1, int(round(58.0 * s)))
+        # 首领战顶部血条会把保护塔向右推到 x≈811，需包含右侧耐久数字。
+        rw = max(1, int(round(116.0 * s)))
         rh = max(1, int(round(28.0 * s)))
         return self._clamp_rect(x, y, x + rw, y + rh, w, h)
 
