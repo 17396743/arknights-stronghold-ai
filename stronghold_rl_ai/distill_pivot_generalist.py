@@ -952,6 +952,8 @@ def collect_pivot_hybrid_trajectories(
     smoke: bool = False,
     allow_missing_teachers: bool = False,
     root_dir: Path = ROOT_DIR,
+    difficulty_mode: str = "mode_multi_abyss",
+    r14_primary_clear: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """
     在全随机 5 Ban、统一 15 纯被动策略、V7 逐格选位环境下采集混合转型教师轨迹。
@@ -1011,6 +1013,8 @@ def collect_pivot_hybrid_trajectories(
         force_strategy_prob=0.0,
         stack_boss_reward=bool(stack_boss_reward),
         smooth_boss_reward=bool(smooth_boss_reward or use_v8),
+        difficulty_mode=str(difficulty_mode),
+        r14_primary_clear=bool(r14_primary_clear),
     )
     core_covenants = list(env.catalog.core_covenants)
     policy = HybridPivotPolicy(
@@ -1716,6 +1720,8 @@ def evaluate_pivot_generalist(
     stage2_focus_weight: float = 0.55,
     stack_boss_reward: bool = True,
     smooth_boss_reward: bool = False,
+    difficulty_mode: str = "mode_multi_abyss",
+    r14_primary_clear: bool = False,
 ) -> tuple[EvalStats, dict[str, Any]]:
     """全随机 5 Ban 零样本评测：完整复用 train._evaluate_loop 并返回主阵营层数/余钱扩展指标。"""
     if torch is None or predict_single is None:
@@ -1732,6 +1738,8 @@ def evaluate_pivot_generalist(
         force_strategy_prob=0.0,
         stack_boss_reward=bool(stack_boss_reward),
         smooth_boss_reward=bool(smooth_boss_reward or use_v8),
+        difficulty_mode=str(difficulty_mode),
+        r14_primary_clear=bool(r14_primary_clear),
     )
     proxy = _EvalEnvProxy(env)
     was_training = model.training
@@ -2038,6 +2046,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="开启 4 人叠层 Boss 决战奖励（默认开启；用 --no-stack-boss-reward 切换单人真实血量模式）",
     )
     p.add_argument(
+        "--difficulty-mode",
+        default="mode_multi_abyss",
+        choices=("mode_multi_abyss", "mode_single_20", "mode_multi_hard", "mode_multi_normal", "mode_multi_funny"),
+        help="波次与 Boss 血池难度模式（默认 mode_multi_abyss；单人 20 难请传 mode_single_20）",
+    )
+    p.add_argument(
+        "--r14-primary-clear",
+        action="store_true",
+        help="按官方单人口径：R14 最终攻势打过 Boss 即正式通关，R15 隐秘核心为加赛奖励",
+    )
+    p.add_argument(
         "--stage2-focus-weight",
         type=float,
         default=0.55,
@@ -2276,6 +2295,8 @@ def main(argv: list[str] | None = None) -> int:
             smoke=args.smoke,
             allow_missing_teachers=args.allow_missing_teachers,
             root_dir=ROOT_DIR,
+            difficulty_mode=args.difficulty_mode,
+            r14_primary_clear=args.r14_primary_clear,
         )
         collect_stats["reused_from_cache"] = False
         if not args.no_save_dataset:
@@ -2318,6 +2339,8 @@ def main(argv: list[str] | None = None) -> int:
         stage2_focus_weight=args.stage2_focus_weight,
         stack_boss_reward=args.stack_boss_reward,
         smooth_boss_reward=bool(args.smooth_boss_reward or args.v8_recipe or ds_is_v8),
+        difficulty_mode=args.difficulty_mode,
+        r14_primary_clear=args.r14_primary_clear,
     )
     _log(f"🎯 [蒸馏零样本评估] {_format_pivot_eval_line(ev, ev_extras, stack_boss_reward=args.stack_boss_reward)}")
 
@@ -2338,6 +2361,8 @@ def main(argv: list[str] | None = None) -> int:
             force_strategy=None,
             force_strategy_prob=0.0,
             stack_boss_reward=False,
+            difficulty_mode=args.difficulty_mode,
+            r14_primary_clear=args.r14_primary_clear,
         )
         eval_real_hp_dict = asdict(ev_real)
         active_real = sum(1 for v in ev_real.core_6c_rates.values() if float(v) >= 0.03)

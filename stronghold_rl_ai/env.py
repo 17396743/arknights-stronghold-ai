@@ -1077,6 +1077,178 @@ def generalist_observations(obs: np.ndarray, *, copy: bool = True) -> np.ndarray
 # V6.5 奖励重塑常量：彻底消除「助力」杂牌叠层刷分，鼓励健康阶梯上本与核心大核构筑
 HEALTHY_UPGRADE_REWARDS: dict[int, float] = {2: 0.40, 3: 0.55, 4: 0.70, 5: 0.80, 6: 0.90}
 ZERO_REWARD_COVENANTS: frozenset[str] = frozenset({"助力"})
+
+# V8.2 可插拔防刷分奖励模块（默认仅在 r14_primary_clear=True 或显式传入 reward_profile 时激活，100% 兼容历史回归单测）
+DEFAULT_REWARD_PROFILE: dict[str, float] = {
+    "equip_idle_pen": 0.15,        # 背包滞留非禁疗可用装且场上有空槽的战后扣分（单波封顶 3x）
+    "equip_worn_milestone": 0.28,  # 战后有效穿装单调峰值增量系数（精装/天马=1.0，T2-T6普通=0.35，T1=0.0，峰值上限 6.0）
+    "equip_terminal_scale": 0.35,  # R14 结果门控精装/T3-T6装转化奖系数（× eq_gate，封顶 2.40）
+    "ranged_death_scale": 1.0,     # 远程死亡递增惩罚与保护远程正反馈缩放系数
+    "ranged_front_pen": 0.08,      # 逐格部署时远程站到最靠前近战前排之前（暴露位）的即时扣分
+    "ranged_safe_bonus": 0.02,     # 逐格部署时远程站在前排后方或隐匿格的小额正反馈
+    "upgrade_hp_floor": 10.0,      # 无锁血健康升本血量门槛（对齐 10 血红线，消除 max_hp//2 断崖）
+    "upgrade_bonus_scale": 1.0,    # 健康升本奖励倍率
+    "elite_terminal_scale": 0.50,  # R14 结果门控异名 T3-T6 精锐转化奖（(high_elites-1)*scale*eq_gate，封顶 2.00）
+    "boss_prog_scale": 1.0,        # R14 未通关凸削血进度 & R15 削血进度斜率倍率
+    "waste_gold_rate": 0.22,       # 无锁血废金罚分率（封顶 2.20）
+    "high_hp_leak_rate": 0.04,     # r14_primary_clear 下 hp_before>20 漏怪轻保底扣血率
+    "sixcore_round_scale": 1.0,    # 每波 6 核 / 双 3 核阶梯引导倍率
+    "ranged_death_cap": 2.20,      # V8.3 单波远程死亡扣分基础上限（× ranged_death_scale，默认 2.20 兼容 V8.2）
+    "equip_level_gate": 0.0,       # V8.3 穿装里程碑本数门控（0=关闭；设 4 表示 4 本前 0.5x、4 本后 1.25x，防低本买装压本）
+    "late_level_bonus": 0.0,       # V8.3 R14 结果门控高本终局奖系数（max(0, level-3)*coef*eq_gate，封顶 3.0，默认 0=关闭）
+    "r14_clear_scale": 1.0,        # V8.3 R14 正式通关大奖倍率（默认 1.0 兼容 V8.2；V8.3 可放大至 1.25-1.50 压过中盘噪声）
+}
+
+REWARD_PROFILE_PRESETS: dict[str, dict[str, float]] = {
+    # G01: 标准修复基线（审计确认的均衡默认值）
+    "balanced": {},
+    # G02: 重装铁甲派（专治裸奔不穿装）
+    "equip_armor": {
+        "equip_idle_pen": 0.25,
+        "equip_worn_milestone": 0.45,
+        "equip_terminal_scale": 0.55,
+    },
+    # G03: 护阵保核派（专治高台远程暴毙）
+    "guard_ranged": {
+        "ranged_death_scale": 1.55,
+        "ranged_front_pen": 0.14,
+        "ranged_safe_bonus": 0.035,
+    },
+    # G04: 稳扎精锐派（学 82.5% 维多利亚标杆：重高阶精锐质量与装等，不盲目空壳抢 6 本）
+    "elite_power": {
+        "upgrade_hp_floor": 10.0,
+        "upgrade_bonus_scale": 0.85,
+        "elite_terminal_scale": 0.85,
+        "equip_worn_milestone": 0.36,
+        "equip_terminal_scale": 0.48,
+        "boss_prog_scale": 1.15,
+    },
+    # G05: Boss 斩杀派（强 R14/R15 削血冲斩 + 高阶精锐装备转化 + 轻升本门槛）
+    "boss_finisher": {
+        "boss_prog_scale": 1.45,
+        "elite_terminal_scale": 0.70,
+        "equip_terminal_scale": 0.50,
+        "upgrade_hp_floor": 8.0,
+    },
+    # G06: 三合一全能补丁派（重穿装 + 防远死路径暴毙 + 精锐稳本 + Boss 凸进度）
+    "all_in_one": {
+        "equip_idle_pen": 0.22,
+        "equip_worn_milestone": 0.42,
+        "equip_terminal_scale": 0.50,
+        "ranged_death_scale": 1.35,
+        "ranged_front_pen": 0.12,
+        "ranged_safe_bonus": 0.03,
+        "upgrade_hp_floor": 8.0,
+        "upgrade_bonus_scale": 1.05,
+        "elite_terminal_scale": 0.70,
+        "boss_prog_scale": 1.25,
+    },
+    # G07: 解放选策高自由派（弱化 6 核硬绑定、配合低早段 KL 戒掉 18 血二重奏陷阱）
+    "high_freedom": {
+        "sixcore_round_scale": 0.60,
+        "upgrade_hp_floor": 8.0,
+        "upgrade_bonus_scale": 1.0,
+        "equip_worn_milestone": 0.38,
+        "equip_terminal_scale": 0.45,
+        "boss_prog_scale": 1.25,
+        "ranged_death_scale": 1.20,
+    },
+    # G08: 新 9 强专精蒸馏 + 全能精修派
+    "distill9_combo": {
+        "equip_idle_pen": 0.20,
+        "equip_worn_milestone": 0.40,
+        "equip_terminal_scale": 0.48,
+        "ranged_death_scale": 1.30,
+        "ranged_front_pen": 0.11,
+        "upgrade_hp_floor": 8.0,
+        "upgrade_bonus_scale": 1.0,
+        "elite_terminal_scale": 0.68,
+        "boss_prog_scale": 1.20,
+    },
+    # V8.3-A: 护本低熵纯精修（专治 Stage 2/3 长训压本至 3.3-3.6：拉高 L4-L6 健康升本与结果门控高本奖，温和封顶远死防恐升本）
+    "v83_level_shield": {
+        "upgrade_hp_floor": 6.0,
+        "upgrade_bonus_scale": 2.00,
+        "late_level_bonus": 0.90,
+        "ranged_death_scale": 0.75,
+        "ranged_death_cap": 1.15,
+        "equip_worn_milestone": 0.32,
+        "equip_level_gate": 4.0,
+        "equip_terminal_scale": 0.45,
+        "elite_terminal_scale": 0.60,
+        "r14_clear_scale": 1.25,
+        "sixcore_round_scale": 0.85,
+        "boss_prog_scale": 1.25,
+    },
+    # V8.3-B: 护本 + 重装双修（4 本前压抑买装里程碑 0.5x，上 4 本后放大 1.25x，逼出 4.4+ 高本与 5+ 装备双丰收）
+    "v83_level_equip": {
+        "upgrade_hp_floor": 6.0,
+        "upgrade_bonus_scale": 2.20,
+        "late_level_bonus": 1.00,
+        "equip_idle_pen": 0.22,
+        "equip_worn_milestone": 0.45,
+        "equip_level_gate": 4.0,
+        "equip_terminal_scale": 0.55,
+        "elite_terminal_scale": 0.65,
+        "ranged_death_scale": 0.70,
+        "ranged_death_cap": 1.10,
+        "r14_clear_scale": 1.25,
+        "sixcore_round_scale": 0.85,
+        "boss_prog_scale": 1.30,
+    },
+    # V8.3-C: 终局主导低熵锐化（大幅压缩中盘远死/漏怪塑形噪声，放大 R14 真通关大奖 1.5x + 护本，让胜负直接主导梯度）
+    "v83_outcome_sharp": {
+        "upgrade_hp_floor": 6.0,
+        "upgrade_bonus_scale": 1.80,
+        "late_level_bonus": 0.80,
+        "ranged_death_scale": 0.50,
+        "ranged_death_cap": 0.85,
+        "high_hp_leak_rate": 0.02,
+        "sixcore_round_scale": 0.65,
+        "equip_worn_milestone": 0.28,
+        "equip_level_gate": 4.0,
+        "equip_terminal_scale": 0.45,
+        "elite_terminal_scale": 0.55,
+        "r14_clear_scale": 1.50,
+        "boss_prog_scale": 1.35,
+    },
+}
+
+
+def resolve_reward_profile(profile: dict[str, Any] | str | None) -> tuple[bool, dict[str, float]]:
+    """解析可插拔奖励配置（支持 None / 预设名 / JSON 字符串 / dict），返回 (显式启用标记, 完整权重字典)。"""
+    merged = dict(DEFAULT_REWARD_PROFILE)
+    if profile is None:
+        return False, merged
+    if isinstance(profile, str):
+        raw = profile.strip()
+        if not raw or raw.lower() in ("none", "default", "off"):
+            return False, merged
+        if raw in REWARD_PROFILE_PRESETS:
+            merged.update(REWARD_PROFILE_PRESETS[raw])
+            return True, merged
+        if raw.startswith("{"):
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError(f"reward_profile JSON 必须为对象: {raw}")
+            profile = parsed
+        else:
+            raise ValueError(f"未知的 reward_profile 预设名 '{raw}'，可选: {sorted(REWARD_PROFILE_PRESETS.keys())}")
+    if isinstance(profile, dict):
+        preset_nm = profile.get("preset")
+        if isinstance(preset_nm, str) and preset_nm.strip():
+            pn = preset_nm.strip()
+            if pn not in REWARD_PROFILE_PRESETS:
+                raise ValueError(f"未知的 reward_profile preset '{pn}'")
+            merged.update(REWARD_PROFILE_PRESETS[pn])
+        for k, v in profile.items():
+            if k == "preset":
+                continue
+            if k not in DEFAULT_REWARD_PROFILE:
+                raise ValueError(f"未知的 reward_profile 字段 '{k}'，可选: {sorted(DEFAULT_REWARD_PROFILE.keys())}")
+            merged[k] = float(v)
+        return True, merged
+    raise TypeError(f"不支持的 reward_profile 类型: {type(profile).__name__}")
 FACTION_ALIASES: dict[str, str] = {
     "ursus": "乌萨斯",
     "big_ursus": "乌萨斯",
@@ -1144,6 +1316,7 @@ class StrongholdRLEnv:
         difficulty_mode: str = "mode_multi_abyss",
         negative_hp_penalty: bool = False,
         r14_primary_clear: bool = False,
+        reward_profile: dict[str, Any] | str | None = None,
     ):
         self.difficulty_mode: str = str(difficulty_mode or "mode_multi_abyss").strip() or "mode_multi_abyss"
         self.catalog = GameCatalog.load(data_dir, difficulty_mode=self.difficulty_mode)
@@ -1161,6 +1334,8 @@ class StrongholdRLEnv:
         self.smooth_boss_reward: bool = bool(smooth_boss_reward)
         self.negative_hp_penalty: bool = bool(negative_hp_penalty)
         self.r14_primary_clear: bool = bool(r14_primary_clear)
+        self._reward_profile_explicit, self.reward_profile = resolve_reward_profile(reward_profile)
+        self._reward_v2_active: bool = bool(self.r14_primary_clear or self._reward_profile_explicit)
         self._last_step_round_ended: bool = False
         self._last_step_wave_leaked: bool = False
         self._cached_dps_sig: Any = None
@@ -1276,6 +1451,7 @@ class StrongholdRLEnv:
         self.total_ethan_flips: int = 0
         self.total_ethan_focus_hits: int = 0
         self._peak_cov_stages: dict[str, int] = {}
+        self._peak_worn_eq_score: float = 0.0
         self._deploy_cap: int = BASE_DEPLOY_CAP
         self.in_placement_phase: bool = False
         self._pending_place_units: list[CombatUnitSpec] = []
@@ -1443,6 +1619,7 @@ class StrongholdRLEnv:
         self.ep_ranged_placements = 0
         self.ep_ranged_high = 0
         self._peak_cov_stages = {}
+        self._peak_worn_eq_score = 0.0
         self._deploy_cap = BASE_DEPLOY_CAP
         self.in_placement_phase = False
         self._pending_place_units = []
@@ -4828,13 +5005,25 @@ class StrongholdRLEnv:
             )
             target_cores = active_cores | top_cores
 
+        owned_non_elite_eq_names = (
+            {eq.spec.name for eq in self.equip_bag if not eq.elite}
+            | {eq.spec.name for u in self._all_units() for eq in u.equips if not eq.elite}
+        )
         for card in self.shop:
-            if card.bought or card.kind != "operator" or card.op_spec is None or not card.name:
+            if card.bought or not card.name:
+                continue
+            if self._effective_card_price(card) <= self.money:
+                continue
+            if card.kind == "equipment" and card.eq_spec is not None:
+                if self._reward_v2_active and (
+                    card.eq_spec.tier >= 4 or card.eq_spec.name in owned_non_elite_eq_names
+                ):
+                    return True
+                continue
+            if card.kind != "operator" or card.op_spec is None:
                 continue
             op = card.op_spec
             if op.name in elite_names:
-                continue
-            if self._effective_card_price(card) <= self.money:
                 continue
             if self.focus_faction:
                 is_core = (
@@ -4979,9 +5168,30 @@ class StrongholdRLEnv:
                             reward -= 0.12
                         elif raw_tile.on_route:
                             reward += 0.02
-                    elif (not cur_unit.is_melee) and raw_tile.on_route and (not raw_tile.is_high) and (not raw_tile.is_sealed_ground):
-                        if any(tt.is_high or tt.is_sealed_ground or (not tt.on_route) for tt in avail_now):
-                            reward -= 0.10
+                    elif not cur_unit.is_melee:
+                        if raw_tile.on_route and (not raw_tile.is_high) and (not raw_tile.is_sealed_ground):
+                            if any(tt.is_high or tt.is_sealed_ground or (not tt.on_route) for tt in avail_now):
+                                reward -= (0.18 * float(self.reward_profile["ranged_death_scale"])) if self._reward_v2_active else 0.10
+                        elif self._reward_v2_active:
+                            # V8.2 远程前排掩护逐格塑形：避免高台输出/医疗站到最靠前近战前排之前直面敌方远程首轮集火
+                            melee_dists = [
+                                mt.dist_to_blue
+                                for pu_m in self._placed_this_wave
+                                if pu_m.unit.is_melee
+                                and (mt := self.map_data.tiles.get((pu_m.col, pu_m.row))) is not None
+                            ]
+                            if raw_tile.special_terrain == "hide":
+                                reward += float(self.reward_profile["ranged_safe_bonus"])
+                            elif melee_dists:
+                                max_blk_dist = max(melee_dists)
+                                if raw_tile.dist_to_blue > max_blk_dist + 1.0 and any(
+                                    (tt.is_high or tt.is_sealed_ground or (not tt.on_route))
+                                    and (tt.dist_to_blue <= max_blk_dist or tt.special_terrain == "hide")
+                                    for tt in avail_now
+                                ):
+                                    reward -= float(self.reward_profile["ranged_front_pen"])
+                                elif raw_tile.dist_to_blue <= max_blk_dist:
+                                    reward += float(self.reward_profile["ranged_safe_bonus"])
 
                 has_healer_wave = any(u_p.is_healer for u_p in self._pending_place_units)
                 fb_posture = "boss_push" if self.current_preview.is_boss else "blue_turtle"
@@ -5126,7 +5336,11 @@ class StrongholdRLEnv:
                             eq_layer_rew = min(0.35, w_layers * 0.018)
                     else:
                         eq_layer_rew = min(0.10, w_layers * 0.012)
-                    eq_merge_rew = 0.22 if (self.stack_boss_reward and self.smooth_boss_reward) else 0.08
+                    eq_merge_rew = (
+                        0.22
+                        if (self.smooth_boss_reward and (self.stack_boss_reward or self._reward_v2_active))
+                        else 0.08
+                    )
                     reward += (eq_merge_rew if eq_merged else 0.0) + eq_layer_rew
 
             if not self.pure_outcome_reward:
@@ -5147,11 +5361,17 @@ class StrongholdRLEnv:
             self.upgrade_cost = BASE_UPGRADE_COSTS.get(self.level, 0)
             self._sargon_buys = 0
             if not self.pure_outcome_reward:
-                # V6.5 健康条件门控阶梯升本奖：stack_boss_reward 下 R1–R13 锁 1 血兜底，仅校验场上站稳人数不再卡血量！
+                # V6.5 健康条件门控阶梯升本奖：stack_boss_reward 下 R1–R13 锁 1 血兜底，仅校验场上站稳人数；
+                # V8.2 纯无锁血下按 reward_profile["upgrade_hp_floor"]（默认 10 血红线）替代 max_hp//2 断崖
+                hp_floor_up = (
+                    int(round(float(self.reward_profile["upgrade_hp_floor"])))
+                    if self._reward_v2_active
+                    else max(10, self.max_hp // 2)
+                )
                 healthy_board = (
                     len(self.board) >= min(self.deploy_cap, 3)
                     if self.stack_boss_reward
-                    else (len(self.board) >= min(self.deploy_cap, 3) and self.hp >= max(10, self.max_hp // 2))
+                    else (len(self.board) >= min(self.deploy_cap, 3) and self.hp >= hp_floor_up)
                 )
                 up_rew = HEALTHY_UPGRADE_REWARDS.get(self.level, 0.50) if healthy_board else 0.10
                 if healthy_board and self.stage2_focus_weight > 0.0:
@@ -5176,6 +5396,8 @@ class StrongholdRLEnv:
                             up_rew += 0.30 * self.stage2_focus_weight
                         elif self.level == 3:
                             up_rew += 0.18 * self.stage2_focus_weight
+                if healthy_board and self._reward_v2_active:
+                    up_rew *= float(self.reward_profile["upgrade_bonus_scale"])
                 reward += up_rew
 
         elif action == ACT_REFRESH:
@@ -6108,14 +6330,25 @@ class StrongholdRLEnv:
                 kill_ratio = result.killed / max(1, result.total_enemies)
                 round_reward = 0.35 * kill_ratio - 0.25 * eff_hp_damage
         else:
-            # V7.1 真实血量单人模式：单回合扣血上限（R1–R5=5、R6–R15=10）+ 按扣血前血量单档倍率（>20=0x、10..20=1x、<10=4x）
-            # 且当 hp_before >= 10 时解锁防卖血断崖门控，允许 AI 在安全血量合理卖血发育叠层！
+            # V7.1 / V8.2 真实血量单人模式：单回合扣血上限（R1–R13=10、R14–R15 无上限）+ 按扣血前血量单档倍率（>20=0x、10..20=1x、<10=4x）
+            rp = self.reward_profile
+            rd_scale = float(rp["ranged_death_scale"]) if self._reward_v2_active else 1.0
+            sixcore_s = float(rp["sixcore_round_scale"]) if self._reward_v2_active else 1.0
             late_bonus = 0.12 * max(0, self.round_num - 8)
+            kill_ratio = float(result.killed) / max(1, result.total_enemies)
             if eff_hp_damage <= 0:
-                round_reward = 1.40 + late_bonus + min(0.42, weighted_layer_gain * 0.014)
-                # 临时层数奖励敏感度：让 AI 明确感知 6 乌萨斯 / 塔露拉 / 烈夏 / 多功能补剂带来的额外临时层战斗与转化价值！
+                clean_layer_rew = (
+                    min(0.65, weighted_layer_gain * 0.015)
+                    if self._reward_v2_active
+                    else min(0.42, weighted_layer_gain * 0.014)
+                )
+                round_reward = 1.40 + late_bonus + clean_layer_rew
+                # 临时层数奖励敏感度：V8.2 下与其余 9 阵营拉齐上限（0.32），防止前期塑形过饱稀释终局 Boss 梯度
                 if temp_ursus_pool > 0 and (self.focus_faction in (None, "乌萨斯")):
-                    round_reward += min(0.55, temp_ursus_pool * 0.0045)
+                    if self._reward_v2_active:
+                        round_reward += min(0.32, temp_ursus_pool * 0.0030)
+                    else:
+                        round_reward += min(0.55, temp_ursus_pool * 0.0045)
                 # 大谢拉格（雪山巨人 + 全场冻结链）0 漏怪实战奖励敏感度：引导 AI 优先选保留雪山巨人的策略并组齐冻结控制链！
                 if (result.snow_giant_spawned or result.total_freezes > 0) and (self.focus_faction in (None, "谢拉格")):
                     round_reward += (0.22 if result.snow_giant_spawned else 0.0) + min(0.35, result.total_freezes * 0.012)
@@ -6141,22 +6374,30 @@ class StrongholdRLEnv:
                     vic_eq_u = sum(1 for u_v in self.board if "维多利亚" in u_v.effective_covenants() and u_v.equips)
                     if vic_eq_u >= 2:
                         round_reward += min(0.32, vic_eq_u * 0.05)
-                if self.round_num >= 6 and has_healer_now and result.operator_deaths == 0:
-                    round_reward += 0.08
-                if self.round_num >= 4 and ranged_on_board > 0 and result.ranged_deaths == 0:
-                    # 保护远程高台核心零阵亡小额正反馈（不吓退买远程主C，同时鼓励配奶/前排/龟缩保护）
-                    round_reward += 0.06
+                if self._reward_v2_active:
+                    # V8.2 双边保护远程正反馈：医疗保护奖仅考核后排远程存活（前排换血不剥夺奖励），零远死按存活远程数加成
+                    pos_rd_mult = min(1.5, max(0.5, rd_scale))
+                    if self.round_num >= 5 and has_healer_now and result.ranged_deaths == 0:
+                        round_reward += 0.10 * pos_rd_mult
+                    if self.round_num >= 4 and ranged_on_board > 0 and result.ranged_deaths == 0:
+                        round_reward += (0.10 + 0.04 * min(3, ranged_on_board)) * pos_rd_mult
+                else:
+                    if self.round_num >= 6 and has_healer_now and result.operator_deaths == 0:
+                        round_reward += 0.08
+                    if self.round_num >= 4 and ranged_on_board > 0 and result.ranged_deaths == 0:
+                        # 保护远程高台核心零阵亡小额正反馈（不吓退买远程主C，同时鼓励配奶/前排/龟缩保护）
+                        round_reward += 0.06
                 if self.stage2_focus_weight > 0.0:
                     if self.focus_faction:
                         f_cnt_now = counts.get(self.focus_faction, 0)
                         if f_cnt_now >= 6:
-                            round_reward += 0.45 * self.stage2_focus_weight
+                            round_reward += 0.45 * self.stage2_focus_weight * sixcore_s
                         elif f_cnt_now == 5:
-                            round_reward += 0.24 * self.stage2_focus_weight
+                            round_reward += 0.24 * self.stage2_focus_weight * sixcore_s
                         elif f_cnt_now == 4:
-                            round_reward += 0.10 * self.stage2_focus_weight
+                            round_reward += 0.10 * self.stage2_focus_weight * sixcore_s
                         elif f_cnt_now == 3:
-                            round_reward += 0.04 * self.stage2_focus_weight
+                            round_reward += 0.04 * self.stage2_focus_weight * sixcore_s
                     else:
                         f_cnt_now = max(
                             (counts.get(c, 0) for c in self.catalog.core_covenants if c not in self.banned_core),
@@ -6168,27 +6409,33 @@ class StrongholdRLEnv:
                             if c not in self.banned_core and active_map.get(c, 0) >= 1
                         )
                         if f_cnt_now >= 6:
-                            round_reward += 0.45 * self.stage2_focus_weight
+                            round_reward += 0.45 * self.stage2_focus_weight * sixcore_s
                         elif active_core_3c_solo >= 2:
-                            round_reward += 0.32 * self.stage2_focus_weight
+                            round_reward += 0.32 * self.stage2_focus_weight * sixcore_s
                         elif f_cnt_now == 5:
-                            round_reward += 0.24 * self.stage2_focus_weight
+                            round_reward += 0.24 * self.stage2_focus_weight * sixcore_s
                         elif f_cnt_now == 4:
-                            round_reward += 0.10 * self.stage2_focus_weight
+                            round_reward += 0.10 * self.stage2_focus_weight * sixcore_s
                         elif f_cnt_now == 3:
-                            round_reward += 0.04 * self.stage2_focus_weight
+                            round_reward += 0.04 * self.stage2_focus_weight * sixcore_s
             else:
                 self.hp = max(0, hp_before - eff_hp_damage)
                 self.total_leaks += result.leaks
-                kill_ratio = result.killed / max(1, result.total_enemies)
                 tier_mult = hp_loss_tier_multiplier(hp_before)
-                if self.smooth_boss_reward and tier_mult > 1.5:
-                    # 联机叠层防近视保血：温和收紧红线倍率（4x -> 1.5x），避免 R1–R13 方差淹没 R15 Boss 战
+                if (not self._reward_v2_active) and self.smooth_boss_reward and tier_mult > 1.5:
+                    # 历史兼容分支；V8.2 纯无锁血下严禁压扁 <10 血 4x 濒死红线！
                     tier_mult = 1.5
                 hp_pen = -0.08 * tier_mult * float(eff_hp_damage)
+                if self._reward_v2_active and hp_before > 20:
+                    # r14_primary_clear 下高血量保留轻度卖血，同时增加轻保底避免 0 罚分白嫖漏怪
+                    hp_pen -= float(rp["high_hp_leak_rate"]) * float(eff_hp_damage)
                 if hp_before >= 10:
-                    # 解锁安全/中血量防卖血门控：保留健康叠层收益（>20 血 0x 免罚，10 到 20 血 1x 轻罚且低于健康叠层）与 0.6x 核心阶梯
-                    round_reward = 0.35 * kill_ratio + min(1.20, weighted_layer_gain * 0.020) + hp_pen
+                    leak_layer_rew = (
+                        min(0.45, weighted_layer_gain * 0.012)
+                        if self._reward_v2_active
+                        else min(1.20, weighted_layer_gain * 0.020)
+                    )
+                    round_reward = 0.35 * kill_ratio + leak_layer_rew + hp_pen
                     if self.stage2_focus_weight > 0.0:
                         if self.focus_faction:
                             f_cnt_leak = counts.get(self.focus_faction, 0)
@@ -6208,14 +6455,65 @@ class StrongholdRLEnv:
                             ladder_raw = (
                                 0.45 if f_cnt_leak >= 6 else (0.32 if active_3c_leak >= 2 else (0.24 if f_cnt_leak == 5 else (0.10 if f_cnt_leak == 4 else (0.04 if f_cnt_leak == 3 else 0.0))))
                             )
-                        round_reward += 0.6 * ladder_raw * self.stage2_focus_weight
+                        round_reward += 0.6 * ladder_raw * self.stage2_focus_weight * sixcore_s
                 else:
                     # <10 血红线区（4x = -0.32/HP）：强制收紧叠层上限，保命守线优先
-                    round_reward = 0.20 * kill_ratio + min(0.30, weighted_layer_gain * 0.012) + hp_pen
+                    low_hp_layer_rew = (
+                        min(0.20, weighted_layer_gain * 0.008)
+                        if self._reward_v2_active
+                        else min(0.30, weighted_layer_gain * 0.012)
+                    )
+                    round_reward = 0.20 * kill_ratio + low_hp_layer_rew + hp_pen
 
-            # 远程/高台干员死亡惩罚：无论本波是否守住，送掉高台远程干员均扣分，迫使 AI 重视前排、医疗与站位保护
+            # 远程/高台干员死亡惩罚：V8.2 下改为递增重罚，V8.3 支持 ranged_death_cap 温和封顶防恐升本
             if result.ranged_deaths > 0:
-                round_reward -= min(1.25, 0.25 * result.ranged_deaths)
+                if self._reward_v2_active:
+                    rd_n = float(result.ranged_deaths)
+                    rd_cap = float(rp.get("ranged_death_cap", 2.20))
+                    round_reward -= min(rd_cap * rd_scale, (0.35 * rd_n + 0.15 * max(0.0, rd_n - 1.0)) * rd_scale)
+                else:
+                    round_reward -= min(1.25, 0.25 * result.ranged_deaths)
+
+            # V8.2 防裸奔严格闭环（零刷分护栏）：
+            #   1) 背包滞留可用非禁疗装备且场上有空槽 -> 扣分（促使免费赠装与合精锐脱回装备第一时间穿回）
+            #   2) 战后有效穿装单调峰值里程碑（精装/天马=1.0，T2-T6普通=0.35，T1=0.0，峰值上限 6.0，仅完防或 >=70% 歼敌生效）
+            if self._reward_v2_active:
+                idle_pen_unit = float(rp["equip_idle_pen"])
+                if idle_pen_unit > 0.0 and self.equip_bag and self.steps_this_round < 45:
+                    has_open_eq_slot = any(len(u_b.equips) < MAX_EQUIPS_PER_UNIT for u_b in self.board)
+                    if has_open_eq_slot:
+                        bag_has_partner = any(eq_x.spec.name in TRANSFORM_EQUIP_COVENANT for eq_x in self.equip_bag)
+                        board_has_partner = any(
+                            eq_u.spec.name in TRANSFORM_EQUIP_COVENANT
+                            for u_b in self.board
+                            for eq_u in u_b.equips
+                        )
+                        idle_eq_cnt = 0
+                        for eq_i in self.equip_bag:
+                            if eq_i.spec.e_no_heal if eq_i.elite else eq_i.spec.n_no_heal:
+                                continue
+                            if eq_i.spec.name == "变形同构体" and not (bag_has_partner or board_has_partner):
+                                continue
+                            idle_eq_cnt += 1
+                        if idle_eq_cnt > 0:
+                            round_reward -= min(3.0 * idle_pen_unit, idle_pen_unit * float(idle_eq_cnt))
+
+                worn_ms_coef = float(rp["equip_worn_milestone"])
+                if worn_ms_coef > 0.0 and (eff_hp_damage <= 0 or kill_ratio >= 0.70):
+                    eq_lv_gate = float(rp.get("equip_level_gate", 0.0))
+                    if eq_lv_gate > 0.0:
+                        worn_ms_coef *= 0.50 if self.level < int(round(eq_lv_gate)) else 1.25
+                    worn_score = 0.0
+                    for u_b in self.board:
+                        for eq_b in u_b.equips:
+                            if eq_b.elite or eq_b.spec.name == "天马之耀":
+                                worn_score += 1.0
+                            elif eq_b.spec.tier >= 2:
+                                worn_score += 0.35
+                    capped_worn = min(6.0, worn_score)
+                    if capped_worn > self._peak_worn_eq_score:
+                        round_reward += (capped_worn - self._peak_worn_eq_score) * worn_ms_coef
+                        self._peak_worn_eq_score = capped_worn
 
         # 3. 结算余钱清零或「利滚利」利息（#131 严惩废金 + 防作弊「锁核心卡免罚」规则，含 R15 决战波）
         carry_gold = 0
@@ -6240,6 +6538,9 @@ class StrongholdRLEnv:
                 ):
                     if self.stack_boss_reward:
                         round_reward -= min(1.80, 0.15 * wasted)
+                    elif self._reward_v2_active:
+                        w_rate = float(self.reward_profile["waste_gold_rate"])
+                        round_reward -= min(2.20, w_rate * wasted)
                     else:
                         round_reward -= min(4.00, 0.35 * wasted)
 
@@ -6252,13 +6553,69 @@ class StrongholdRLEnv:
             if self.round_num == BOSS_ROUND_START:
                 self.real_r14_cleared = self.r14_boss_cleared and not self.died_by_r14
             if self.r14_primary_clear and self.round_num == BOSS_ROUND_START:
+                d_r14 = max(0.0, min(1.0, float(self.r14_boss_dmg_ratio)))
+                rp_end = self.reward_profile
+                boss_ps = float(rp_end["boss_prog_scale"])
+                eq_gate = 1.0 if self.real_r14_cleared else d_r14
+                # 结果门控防裸奔精装奖 + 异名 T3-T6 精锐质量奖（严防低阶白板苟活）
+                eff_eq_pts = 0.0
+                for u_b in self.board:
+                    for eq_b in u_b.equips:
+                        if eq_b.elite or eq_b.spec.name == "天马之耀":
+                            eff_eq_pts += 1.0
+                        elif eq_b.spec.tier >= 3:
+                            eff_eq_pts += 0.35
+                eq_term_bonus = min(2.40, eff_eq_pts * float(rp_end["equip_terminal_scale"])) * eq_gate
+                high_elites = len({u_b.spec.name for u_b in self.board if u_b.elite and u_b.spec.tier >= 3})
+                elite_term_bonus = min(2.00, max(0, high_elites - 1) * float(rp_end["elite_terminal_scale"])) * eq_gate
+                late_lv_coef = float(rp_end.get("late_level_bonus", 0.0))
+                level_term_bonus = (
+                    min(3.00, max(0, self.level - 3) * late_lv_coef) * eq_gate
+                    if late_lv_coef > 0.0
+                    else 0.0
+                )
                 if not self.real_r14_cleared:
                     self.done = True
-                    return round_reward - (8.0 if self.pure_outcome_reward else 10.0)
-                round_reward += (20.0 + 0.35 * self.hp if self.pure_outcome_reward else 24.0 + 0.25 * self.hp)
+                    if self.pure_outcome_reward:
+                        return round_reward - 8.0
+                    # 平滑凸削血进度梯度（0%=-10.0，50%=-8.0，99%=-3.1，封顶严格 <= -2.5 绝不高于通关！）
+                    prog_add = min(7.5, boss_ps * (4.0 * min(d_r14, 0.5) + 10.0 * max(0.0, d_r14 - 0.5)))
+                    return round_reward - 10.0 + prog_add + eq_term_bonus + elite_term_bonus + 0.5 * level_term_bonus
+                focus_clear_r14 = 0.0
+                if not self.pure_outcome_reward:
+                    if self.focus_faction:
+                        f_st14 = active_map.get(self.focus_faction, 0)
+                        if f_st14 >= 2:
+                            focus_clear_r14 = 2.0 + 1.5 * self.stage2_focus_weight
+                        elif f_st14 == 1:
+                            focus_clear_r14 = 0.8
+                    elif self.stage2_focus_weight > 0.0:
+                        best_st14 = max(
+                            (active_map.get(c, 0) for c in self.catalog.core_covenants if c not in self.banned_core),
+                            default=0,
+                        )
+                        act_3c14 = sum(
+                            1
+                            for c in self.catalog.core_covenants
+                            if c not in self.banned_core and active_map.get(c, 0) >= 1
+                        )
+                        if best_st14 >= 2:
+                            focus_clear_r14 = 2.0 + 1.5 * self.stage2_focus_weight
+                        elif act_3c14 >= 2:
+                            focus_clear_r14 = 1.5 + 1.0 * self.stage2_focus_weight
+                        elif best_st14 == 1:
+                            focus_clear_r14 = 0.8
+                r14_clear_base = 24.0 * float(rp_end.get("r14_clear_scale", 1.0))
+                round_reward += (
+                    (20.0 + 0.35 * self.hp)
+                    if self.pure_outcome_reward
+                    else (r14_clear_base + 0.25 * self.hp + focus_clear_r14 + eq_term_bonus + elite_term_bonus + level_term_bonus)
+                )
             if self.r14_primary_clear and self.round_num >= TOTAL_ROUNDS:
                 self.done = True
-                return max(0.0, round_reward) + (12.0 if self.r15_boss_cleared else 0.0)
+                d_r15 = max(0.0, min(1.0, float(self.r15_boss_dmg_ratio)))
+                r15_prog = 0.0 if self.pure_outcome_reward else (4.0 * float(self.reward_profile["boss_prog_scale"]) * d_r15)
+                return max(0.0, round_reward) + r15_prog + (12.0 if self.r15_boss_cleared else 0.0)
 
         # 4. 判定胜负终局
         if self.greedy_stack_mode:

@@ -2862,6 +2862,11 @@ def simulate_wave_combat(
                 if rv_i in aegir_revived_ops or ops[rv_i][17] <= 0.0:
                     continue
                 _execute_aegir_6_revive(rv_i)
+                # 开局 0 秒吞噬立即被 6 阿戈尔原地复活时，与非吞噬分支语义对齐：不计入有效死亡/远程死亡惩罚
+                if rv_i != giant_idx:
+                    op_deaths = max(0, op_deaths - 1)
+                    if ops[rv_i][32] or ops[rv_i][4]:
+                        ranged_deaths = max(0, ranged_deaths - 1)
             pending_aegir_revives.clear()
 
     _refresh_skillful_aura()

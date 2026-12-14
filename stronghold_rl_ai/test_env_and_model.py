@@ -5012,6 +5012,224 @@ class StrongholdRLV5Tests(unittest.TestCase):
         )
         self.assertGreater(k_hi, k_lo)
 
+    def test_v8_2_reward_profile_and_nolock_fixes(self) -> None:
+        """校验 V8.2 可插拔奖励配置、无锁血 R14 凸削血梯度、防裸奔装备闭环与 <10 血真 4x 红线修复。"""
+        from combat_sim import EnemySpawn, EnemyTemplate
+        from env import (
+            ACT_END_BALANCED,
+            ACT_PICK_STRAT_START,
+            REWARD_PROFILE_PRESETS,
+            EquipInst,
+            StrongholdRLEnv,
+            UnitInst,
+            resolve_reward_profile,
+        )
+
+        # 1) 全部 8 个预设及 JSON 覆盖解析正常，非法预设/键立即报错
+        self.assertGreaterEqual(len(REWARD_PROFILE_PRESETS), 8)
+        for pname in REWARD_PROFILE_PRESETS:
+            explicit, rp = resolve_reward_profile(pname)
+            self.assertTrue(explicit)
+            self.assertIn("equip_worn_milestone", rp)
+        exp_j, rp_j = resolve_reward_profile('{"preset":"equip_armor","boss_prog_scale":1.35}')
+        self.assertTrue(exp_j)
+        self.assertAlmostEqual(rp_j["equip_idle_pen"], 0.25, places=6)
+        self.assertAlmostEqual(rp_j["boss_prog_scale"], 1.35, places=6)
+        with self.assertRaises(ValueError):
+            resolve_reward_profile("nonexistent_preset")
+        with self.assertRaises(ValueError):
+            resolve_reward_profile({"bad_key": 1.0})
+
+        # 2) smooth_boss_reward=True + r14_primary_clear=True 纯无锁血下，<10 血必须恢复真 4.0x（-0.32/HP）
+        e_low = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202690,
+            stack_boss_reward=False,
+            smooth_boss_reward=True,
+            r14_primary_clear=True,
+            reward_profile="balanced",
+        )
+        e_low.reset(seed=202690)
+        e_low.step(ACT_PICK_STRAT_START)
+        e_low.round_num = 6
+        e_low.hp = 8
+        e_low.money = 0
+        e_low.board = []
+        e_low.bench = []
+        mob5 = EnemyTemplate(
+            key="m5", name="测试5伤怪", hp=1e8, atk=10.0, defense=0.0, res=0.0,
+            speed=12.0, interval=2.0, attack_range=0.0, arts=False, life_points=5, is_boss=False,
+        )
+        e_low.current_spawns = (EnemySpawn(0.0, "upper", mob5),)
+        _, rew_low, _, _, _ = e_low.step(ACT_END_BALANCED)
+        self.assertEqual(e_low.hp, 3)
+        self.assertAlmostEqual(rew_low, -1.60, places=4)  # 4x * (-0.08) * 5 = -1.60
+
+        # 3) R14 纯无锁血败局平滑凸削血梯度（打掉 ~90% 血严格优于 0% 血，但仍严格低于通关）
+        e_zero = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202691,
+            stack_boss_reward=False,
+            smooth_boss_reward=True,
+            r14_primary_clear=True,
+            reward_profile="boss_finisher",
+        )
+        e_zero.reset(seed=202691)
+        e_zero.step(ACT_PICK_STRAT_START)
+        e_zero.round_num = 14
+        e_zero.hp = 20
+        e_zero.money = 0
+        e_zero.board = []
+        e_zero.bench = []
+        boss_unhurt = EnemyTemplate(
+            key="b_unhurt", name="无伤首领", hp=1e9, atk=1.0, defense=0.0, res=0.0,
+            speed=12.0, interval=2.0, attack_range=0.0, arts=False, life_points=2, is_boss=True,
+        )
+        e_zero.current_spawns = (EnemySpawn(0.0, "upper", boss_unhurt),)
+        _, rew_b0, done_b0, _, _ = e_zero.step(ACT_END_BALANCED)
+        self.assertTrue(done_b0)
+        self.assertLess(rew_b0, -9.5)
+
+        # 4) 背包滞留非禁疗装扣分 + 单调峰值有效穿装里程碑防刷分（T1=0、重穿不重复加分）
+        e_eq = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202692,
+            stack_boss_reward=False,
+            smooth_boss_reward=True,
+            r14_primary_clear=True,
+            reward_profile="equip_armor",
+        )
+        e_eq.reset(seed=202692)
+        e_eq.step(ACT_PICK_STRAT_START)
+        t3_eq = next(eq for eq in e_eq.catalog.equipments.values() if eq.tier >= 3 and not eq.n_no_heal and eq.name != "变形同构体")
+        t1_eq = next(eq for eq in e_eq.catalog.equipments.values() if eq.tier == 1 and not eq.n_no_heal and eq.name != "变形同构体")
+        strong_op = next(
+            op
+            for op in e_eq.catalog.operators.values()
+            if op.tier >= 5 and (not op.is_diy) and op.is_melee and (not op.is_healer)
+        )
+        weak_mob = EnemyTemplate(
+            key="weak_m", name="脆皮怪", hp=1.0, atk=1.0, defense=0.0, res=0.0,
+            speed=0.5, interval=2.0, attack_range=0.0, arts=False, life_points=1, is_boss=False,
+        )
+
+        # 4a) 穿 1 件 T1 普通装：里程碑增量必须为 0（防 1 费杂装刷分）
+        e_eq.round_num = 3
+        e_eq.money = 0
+        e_eq.board = [UnitInst(spec=strong_op, elite=True, equips=[EquipInst(spec=t1_eq, elite=False)])]
+        e_eq.bench = []
+        e_eq.equip_bag = []
+        e_eq.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        e_eq.step(ACT_END_BALANCED)
+        self.assertAlmostEqual(e_eq._peak_worn_eq_score, 0.0, places=6)
+
+        # 4b) 穿 1 件精锐 T3+ 装：峰值推进至 1.0；下一波同等配置不再重复给峰值增量
+        e_eq.round_num = 4
+        e_eq.money = 0
+        e_eq.board = [UnitInst(spec=strong_op, elite=True, equips=[EquipInst(spec=t3_eq, elite=True)])]
+        e_eq.equip_bag = []
+        e_eq.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        _, rew_ms1, _, _, inf_ms1 = e_eq.step(ACT_END_BALANCED)
+        self.assertEqual(inf_ms1["hp_damage_taken"], 0)
+        self.assertAlmostEqual(e_eq._peak_worn_eq_score, 1.0, places=6)
+        e_eq.round_num = 5
+        e_eq.money = 0
+        e_eq.board = [UnitInst(spec=strong_op, elite=True, equips=[EquipInst(spec=t3_eq, elite=True)])]
+        e_eq.equip_bag = []
+        e_eq.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        _, rew_ms2, _, _, _ = e_eq.step(ACT_END_BALANCED)
+        self.assertGreater(rew_ms1 - rew_ms2, 0.30)  # 首波拿到 +0.45 峰值增量，次波为 0
+
+        # 4c) 背包滞留 2 件可用装且有空槽：严格被扣分
+        e_eq.round_num = 6
+        e_eq.money = 0
+        e_eq.board = [UnitInst(spec=strong_op, elite=True, equips=[])]
+        e_eq.equip_bag = [EquipInst(spec=t3_eq, elite=False), EquipInst(spec=t3_eq, elite=False)]
+        e_eq.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        _, rew_idle, _, _, _ = e_eq.step(ACT_END_BALANCED)
+        self.assertLess(rew_idle, rew_ms2 - 0.30)
+
+        # 5) V8.3 护本防塌与低熵奖励预设回归校验：3 个 V8.3 预设解析 + equip_level_gate + late_level_bonus + r14_clear_scale
+        for p_v83 in ("v83_level_shield", "v83_level_equip", "v83_outcome_sharp"):
+            act_v83, prof_v83 = resolve_reward_profile(p_v83)
+            self.assertTrue(act_v83)
+            self.assertGreaterEqual(prof_v83["upgrade_bonus_scale"], 1.80)
+            self.assertEqual(prof_v83["equip_level_gate"], 4.0)
+            self.assertGreater(prof_v83["late_level_bonus"], 0.0)
+            self.assertGreater(prof_v83["r14_clear_scale"], 1.0)
+            self.assertLess(prof_v83["ranged_death_cap"], 2.20)
+
+        # 5a) equip_level_gate=4.0：3 本穿 1 精装拿 0.5x，4 本穿 1 精装拿 1.25x
+        def _worn_rew_at_level(lv: int) -> float:
+            env_g = StrongholdRLEnv(
+                data_dir=self.data_dir,
+                seed=202695,
+                stack_boss_reward=False,
+                smooth_boss_reward=True,
+                r14_primary_clear=True,
+                reward_profile="v83_level_equip",
+            )
+            env_g.reset(seed=202695)
+            env_g.step(ACT_PICK_STRAT_START)
+            env_g.round_num = 4
+            env_g.level = lv
+            env_g.money = 0
+            env_g.board = [UnitInst(spec=strong_op, elite=True, equips=[EquipInst(spec=t3_eq, elite=True)])]
+            env_g.bench = []
+            env_g.equip_bag = []
+            env_g.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+            _, r_g, _, _, _ = env_g.step(ACT_END_BALANCED)
+            return r_g
+
+        self.assertGreater(_worn_rew_at_level(4) - _worn_rew_at_level(3), 0.30)
+
+        # 5b) late_level_bonus 在 R14 零伤败局为 0（严格结果门控），在 R14 通关高本显著加分
+        e_v83_fail = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202696,
+            stack_boss_reward=False,
+            smooth_boss_reward=True,
+            r14_primary_clear=True,
+            reward_profile="v83_outcome_sharp",
+        )
+        e_v83_fail.reset(seed=202696)
+        e_v83_fail.step(ACT_PICK_STRAT_START)
+        e_v83_fail.round_num = 14
+        e_v83_fail.level = 6
+        e_v83_fail.hp = 20
+        e_v83_fail.money = 0
+        e_v83_fail.board = []
+        e_v83_fail.bench = []
+        e_v83_fail.current_spawns = (EnemySpawn(0.0, "upper", boss_unhurt),)
+        _, rew_v83_f0, done_f0, _, _ = e_v83_fail.step(ACT_END_BALANCED)
+        self.assertTrue(done_f0)
+        self.assertLess(rew_v83_f0, -9.5)  # eq_gate=0 -> 高本终局奖严格为 0，绝不奖励空场抢 6 本！
+
+        e_v83_win = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202697,
+            stack_boss_reward=False,
+            smooth_boss_reward=True,
+            r14_primary_clear=True,
+            reward_profile="v83_outcome_sharp",
+        )
+        e_v83_win.reset(seed=202697)
+        e_v83_win.step(ACT_PICK_STRAT_START)
+        e_v83_win.round_num = 14
+        e_v83_win.level = 5
+        e_v83_win.hp = 20
+        e_v83_win.money = 0
+        e_v83_win.board = [UnitInst(spec=strong_op, elite=True)]
+        e_v83_win.bench = []
+        weak_boss = EnemyTemplate(
+            key="weak_b", name="脆皮首领", hp=1.0, atk=1.0, defense=0.0, res=0.0,
+            speed=0.5, interval=2.0, attack_range=0.0, arts=False, life_points=2, is_boss=True,
+        )
+        e_v83_win.current_spawns = (EnemySpawn(0.0, "upper", weak_boss),)
+        _, rew_v83_w, done_w, _, _ = e_v83_win.step(ACT_END_BALANCED)
+        self.assertFalse(done_w)  # R14 通关后进入 R15 隐秘核心加赛
+        self.assertGreater(rew_v83_w, 40.0)  # 24*1.5 + 0.25*20 + 2*0.80 + 1.40+late > 42
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

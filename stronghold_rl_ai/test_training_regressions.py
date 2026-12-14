@@ -311,6 +311,54 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(failed["status"], "failed")
             self.assertNotIn("peak_clear_pct", failed)
 
+    def test_v84_exit_improved_key_and_cli_flags(self):
+        # 验证 _run_exit_placement_distill 识别 combat_sim 返回的 "improved" 键，且 train.py 暴露梯度累积与裁剪参数
+        src = Path(train.__file__).read_text(encoding="utf-8")
+        self.assertIn('meta.get("improved", False)', src)
+        self.assertIn("tile_head_only: bool = True", src)
+        self.assertIn("--grad-accum-steps", src)
+        self.assertIn("--clip-coef", src)
+
+    def test_v84_ban_oracle_router_and_phase_weights(self):
+        import distill_ban_oracle as dbo
+        prio = ["维多利亚", "叙拉古", "炎", "谢拉格", "萨尔贡", "伊比利亚"]
+        self.assertEqual(dbo.select_oracle_faction({"叙拉古", "炎", "乌萨斯", "阿戈尔", "莱塔尼亚"}, prio), "维多利亚")
+        self.assertEqual(dbo.select_oracle_faction({"维多利亚", "炎", "乌萨斯", "阿戈尔", "莱塔尼亚"}, prio), "叙拉古")
+        self.assertEqual(dbo.select_oracle_faction({"维多利亚", "叙拉古", "乌萨斯", "阿戈尔", "莱塔尼亚"}, prio), "炎")
+        self.assertEqual(dbo.select_oracle_faction({"维多利亚", "叙拉古", "炎", "谢拉格", "萨尔贡"}, prio), "伊比利亚")
+        m_strat = np.zeros(V7_NUM_ACTIONS, dtype=np.bool_)
+        m_strat[ACT_PICK_STRAT_START] = True
+        self.assertGreater(dbo.compute_step_phase_weight(m_strat), 2.0)
+        ds1 = {
+            "obs": np.zeros((4, V8_OBS_DIM), dtype=np.float32),
+            "mask": np.ones((4, V7_NUM_ACTIONS), dtype=np.bool_),
+            "act": np.arange(4, dtype=np.int64),
+            "probs": np.full((4, V7_NUM_ACTIONS), 1.0 / V7_NUM_ACTIONS, dtype=np.float16),
+            "sw": np.ones(4, dtype=np.float32),
+            "ret": np.zeros(4, dtype=np.float32),
+        }
+        capped = dbo.concat_and_cap_datasets([ds1, ds1], max_samples=5, seed=7)
+        self.assertEqual(len(capped["act"]), 5)
+
+    @unittest.skipUnless(train.torch is not None, "必须安装 PyTorch 才能验证梯度累积端到端更新")
+    def test_grad_accum_ppo_step_cpu(self):
+        torch = train.torch
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), patch.object(
+            train.StrongholdActorCritic, "export_onnx"
+        ):
+            args = [
+                "train.py", "--out-dir", tmp, "--device", "cpu", "--seed", "41",
+                "--hidden-dim", "32", "--num-blocks", "1", "--bc-episodes", "0",
+                "--num-envs", "2", "--env-workers", "1", "--steps-per-env", "6",
+                "--minibatch-size", "4", "--grad-accum-steps", "3", "--clip-coef", "0.15",
+                "--ppo-epochs", "1", "--ppo-updates", "1",
+                "--eval-episodes", "1", "--eval-interval", "1", "--v8-recipe",
+            ]
+            with patch.object(sys, "argv", args):
+                self.assertEqual(train.main(), 0)
+            ck = torch.load(Path(tmp) / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
+            self.assertEqual(ck["meta"]["env_steps"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()
