@@ -3403,7 +3403,7 @@ class StrongholdMaaTests(unittest.TestCase):
             wctrl = StrongholdWebController(root_dir=root)
             meta = wctrl.get_meta()
             self.assertEqual(meta["default_avoid"], [])
-            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "rule"])
+            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "rule", "astra", "nana"])
             strat_ids = {s["id"] for s in meta["strategies"]}
             self.assertTrue({"band_closeout", "band_kjerag2", "band_clementia"}.issubset(strat_ids))
 

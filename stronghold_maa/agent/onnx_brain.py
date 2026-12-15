@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import math
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -78,6 +79,21 @@ from env import (  # noqa: E402
     V8_OBS_DIM,
 )
 from teacher import TeacherPolicy  # noqa: E402
+from astra_placement import DEFAULT_TRIALS as ASTRA_TRIALS, plan_placement as plan_astra_placement  # noqa: E402
+from astra_rules import AstraRulePolicy  # noqa: E402
+
+_NANA_DIR = _WORKSPACE / "nana_placement"
+try:
+    if _NANA_DIR.is_dir() and str(_WORKSPACE) not in sys.path:
+        sys.path.insert(0, str(_WORKSPACE))
+    from nana_placement.full_rule_agent import NanaFullRulePolicy  # noqa: E402
+    from nana_placement.placer import plan_wave_full as plan_nana_wave_full  # noqa: E402
+
+    _HAS_NANA_FULL_RULE = True
+except ImportError:
+    NanaFullRulePolicy = None  # type: ignore[assignment,misc]
+    plan_nana_wave_full = None  # type: ignore[assignment]
+    _HAS_NANA_FULL_RULE = False
 
 try:
     from pivot_policy import (  # noqa: E402
@@ -161,12 +177,18 @@ def _resolve_pivot_models_dir(raw: str | Path | None) -> Path:
     return default_dir
 
 
+ASTRA_LABEL = "gpt6.3Astra规则脚本"
+NANA_LABEL = "奈奈纯规则脚本"
+RULE_BRAIN_MODES = ("rule", "astra", "nana")
+RULE_MODEL_PREFIXES = tuple(f"{mode}:" for mode in RULE_BRAIN_MODES)
+
+
 def parse_rule_focus_faction(raw: str | None, valid_cores: set[str] | tuple[str, ...]) -> str | None:
     """解析纯规则模式的可选专精阵营（支持直接传阵营名或 'rule:乌萨斯'，'auto'/空串返回 None 表示通才）。"""
     if not raw:
         return None
     txt = str(raw).strip()
-    if txt.lower().startswith("rule:"):
+    if txt.lower().startswith(RULE_MODEL_PREFIXES):
         txt = txt.split(":", 1)[1].strip()
     if not txt or txt.lower() in ("auto", "general", "none", "通才", "自动"):
         return None
@@ -248,6 +270,9 @@ class OnnxStrongholdBrain:
     ):
         self.data_dir = data_dir or resolve_data_dir()
         # 单人和联机均可能使用 V8，维数无法区分模式。沿用控制台的模型分区。
+        if brain_mode in ("astra", "nana") and not str(model_path or "").lower().startswith(RULE_MODEL_PREFIXES):
+            # 模型下拉框可能保留上次选择，不能让它影响 Astra 或奈奈纯规则的难度与阵营。
+            model_path = None
         pool = parse_pivot_model_mode(model_path)
         parts = str(model_path or "").lower().replace(chr(92), "/").split("/")
         coop = pool == "coop" or (pool is None and ("coop" in parts or "staging_v8_w22" in parts
@@ -255,7 +280,12 @@ class OnnxStrongholdBrain:
         mode = difficulty_mode or ("mode_multi_abyss" if coop else "mode_single_20")
         self.env = StrongholdRLEnv(data_dir=self.data_dir, seed=2026, difficulty_mode=mode)
         self._reset_shadow_env()
-        self.teacher = TeacherPolicy()
+        if brain_mode == "astra" and mode == "mode_single_20":
+            self.teacher: Any = AstraRulePolicy()
+        elif brain_mode == "nana" and mode == "mode_single_20" and _HAS_NANA_FULL_RULE and NanaFullRulePolicy is not None:
+            self.teacher = NanaFullRulePolicy(placement_variant="default")
+        else:
+            self.teacher = TeacherPolicy()
         self.brain_mode = brain_mode
         self.session: Any = None
         self.model_obs_dim: int = OBS_DIM
@@ -263,8 +293,11 @@ class OnnxStrongholdBrain:
         self.is_v7_tile_model: bool = False
         self.is_v8_model: bool = False
         self.enable_lookahead_placement: bool = True
-        self.lookahead_trials: int = 16
+        self.lookahead_trials: int = ASTRA_TRIALS if isinstance(self.teacher, AstraRulePolicy) else 16
         self.last_lookahead_note: str = ""
+        self._astra_plan_cache = None
+        self._nana_plan_cache: tuple[Any, tuple[PlacedUnit, ...], str] | None = None
+        self._enemy_preview_known = False
         self.model_loaded_path: Path | None = None
         self._last_synced_round: int = 1
         self._preview_round = 0
@@ -305,7 +338,7 @@ class OnnxStrongholdBrain:
         self._last_live_ocr_round: int = 0
 
         inferred_focus = focus_faction
-        if inferred_focus is None and model_path is not None and str(model_path).lower().startswith("rule:"):
+        if inferred_focus is None and model_path is not None and str(model_path).lower().startswith(RULE_MODEL_PREFIXES):
             inferred_focus = str(model_path)
         self.set_focus_faction(inferred_focus)
         # 清空 env.reset(seed=2026) 生成的随机假 Ban，避免局中接管未经过禁选页时被随机假 Ban 污染观测与卡池！
@@ -856,6 +889,25 @@ class OnnxStrongholdBrain:
             self._sync_env_v7_mode()
             return False
 
+    def uses_astra_placement(self) -> bool:
+        """当前是否由 Astra 单人 +20 纯规则引擎负责战前试摆。"""
+        return bool(
+            self.brain_mode == "astra"
+            and self.session is None
+            and isinstance(self.teacher, AstraRulePolicy)
+        )
+
+    def uses_nana_placement(self) -> bool:
+        """当前是否由奈奈纯规则全接管脚本负责战前布阵。"""
+        return bool(
+            self.brain_mode == "nana"
+            and self.session is None
+            and _HAS_NANA_FULL_RULE
+            and NanaFullRulePolicy is not None
+            and isinstance(self.teacher, NanaFullRulePolicy)
+            and plan_nana_wave_full is not None
+        )
+
     @property
     def active_engine_name(self) -> str:
         if self.pivot_mode is not None:
@@ -870,6 +922,10 @@ class OnnxStrongholdBrain:
             v7_tag = ", V7逐格选位" if self.is_v7_tile_model else ""
             return f"ONNX({self.model_loaded_path.name}, obs={self.model_obs_dim}, act={self.model_num_actions}{v7_tag})"
         fac_tag = f"专精·{self.focus_faction}" if self.focus_faction else "通才全阵营"
+        if self.brain_mode == "astra" and isinstance(self.teacher, AstraRulePolicy):
+            return ASTRA_LABEL
+        if self.brain_mode == "nana" and NanaFullRulePolicy is not None and isinstance(self.teacher, NanaFullRulePolicy):
+            return f"{NANA_LABEL}({fac_tag})"
         if self.brain_mode == "rule":
             return f"RulePolicy(纯规则·{fac_tag})"
         return f"RuleTeacher(纯规则引擎·{fac_tag})"
@@ -976,8 +1032,14 @@ class OnnxStrongholdBrain:
             prev_in_pick = bool(getattr(self.env, "in_strategy_pick", False))
             prev_cands = list(getattr(self.env, "strategy_candidates", []))
             prev_strat = str(getattr(self.env, "strategy_id", ""))
+            prev_focus = self.env.focus_faction
             try:
                 self.env.in_strategy_pick = True
+                # 若专精阵营被 Ban 或主动避开，选策时同步降级为通才，避免阻塞 Astra/规则的动态选策
+                if self.focus_faction and self.focus_faction in blocked_covs:
+                    self.env.focus_faction = None
+                else:
+                    self.env.focus_faction = self.focus_faction
                 # 若超过 3 个被动候选，先取优先度最高的 3 个对齐模型 3 候选槽位
                 ranked_passive = list(passive_cands)
                 if preferred_ids and len(ranked_passive) > 3:
@@ -1029,6 +1091,7 @@ class OnnxStrongholdBrain:
                 self.env.in_strategy_pick = prev_in_pick
                 self.env.strategy_candidates = prev_cands
                 self.env.strategy_id = prev_strat
+                self.env.focus_faction = prev_focus
 
         # 场上全是未建模主动策略时的兜底偏好（优先拜松/乌萨斯/通用强过渡策略，绝不卡死）
         fallback_order = (
@@ -1094,6 +1157,7 @@ class OnnxStrongholdBrain:
             spawns, preview = self.env.catalog.waves.forecast_wave(r_clamped, enemy_key)
             self.env.current_spawns = spawns
             self.env.current_preview = preview
+            self._enemy_preview_known = bool(enemy_key and any(s.enemy.key == enemy_key for s in spawns))
             self._preview_round = r_clamped
 
     def begin_rest_turn(self, round_num: int | None = None) -> None:
@@ -2849,6 +2913,261 @@ class OnnxStrongholdBrain:
             return base_placed
         return base_placed
 
+    def _match_live_locks(
+        self, specs: list[CombatUnitSpec],
+        locked_board: dict[tuple[int, int], str],
+        live_meta: dict[tuple[int, int], dict[str, Any]],
+    ) -> dict[tuple[int, int], tuple[CombatUnitSpec, str | None]]:
+        """先绑定实际在场的每张卡，再给预设和试摆分配剩余卡。"""
+        previous = {(p.col, p.row): p for p in getattr(self.env.last_placement, "placed", ())}
+        requests = []
+        for cell, name in locked_board.items():
+            tile = self.env.map_data.tiles.get(cell)
+            if not name or tile is None:
+                continue
+            meta = live_meta.get(cell) or {}
+            if not isinstance(meta, dict) or (meta.get("name") and meta["name"] != name):
+                meta = {}
+            old = previous.get(cell)
+            if old and old.unit.name != name:
+                old = None
+            elite = meta.get("elite")
+            priority = 0 if isinstance(elite, bool) else 1 if old is not None else 2
+            if not isinstance(elite, bool):
+                elite = old.unit.elite if old is not None else None
+            raw_facing = meta.get("facing")
+            facing = raw_facing.strip().lower() if isinstance(raw_facing, str) else None
+            if facing not in FACINGS:
+                facing = old.facing if old is not None and old.facing in FACINGS else None
+            requests.append((priority, cell, name, elite, facing))
+
+        # 同名卡可能少于识别到的格数。先完成精锐状态一致的匹配，再用余下副本补位。
+        pool = list(specs)
+        matched = {}
+        pending = []
+        for _, cell, name, elite, facing in sorted(requests, key=lambda req: req[0]):
+            tile = self.env.map_data.tiles[cell]
+            index = next((i for i, u in enumerate(pool)
+                          if u.name == name and u.elite == elite and can_place_unit_on_tile(u, tile)), None)
+            if index is None:
+                pending.append((cell, name, facing))
+            else:
+                matched[cell] = pool.pop(index), facing
+        for cell, name, facing in pending:
+            tile = self.env.map_data.tiles[cell]
+            index = next((i for i, u in enumerate(pool)
+                          if u.name == name and can_place_unit_on_tile(u, tile)), None)
+            if index is not None:
+                matched[cell] = pool.pop(index), facing
+        return matched
+
+    def _fixed_live_placement(
+        self,
+        remaining: list[CombatUnitSpec],
+        pinned: list[PlacedUnit],
+        matched: dict[tuple[int, int], tuple[CombatUnitSpec, str | None]],
+    ) -> tuple[list[PlacedUnit], list[CombatUnitSpec]]:
+        """保留实机位置和朝向，分离尚未上场的干员。"""
+        env = self.env
+        fixed = list(pinned)
+        pinned_cells = {(p.col, p.row) for p in fixed}
+        assigned = {id(unit) for unit, _ in matched.values()}
+        units = TacticalPlacer.sort_units_for_placement([u for u in remaining if id(u) not in assigned])
+        for cell, (unit, facing) in matched.items():
+            if cell in pinned_cells:
+                continue
+            placed = TacticalPlacer.place_unit_at_cell(
+                env.map_data, unit, *cell, fixed, has_flying=env.current_preview.has_flying,
+            )
+            if placed is None:
+                continue
+            if facing in FACINGS:
+                placed = PlacedUnit(
+                    unit, *cell, facing, placed.is_high,
+                    compute_attack_cells(*cell, unit.range_offsets, facing),
+                    placed.is_sealed_ground, placed.special_terrain,
+                    compute_attack_cells(*cell, unit.skill_range_offsets or unit.range_offsets, facing),
+                )
+            fixed.append(placed)
+        return fixed, units
+
+    def _plan_astra_tiles(
+        self,
+        remaining: list[CombatUnitSpec],
+        pinned: list[PlacedUnit],
+        locked_board: dict[tuple[int, int], str] | None,
+        matched: dict[tuple[int, int], tuple[CombatUnitSpec, str | None]],
+        enable_lookahead: bool | None,
+        lookahead_trials: int | None,
+    ) -> tuple[PlacedUnit, ...]:
+        """保留预设、已知朝向和未识别占位，只试摆尚未部署的干员。"""
+        env = self.env
+        fixed, units = self._fixed_live_placement(remaining, pinned, matched)
+        enabled = self.enable_lookahead_placement if enable_lookahead is None else enable_lookahead
+        trials = self.lookahead_trials if lookahead_trials is None else int(lookahead_trials)
+        budget = max(0, trials) if enabled else 0
+        options = env.build_combat_kwargs() if budget and units else {}
+        reserved = set(locked_board or ())
+        # The controller may request the same board repeatedly while waiting
+        # for the next screenshot. Reuse it only while all combat inputs match.
+        key = (env.map_data, env.round_num, env.hp, env.current_preview, self._enemy_preview_known,
+               tuple(units), tuple(fixed), reserved, options, budget)
+        if self._astra_plan_cache is not None and key == self._astra_plan_cache[0]:
+            plan = self._astra_plan_cache[1]
+        else:
+            plan = plan_astra_placement(
+                env.map_data, units, env.current_preview, env.round_num, catalog=env.catalog.waves,
+                combat_kwargs=options, hp=env.hp, fixed=tuple(fixed), reserved=reserved,
+                trials=budget, uncertain=not self._enemy_preview_known,
+            )
+            self._astra_plan_cache = (key, plan)
+        self.last_lookahead_note = (
+            f"[{ASTRA_LABEL}] R{env.round_num} {plan.reason}，固定 {len(fixed)} 人，试摆 {plan.trials} 次"
+        )
+        return plan.placed
+
+    def _confirmed_live_roster(
+        self, confirmed: list[tuple[str, dict[str, Any]]],
+    ) -> tuple[list[UnitInst], list[UnitInst]]:
+        """按实机已确认的在场和待拖动名单构建一次性阵容，允许同名多张。"""
+        pool = self.env.board + self.env.bench
+        roster: list[UnitInst] = []
+        for name, meta in confirmed:
+            spec = self.env.catalog.operators.get(name)
+            if spec is None:
+                continue
+            if not isinstance(meta, dict) or (meta.get("name") and meta["name"] != name):
+                meta = {}
+            elite = meta.get("elite")
+            indices = [i for i, u in enumerate(pool) if u.spec.name == name]
+            if indices:
+                index = next((i for i in indices if pool[i].elite == elite), indices[0])
+                unit = copy.copy(pool.pop(index))
+            else:
+                unit = UnitInst(spec)
+            if isinstance(elite, bool):
+                unit.elite = elite
+            equips = [self._parse_equip_item(item) for item in meta.get("equips") or ()]
+            verified = [eq for eq in equips if eq is not None]
+            if verified:
+                unit.equips = verified[:MAX_EQUIPS_PER_UNIT]
+            roster.append(unit)
+            if len(roster) >= self.env.deploy_cap:
+                break
+        # 整备区的远见、奇迹、投资人和卡西米尔替补仍影响战斗，保留原顺序。
+        return roster, pool
+
+    def _extract_nana_public_ctx(self) -> dict[str, Any]:
+        """仅提取 100% 实机公开可见的摆位上下文，绝不访问隐藏刷怪表或 RNG。"""
+        env = self.env
+        counts = env._covenant_counts()
+        active_map = dict(env._active_covenants(counts))
+        sell_vals: dict[str, int] = {}
+        for bu in env.board:
+            sell_vals[bu.spec.name] = max(sell_vals.get(bu.spec.name, 0), int(bu.sell_value()))
+        return {
+            "round_num": int(env.round_num),
+            "hp": int(env.hp),
+            "level": int(env.level),
+            "strategy_id": str(env.strategy_id or ""),
+            "active_map": active_map,
+            "layers": {k: int(v) for k, v in env.layers.items() if v > 0},
+            "sell_vals": sell_vals,
+            "difficulty_mode": str(getattr(env, "difficulty_mode", "mode_single_20")),
+        }
+
+    def _plan_nana_tiles(
+        self,
+        rem_specs: list[CombatUnitSpec],
+        pinned_placed: list[PlacedUnit],
+        locked_board: dict[tuple[int, int], str] | None,
+        matched: dict[tuple[int, int], tuple[CombatUnitSpec, str | None]],
+    ) -> tuple[PlacedUnit, ...] | None:
+        """使用奈奈 V4 纯规则物理引擎生成完整 (col, row, facing) 阵型（支持锁格/保留在场朝向/预设锁位/防重格）。"""
+        if plan_nana_wave_full is None:
+            return None
+        if not rem_specs:
+            self.last_lookahead_note = (
+                f"[{NANA_LABEL}] R{self.env.round_num} 全员均由预设锁位固定（{len(pinned_placed)} 人）"
+                if pinned_placed
+                else f"[{NANA_LABEL}] R{self.env.round_num} 暂无待摆干员"
+            )
+            return tuple(pinned_placed)
+
+        env = self.env
+        variant = "default"
+        tag = NANA_LABEL
+        pub_ctx = self._extract_nana_public_ctx()
+
+        pinned_cells = {(p.col, p.row) for p in pinned_placed}
+        # 预设与未匹配的实机格只作占位，不能再由规划器按同名抢走别格已绑定的副本。
+        effective_locked = dict.fromkeys(locked_board or {}, "")
+        effective_locked.update(dict.fromkeys(pinned_cells, ""))
+        locked_facings = {}
+        locked_elites = {}
+        for cell, (unit, facing) in matched.items():
+            if cell in pinned_cells:
+                continue
+            effective_locked[cell] = unit.name
+            locked_elites[cell] = unit.elite
+            if facing in FACINGS:
+                locked_facings[cell] = facing
+        # 同名同星级的副本仍可能装备不同，按已绑定的锁格顺序传给摆位器。
+        prioritized = [matched[cell][0] for cell, name in effective_locked.items() if name]
+        claimed = {id(unit) for unit in prioritized}
+        ordered_rem = prioritized + [unit for unit in rem_specs if id(unit) not in claimed]
+        pv = env.current_preview
+        # 锁格顺序决定同名副本归属，不能排序后缓存。保留完整属性，防止沿用旧装备/精锐状态。
+        cache_key = (
+            env.map_data, variant, pv, pub_ctx, tuple(ordered_rem),
+            tuple(effective_locked.items()), locked_facings, locked_elites, tuple(pinned_placed),
+        )
+        if self._nana_plan_cache is not None and self._nana_plan_cache[0] == cache_key:
+            self.last_lookahead_note = self._nana_plan_cache[2]
+            return self._nana_plan_cache[1]
+
+        t0 = time.perf_counter()
+        try:
+            placed_rem = plan_nana_wave_full(
+                map_data=env.map_data,
+                units=ordered_rem,
+                preview=pv,
+                public_ctx=pub_ctx,
+                locked_board=effective_locked or None,
+                locked_facings=locked_facings or None,
+                locked_elites=locked_elites or None,
+                variant=variant,
+            )
+        except Exception as exc:
+            self.last_lookahead_note = f"[{tag}] R{env.round_num} 摆位异常，回退默认摆位"
+            print(f"[StrongholdMAA 警告] {self.last_lookahead_note}：{exc}", flush=True)
+            if not locked_board:
+                return None
+            # 异常时仍须保留全部实机锁格，尤其是没有名字的占位和召唤物。
+            fixed, free = self._fixed_live_placement(rem_specs, pinned_placed, matched)
+            reserved = set(locked_board) | pinned_cells
+            for unit in free:
+                for cell in env.map_data.tiles:
+                    if cell in reserved:
+                        continue
+                    placed = TacticalPlacer.place_unit_at_cell(
+                        env.map_data, unit, *cell, fixed, has_flying=pv.has_flying,
+                    )
+                    if placed is not None:
+                        fixed.append(placed)
+                        reserved.add(cell)
+                        break
+            return tuple(fixed)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        merged = tuple(pinned_placed) + tuple(placed_rem)
+        note = (
+            f"[{tag}] R{env.round_num} 纯规则联合摆位完成（{len(merged)} 人，"
+            f"锁格 {len(effective_locked)}，耗时 {elapsed_ms:.1f}ms）"
+        )
+        self.last_lookahead_note = note
+        self._nana_plan_cache = (cache_key, merged, note)
+        return merged
+
     def plan_board_deployment(
         self,
         posture: str = "blue_turtle",
@@ -2856,12 +3175,15 @@ class OnnxStrongholdBrain:
         *,
         enable_lookahead: bool | None = None,
         lookahead_trials: int | None = None,
+        confirmed_roster: list[tuple[str, dict[str, Any]]] | None = None,
+        live_meta: dict[tuple[int, int], dict[str, Any]] | None = None,
     ) -> tuple[PlacedUnit, ...]:
         """预览排阵不能改变待执行的卖牌索引，也不能提前把待部署的单位记为上场。"""
         board, bench = self.env.board, self.env.bench
         try:
             return self._plan_board_deployment(
-                posture, locked_board, enable_lookahead=enable_lookahead, lookahead_trials=lookahead_trials,
+                posture, locked_board, live_meta=live_meta, confirmed_roster=confirmed_roster,
+                enable_lookahead=enable_lookahead, lookahead_trials=lookahead_trials,
             )
         finally:
             self.env.board, self.env.bench = board, bench
@@ -2871,17 +3193,25 @@ class OnnxStrongholdBrain:
         posture: str = "blue_turtle",
         locked_board: dict[tuple[int, int], str] | None = None,
         *,
+        live_meta: dict[tuple[int, int], dict[str, Any]] | None = None,
+        confirmed_roster: list[tuple[str, dict[str, Any]]] | None = None,
         enable_lookahead: bool | None = None,
         lookahead_trials: int | None = None,
     ) -> tuple[PlacedUnit, ...]:
         """
         生成遵守全部官方地形与对空规则的精确棋盘落位与朝向：
           - 自定义预设锁位优先保留；
-          - posture == "boss_push"（实机 R14–R15 首领前压）：走 TacticalPlacer(..., posture="boss_push")；
+          - Astra 与奈奈按已确认的在场及待拖动名单试摆，保留已锁定干员、已知朝向与未知占位；
+          - 其他模式的 boss_push 使用 TacticalPlacer(..., posture="boss_push")；
           - V7 / V8 模型 (obs=1227/2119, act=56)：先锁入已在场干员真实占位（若合法），再由 ONNX 逐格选位并经护栏校验；
           - Boss 波或 R12–R15 关键高压波自动启用轻量 Combat-Sim 前瞻优化（严守已锁格，失败无痕回退）。
         """
-        if "board" not in self._override_locked_fields and "bench" not in self._override_locked_fields:
+        use_astra = self.uses_astra_placement()
+        use_nana = self.uses_nana_placement()
+        respect_live_locks = use_astra or use_nana
+        if respect_live_locks and confirmed_roster is not None:
+            self.env.board, self.env.bench = self._confirmed_live_roster(confirmed_roster)
+        elif "board" not in self._override_locked_fields and "bench" not in self._override_locked_fields:
             self.env._auto_select_roster()
             if self.custom_preset is not None:
                 self._apply_preset_roster_priority()
@@ -2891,6 +3221,17 @@ class OnnxStrongholdBrain:
         pinned_placed: list[PlacedUnit] = []
         pinned_cells: set[tuple[int, int]] = set()
         rem_specs = list(specs)
+        norm_locked = (
+            {(int(lc), int(lr)): str(lname or "") for (lc, lr), lname in locked_board.items()}
+            if (use_nana and locked_board)
+            else locked_board
+        )
+        matched = (
+            self._match_live_locks(specs, norm_locked or {}, live_meta or {})
+            if respect_live_locks
+            else {}
+        )
+        claimed = {id(unit) for unit, _ in matched.values()}
         if self.custom_preset is not None and bool(self.custom_preset.get("lock_positions", True)):
             by_name, _ = self._preset_slot_map()
             map_data = self.env.map_data
@@ -2906,13 +3247,21 @@ class OnnxStrongholdBrain:
                     facing = "right"
                 if not nm or (col, row) in pinned_cells:
                     continue
-                tile = map_data.tiles.get((col, row))
+                cell = (col, row)
+                tile = map_data.tiles.get(cell)
                 if tile is None:
                     continue
-                match_idx = next(
-                    (i for i, sp in enumerate(rem_specs) if sp.name == nm and sp.elite),
-                    next((i for i, sp in enumerate(rem_specs) if sp.name == nm), None),
-                )
+                if respect_live_locks and norm_locked and cell in norm_locked:
+                    if cell not in matched or matched[cell][0].name != nm:
+                        continue
+                    match_idx = next((i for i, sp in enumerate(rem_specs) if sp is matched[cell][0]), None)
+                    if matched[cell][1] in FACINGS:
+                        facing = matched[cell][1]
+                else:
+                    match_idx = max(
+                        (i for i, sp in enumerate(rem_specs) if sp.name == nm and id(sp) not in claimed),
+                        key=lambda i: rem_specs[i].elite, default=None,
+                    )
                 if match_idx is None:
                     continue
                 sp = rem_specs[match_idx]
@@ -2936,6 +3285,16 @@ class OnnxStrongholdBrain:
                 )
                 pinned_cells.add((col, row))
                 rem_specs.pop(match_idx)
+
+        if use_astra:
+            return self._plan_astra_tiles(
+                rem_specs, pinned_placed, locked_board, matched, enable_lookahead, lookahead_trials,
+            )
+
+        if use_nana:
+            nana_placed = self._plan_nana_tiles(rem_specs, pinned_placed, norm_locked, matched)
+            if nana_placed is not None:
+                return nana_placed
 
         if pinned_placed:
             if not rem_specs:

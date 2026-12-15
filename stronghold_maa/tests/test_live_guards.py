@@ -191,6 +191,26 @@ def _resume_session(game):
     return cells, list(brain.env.catalog.operators)[:9], next(iter(brain.env.catalog.equipments))
 
 
+def test_rebuild_checks_remembered_units_before_high_texture_empty_tiles(game):
+    ctrl, brain, fake = game
+    cells, names, _ = _resume_session(game)
+    # 纹理最强的是未知空格，最后一个才是已记住的干员。仍需逐格点详情验证。
+    ctrl.board_unit_records[cells[-1]] = names[0]
+    ctrl.occupied_board_cells.add(cells[-1])
+    ctrl.inspect_point_via_detail = Mock(side_effect=[
+        DetailPanelReading(names[0], "operator", 1.0, panel_opened=True),
+        DetailPanelReading(None, None, panel_opened=False),
+        *(DetailPanelReading(n, "operator", 1.0, panel_opened=True) for n in names[1:8]),
+    ])
+    ctrl.execute_rest_turn(object(), fake, {**CFG, "map_id": "", "auto_ready": False})
+    points = [c.args[3] for c in ctrl.inspect_point_via_detail.call_args_list]
+    assert points[:2] == [ctrl.geo.board_cell_point(*cell, 1280, 720, shop_expanded=True)
+                          for cell in (cells[-1], cells[0])]
+    assert ctrl.board_unit_records == dict(zip([cells[-1]] + cells[1:8], names[:8]))
+    assert not ctrl.read_manual_control()["paused"]
+    brain.predict_action.assert_called_once()
+
+
 @pytest.mark.parametrize("known", [0, 1])
 def test_resume_restores_all_units_before_decision(game, known):
     ctrl, brain, fake = game
@@ -470,6 +490,131 @@ def test_grid_summon_does_not_trust_disappearing_slot(game, landed):
     assert not ctrl.board_unit_records and not ctrl.occupied_board_cells
 
 
+def _landing_scene(game):
+    from agent.main import _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl.match_map_id = "m02"
+    brain.set_map(ctrl.match_map_id)
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(), 1.0, set(), lambda st: st.is_rest_phase)
+    fake.image = _board_image(ctrl)
+    return session, actor
+
+
+@pytest.mark.parametrize("name,origin,target,device_name", [
+    ("凯瑟琳", 8, 9, "爬行号·防护单元"), ("伺夜", 9, 9, "狼群"), ("伺夜", 8, 0, "狼群"),
+])
+def test_deploy_summoner_preserves_operator_and_actual_device_slot(game, name, origin, target, device_name):
+    ctrl, brain, fake = game
+    session, actor = _landing_scene(game)
+    before = fake.image
+    ctrl.live_bench_slots = [(origin, name)]
+    ctrl.live_bench_meta[origin] = {"name": name, "elite": True}
+    ctrl.vision.detect_occupied_bench_slots.return_value = [origin]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(remaining_deploy=int(frame is before))
+    def release(*args, **kwargs):
+        ctrl.vision.detect_occupied_bench_slots.return_value = [target]
+        fake.image = _board_image(ctrl, (1, 1))
+    actor.deploy_from_bench = Mock(side_effect=release)
+    actual, slots, spawn = session.place(origin, name, (1, 1), "right")
+    assert (actual, slots, spawn) == ((1, 1), [target], target)
+    meta = ctrl._consume_deployed_operator(origin, name, spawn)
+    assert meta == {"name": name, "elite": True} and not ctrl.live_bench_slots
+    assert list(ctrl.live_bench_summon_slots) == [target]
+    assert ctrl.live_bench_meta[target]["name"] == device_name
+    assert not ctrl._sellable_bench_slots(slots)
+    actor.deploy_from_bench.assert_called_once()
+
+
+@pytest.mark.parametrize("name,after,remaining", [
+    ("陨星", [9], 0), ("凯瑟琳", [9, 7], 0), ("凯瑟琳", [9], 1), ("伺夜", [8], 1),
+])
+def test_unexpected_bench_or_hud_changes_do_not_create_summons(game, name, after, remaining):
+    from agent.main import _AutoInputStopped
+
+    ctrl, brain, fake = game
+    session, actor = _landing_scene(game)
+    ctrl.vision.detect_occupied_bench_slots.return_value = [8]
+    ctrl.vision.read_state = Mock(return_value=screen(remaining_deploy=remaining))
+    def release(*args, **kwargs):
+        ctrl.vision.detect_occupied_bench_slots.return_value = after
+        fake.image = _board_image(ctrl, (1, 1))
+    actor.deploy_from_bench = Mock(side_effect=release)
+    with pytest.raises(_AutoInputStopped):
+        session.place(8, name, (1, 1), "right", remaining=1)
+    actor.deploy_from_bench.assert_called_once()
+    assert not ctrl.live_bench_summon_slots
+
+
+def test_multi_charge_summon_keeps_remaining_device_and_records_only_real_cell(game):
+    ctrl, brain, fake = game
+    session, actor = _landing_scene(game)
+    name = "爬行号·防护单元"
+    ctrl._record_bench_summon(9, name)
+    ctrl.vision.detect_occupied_bench_slots.return_value = [9]
+    def release(slot, x, y, facing, **kwargs):
+        fake.image = _board_image(ctrl, (x, y))
+    actor.deploy_from_bench = Mock(side_effect=release)
+    count, _, slots = ctrl._deploy_bench_summons(
+        actor, brain, safe_fallback_cells=[], cur_occ=[9], shop_expanded=True, deployment=session,
+    )
+    assert count == 1 and slots == [9]
+    assert ctrl._is_summon_bench_slot(9) and ctrl.live_bench_meta[9]["name"] == name
+    assert ctrl.summon_board_cells == {actor.deploy_from_bench.call_args.args[1:3]: name}
+    assert not ctrl.board_unit_records
+    actor.deploy_from_bench.assert_called_once()
+
+
+@pytest.mark.parametrize("result", ["settles", "verified", "wrong_name", "wrong_hud", "wrong_panel"])
+def test_long_flash_requires_hud_and_detail_if_not_stable(game, result):
+    from agent.main import _AutoInputStopped
+
+    ctrl, _, fake = game
+    session, actor = _landing_scene(game)
+    ctrl.vision.detect_occupied_bench_slots.return_value = [9]
+    ctrl.vision.read_state = Mock(return_value=screen(remaining_deploy=int(result == "wrong_hud")))
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading(
+        "卡达" if result == "wrong_name" else "陨星", "operator", 1.0, panel_opened=result != "wrong_panel",
+    ))
+    def release(*a, **kw):
+        ctrl.vision.detect_occupied_bench_slots.return_value = []
+        off, on = _board_image(ctrl), _board_image(ctrl, (1, 1))
+        sequence = iter([on, off, on, off, on, on if result == "settles" else off])
+        fake.on_screencap = lambda sim: setattr(sim, "image", next(sequence, on))
+    actor.deploy_from_bench = Mock(side_effect=release)
+    if result in ("settles", "verified"):
+        assert session.place(9, "陨星", (1, 1), "right", remaining=1) == ((1, 1), [], None)
+    else:
+        with pytest.raises(_AutoInputStopped):
+            session.place(9, "陨星", (1, 1), "right", remaining=1)
+    actor.deploy_from_bench.assert_called_once()
+    assert ctrl.inspect_point_via_detail.call_count == int(result not in ("settles", "wrong_hud"))
+
+
+def test_swap_vacancy_waits_for_hud_without_selling_again(game):
+    ctrl, _, fake = game
+    session, actor = _landing_scene(game)
+    session.last_scan_frame = fake.image
+    ctrl.vision.read_state = Mock(side_effect=[screen(remaining_deploy=n) for n in (0, 0, 1)])
+    assert session.wait_for_vacancy() == 1
+    assert not fake.clicks and not fake.swipes
+
+
+def test_recall_pair_waits_for_return_animation_without_repeating_drag(game):
+    ctrl, brain, _ = game
+    ctrl.board_unit_records = {(1, 1): "拉普兰德"}
+    ctrl.live_bench_slots = [(9, "拉普兰德")]
+    actor = Mock()
+    scan = Mock(side_effect=[(True, [9]), (True, [9]), (True, [9, 0])])
+    assert ctrl._try_recall_pair(actor, brain, (1, 1), "拉普兰德", [9], shop_expanded=True,
+                                 dry_run=False, rescan_fn=scan) == (0, True, [9, 0])
+    actor.recall_from_board.assert_called_once()
+    actor.sell_board_unit.assert_not_called()
+    assert scan.call_count == 3
+
+
 @pytest.mark.parametrize("before_count", [1, 0, None, 2])
 def test_swap_tall_sprite_uses_saved_pre_drag_frame(game, before_count):
     from agent.main import _AutoInputStopped, _BoardDeployment
@@ -494,7 +639,7 @@ def test_swap_tall_sprite_uses_saved_pre_drag_frame(game, before_count):
 
     actor.deploy_from_bench = Mock(side_effect=release)
     if before_count == 1:
-        assert session.place(9, "陨星", (1, 1), "right") == ((1, 1), [], False)
+        assert session.place(9, "陨星", (1, 1), "right") == ((1, 1), [], None)
         ctrl.inspect_point_via_detail.assert_called_once()
     else:
         with pytest.raises(_AutoInputStopped):
@@ -551,7 +696,7 @@ def test_grid_live_drop_uses_verified_cell_only(game, monkeypatch, case):
         if case == "battle":
             ctrl.vision.read_state = lambda *a, **kw: screen(is_rest_phase=False, is_battle=True)
         if case == "unstable":
-            samples = iter([fake.image, _board_image(ctrl), fake.image])
+            samples = iter([fake.image, _board_image(ctrl)] * 3)
             fake.on_screencap = lambda sim: setattr(sim, "image", next(samples, sim.image))
 
     drag = Mock(side_effect=land)
@@ -586,7 +731,7 @@ def test_phase_change_cancels_remaining_gestures(game, changed):
     brain.predict_action = lambda: (ACT_REFRESH, 1.0)
     ctrl.vision.read_state = Mock(side_effect=[screen(), screen(**changed)])
     ctrl.execute_rest_turn(None, fake, CFG)
-    assert fake.clicks == [(1200, 485)]
+    assert fake.clicks == [(1216, 458)]
     assert not fake.swipes
 
 
@@ -706,7 +851,7 @@ def test_recheck_wallet_before_inference(game):
     brain.predict_action = predict
     ctrl.execute_rest_turn(None, fake, CFG)
     assert seen == [(1, False), (1, False)]
-    assert fake.clicks == [(1200, 485)]
+    assert fake.clicks == [(1216, 458)]
     snap = ctrl.build_ai_memory_snapshot()
     assert snap["shop"][5]["cost"] == 2 and snap["shop"][5]["ocr_price"] == 0
     ctrl.vision.read_money.return_value = 7
@@ -882,7 +1027,7 @@ def test_r3_delayed_purchase_credited_once_before_refresh(game, next_step):
     brain.predict_action = predict
     ctrl.execute_rest_turn(purchase.context, fake, {**CFG, "map_id": "m10"})
     assert applied == [(ACT_BUY_START + 3, 5), (ACT_REFRESH, 3)]
-    assert fake.clicks == [(666, 636), (668, 666), (1200, 485)]
+    assert fake.clicks == [(666, 636), (668, 666), (1216, 458)]
     assert ctrl.vision.read_money.call_count == (4 if next_step else 3)
     assert not ctrl.read_manual_control()["paused"]
 
@@ -1027,6 +1172,73 @@ def test_r3_full_banner_alone_never_triggers_sale(game):
     assert result.unchanged and not result.full and not result.confirmed
 
 
+@pytest.mark.parametrize("condition", ["confirmed", "pending", "no_debit", "not_sold", "unreadable"])
+def test_occluded_equipment_requires_debit_and_sold_card(game, condition):
+    ctrl, brain, fake = game
+    p, _, _, bought = _r3_purchase(game, kind="equipment", name="坚守盾牌", price=1)
+    ctrl._last_detected_bench_occ = [8, 9]
+    ctrl._scan_equip_slots_safe = Mock(return_value=[])
+    ctrl.vision.has_detail_panel = Mock(return_value=condition == "pending")
+    ctrl.vision.purchase_card_vacated = Mock(return_value=condition != "not_sold")
+    ctrl.vision.read_money = Mock(return_value={"no_debit": 5, "unreadable": None}.get(condition, 4))
+    receipt = p._observe(bought, 1)
+    assert receipt.confirmed == (condition == "confirmed")
+    assert receipt.new_slot is None
+    if receipt.confirmed:
+        brain.sync_live_state(p.state, map_id="m10")
+        brain.apply_shadow_action = Mock()
+        p.commit(receipt, brain)
+        assert ctrl._inspected_equip_cache[4].name == "坚守盾牌"
+        brain.apply_shadow_action.assert_called_once()
+    else:
+        assert not ctrl._inspected_equip_cache
+    assert not fake.clicks
+
+
+@pytest.mark.parametrize("outcome", ["paid", "stale", "already_selected", "wrong_text", "cyan_text_changed"])
+def test_purchase_rechecks_original_slot_before_one_payment(game, outcome):
+    from agent.geometry import PixelRect
+    from test_purchase_vision import _selected
+    ctrl, _, fake = game
+    p, normal, selected, bought = _r3_purchase(game)
+    del ctrl.vision.purchase_confirm_point
+    rect = PixelRect(610, 540, 116, 144)
+    p.card.norm_rect = rect.to_norm_rect(1280, 720)
+    tile = _selected()[391:535, 702:818]
+    if outcome != "cyan_text_changed":
+        tile[(tile == (234, 225, 3)).all(axis=2)] = (145, 198, 238)
+    selected[540:684, 610:726] = tile
+    changed = selected.copy()
+    if outcome == "already_selected":
+        fake.image = selected
+
+    def read(frame, roi):
+        assert frame is selected or frame is changed
+        wrong = frame is changed or outcome == "wrong_text"
+        return [OcrBox("无法购买" if wrong else "确认购买", roi.x, roi.y, roi.w, roi.h)]
+
+    ctrl.vision._custom_ocr_fn = read
+
+    def phase(ctx, frame, **kw):
+        if frame is selected and outcome == "stale":
+            fake.image = normal
+        if frame is selected and outcome == "cyan_text_changed":
+            fake.image = changed
+        return True
+
+    ctrl.vision.purchase_phase_active.side_effect = phase
+
+    def action(sim, xy):
+        sim.image = selected if xy == (666, 636) else bought
+
+    fake.on_click = action
+    p._select_and_confirm()
+    expected = [] if outcome == "already_selected" else [(666, 636)]
+    if outcome in ("paid", "already_selected"):
+        expected.append((668, 652))
+    assert fake.clicks == expected
+
+
 @pytest.mark.parametrize("reason", ["wrong_price", "toast", "no_card_or_slot", "unpaid_slot", "unreadable", "missing_slot"])
 def test_r3_real_conflict_still_pauses_without_recording(game, reason):
     ctrl, brain, fake = game
@@ -1080,7 +1292,7 @@ def test_r3_folding_purchase_after_refresh_does_not_inherit_false_failure(game):
     ctrl._repair_after_board_verify = Mock(return_value=({}, True, [9]))
     ctrl.execute_rest_turn(purchase.context, fake, {**CFG, "map_id": "m10"})
     assert [call.args[0] for call in brain.apply_shadow_action.call_args_list] == [ACT_BUY_START + 3, ACT_REFRESH]
-    assert fake.clicks[:5] == [(666, 636), (668, 666), (1200, 485), (989, 636), (1014, 672)]
+    assert fake.clicks[:5] == [(666, 636), (668, 666), (1216, 458), (989, 636), (1014, 672)]
     assert len(fake.clicks) == 7 and fake.clicks[5][1] < 400 and fake.clicks[6] == (1200, 103)
     assert ctrl.live_bench_slots == [(9, "折桠")] and brain.env.money == 2
     assert not ctrl.read_manual_control()["paused"] and not fake.swipes

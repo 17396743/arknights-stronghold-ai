@@ -142,7 +142,7 @@ def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root
 
 
 def test_t3_02_f2_x_f4_dedup_brain_modes_with_2801_strategies(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T3-02 (F2×F4): 去重后脑模式 (onnx/rule)、专精阵营置顶星标与 2.8.01 新策略经 UI 点击启动透传及 teacher 兼容别名校验。"""
+    """T3-02 (F2×F4): 去重后脑模式 (onnx/rule/astra/nana)、专精阵营置顶星标与 2.8.01 新策略经 UI 点击启动透传及 teacher 兼容别名校验。"""
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for(
         "document.querySelectorAll('#selStrategy option').length > 16 "
@@ -150,7 +150,7 @@ def test_t3_02_f2_x_f4_dedup_brain_modes_with_2801_strategies(live_server: dict[
     )
     brains = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
     strats = qt_browser.eval_js("[...document.querySelectorAll('#selStrategy option')].map(o => o.value)")
-    assert brains == ["onnx", "rule"]
+    assert brains == ["onnx", "rule", "astra", "nana"]
     assert "band_kjerag2" in strats and "band_clementia" in strats
 
     assert qt_browser.click("#modeGrid .mode-opt[data-mode='dry']")

@@ -101,7 +101,7 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
         "            wins[0].close()\n"
         "            QTimer.singleShot(300, app.quit)\n"
         "        return\n"
-        "    ready = _eval_js(view, \"document.querySelectorAll('#avoidChips .chip').length === 10 && document.querySelectorAll('#selBrain option').length >= 2\")\n"
+        "    ready = _eval_js(view, \"document.querySelectorAll('#avoidChips .chip').length === 10 && document.querySelectorAll('#selBrain option').length >= 4\")\n"
         "    if not ready:\n"
         "        if tries['n'] < 40:\n"
         "            QTimer.singleShot(150, _tick)\n"
@@ -137,7 +137,7 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
     assert data["status"]["status"] == "idle"
     assert any(m.get("exists") and m.get("obs_dim") == 1227 for m in data["meta"]["models"])
     assert data["meta"]["default_avoid"] == []
-    assert data["brains"] == ["onnx", "rule"]
+    assert data["brains"] == ["onnx", "rule", "astra", "nana"]
     assert data["avoid_chip_count"] == 10
     assert data["avoid_active"] == 0
     assert "未禁用任何阵营" in str(data.get("avoid_count_text", ""))

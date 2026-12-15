@@ -58,6 +58,8 @@
           <select id="selBrain" onchange="onBrainChange()">
             <option value="onnx">ONNX 强化学习</option>
             <option value="rule">纯规则专家引擎</option>
+            <option value="astra">gpt6.3Astra规则脚本</option>
+            <option value="nana">奈奈纯规则脚本</option>
           </select>
         </div>
         <div class="field" id="fieldModel">
@@ -1939,9 +1941,13 @@
       }
     }
 
+    function isRuleEngine(brain) {
+      return brain === "rule" || brain === "astra" || brain === "nana";
+    }
+
     function onBrainChange() {
       const brain = document.getElementById("selBrain").value;
-      if (brain === "rule" && brainZone === "coop") {
+      if (isRuleEngine(brain) && brainZone === "coop") {
         brainZone = "solo";
         const bSolo = document.getElementById("btnZoneSolo");
         const bCoop = document.getElementById("btnZoneCoop");
@@ -1953,7 +1959,7 @@
         if (lbl) lbl.textContent = "单人兜底模型";
         populateModelOptionsForZone();
       }
-      const isRule = brain === "rule";
+      const isRule = isRuleEngine(brain);
       const isCoop = brainZone === "coop" && !isRule;
       const engField = document.getElementById("fieldBrainEngine");
       if (engField) engField.style.display = isCoop ? "none" : "";
@@ -1968,15 +1974,23 @@
       const ruleFocus = document.getElementById("selRuleFocus") ? document.getElementById("selRuleFocus").value : "";
       const box = document.getElementById("modelInfo");
       if (!box) return;
-      if (brain === "rule") {
+      if (isRuleEngine(brain)) {
         renderCoopInlineCard(null);
         const rulePref = rulePrefMap[ruleFocus] || rulePrefMap[""] || [];
         renderStrategyOptions(rulePref);
         const modeLabel = ruleFocus ? `专精阵营 · ${ruleFocus}` : "通才全自动（按 Ban 表动态择优）";
-        box.innerHTML = `<div>当前大脑：<b>纯规则专家引擎 (StrongholdRulePolicy)</b></div>
+        const engineName = (brain === "astra" || brain === "nana")
+          ? byId("selBrain").selectedOptions[0].textContent
+          : "纯规则专家引擎 (StrongholdRulePolicy)";
+        const hint = brain === "astra"
+          ? "单人 +20 · 无需模型。按地形和敌情试摆，保留预设锁位，首领回合可重排。"
+          : (brain === "nana"
+            ? "单人 +20 纯规则全接管 · 无需模型。4本5精锐运营 + 奈奈V4纯规则联合摆位，保留预设锁位与在场朝向。"
+            : "支持伊桑即买即卖与自定义预设阵容优先级");
+        box.innerHTML = `<div>当前大脑：<b>${escHtml(engineName)}</b></div>
           <div>阵营策略：<b>${escHtml(modeLabel)}</b></div>
           <div>推荐策略：<b>${escHtml(rulePref.slice(0, 5).join(" / "))}</b></div>
-          <div style="margin-top:4px;color:var(--ok)">● 支持伊桑即买即卖与自定义预设阵容优先级</div>`;
+          <div style="margin-top:4px;color:var(--ok)">● ${hint}</div>`;
         return;
       }
       if (selVal === "pivot_coop" || selVal === "pivot_solo") {
@@ -2020,7 +2034,7 @@
         renderStrategyOptions([]);
         renderCoopInlineCard(null);
         box.innerHTML = `<div style="color:var(--amber)">当前分区暂无可用 ONNX 模型</div>
-          <div>可切换至 <b>单人兜底 → 纯规则专家引擎</b> 免模型直接运行，或将 ONNX 文件放入对应 models/ 目录。</div>`;
+          <div>可切换至 <b>单人兜底</b> 下的纯规则专家引擎、Astra 或奈奈纯规则脚本，免模型直接运行，或将 ONNX 文件放入对应 models/ 目录。</div>`;
         renderCoopModels();
         return;
       }
@@ -3587,15 +3601,21 @@
       }
     }
 
+    function selectedBrainConfig() {
+      const brain = byId("selBrain").value;
+      const focus = isRuleEngine(brain) ? byId("selRuleFocus").value : "";
+      return {
+        brain,
+        model_path: isRuleEngine(brain) ? `${brain}:${focus || "auto"}` : byId("selModel").value,
+        focus_faction: focus,
+      };
+    }
+
     async function startTask() {
-      const brainVal = document.getElementById("selBrain").value;
-      const focusVal = document.getElementById("selRuleFocus") ? document.getElementById("selRuleFocus").value : "";
       const payload = {
         mode: currentMode,
         ...selectedDevice(),
-        brain: brainVal,
-        model_path: document.getElementById("selModel").value,
-        focus_faction: brainVal === "rule" ? focusVal : "",
+        ...selectedBrainConfig(),
         strategy_id: document.getElementById("selStrategy").value,
         map_id: document.getElementById("selMap").value,
         avoid_covenants: [...avoidSet],
@@ -4920,7 +4940,10 @@
         const res = await fetch("/api/ai-memory", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ patch, trigger_predict: Boolean(triggerPredict) }),
+          body: JSON.stringify({
+            patch, trigger_predict: Boolean(triggerPredict),
+            predict_config: triggerPredict ? selectedBrainConfig() : undefined,
+          }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {

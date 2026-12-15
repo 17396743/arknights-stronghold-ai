@@ -30,13 +30,83 @@ def test_layout_mode_switch_and_keyboard(workbench):
         assert page.eval_js("byId('btnStart').getBoundingClientRect().bottom <= innerHeight")
     page.view.resize(1380, 900)
     page.click("[data-for=selBrain] .cselect-trigger")
-    page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}))")
+    page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))")
     page.eval_js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
     assert page.eval_js("byId('selBrain').value") == "rule"
     page.set_value("#selRuleFocus", "炎")
     page.click("#btnZoneCoop")
     page.click("#btnZoneSolo")
     assert page.eval_js("[byId('selBrain').value,byId('selRuleFocus').value]") == ["rule", "炎"]
+
+
+@pytest.mark.parametrize("engine,label", [("astra", "gpt6.3Astra规则脚本"), ("nana", "奈奈纯规则脚本")])
+def test_rule_engine_selection_recalculation_and_start_without_models(workbench, monkeypatch, engine, label):
+    page, ctrl = workbench
+    payloads = []
+
+    def capture(payload):
+        payloads.append(payload)
+        return False, "离线测试，不启动任务"
+
+    monkeypatch.setattr(ctrl, "start_task", capture)
+    assert page.eval_js("byId('selBrain').value") == "onnx"
+    assert page.click("[data-for=selBrain] .cselect-trigger")
+    assert page.click(f"[data-for=selBrain] [data-value={engine}]")
+    assert page.eval_js("byId('selBrain').value") == engine
+    assert page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').title") == label
+    assert page.eval_js("!byId('fieldModel').offsetHeight && byId('fieldRuleFocus').offsetHeight > 0")
+    assert label in page.eval_js("byId('modelInfo').textContent")
+    assert page.set_value("#selRuleFocus", "炎")
+    assert page.click("#btnZoneCoop")
+    assert page.eval_js("byId('selBrain').value === 'onnx' && !byId('fieldRuleFocus').offsetHeight")
+    assert page.click("#btnZoneSolo")
+    assert page.eval_js("selectedBrainConfig()") == {"brain": engine, "model_path": f"{engine}:炎", "focus_faction": "炎"}
+
+    assert page.click("#dtabEditor")
+    assert page.set_value("#edRound", "5")
+    assert page.set_value("#edMoney", "12")
+    assert page.click("#btnApplyAiMemory")
+    page.wait_for(f"byId('memPredictResult').textContent.includes('{label}')")
+    active = ctrl._get_or_create_shadow_controller()._active_brain
+    assert (active.brain_mode, active.focus_faction) == (engine, "炎")
+
+    assert page.click("[data-mode=dry]")
+    assert page.click("#btnStart")
+    page.wait_for("!pendingTask && !byId('btnStart').disabled")
+    assert len(payloads) == 1
+    assert (payloads[0]["mode"], payloads[0]["brain"], payloads[0]["model_path"], payloads[0]["focus_faction"]) == (
+        "dry", engine, f"{engine}:炎", "炎",
+    )
+    assert page.set_value("#selRuleFocus", "")
+    assert page.eval_js("selectedBrainConfig().model_path") == f"{engine}:auto"
+    assert page.set_value("#selBrain", "onnx")
+    assert page.eval_js("byId('fieldModel').offsetHeight > 0 && !byId('fieldRuleFocus').offsetHeight")
+    assert page.eval_js("selectedBrainConfig().brain === 'onnx' && !selectedBrainConfig().focus_faction")
+
+
+def test_logs_fill_space_after_collapsing_board_without_growing_page(workbench):
+    page, _ = workbench
+    size = """[byId('terminal').clientHeight, byId('terminal').scrollHeight,
+               document.documentElement.scrollHeight, byId('utilityDock').getBoundingClientRect().bottom]"""
+    for width, height in ((1440, 960), (1100, 760)):
+        page.view.resize(width, height)
+        page.pump_events(100)
+        opened = page.eval_js(size)
+        assert page.click("#btnToggleMem")
+        collapsed = page.eval_js(size)
+        assert collapsed[0] > opened[0] + 100
+        assert collapsed[3] >= height - 25
+        page.eval_js("byId('terminal').innerHTML='<div class=log-line>长日志</div>'.repeat(1500)")
+        filled = page.eval_js(size)
+        assert filled[1] > filled[0] and filled[0] == collapsed[0] and filled[2] == collapsed[2]
+        assert page.click("#dtabModel")
+        assert page.eval_js("byId('dpaneLogs').hidden && byId('dpaneModel').offsetHeight > 0")
+        assert page.click("#dtabLogs")
+        assert page.eval_js(size)[0] == collapsed[0]
+        assert page.click("#btnToggleMem")
+    page.view.resize(390, 844)
+    page.pump_events(100)
+    assert 370 <= page.eval_js(size)[0] <= 390
 
 
 def test_start_once_and_reconnect(workbench, monkeypatch):

@@ -37,7 +37,12 @@ from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
     register_screen_self_check, run_custom_action_safely,
 )
-from agent.onnx_brain import DEFAULT_AVOID_COVENANTS
+from agent.onnx_brain import (
+    ASTRA_LABEL,
+    DEFAULT_AVOID_COVENANTS,
+    NANA_LABEL,
+    RULE_BRAIN_MODES,
+)
 
 _TOOLKIT_INITED = False
 _CLEANUP_EXIT_REGISTERED = False
@@ -364,16 +369,26 @@ def run_task(
         _CLEANUP_EXIT_REGISTERED = True
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
+    if brain_mode in ("astra", "nana"):
+        prefix = f"{brain_mode}:"
+        focus_faction = core._infer_model_focus_faction(
+            model_path if model_path.lower().startswith(prefix) else "", focus_faction,
+        )
+        model_path = f"{brain_mode}:{focus_faction or 'auto'}"
     preview_model_path = model_path
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
             "models/best.onnx",
             avoid_covenants=avoid_list,
         )
-    brain = core._get_brain(brain_mode, preview_model_path, focus_faction=focus_faction)
+    brain = core._get_brain(
+        brain_mode,
+        preview_model_path,
+        focus_faction=focus_faction,
+    )
     brain.set_avoid_covenants(avoid_list)
     print("=" * 72, flush=True)
-    cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in ("rule", "teacher") else model_path
+    cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in (*RULE_BRAIN_MODES, "teacher") else model_path
     print(f"🐱 StrongholdMAA V7 (2.8.01) 实机助手 | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
     print(
         f"   模式: {mode} | 策略: {strategy_id or '默认'} | 地图: {map_id or '自动识别'} | "
@@ -492,9 +507,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--brain",
-        choices=["onnx", "rule", "teacher"],
+        choices=["onnx", *RULE_BRAIN_MODES, "teacher"],
         default="onnx",
-        help="决策引擎（onnx / rule 纯规则；teacher 为 rule 兼容别名）",
+        help=f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL}，teacher 为 rule 兼容别名）",
     )
     parser.add_argument(
         "--model",

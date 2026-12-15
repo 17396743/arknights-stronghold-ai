@@ -55,6 +55,65 @@ def test_controls_only_keeps_titleless_promo_guard(game):
     assert st.remaining_deploy == 5 and st.money is None
 
 
+@pytest.mark.parametrize("level", ["III", "IV", "V"])
+def test_dark_price_tags_in_normal_shop_are_not_free_picks(game, level):
+    v, frame, *_ = _vision(game, banner="回合7 休息")
+    normal_ocr = v._custom_ocr_fn.side_effect
+    def dim_shop(image, roi):
+        if roi == v.geo.roi_shop_strip(1280, 720):
+            return [
+                OcrBox("升级", 200, 643, 46, 27), OcrBox(level, 202, 584, 51, 36),
+                OcrBox("no mre", 338, 628, 47, 8), OcrBox("no Iro", 502, 629, 39, 6),
+                OcrBox("蛇屠箱", 808, 665, 53, 21), OcrBox("复奏", 969, 665, 63, 21),
+            ]
+        return normal_ocr(image, roi)
+    v._custom_ocr_fn.side_effect = dim_shop
+    v.read_money = Mock(return_value=1)
+    for quick in [False, True]:
+        st = v.read_state(object(), frame, controls_only=quick)
+        assert not st.in_promo_pick and st.level in (3, 4, 5)
+        if not quick:
+            assert {c.name for c in st.shop_cards.values()} == {"蛇屠箱", "复奏"}
+
+
+@pytest.mark.parametrize("label", ["冻结", "解冻"])
+def test_refresh_and_freeze_touch_follow_hud_text_boxes(game, label):
+    from agent.actions import NativeMaaActions
+    _, _, device = game
+    v, frame, _, _, controls, _ = _vision(game)
+    normal_ocr = v._custom_ocr_fn.side_effect
+    def ocr(image, roi):
+        if roi == controls:
+            return [OcrBox("刷新", 1182, 440, 47, 26), OcrBox(label, 1041, 444, 46, 26)]
+        return normal_ocr(image, roi)
+    v._custom_ocr_fn.side_effect = ocr
+    st = v.read_state(object(), frame)
+    assert st.frozen == (label == "解冻")
+    actor = NativeMaaActions(device, v.geo, 1280, 720, prefer_hotkeys=False)
+    actor.refresh_shop(shop_expanded=True, button_center=st.refresh_button_center)
+    actor.toggle_freeze(shop_expanded=True, button_center=st.freeze_button_center)
+    actor.refresh_shop(shop_expanded=True)
+    actor.toggle_freeze(shop_expanded=True)
+    assert device.clicks == [(1206, 453), (1064, 457), (1216, 458), (1066, 458)]
+
+
+@pytest.mark.parametrize("text,collapsed", [("展开", True), ("收起", False), ("", False), ("展开收起", False)])
+def test_transition_is_not_a_collapsed_shop(game, text, collapsed):
+    v, frame, *_ = _vision(game)
+    v._custom_ocr_fn.side_effect = lambda _, r: [OcrBox(text, r.x, r.y, r.w, r.h)]
+    assert v.is_shop_collapsed(object(), frame) is collapsed
+
+
+def test_empty_cell_animation_needs_panel_evidence(game):
+    v, frame, *_ = _vision(game)
+    frame[200:280, 400:460] = 199
+    v._detect_detail_diff_roi = Mock(return_value=v.geo.roi_detail_title(1280, 720))
+    v._custom_ocr_fn.side_effect = lambda *_: []
+    assert v.read_detail_panel(object(), frame, expected_kind="operator").panel_opened is False
+    v._custom_ocr_fn.side_effect = lambda *_: [OcrBox("法术抗性", 35, 150, 56, 14)]
+    assert v.read_detail_panel(object(), frame, expected_kind="operator").panel_opened is True
+
+
 @pytest.mark.parametrize("banner,ready,expected", [
     ("回合3 战斗", "准备就绪", "battle"),
     ("回合3 作战", "取消准备", "battle"),
@@ -136,7 +195,7 @@ def test_shop_obscured_after_reward_never_blind_refreshes(game, second):
     brain.apply_shadow_action = Mock()
     result = ctrl.execute_rest_turn(object(), fake, CFG)
     if second in ("recovered", "sold"):
-        assert fake.clicks == [(1200, 485)]
+        assert fake.clicks == [(1216, 458)]
         brain.apply_shadow_action.assert_called_once_with(ACT_REFRESH)
     else:
         assert not fake.clicks and not fake.swipes

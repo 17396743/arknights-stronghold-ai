@@ -98,7 +98,8 @@ function renderDecision(mem, metrics) {
   info.hidden = !preview;
   if (preview) {
     const funds = preview.money_after_refresh ?? preview.money;
-    info.textContent = "演练预览 · " + ((preview.actions || []).join(" → ") || "未执行动作")
+    const placement = preview.placement_note ? preview.placement_note + "  ·  " : "";
+    info.textContent = "演练预览 · " + placement + ((preview.actions || []).join(" → ") || "未执行动作")
       + "  ·  预计余 " + funds + " 金  ·  " + preview.reason + "  ·  未操作游戏";
   }
   const d = preview ? preview.decision : mem?.decision;

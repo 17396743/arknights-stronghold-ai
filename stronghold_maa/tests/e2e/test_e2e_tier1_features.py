@@ -222,11 +222,11 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
 
 
 def test_t1_f2_01_ui_brain_selector_deduplicated(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T1-F2-01: 真实浏览器渲染首页，#selBrain 仅含 onnx 与 rule，不含冗余 teacher。"""
+    """T1-F2-01: 真实浏览器渲染首页，#selBrain 仅含 onnx、rule、astra、nana，不含冗余 teacher。"""
     assert qt_browser.open(live_server["base_url"] + "/")
-    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length >= 2")
+    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length >= 4")
     vals = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
-    assert vals == ["onnx", "rule"], f"#selBrain 存在冗余或缺失选项: {vals}"
+    assert vals == ["onnx", "rule", "astra", "nana"], f"#selBrain 存在冗余或缺失选项: {vals}"
     assert "teacher" not in vals
 
 
@@ -1189,9 +1189,16 @@ def test_t1_f9_01_browser_renders_full_ai_memory_sections(live_server: dict[str,
     _write_overlay_fixture(live_server["root_dir"], _sample_rich_snapshot())
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for("document.getElementById('memBoardGrid').textContent.includes('镜匠')", timeout_sec=8.0)
-    full_txt = qt_browser.eval_js("document.body.innerText")
-    for expected in ("镜匠", "诗怀雅", "截云", "不融信念", "11", "22"):
-        assert expected in full_txt, f"前端记忆面板缺少关键字段值 {expected!r}"
+    for grid, expected in (("memBoardGrid", "镜匠"), ("memBenchGrid", "诗怀雅"),
+                           ("memShopGrid", "截云"), ("memEquipGrid", "遮挡")):
+        assert expected in qt_browser.eval_js(f"document.getElementById('{grid}').innerText")
+
+    # 日志是默认标签。打开局内详情再检查当前策略，避免全页匹配到异步加载的开局策略选项。
+    assert qt_browser.click("#dtabShadow")
+    qt_browser.wait_for("!document.getElementById('dpaneShadow').hidden", timeout_sec=8.0)
+    summary = qt_browser.eval_js("document.getElementById('memSummaryBar').innerText")
+    for expected in ("不融信念", "R5", "11金", "22"):
+        assert expected in summary, f"局内详情缺少关键字段值 {expected!r}: {summary!r}"
 
 
 def test_t1_f9_02_post_ai_memory_updates_economy_and_persists(live_server: dict[str, Any]) -> None:

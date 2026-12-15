@@ -339,20 +339,22 @@ class NativeMaaActions:
         self.click(pt, "确认升级商店")
         self._sleep(450)
 
-    def refresh_shop(self, *, shop_expanded: bool) -> None:
+    def refresh_shop(self, *, shop_expanded: bool, button_center: tuple[int, int] | None = None) -> None:
         self.ensure_shop_open(shop_expanded)
         if self.prefer_hotkeys and self.press_key(VK_D, "D", "快捷键刷新商店"):
             self._sleep(self.timings.post_refresh_wait_ms)
             return
-        self.click(self.geo.refresh_btn(self.w, self.h, self.k), "刷新商店")
+        pt = PixelPoint(*button_center) if button_center else self.geo.refresh_btn(self.w, self.h, self.k)
+        self.click(pt, "刷新商店")
         self._sleep(self.timings.post_refresh_wait_ms)
 
-    def toggle_freeze(self, *, shop_expanded: bool) -> None:
+    def toggle_freeze(self, *, shop_expanded: bool, button_center: tuple[int, int] | None = None) -> None:
         self.ensure_shop_open(shop_expanded)
         if self.prefer_hotkeys and self.press_key(VK_F, "F", "快捷键冻结/解冻商店"):
             self._sleep(220)
             return
-        self.click(self.geo.freeze_btn(self.w, self.h, self.k), "切换冻结")
+        pt = PixelPoint(*button_center) if button_center else self.geo.freeze_btn(self.w, self.h, self.k)
+        self.click(pt, "切换冻结")
         self._sleep(220)
 
     def sell_bench_unit(

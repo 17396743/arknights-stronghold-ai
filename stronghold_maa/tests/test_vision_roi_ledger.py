@@ -391,6 +391,20 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
         self.assertEqual(s3, 3)
         self.assertEqual(self.ctrl._inspected_equip_cache[3].name, "破旧铁锤")
 
+    def test_hidden_purchase_keeps_occlusion_separate_from_ledger(self) -> None:
+        frame = np.full((720, 1280, 3), 110, dtype=np.uint8)
+        self.ctrl._last_live_state = LiveScreenState(width=1280, height=720, shop_expanded=True)
+        seen = self.ctrl._scan_equip_slots_safe(frame, occupied_bench_slots=[9, 8])
+        self.assertNotIn(4, seen)
+        self.assertEqual(self.ctrl._record_bought_equipment("坚守盾牌", seen, seen), 4)
+        self.assertNotIn(4, self.ctrl._last_detected_equip_occ)
+        self.assertFalse(next(r for r in self.ctrl._last_equip_readings if r.slot == 4).occupied)
+        snap = self.ctrl.build_ai_memory_snapshot(phase="已购买")
+        slot = next(r for r in snap["equip_slots"] if r["slot"] == 4)
+        self.assertTrue(slot["occupied"] and slot["occluded"])
+        self.assertFalse(slot["visual_occupied"])
+        self.assertEqual(slot["name"], "坚守盾牌")
+
     def test_ghost_board_cell_pruning_contracts(self) -> None:
         actor = SimpleNamespace(dry_run=False, w=1280, h=720)
         clicks: list[tuple[int, int]] = []

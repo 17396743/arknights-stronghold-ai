@@ -387,6 +387,9 @@ from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_tas
 from agent.geometry import StrongholdGeometry  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
+    ASTRA_LABEL,
+    NANA_LABEL,
+    RULE_BRAIN_MODES,
     DEFAULT_AVOID_COVENANTS,
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
@@ -1274,6 +1277,8 @@ class StrongholdWebController:
             "brain_modes": [
                 {"id": "onnx", "label": "ONNX 强化学习大模型"},
                 {"id": "rule", "label": "纯规则专家引擎（全十阵营 · 免模型）"},
+                {"id": "astra", "label": ASTRA_LABEL},
+                {"id": "nana", "label": NANA_LABEL},
             ],
         }
 
@@ -1552,7 +1557,10 @@ class StrongholdWebController:
                 self._live_metrics["self_check"] = rep
                 for key in ("round", "money", "level"):
                     self._live_metrics[key] = str(rep[key]) if rep.get(key) is not None else "-"
-                self._live_metrics["last_action"] = f"自检完成 ({rep.get('resolution', '?')})"
+                summary = rep.get("resolution", "?")
+                if rep.get("shop_theme") == "terminal" and rep.get("shop_capacity") in (4, 5, 6):
+                    summary += f" · 经典主题 · 商店 {rep['shop_capacity']} 格"
+                self._live_metrics["last_action"] = f"自检完成 ({summary})"
             except Exception:
                 pass
 
@@ -1957,13 +1965,7 @@ class StrongholdWebController:
                 return False, str(exc)
             if adb_address and device != "adb-generic":
                 return False, "指定模拟器实例时请选择「通用 ADB」。"
-            raw_brain = str(payload.get("brain") or "onnx").strip()
-            if raw_brain == "teacher":
-                brain = "rule"
-            elif raw_brain in ("onnx", "rule"):
-                brain = raw_brain
-            else:
-                brain = "onnx"
+            brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
             raw_focus = str(payload.get("focus_faction") or "").strip()
             valid_cores = set(self._meta_cache.get("core_covenants") or ())
             focus_faction = raw_focus if raw_focus in valid_cores else ""
@@ -1987,7 +1989,7 @@ class StrongholdWebController:
                     resolved_rel = self._resolve_allowed_model_rel(model_sel)
                     model_sel = resolved_rel or "models/best.onnx"
             else:
-                model_sel = f"rule:{focus_faction or 'auto'}"
+                model_sel = f"{brain}:{focus_faction or 'auto'}"
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             reset_memory = bool(payload.get("reset_memory", True))
@@ -2094,8 +2096,9 @@ class StrongholdWebController:
             self._live_metrics["last_action"] = f"已启动 ({mode})"
             proc = self._proc
 
-            if brain == "rule":
-                model_label = f"纯规则专家引擎({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
+            if brain in RULE_BRAIN_MODES:
+                engine_label = ASTRA_LABEL if brain == "astra" else (NANA_LABEL if brain == "nana" else "纯规则专家引擎")
+                model_label = f"{engine_label}({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
             else:
                 model_label = self._model_display_label(model_sel)
             self.append_log(
@@ -3559,17 +3562,29 @@ class StrongholdWebController:
                 except Exception:
                     pass
 
-    def _resolve_predict_brain(self, ctrl: StrongholdAgentController) -> Any:
+    def _resolve_predict_brain(self, ctrl: StrongholdAgentController, selection: Any = None) -> Any:
         ctrl._preset_path = self.presets_file
-        cfg_brain = str(self._current_cfg.get("brain") or "onnx").strip()
-        if cfg_brain == "teacher":
-            cfg_brain = "rule"
-        if cfg_brain == "rule":
-            focus = str(self._current_cfg.get("focus_faction") or "").strip() or None
-            return ctrl._get_brain("rule", f"rule:{focus or 'auto'}", focus_faction=focus)
+        # 待机重算读取当前下拉框。实机任务仍使用启动时的配置，不能被界面临时切换。
+        cfg = self._current_cfg
+        if (isinstance(selection, dict) and selection.get("brain") in ("onnx", *RULE_BRAIN_MODES)
+                and self._attached_controller is None and (self._proc is None or self._proc.poll() is not None)):
+            cfg = selection
+        cfg_brain = StrongholdAgentController._normalize_brain_mode(cfg.get("brain"))
+        if cfg_brain in RULE_BRAIN_MODES:
+            raw_focus = str(cfg.get("focus_faction") or "").strip()
+            if not raw_focus:
+                raw_mp = str(cfg.get("model_path") or "").strip()
+                if raw_mp.lower().startswith(f"{cfg_brain}:"):
+                    raw_focus = raw_mp.split(":", 1)[1].strip()
+            focus = raw_focus if raw_focus in self._meta_cache["core_covenants"] else None
+            return ctrl._get_brain(
+                cfg_brain,
+                f"{cfg_brain}:{focus or 'auto'}",
+                focus_faction=focus,
+            )
 
         selected: Path | None = None
-        cfg_mp = str(self._current_cfg.get("model_path") or "").strip()
+        cfg_mp = str(cfg.get("model_path") or "").strip()
         if cfg_mp and cfg_mp != "auto":
             resolved_rel = self._resolve_allowed_model_rel(cfg_mp)
             if resolved_rel in self._VIRTUAL_PIVOT_LABELS:
@@ -3595,6 +3610,11 @@ class StrongholdWebController:
         return ctrl._get_brain("rule", "rule:auto")
 
     def apply_ai_memory_patch(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        # 仅本次重算使用，不写入持久化记忆覆盖文件。
+        selection = None
+        if isinstance(raw_payload, dict) and "predict_config" in raw_payload:
+            raw_payload = dict(raw_payload)
+            selection = raw_payload.pop("predict_config")
         patch, trigger_predict, err = self._validate_ai_memory_payload(raw_payload)
         if err is not None or patch is None:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": err or "参数校验失败"}
@@ -3620,7 +3640,7 @@ class StrongholdWebController:
                     if isinstance(getattr(ctrl, "_pending_brain_override", None), dict)
                     else {}
                 )
-                brain = self._resolve_predict_brain(ctrl)
+                brain = self._resolve_predict_brain(ctrl, selection)
                 ctrl._active_brain = brain
                 if id(brain) not in before_brain_ids:
                     disk_deploy_cap = None

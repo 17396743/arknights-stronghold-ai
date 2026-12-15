@@ -77,6 +77,24 @@ def test_purchase_confirm_rejects_other_text_and_neighbour(vision, label):
     vision._custom_ocr_fn.assert_called_once()
 
 
+@pytest.mark.parametrize("width", [1279, 1280, 1920])
+def test_light_theme_confirm_uses_only_original_slot_and_exact_label(vision, width):
+    img = _selected()
+    img[(img == (234, 225, 3)).all(axis=2)] = (144, 198, 237)
+    img = cv2.resize(img, (width, 1080 if width == 1920 else 720))
+    card = replace(_card(), tap_point=None)
+    def labels(frame, roi):
+        return [OcrBox("确认", roi.x + 5, roi.y, roi.w // 3, roi.h),
+                OcrBox("购买", roi.x + roi.w // 2, roi.y, roi.w // 3, roi.h)]
+    vision._custom_ocr_fn = labels
+    assert vision.purchase_confirm_point(None, img, card) is None
+    point = vision.purchase_confirm_point(object(), img, card)
+    assert abs(point.x - width * 760 / 960) <= 1 and abs(point.y - img.shape[0] * 503 / 540) <= 1
+    assert vision.purchase_confirm_point(object(), img, replace(_card(4), tap_point=None)) is None
+    vision._custom_ocr_fn = lambda frame, roi: [OcrBox("无法购买", roi.x, roi.y, roi.w, roi.h)]
+    assert vision.purchase_confirm_point(object(), img, card) is None
+
+
 def test_purchase_confirm_rejects_ambiguous_or_stale_frames_without_ocr(vision):
     vision._custom_ocr_fn = Mock(side_effect=AssertionError("不应执行 OCR"))
     frame = _selected()
@@ -111,6 +129,20 @@ def test_duplicate_operator_glow_needs_same_price_portrait_and_local_name(vision
 
     vision._custom_ocr_fn = ocr
     assert vision.same_highlighted_operator(None, before, after, card) is (change == "glow")
+
+
+@pytest.mark.parametrize("second,allowed", [("白", True), ("自", False), ("白雪", False)])
+def test_duplicate_name_can_split_next_to_icon(vision, second, allowed):
+    card = replace(_card(), name="仇白")
+    before = _shop()
+    before[408:482, 746:805] = (64, 42, 31)
+    after = before.copy()
+    after[498:535, 702:818] = (236, 151, 74)
+    after[417:486, 702:818] += 11
+    after[417:486, 702:709] = (255, 201, 133)
+    vision._custom_ocr_fn = lambda *_: [
+        OcrBox(second, 754, 500, 16, 16), OcrBox("★", 714, 500, 12, 16, 0.4), OcrBox("仇", 738, 500, 16, 16)]
+    assert vision.same_highlighted_operator(None, before, after, card) is allowed
 
 
 def test_purchase_card_vacated_requires_transition_to_blue_placeholder(vision):
@@ -167,6 +199,27 @@ def test_promo_purchase_tracks_measured_card_instead_of_left_aligned_name(vision
     assert vision.selected_shop_slot(frame) is None
 
 
+@pytest.mark.parametrize("parts,promo,allowed", [
+    (["回合3特殊招募"], False, False),
+    (["回合3免费获取"], False, False),
+    (["回合3特殊招募"], True, True),
+    (["回合3免费获取"], True, True),
+    (["回合3晋", "升"], False, False),
+    (["回合3战", "斗中"], False, False),
+    (["回合3作 战"], False, False),
+    (["回合3结", "算"], False, False),
+])
+def test_purchase_phase_rejects_changed_banner_with_stale_ready(vision, parts, promo, allowed):
+    """付款前必须与 read_state 采用相同的横幅判断，即使 OCR 拆字且准备按钮残留。"""
+    def ocr(frame, rect):
+        labels = parts if rect == vision.geo.roi_top_banner(960, 540) else ["准备就绪"]
+        return [OcrBox(label, rect.x + i * 100, rect.y, 95, rect.h) for i, label in enumerate(labels)]
+
+    vision._custom_ocr_fn = ocr
+    assert vision.purchase_phase_active(object(), _selected(), round_num=3, promo=promo) is allowed
+
+
+
 @pytest.mark.parametrize("banner, ready, round_num, promo, allowed", [
     ("回合3休息一下", "准备就绪", 3, False, True),
     ("回合3休息一下", "准备就绪", 3, True, True),
@@ -215,6 +268,21 @@ def test_missing_round_cannot_borrow_tower_hp(vision, badge, expected):
     assert st.round_num == expected and not st.is_question_round
     assert vision.purchase_phase_active(object(), image, round_num=7) is badge
     assert not vision.purchase_phase_active(object(), image, round_num=12)
+
+
+def test_pc_round_rereads_light_badge_not_hp_or_wave(vision):
+    image = np.full((720, 1279, 3), 43, np.uint8)
+    image[24:41, 462:503] = (194, 202, 199)
+    image[26:39, 481:485] = 30
+    boxes = [OcrBox("回合", 424, 24, 36, 19), OcrBox("0/4", 635, 23, 40, 18), OcrBox("18", 776, 23, 34, 19)]
+    def read_badge(frame, roi):
+        assert frame.shape[1] < 160 and frame.shape[0] < 80
+        return [OcrBox("1", 20, 10, 25, 45)]
+    vision._custom_ocr_fn = Mock(side_effect=read_badge)
+    assert vision._read_banner_round(object(), image, boxes) == (1, False)
+    image[26:39, 481:485] = 195
+    assert vision._read_banner_round(object(), image, boxes) == (None, False)
+    vision._custom_ocr_fn.assert_called_once()
 
 
 @pytest.mark.parametrize("tower_x, hp", [(785, 2), (805, 23)])
@@ -365,3 +433,129 @@ def test_shop_level_counts_only_centered_vertical_bars(vision, level):
             x = 168 + 7 * i - 7 * (level - 1) // 2
             image[432:444, x:x+5] = (22, 13, 22)
     assert vision._read_shop_bars(image, 170, 0.5) == (level if level <= 3 else None)
+
+
+def test_closure_upgrade_pending_keeps_min_level_when_roman_missing(vision):
+    """可露希尔 5 槽商店确认升级时漏读罗马等级，不得对下界 2 本再次减一退成 1 本。"""
+    frame = np.full((540, 960, 3), 42, np.uint8)
+    geo = vision.geo
+    top_roi = geo.roi_top_banner(960, 540)
+    ready_roi = geo.roi_ready_button(960, 540)
+    collapse_roi = geo.roi_collapse_label(960, 540)
+    strip_roi = geo.roi_shop_strip(960, 540)
+
+    def ocr(image, rect):
+        if rect == top_roi:
+            return [OcrBox("回合3休息一下", 350, 10, 170, 22)]
+        if rect == ready_roi:
+            return [OcrBox("准备就绪", 856, 81, 84, 20)]
+        if rect == collapse_roi:
+            return [OcrBox("收起", 840, 495, 50, 18)]
+        if rect == strip_roi:
+            return [OcrBox("LEVEL", 148, 415, 40, 14), OcrBox("确认升级", 136, 505, 64, 16)]
+        return []
+
+    vision._custom_ocr_fn = ocr
+    st = vision.read_state(object(), frame, theme="closure", controls_only=True)
+    assert st.upgrade_pending is True
+    assert st.level == 2
+
+
+def test_closure_sold_slot_rejects_stray_ocr_card(vision):
+    """可露希尔已售罄蓝底空槽即使出现杂散 OCR 框，也不得重新入账为在售卡位。"""
+    frame = np.full((540, 960, 3), 42, np.uint8)
+    geo = vision.geo
+    r4 = geo.shop_card_rect(4, 960, 540, 1.0, theme="closure")
+    r5 = geo.shop_card_rect(5, 960, 540, 1.0, theme="closure")
+    sold_tile = np.full((144, 116, 3), (54, 26, 20), np.uint8)
+    sold_tile[98:] = (16, 15, 14)
+    sold_tile[45:59, 41:75] = (136, 58, 34)
+    frame[r4.y:r4.y + r4.h, r4.x:r4.x + r4.w] = cv2.resize(sold_tile, (r4.w, r4.h), interpolation=cv2.INTER_NEAREST)
+
+    top_roi = geo.roi_top_banner(960, 540)
+    ready_roi = geo.roi_ready_button(960, 540)
+    collapse_roi = geo.roi_collapse_label(960, 540)
+    strip_roi = geo.roi_shop_strip(960, 540)
+
+    def ocr(image, rect):
+        if rect == top_roi:
+            return [OcrBox("回合3休息一下", 350, 10, 170, 22)]
+        if rect == ready_roi:
+            return [OcrBox("准备就绪", 856, 81, 84, 20)]
+        if rect == collapse_roi:
+            return [OcrBox("收起", 840, 495, 50, 18)]
+        if rect == strip_roi:
+            return [
+                OcrBox("LEVEL", 148, 415, 40, 14),
+                OcrBox("III", 158, 440, 20, 16),
+                OcrBox("折桠", r4.center.x - 15, r4.y + 110, 30, 16, 0.95),
+                OcrBox("3", r5.center.x + 24, r5.y + 8, 12, 16, 0.95),
+                OcrBox("镜匠", r5.center.x - 15, r5.y + 110, 30, 16, 0.95),
+            ]
+        return []
+
+    vision._custom_ocr_fn = ocr
+    st = vision.read_state(object(), frame, theme="closure")
+    assert 4 not in st.shop_cards and 4 not in st.uncertain_shop_slots
+    assert st.shop_cards[5].name == "镜匠" and st.shop_cards[5].price == 3
+
+
+@pytest.mark.parametrize("k", [0.9, 1.0])
+@pytest.mark.parametrize("style,allow_normal", [
+    ("three_zeroes", False), ("single_zero", True), ("three_solid", True), ("white_price", True),
+])
+def test_titleless_free_pick_is_not_a_normal_purchase(vision, k, style, allow_normal):
+    """免费三选一可能没有晋升文字，右上也显示准备就绪。"""
+    frame = np.full((540, 960, 3), 46, np.uint8)
+    top = vision.geo.roi_top_banner(960, 540)
+    for slot in (3, 4, 5):
+        if style == "single_zero" and slot != 5:
+            continue
+        r = vision.geo.shop_card_rect(slot, 960, 540, k, theme="closure")
+        center = round(r.x + 0.75 * r.w), round(r.y + 0.06 * r.h)
+        color = (220, 220, 220) if style == "white_price" else (190, 245, 33)
+        cv2.ellipse(frame, center, (4, 5), 0, 0, 360, color, -1 if style == "three_solid" else 1)
+
+    def read(_, rect):
+        assert rect in (top, vision.geo.roi_ready_button(960, 540))
+        return [OcrBox("回合5休息一下" if rect == top else "准备就绪", rect.x, rect.y, rect.w, rect.h)]
+
+    vision._custom_ocr_fn = read
+    assert vision.purchase_phase_active(object(), frame, round_num=5) is allow_normal
+    assert vision.purchase_phase_active(object(), frame, round_num=5, promo=True)
+    assert vision.ocr_calls == 4
+
+
+@pytest.mark.parametrize("theme,price", [("terminal", 3), ("closure", 3), ("terminal", None)])
+def test_upgrade_overlap_cannot_be_inspected_or_restored_from_cache(tmp_path: Path, theme, price) -> None:
+    """升级区出现卡名时，即使有旧的查名缓存，也只能提示用户，不能点击或买入。"""
+    import json
+    from agent.main import StrongholdAgentController
+    from tests.e2e.frame_factory import SceneSpec, build_scene_frame_and_boxes, make_roi_ocr_fn
+    from tests.e2e.harness import FakeScreenDevice
+
+    debug = tmp_path / "debug"
+    ctrl = StrongholdAgentController(
+        data_dir=resolve_data_dir(), preview_path=debug / "preview.png",
+        control_path=debug / "manual_control.json", state_path=debug / "ai_memory_state.json",
+    )
+    ctrl._write_manual_control({**ctrl.DEFAULT_MANUAL_CONTROL, "click_inspect_uncertain": True})
+    img, boxes = build_scene_frame_and_boxes(
+        SceneSpec(theme=theme, round_text="回合 2 休整期", money_text="0", shop_items=[(0, "诗坏雅", price, [])])
+    )
+    ctrl.vision = StrongholdVision(ctrl.geo, resolve_data_dir(), ocr_fn=make_roi_ocr_fn(boxes))
+    st = ctrl.vision.read_state(None, img, read_shop=True)
+    assert 0 not in st.shop_cards and 0 not in st.uncertain_shop_slots
+    assert (0 in st.shop_slot_visuals) == (price is not None)
+    ctrl._shop_inspect_cache[0] = (ShopSlotReading(0, "诗怀雅", "operator", price=3), "confirmed")
+    ctrl._shop_inspect_status[0] = "confirmed"
+    ctrl.inspect_point_via_detail = Mock(side_effect=AssertionError("不应点击升级区查名"))
+    dev = FakeScreenDevice(current_image=img)
+    ctrl.execute_rest_turn(None, dev, {
+        "brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1,
+    })
+    ctrl.inspect_point_via_detail.assert_not_called()
+    assert 0 not in ctrl._shop_inspect_cache and 0 not in ctrl._shop_inspect_status
+    snap = json.loads((debug / "ai_memory_state.json").read_text(encoding="utf-8"))
+    assert snap["shop"][0]["uncertain"] is (price is not None)
+    assert not dev.clicks

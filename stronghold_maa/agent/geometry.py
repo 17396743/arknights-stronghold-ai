@@ -22,6 +22,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from agent import classic_shop
 from agent.roi_store import (
     RoiConfigReader,
     compute_preset_viewport,
@@ -226,6 +227,9 @@ class StrongholdGeometry:
         cfg = self.get_roi_config()
         if cfg.get("aspect_mode", "auto") == "auto" and not cfg.get("viewport"):
             det = detect_active_viewport(image)
+            # 16:10 的经典商店也可能铺满屏幕。仅当企鹅框实际延伸到下边缘才跳过居中裁边。
+            if 1.57 <= w / h <= 1.63 and classic_shop.panel_scale(image, self, full_frame=True):
+                det = (0, 0, w, h)
             if det is not None:
                 self.set_active_viewport(w, h, *det)
         if (not (cfg.get("rois") or {}).get("hand_area")
@@ -330,10 +334,11 @@ class StrongholdGeometry:
         return self.hud_point(w, h, 121.0, 121.0, from_bottom=True, ui_scale=k)
 
     def refresh_btn(self, w: int, h: int, k: float = 1.0) -> PixelPoint:
-        return self.hud_point(w, h, 120.0, 352.0, from_bottom=True, ui_scale=k)
+        # 1280×720、100% UI 的文字中心约为 (1216, 458)，从视口右下角缩放。
+        return self.hud_point(w, h, 96.0, 393.0, from_bottom=True, ui_scale=k)
 
     def freeze_btn(self, w: int, h: int, k: float = 1.0) -> PixelPoint:
-        return self.hud_point(w, h, 320.0, 352.0, from_bottom=True, ui_scale=k)
+        return self.hud_point(w, h, 321.0, 393.0, from_bottom=True, ui_scale=k)
 
     def ready_btn(self, w: int, h: int, k: float = 1.0) -> PixelPoint:
         ovr = self._override_rect("ready_button", w, h)
@@ -362,10 +367,15 @@ class StrongholdGeometry:
     # ── 商店 6 卡位与升级按钮矩形（对齐 ShopLayout.cs：原公式以 90% UI 为 k_rel=1.0，此处将 ui_scale 折算为 k/0.9）──
     def shop_card_rect(self, slot: int, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> PixelRect:
         vx, vy, vw, vh = self.resolve_viewport(w, h)
-        top, bottom = (815.0, 1065.0) if theme == "terminal" else ((815.0, 1068.0) if theme == "ursus" else (808.0, 1070.0))
         bs = self.base_scale(vw, vh)
         k_rel = max(0.75, float(k) / 0.9)
         s = bs * k_rel
+        if theme == "terminal":
+            # 经典主题从右侧企鹅面板向左排布。1280×720 / 100% 下末卡中心 1014，间距 162。
+            cx = vx + vw - (360 + (5 - slot) * 218.7) * s
+            return PixelRect(round(cx - 104 * s), round(vy + vh - 266 * s),
+                             round(208 * s), round(252 * s))
+        top, bottom = (815.0, 1068.0) if theme == "ursus" else (808.0, 1070.0)
         anchor = (k_rel - 1.0) * bs
         left = vx + vw - 960.0 * s + (-599.0 + slot * 220.0) * s - 72.0 * anchor
         y_top = vy + vh - (1080.0 - top) * s - 36.0 * anchor
