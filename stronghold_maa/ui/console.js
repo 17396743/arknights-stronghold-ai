@@ -567,7 +567,7 @@ function manualBadgeState(status, mode, mc) {
   if (mc.paused) return ["人工接管暂停中", "var(--amber)"];
   if (mc.pause_before_ready) return ["摆完暂停等纠正", "var(--accent)"];
   if (mode === "single") return ["单回合辅助中", "var(--ok)"];
-  if (mode === "auto") return ["自动托管中", "var(--ok)"];
+  if (mode === "auto") return [mc.force_continue ? "强制继续托管中" : "自动托管中", "var(--ok)"];
   return ["运行中", "var(--ink-dim)"];
 }
 
@@ -592,6 +592,7 @@ function applyManualState(mc) {
   }
   const setC = (id, val) => { const el = byId(id); if (el) el.checked = val; };
   setC("chkPauseBeforeReady", Boolean(mc.pause_before_ready));
+  setC("chkForceContinue", Boolean(mc.force_continue));
   setC("chkAutoEquip", mc.auto_equip !== false);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);

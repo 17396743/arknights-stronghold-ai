@@ -287,6 +287,7 @@
               </div>
               <div class="manual-actions">
                 <button type="button" id="btnPauseToggle" class="btn btn-warn" onclick="toggleManualPause()">暂停接管（我来手操）</button>
+                <button type="button" id="btnForceContinueNow" class="btn btn-ok" onclick="sendManualCmd('force_continue_now')" title="立刻解除暂停、清除残留遮罩并强制继续当前回合">强制继续（跳过卡点）</button>
                 <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">纠正完毕 · 立刻开打</button>
                 <button type="button" class="btn" onclick="sendManualCmd('equip_now')">立刻穿装备</button>
                 <button type="button" class="btn" onclick="sendManualCmd('inspect_equips')">查清装备名称</button>
@@ -295,6 +296,7 @@
               </div>
               <div class="toggles inline">
                 <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停等我纠正</label>
+                <label><input type="checkbox" id="chkForceContinue" onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
                 <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
                 <label><input type="checkbox" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" /> 自动选奖励与悬赏</label>
                 <label><input type="checkbox" id="chkAutoPickStrategy" checked onchange="updateManualSetting({auto_pick_strategy: this.checked})" /> 自动识图选开局策略 (2/3)</label>

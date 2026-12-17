@@ -979,6 +979,45 @@ class TestVision2801(unittest.TestCase):
         self.assertTrue(vis_d1.has_shop_card_edges(img_lv1, 2))
         self.assertTrue(vis_d1.has_shop_card_edges(img_lv1, 5))
 
+    def test_read_detail_equips_handles_live_138s_frame_and_high_no_trait_position(self) -> None:
+        """验证真实实机 x=40..138s、高 98s 装备白框与无特质高位 y=600s 均可稳定检出，且单点噪声不误报。"""
+        w, h = 960, 540
+        s = self.geo.base_scale(w, h)
+        panel = np.zeros((h, w, 3), dtype=np.uint8)
+        panel[int(round(520 * s)) : int(round(530 * s)), int(round(40 * s)) : int(round(520 * s))] = (210, 120, 40)
+
+        # 绘制两个真实比例 98x98 白框：第 1 件位于无特质高位 y=600s，第 2 件位于常规 y=778s，右边框在 x=138s
+        for sy_1080 in (600, 778):
+            sy = int(round(sy_1080 * s))
+            ey = int(round((sy_1080 + 98) * s))
+            xl = int(round(40 * s))
+            xr = int(round(138 * s))
+            panel[sy:ey, xl : xl + 2] = (230, 230, 230)
+            panel[sy:ey, xr : xr + 2] = (230, 230, 230)
+            panel[sy : sy + 2, xl : xr + 2] = (230, 230, 230)
+            panel[ey - 2 : ey, xl : xr + 2] = (230, 230, 230)
+
+        def _ocr_live(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            if rect.x >= int(round(140 * s)) and rect.y < int(round(700 * s)):
+                return [OcrBox("迅捷作战粮", rect.x + 6, rect.y + 4, 90, 16)]
+            if rect.x >= int(round(140 * s)) and rect.y >= int(round(700 * s)):
+                return [OcrBox("变形同构体", rect.x + 6, rect.y + 4, 90, 16)]
+            return []
+
+        vis = StrongholdVision(self.geo, self.data_dir, ocr_fn=_ocr_live)
+        self.assertEqual(
+            vis._read_detail_equips(None, panel, operator_name="溯光星源"),
+            ["迅捷作战粮", "变形同构体"],
+        )
+
+        # 仅有左竖条 + 右侧孤立单点亮点（非成对白框）必须拒绝，绝不误读
+        noisy = np.zeros((h, w, 3), dtype=np.uint8)
+        sy = int(round(778 * s))
+        ey = int(round((778 + 98) * s))
+        noisy[sy:ey, int(round(40 * s)) : int(round(42 * s))] = (230, 230, 230)
+        noisy[sy + 20, int(round(138 * s))] = (230, 230, 230)
+        self.assertEqual(vis._read_detail_equips(None, noisy, operator_name="溯光星源"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

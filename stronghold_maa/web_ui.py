@@ -985,6 +985,7 @@ class StrongholdWebController:
         return {
             "paused": False,
             "pause_before_ready": False,
+            "force_continue": False,
             "auto_equip": True,
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
@@ -1006,6 +1007,7 @@ class StrongholdWebController:
                 if isinstance(raw, dict):
                     state["paused"] = bool(raw.get("paused", False))
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
+                    state["force_continue"] = bool(raw.get("force_continue", False))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
@@ -1031,6 +1033,7 @@ class StrongholdWebController:
             for key in (
                 "paused",
                 "pause_before_ready",
+                "force_continue",
                 "auto_equip",
                 "auto_pick_reward",
                 "auto_pick_strategy",
@@ -1057,6 +1060,8 @@ class StrongholdWebController:
             self.append_log("warn" if st["paused"] else "ok", "⏸️ 已切换为人工接管暂停态（AI 立刻让出触控）" if st["paused"] else "▶️ 已交还 AI 自动托管！")
         elif "pause_before_ready" in patch:
             self.append_log("info", f"🛡️ 每回合摆完暂停等我纠正：{'已开启' if st['pause_before_ready'] else '已关闭'}")
+        elif "force_continue" in patch:
+            self.append_log("warn" if st["force_continue"] else "info", f"⚡ 关闭安全遮罩 · 遇障强制继续：{'已开启（跳过安全暂停并自动恢复）' if st['force_continue'] else '已关闭（恢复安全暂停护栏）'}")
         elif "auto_equip" in patch:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
         elif "auto_pick_reward" in patch:
@@ -1071,7 +1076,10 @@ class StrongholdWebController:
 
     def enqueue_manual_command(self, payload: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         cmd_name = str(payload.get("cmd") or "").strip()
-        allowed = {"manual_equip", "equip_now", "inspect_equips", "sync_board", "skip_shop_round", "click_ready", "dismiss_detail"}
+        allowed = {
+            "manual_equip", "equip_now", "inspect_equips", "sync_board",
+            "skip_shop_round", "click_ready", "dismiss_detail", "force_continue_now",
+        }
         if cmd_name not in allowed:
             return False, f"不支持的手动纠正指令：{cmd_name}", self.get_manual_control()
 
@@ -1097,10 +1105,14 @@ class StrongholdWebController:
             entry["norm_y"] = max(0.05, min(0.95, raw_ny))
         elif cmd_name == "sync_board":
             entry["clear_board"] = bool(payload.get("clear_board", True))
+        elif cmd_name == "force_continue_now":
+            entry["skip_to_ready"] = bool(payload.get("skip_to_ready", False))
 
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             cmds = list(st.get("pending_commands") or [])
+            if cmd_name == "force_continue_now":
+                st["paused"] = False
             cmds.append(entry)
             if len(cmds) > 12:
                 return False, "手动指令队列已满，请稍后重试", st
@@ -1115,6 +1127,7 @@ class StrongholdWebController:
             "skip_shop_round": "✋ 已下发指令：本回合停止买牌，保留剩余资金",
             "click_ready": "✅ 已下发指令：纠正完毕，立即准备就绪开打！",
             "dismiss_detail": "❎ 已下发指令：安全关闭当前详情栏遮罩",
+            "force_continue_now": "⚡ 已下发指令：解除暂停并强制清理遮罩继续执行！",
         }
         msg = labels[cmd_name]
         self.append_log("ok", msg)

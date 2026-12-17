@@ -61,12 +61,16 @@ class AlphaArkTurn:
             raise AlphaArkError("截图不可用或尺寸改变")
         return img
 
-    def current(self, *, wait_expand: bool = False):
+    def current(self, *, wait_expand: bool = False, allow_promo: bool = False):
         img = self.frame()
         v = self.owner.vision
         now = v.read_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
         if not self.same_rest(now) or self.owner._state_round_token(now) != self.owner._state_round_token(self.st):
             raise AlphaArkError("回合、镜头或详情遮挡发生变化，停止触控")
+        if allow_promo and getattr(now, "in_promo_pick", False):
+            self._last_current_promo = True
+            return img
+        self._last_current_promo = False
         if not now.shop_expanded or v.has_detail_panel(img):
             if wait_expand:
                 return None
@@ -124,6 +128,18 @@ class AlphaArkTurn:
                 or (rd.elite is not None and bool(rd.elite) != piece.get("elite", False))
                 or (sale and rd.elite is None and piece.get("elite"))):
             raise AlphaArkError(f"「{piece['name']}」的身份、精英状态与原格不一致，未执行")
+        if not item:
+            cell = tuple(piece["cell"]) if "cell" in piece else None
+            bench_slot = piece.get("slot") if cell is None else None
+            synced: list[str] = []
+            if hasattr(self.owner, "_sync_detail_reading_equips"):
+                synced = self.owner._sync_detail_reading_equips(
+                    rd, cell=cell, bench_slot=bench_slot, brain=self.brain,
+                )
+            max_eq = 6 if piece["name"] == "暴躁铁皮" else 2
+            obs_count = max(len(synced), len(getattr(rd, "equips", None) or ()))
+            if obs_count >= max_eq and piece.get("uid") is not None:
+                self._full_equip_targets.add(piece["uid"])
         self.check()
         return rd
 
@@ -470,13 +486,25 @@ class AlphaArkTurn:
         last_img = None
         last_visible: set[tuple[int, int]] = set()
         need_below_verify = False
+        sale_triggered_promo = False
+        self._last_current_promo = False
         for _ in range(6):
             a._sleep(180)
-            img = self.current(wait_expand=True) if "current" not in self.__dict__ else self.current()
+            img = (
+                self.current(wait_expand=True, allow_promo=sale)
+                if "current" not in self.__dict__
+                else self.current()
+            )
             if img is None:
                 previous = None
                 continue
             last_img = img
+            if sale and getattr(self, "_last_current_promo", False):
+                if previous == ("promo",):
+                    sale_triggered_promo = True
+                    break
+                previous = ("promo",)
+                continue
             after = self._hand(img)
             # 仅忽略已知召唤物的帧间闪现重现（after - hand），不放过非关联召唤物的异常消失（hand - after）
             after_eff = after - ((after - hand) & ignore_bench)
@@ -531,6 +559,15 @@ class AlphaArkTurn:
             if not (rd_src.panel_opened is False and not rd_src.name):
                 raise AlphaArkError(f"「{p['name']}」离场结果无法确认，请手动核对，未重放操作")
             _safe_print(f"  [离场复核] 「{p['name']}」已离开 {src}（下方邻格角标延伸导致原格仍亮，详情核对为空）")
+        if sale_triggered_promo:
+            if src is not None:
+                self._vacate(src)
+            else:
+                o._consume_bench_slot(p["slot"])
+            _safe_print(f"  [离场触发选卡] 卖出「{p['name']}」后弹出免费选卡页，已记账并交由模型选卡")
+            o._rebuild_unit_equipped_items(p["name"])
+            self.brain.record("sell", uid=p["uid"], dest=None)
+            return
         if src is not None:
             self._vacate(src)
         else:
@@ -554,7 +591,16 @@ class AlphaArkTurn:
         consumable = recruit or o.vision.consumed_on_equip(name, eq["elite"])
         o._check_auto_input("auto_equip")
         self._confirm(eq, item=True)
-        self._confirm(tgt)
+        rd_tgt = self._confirm(tgt)
+        if not consumable and tgt["uid"] in self._full_equip_targets:
+            self._rejected_equips.add((slot, tgt["uid"]))
+            max_eq = 6 if tgt["name"] == "暴躁铁皮" else 2
+            eqs_now = list(getattr(rd_tgt, "equips", None) or ())
+            _safe_print(
+                f"  [穿装预拦] 查名确认「{tgt['name']}」已穿戴 {eqs_now or f'满{max_eq}件'}，"
+                f"跳过拖动装备 #{slot}「{name}」并交由模型选下一候选"
+            )
+            return _EQUIP_REJECTED
         img = self.current()
         bag = self._bag(img)
         if slot not in bag:

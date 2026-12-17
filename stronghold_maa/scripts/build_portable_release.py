@@ -439,7 +439,27 @@ def _stage_alphaark_variant(
 
 
 def _customize_complete(stage_root: Path) -> None:
-    """完整便携版：默认选中 AlphaArk，同时保留全部 3 款 AlphaArk 系列、ONNX 与纯规则引擎可一键切换。"""
+    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续），并保留全部引擎可一键切换。"""
+    for rel_py, label in (
+        ("stronghold_maa/web_ui.py", "便携版 web_ui 默认关闭安全遮罩"),
+        ("stronghold_maa/agent/main.py", "便携版 main 默认关闭安全遮罩"),
+    ):
+        p = stage_root / rel_py
+        txt = p.read_text(encoding="utf-8")
+        txt = _replace_once(
+            txt,
+            '"force_continue": False,',
+            '"force_continue": True,',
+            f"{label}(默认值)",
+        )
+        txt = _replace_once(
+            txt,
+            'bool(raw.get("force_continue", False))',
+            'bool(raw.get("force_continue", True))',
+            f"{label}(缺省读值)",
+        )
+        p.write_text(txt, encoding="utf-8", newline="\n")
+
     bat = (
         '@echo off\r\ncd /d "%~dp0"\r\nchcp 65001 >nul\r\n'
         '"%~dp0runtime\\python\\python.exe" -B -X utf8 -s -E "%~dp0stronghold_maa\\alphaark_selfcheck.py"\r\n'
@@ -449,7 +469,7 @@ def _customize_complete(stage_root: Path) -> None:
 
     guide = """# 卫戍协议单人实机助手 · AlphaArk 高胜率全系列绿色便携版（Windows x64）
 
-本压缩包为**完整开箱即用绿色便携版**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**强烈推荐的 AlphaArk 高胜率全系列模型**与单人 ONNX / 纯规则引擎。无需安装 Python、Rust、CUDA 或配置任何环境，解压即可直接运行。
+本压缩包为**完整开箱即用绿色便携版**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**强烈推荐的 AlphaArk 高胜率全系列模型**与单人 ONNX / 纯规则引擎。无需安装 Python、Rust 或 CUDA，解压即可直接运行。
 
 ## 一、快速上手步骤
 
@@ -458,6 +478,7 @@ def _customize_complete(stage_root: Path) -> None:
 3. **启动游戏或模拟器**：支持 MuMu 12、雷电 9（需开启本地 ADB 调试）、通用 ADB 模拟器或 PC 官服窗口。
 4. **双击 `启动实机控制台.bat`**：自动启动本地控制服务并打开浏览器控制台（默认 `http://127.0.0.1:8765/`，端口冲突时自动换口）。
    - 控制台首次打开会**默认选中推荐的 AlphaArk 模型**；
+   - 本便携版已**默认关闭安全暂停遮罩并启用「遇障强制继续」**（挂机遇偶发遮罩或识别异常会自动清理遮罩重试，必要时跳过争议动作直接开打，避免无人值守时卡死）；如需严格步步校验，可在底部「人工接管与纠正」面板取消勾选「关闭安全遮罩 · 遇障强制继续」；需要人工接手或立刻跳过卡点时，可随时点击「暂停接管」或「强制继续（跳过卡点）」。
    - 在右上角「设备与偏好 → 设备连接」选择对应模拟器并执行一次「画面自检」确认识别无误，即可开始全自动单人托管。
 5. **日志回放台**：双击 **`启动日志可视化演示.bat`** 可在本地复盘对局日志（默认 `http://127.0.0.1:8785/`）。
 

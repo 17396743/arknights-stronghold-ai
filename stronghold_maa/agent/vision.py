@@ -1855,8 +1855,8 @@ class StrongholdVision:
         operator_name: str | None = None,
     ) -> list[str]:
         """
-        基于左下角白色图标边框锚点（R,G,B > 165, x ≈ 35..40s, y ∈ [700s, 1078s)）识别干员已穿戴装备：
-        未检测到白框时返回 []，绝不误读商店第 0 号卡槽。
+        基于左下角白色图标边框锚点（R,G,B > 165, 左边 x ≈ 34..46s, 右边 x ≈ 120..144s, y ∈ [580s, h)）
+        识别干员已穿戴装备：未检测到成对白框时返回 []，绝不误读商店第 0 号卡槽。
         """
         img = _normalize_bgr_uint8(image)
         if img is None:
@@ -1866,12 +1866,12 @@ class StrongholdVision:
         if scale <= 0:
             return []
 
-        y_start = max(0, int(round(700.0 * scale)))
-        y_end = min(h, int(round(1078.0 * scale)))
-        x_l1 = max(0, int(round(35.0 * scale)))
-        x_l2 = min(w, int(round(40.0 * scale)) + 1)
+        y_start = max(0, int(round(580.0 * scale)))
+        y_end = h
+        x_l1 = max(0, int(round(34.0 * scale)))
+        x_l2 = min(w, int(round(46.0 * scale)) + 1)
         x_r1 = max(0, int(round(120.0 * scale)))
-        x_r2 = min(w, int(round(128.0 * scale)) + 1)
+        x_r2 = min(w, int(round(144.0 * scale)) + 1)
         if y_end <= y_start or x_l2 <= x_l1 or x_r2 <= x_r1:
             return []
 
@@ -1881,8 +1881,7 @@ class StrongholdVision:
             return []
 
         min_h = max(12, int(round(50.0 * scale)))
-        max_h = max(min_h + 4, int(round(105.0 * scale)))
-        y_limit = int(round(1075.0 * scale))
+        max_h = max(min_h + 4, int(round(122.0 * scale)))
 
         padded = np.concatenate(([False], white_rows, [False])).astype(np.int8)
         diffs = np.diff(padded)
@@ -1895,14 +1894,19 @@ class StrongholdVision:
             sy = y_start + int(s_rel)
             ey = y_start + int(e_rel)
             seg_h = ey - sy
-            if not (min_h <= seg_h <= max_h) or ey >= y_limit:
+            if not (min_h <= seg_h <= max_h):
                 continue
-            check_y = min(h - 1, sy + int(round(40.0 * scale)))
-            right_px = img[check_y, x_r1:x_r2]
-            if not np.any((right_px[:, 0] > 165) & (right_px[:, 1] > 165) & (right_px[:, 2] > 165)):
+            right_strip = img[sy:ey, x_r1:x_r2]
+            right_white_rows = np.any(
+                (right_strip[:, :, 0] > 165)
+                & (right_strip[:, :, 1] > 165)
+                & (right_strip[:, :, 2] > 165),
+                axis=1,
+            )
+            if int(right_white_rows.sum()) < max(1, int(round(seg_h * 0.60))):
                 continue
-            rx = max(0, int(round(140.0 * scale)))
-            ry = max(0, int(round(sy - 4.0 * scale)))
+            rx = max(0, int(round(148.0 * scale)))
+            ry = max(0, int(round(sy - 8.0 * scale)))
             rw = min(w - rx, max(8, int(round(450.0 * scale))))
             rh = min(h - ry, max(8, int(round(38.0 * scale))))
             if rw < 8 or rh < 8:
