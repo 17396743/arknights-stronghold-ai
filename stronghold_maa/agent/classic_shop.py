@@ -66,6 +66,55 @@ def read_level(image: np.ndarray, ux: int, bottom: int, scale: float) -> int | N
     return {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}.get(roman)
 
 
+def infer_upgrade_column(image: np.ndarray, cards: list[PixelRect], bottom: int,
+                         scale: float, *, pending: bool = False) -> tuple[int, int] | None:
+    """文字锚点漏读时，要求唯一的居中罗马字形与实际可见格数一致。"""
+    hits = []
+    for first in (0, 1, 2):
+        card = cards[first]
+        ux = round(card.center.x - card.w * 192 / 208)
+        number = read_level(image, ux, bottom, scale)
+        if number is None:
+            continue
+        current = number - int(pending)
+        if current > 0 and first == (2 if current == 1 else 1 if current <= 3 else 0):
+            hits.append((ux, number))
+    return hits[0] if len(hits) == 1 else None
+
+
+def first_round_badge(image: np.ndarray, x: int, cy: float, scale: float) -> bool:
+    """回合字样右侧的灰底小牌。仅区分细竖的 1 和顶端带横的 7。"""
+    left, top = round(x + 25 * scale), round(cy - 15 * scale)
+    tile = image[max(0, top):round(cy + 15 * scale), left:round(x + 83 * scale)]
+    if not tile.size:
+        return False
+    gray = cv2.cvtColor(cv2.resize(tile, (116, 60), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2GRAY)
+    if np.ptp(gray) < 65:
+        return False
+    _, light = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    contours, _ = cv2.findContours(light, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return False
+    bx, by, w, h = cv2.boundingRect(max(contours, key=cv2.contourArea))
+    if not (63 <= w <= 76 and 31 <= h <= 40 and 5 <= by <= 22 and 10 <= bx <= 34):
+        return False
+    ink = (light[by + 2:by + h - 2, bx + 3:bx + w - 3] == 0).astype(np.uint8)
+    dx, dy, dw, dh = cv2.boundingRect(ink)
+    if not (8 <= dw <= 14 and 23 <= dh <= 32 and abs(dx + dw / 2 - (w - 6) / 2) <= 4):
+        return False
+    glyph = ink[dy:dy + dh, dx:dx + dw]
+    return bool(110 <= glyph.sum() <= 220 and glyph[:, -5:].mean(axis=0).max() >= 0.82)
+
+
+def dim_zero_balance(crop: np.ndarray) -> bool:
+    """拖动干员时遮罩压暗整块 HUD，用金色比例检验孤立的空心零。"""
+    if not crop.size or min(crop.shape[:2]) < 14:
+        return False
+    b, g, r = cv2.split(cv2.resize(crop, (140, 60), interpolation=cv2.INTER_CUBIC).astype(np.int16))
+    gold = (r > 83) & (g > 59) & (r > 1.45 * b) & (g > 1.5 * b) & (g < r)
+    return _single_zero(gold.astype(np.uint8), 0.25, min_hole=0.68, min_area=0.46)
+
+
 def is_zero_balance(crop: np.ndarray) -> bool:
     """单个 0 是空心金环。排除币框、两位数以及 6/8/9 的小孔。"""
     h, w = crop.shape[:2]
@@ -75,7 +124,23 @@ def is_zero_balance(crop: np.ndarray) -> bool:
     return _single_zero(mask, 0.25)
 
 
-def _single_zero(mask: np.ndarray, center: float) -> bool:
+def zero_deploy_count(crop: np.ndarray) -> bool:
+    """窄框内的白色 0 常被读成 O。仅接受一个居中空心环，排除 6/8/9。"""
+    if crop.size == 0 or min(crop.shape[:2]) < 10:
+        return False
+    patch = cv2.resize(crop, (90, 75), interpolation=cv2.INTER_CUBIC)
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    if np.ptp(gray) < 80:
+        return False
+    level, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    if _single_zero(mask, 0.41, min_hole=0.65, min_area=0.39):
+        return True
+    # 小图经两次缩放后，字的灰边会填入中孔。只复核白色笔画主体，孔的形状要求保持一致。
+    core = gray > level + 0.22 * (gray.max() - level)
+    return _single_zero(core.astype(np.uint8), 0.41, min_hole=0.65, min_area=0.39)
+
+
+def _single_zero(mask: np.ndarray, center: float, *, min_hole=0.73, min_area=0.50) -> bool:
     h, w = mask.shape
     contours, tree = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     if tree is None:
@@ -94,21 +159,103 @@ def _single_zero(mask: np.ndarray, center: float) -> bool:
             or child < 0 or tree[0, child, 0] >= 0):
         return False
     _, inner_y, _, inner_h = cv2.boundingRect(contours[child])
-    return (inner_h >= 0.73 * ch and abs(inner_y + inner_h / 2 - outer_y - ch / 2) < 0.1 * ch
-            and cv2.contourArea(contours[child]) > 0.50 * cv2.contourArea(contours[i]))
+    return (inner_h >= min_hole * ch and abs(inner_y + inner_h / 2 - outer_y - ch / 2) < 0.1 * ch
+            and cv2.contourArea(contours[child]) > min_area * cv2.contourArea(contours[i]))
 
 
 TAG_PITCH = 124
 
 
+def _part(rect: PixelRect, x: float, y: float, width: float, height: float) -> PixelRect:
+    """Relative to the measured parent, including user calibration and letterboxing."""
+    return type(rect)(rect.x + round(rect.w * x), rect.y + round(rect.h * y),
+                      max(1, round(rect.w * width)), max(1, round(rect.h * height)))
+
+
+def name_rect(card: PixelRect) -> PixelRect:
+    # 头像下方一行正文。避开左侧职业图标、右下角雪花及上一行羁绊。
+    return _part(card, 0.182, 0.798, 0.714, 0.123)
+
+
+def confirm_rect(card: PixelRect) -> PixelRect:
+    # 按钮文字居中，左右为半透明职业图标和卡名，宽框会多读一个字。
+    return _part(card, 0.20, 0.76, 0.60, 0.20)
+
+
+def price_rect(card: PixelRect, bottom: int, scale: float) -> PixelRect:
+    # 保留面板原始亚像素坐标，手动校准后则随格子的实际宽高缩放。
+    cx = card.center.x
+    radius = 11 * scale if card.w == round(208 * scale) else card.w * 11 / 208
+    # 先取整半径，避免 5.5 px 半径在平移后因奇偶舍入从 10 px 跳到 12 px。
+    half_width = max(1, round(radius))
+    height = (round(bottom - 242 * scale) - round(bottom - 266 * scale)
+              if card.h == round(252 * scale) else round(card.h * 24 / 252))
+    return type(card)(cx - half_width, card.y, 2 * half_width, max(1, height))
+
+
+def deploy_count_rect(controls: PixelRect) -> PixelRect:
+    return _part(controls, 285 / 316, 8 / 156, 30 / 316, 25 / 156)
+
+
+def refresh_cost_rect(controls: PixelRect) -> PixelRect:
+    return _part(controls, 221 / 316, 51 / 156, 21 / 316, 24 / 156)
+
+
+def frozen_name_patch(label: np.ndarray) -> np.ndarray | None:
+    """只复读有冰蓝遮罩的整行。去掉逐行底色、下沿雪花，给 OCR 留出文字边距。"""
+    h, w = label.shape[:2]
+    if h < 10 or w < 40 or label.ndim != 3 or label.shape[2] < 3:
+        return None
+    blue, _, red = np.median(label[:, :, :3], axis=(0, 1))
+    if blue < 120 or blue - red < 45:
+        return None
+    band = label[:round(h * .9), :, 0].astype(np.float32)
+    band -= np.percentile(band, 15, axis=1)[:, None]
+    lo, hi = np.percentile(band, [12, 96])
+    if hi - lo < 12:
+        return None
+    clean = np.clip((band - lo) * 255 / (hi - lo), 0, 255).astype(np.uint8)
+    patch = cv2.resize(clean, (294, 54), interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(patch, 10, 10, 15, 15, cv2.BORDER_CONSTANT, value=int(np.median(patch)))
+    return cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR)
+
+
+def single_glyph_patch(label: np.ndarray) -> np.ndarray | None:
+    """仅首字有笔画且第二字为空才截取单字，避免把长名字截成另一张卡。"""
+    h, w = label.shape[:2]
+    if h < 10 or w < 40:
+        return None
+    red = label[:, :, 2].astype(np.float32)
+    ink = red - np.percentile(red, 18, axis=1)[:, None]
+    first = ink[:, :round(w * 0.17)]
+    second = ink[:, round(w * 0.19):round(w * 0.33)]
+    strength = np.percentile(first, 97)
+    if strength < 24 or np.percentile(second, 97) >= strength * 0.64:
+        return None
+    # 冻结遮罩以蓝色为主，分行去掉红通道的底色，压低贯穿卡底的亮边。
+    crop = label[round(h * 0.05):, :round(w * 0.22)]
+    red = cv2.resize(crop, (75, 66), interpolation=cv2.INTER_CUBIC)[:, :, 2].astype(np.float32)
+    clean = np.clip((red - np.percentile(red, 18, axis=1)[:, None]) * 5, 0, 255)
+    return cv2.cvtColor(clean.astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
 def free_pick(strip: np.ndarray) -> bool:
     """无标题晋升三选一的右三张都是青色 0 金。单张打折卡和左侧有货时不成立。"""
-    if strip[:, TAG_PITCH:4 * TAG_PITCH].any():
-        return False
+    # 左边空格仍会截到斜纹和升级牌的圆边。只检查价签中部是否有数字笔画。
+    for patch in np.hsplit(strip[:, TAG_PITCH:4 * TAG_PITCH], 3):
+        middle = patch[17:50, TAG_PITCH // 2 - 10:TAG_PITCH // 2 + 10]
+        if np.count_nonzero(middle.max(axis=2) >= 135) >= 12:
+            return False
     for patch in np.hsplit(strip[:, 4 * TAG_PITCH:], 3):
         b, g, r = cv2.split(patch.astype(np.int16))
         mask = (b > r + 55) & (g > r + 65) & (g > 150)
-        if not _single_zero(mask.astype(np.uint8), 0.5):
+        if _single_zero(mask.astype(np.uint8), 0.5):
+            continue
+        # JPEG 色度采样会切断青色数字边缘。要求足量的原色笔画，再复核完整空心环。
+        if np.count_nonzero(mask) < 150:
+            return False
+        edge = (b > r + 28) & (g > r + 42) & (g > 145)
+        if not _single_zero(edge.astype(np.uint8), 0.5):
             return False
     return True
 
@@ -122,9 +269,13 @@ def tag_strip(image: np.ndarray, cards: list[PixelRect], ux: int | None,
         if cx is None or (index and ux is not None and cx <= ux + 65 * scale):
             continue
         radius = 11 if index else 16
-        cy = bottom - (254 if index else 253) * scale
-        x1, x2 = round(cx - radius * scale), round(cx + radius * scale)
-        y1, y2 = round(cy - 12 * scale), round(cy + 12 * scale)
+        if index:
+            rect = price_rect(cards[index - 1], bottom, scale)
+            x1, x2, y1, y2 = rect.x, rect.x + rect.w, rect.y, rect.y + rect.h
+        else:
+            cy = bottom - 253 * scale
+            x1, x2 = round(cx - radius * scale), round(cx + radius * scale)
+            y1, y2 = round(cy - 12 * scale), round(cy + 12 * scale)
         if not (0 <= x1 < x2 <= image.shape[1] and 0 <= y1 < y2 <= image.shape[0]):
             continue
         patch = image[y1:y2, x1:x2]
@@ -141,7 +292,8 @@ def tag_strip(image: np.ndarray, cards: list[PixelRect], ux: int | None,
 def is_empty(tile: np.ndarray) -> bool:
     """116×144 标准卡框。空槽应有居中的 [NO INFO] 细字，且没有价签、头像和卡名。"""
     gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
-    if (gray[:17, 44:72].max() >= 135 or gray[101:133, 10:106].max() >= 78
+    # 避开顶边 0..2 行可能透出的亮色地图石砖反光，价签数字本体位于 y=3..16。
+    if (gray[3:17, 44:72].max() >= 135 or gray[101:133, 10:106].max() >= 78
             or gray[18:58, 10:106].max() >= 105):
         return False
     label = gray[58:84, 24:92]

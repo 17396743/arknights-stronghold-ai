@@ -1,0 +1,266 @@
+"""Local, fixed-path AlphaArk CPU process. No game or workbench imports."""
+from __future__ import annotations
+
+import atexit
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import queue
+import subprocess
+import threading
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
+BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloodwolf"
+DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaztic"
+COMMIT = "393a6cae23bc9e83455260c50568ac8325348459"
+VERSION = {"econ": "0.3.0", "placement": "0.1.0", "scorer": "0.1.0"}
+WEIGHTS = {
+    "econ-v0.3.0": "ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131",
+    "econ-v0.3.0.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "placement-v0.1.0.genrs": "5f449997f31c390c1328ca00ab5b4b262f62efa0a02b05f505e9ab26c34a1c7b",
+    "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
+}
+_REQUIRED = set(WEIGHTS) | {
+    "alphaark_cpu.exe", "tables_v3_1_1.json", "diy_v3_1_1.json", "data/config.json",
+    "data/stages.json", "data/chess.json", "data/items.json", "data/choices.json",
+    "training/econ/versions/v3_1_1/full/vocab.json",
+}
+_verified: dict[Path, tuple[int, int, int, str]] = {}
+_verify_lock = threading.Lock()
+
+
+class AlphaArkError(RuntimeError):
+    """A missing observation, incompatible engine or unsupported action. Never fall back."""
+
+
+def _check_install(*, force: bool = False) -> None:
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/alphaark，需解压完整的 AlphaArk 版本")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (meta.get("api") != 1 or meta.get("commit") != COMMIT or not _REQUIRED.issubset(hashes)
+            or any(hashes.get(k) != v for k, v in WEIGHTS.items())):
+        raise AlphaArkError("版本或权重清单不符，请重新解压")
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            path = ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"组件校验失败 {name}，请重新解压")
+            _verified[path] = key
+
+
+def alphaark_status() -> dict[str, Any]:
+    """Listing engines must not launch a process, download anything or open a device."""
+    try:
+        _check_install()
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    return {"available": True, "error": "", **VERSION}
+
+
+def _check_bloodwolf_install(*, force: bool = False) -> None:
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = BLOODWOLF_ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/alphaark_bloodwolf，未安装血狼破军衍生版")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (
+        meta.get("api") != 1
+        or meta.get("commit") != COMMIT
+        or meta.get("variant") != "bloodwolf"
+        or not _REQUIRED.issubset(hashes)
+    ):
+        raise AlphaArkError("血狼破军版 AlphaArk 清单不符")
+    # 冻结原版摆位器与评分器校验，仅允许 econ-v0.3.0 为微调权重
+    for fixed_k in ("placement-v0.1.0.genrs", "placement-scorer-v0.1.0.bin"):
+        if hashes.get(fixed_k) != WEIGHTS[fixed_k]:
+            raise AlphaArkError(f"血狼破军版摆位/评分组件校验不符：{fixed_k}")
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            path = BLOODWOLF_ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"血狼破军版组件校验失败 {name}")
+            _verified[path] = key
+
+
+def bloodwolf_status() -> dict[str, Any]:
+    """查询独立并存的 AlphaArk 血狼破军衍生版是否就绪。"""
+    try:
+        _check_bloodwolf_install()
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    return {"available": True, "error": "", "variant": "bloodwolf", **VERSION}
+
+
+def _check_damaztic_install(*, force: bool = False) -> None:
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = DAMAZTIC_ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/alphaark_damaztic，未安装变形者集群专精版")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (
+        meta.get("api") != 1
+        or meta.get("commit") != COMMIT
+        or meta.get("variant") != "damaztic"
+        or not _REQUIRED.issubset(hashes)
+    ):
+        raise AlphaArkError("血狼变形者集群专精版 AlphaArk 清单不符")
+    for fixed_k in ("placement-v0.1.0.genrs", "placement-scorer-v0.1.0.bin"):
+        if hashes.get(fixed_k) != WEIGHTS[fixed_k]:
+            raise AlphaArkError(f"血狼变形者集群专精版摆位/评分组件校验不符：{fixed_k}")
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            path = DAMAZTIC_ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"血狼变形者集群专精版组件校验失败 {name}")
+            _verified[path] = key
+
+
+def damaztic_status() -> dict[str, Any]:
+    """查询独立并存的 AlphaArk 血狼变形者集群专精版是否就绪。"""
+    try:
+        _check_damaztic_install()
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    return {"available": True, "error": "", "variant": "damaztic", **VERSION}
+
+
+def _read_frames(stream, inbox: queue.Queue) -> None:
+    try:
+        while line := stream.readline(1_048_577):
+            if len(line) > 1_048_576 or not line.endswith(b"\n"):
+                break
+            inbox.put(line)
+    except (OSError, ValueError):
+        pass
+    finally:
+        inbox.put(None)
+
+
+class AlphaArkRuntime:
+    """One serial request at a time. Every frame contains a complete, fresh observation."""
+
+    def __init__(self, timeout: float = 20.0, *, root: Path | None = None, checker=None):
+        self.timeout = timeout
+        self._root = ROOT if root is None else root
+        self._checker = _check_install if checker is None else checker
+        self._lock = threading.RLock()
+        self._proc: subprocess.Popen | None = None
+        self._inbox = queue.Queue()
+        self._reader: threading.Thread | None = None
+
+    def _start(self):
+        self._checker(force=True)
+        env = {k: v for k, v in os.environ.items() if k.upper() in {
+            "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
+        self._proc = subprocess.Popen(
+            [str(self._root / "alphaark_cpu.exe")], cwd=self._root, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self._inbox = queue.Queue()
+        self._reader = threading.Thread(target=_read_frames, args=(self._proc.stdout, self._inbox),
+                                        name="AlphaArk-stdout", daemon=True)
+        self._reader.start()
+        try:
+            info = self._exchange({"op": "status"})
+            if any(info.get(k) != v for k, v in VERSION.items()):
+                raise AlphaArkError("引擎版本不匹配")
+        except Exception:
+            self.close()
+            raise
+
+    def _exchange(self, data: dict) -> dict:
+        frame = json.dumps({**data, "api": 1}, ensure_ascii=False, allow_nan=False,
+                           separators=(",", ":")).encode() + b"\n"
+        if len(frame) > 262144:
+            raise AlphaArkError("观测数据过长")
+        assert self._proc is not None and self._proc.stdin is not None
+        self._proc.stdin.write(frame)
+        self._proc.stdin.flush()
+        line = self._inbox.get(timeout=self.timeout)
+        if line is None:
+            raise BrokenPipeError("引擎已退出，请检查解压是否完整和 CPU 兼容性")
+        reply = json.loads(line)
+        if not isinstance(reply, dict) or reply.get("api") != 1:
+            raise ValueError("协议版本不符")
+        if reply.get("error"):
+            raise AlphaArkError(f"AlphaArk 拒绝当前观测 {reply['error']}")
+        if not isinstance(reply.get("result"), dict):
+            raise ValueError("推理响应不完整")
+        return reply["result"]
+
+    def request(self, op: str, state: dict | None = None) -> dict:
+        with self._lock:
+            try:
+                if self._proc is None:
+                    self._start()
+                return self._exchange({**(state or {}), "op": op})
+            except (OSError, ValueError, queue.Empty, KeyError, TypeError) as exc:
+                self.close()
+                why = "推理超时" if isinstance(exc, queue.Empty) else str(exc)
+                raise AlphaArkError(f"AlphaArk 运行失败，已停止操作。{why}") from exc
+
+    def close(self):
+        with self._lock:
+            p, self._proc = self._proc, None
+            if p is None:
+                return
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=0.7)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=3)
+            if self._reader is not None:
+                self._reader.join(timeout=1)
+            p.stdout.close()
+            self._reader = None
+
+
+runtime = AlphaArkRuntime()
+bloodwolf_runtime = AlphaArkRuntime(root=BLOODWOLF_ROOT, checker=_check_bloodwolf_install)
+damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install)
+atexit.register(runtime.close)
+atexit.register(bloodwolf_runtime.close)
+atexit.register(damaztic_runtime.close)

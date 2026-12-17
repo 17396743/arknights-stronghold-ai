@@ -101,7 +101,7 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
         "            wins[0].close()\n"
         "            QTimer.singleShot(300, app.quit)\n"
         "        return\n"
-        "    ready = _eval_js(view, \"document.querySelectorAll('#avoidChips .chip').length === 10 && document.querySelectorAll('#selBrain option').length >= 4\")\n"
+        "    ready = _eval_js(view, \"document.querySelectorAll('#avoidChips .chip').length === 10 && document.querySelectorAll('#selBrain option').length === 3\")\n"
         "    if not ready:\n"
         "        if tries['n'] < 40:\n"
         "            QTimer.singleShot(150, _tick)\n"
@@ -137,7 +137,7 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
     assert data["status"]["status"] == "idle"
     assert any(m.get("exists") and m.get("obs_dim") == 1227 for m in data["meta"]["models"])
     assert data["meta"]["default_avoid"] == []
-    assert data["brains"] == ["onnx", "rule", "astra", "nana"]
+    assert data["brains"] == ["onnx", "astra", "nana"]
     assert data["avoid_chip_count"] == 10
     assert data["avoid_active"] == 0
     assert "未禁用任何阵营" in str(data.get("avoid_count_text", ""))
@@ -462,16 +462,28 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
     act_shielded, _ = active_brain.predict_action()
     assert act_shielded == 0
 
-    # 反事实对照：禁用谢拉格后动作立刻翻转脱离买卡 0
+    # 同一份记忆和模型，原始决策保留购买结果。只有规则辅助会屏蔽指定阵营。
+    selection = {"brain": "onnx", "model_path": "models/kjerag_v7_grid.onnx"}
+    correction = {"match": {"avoid_covenants": ["谢拉格"]}}
+    raw = cli.post("/api/ai-memory", {
+        "patch": correction, "trigger_predict": True,
+        "predict_config": {**selection, "decision_mode": "model"},
+    })
+    assert raw.status_code == 200
+    assert raw.json()["predicted_action"]["decision_mode"] == "model"
+    assert raw.json()["predicted_action"]["action"] == 0
+
     r_cf = cli.post(
         "/api/ai-memory",
         {
-            "patch": {"match": {"avoid_covenants": ["谢拉格"]}},
+            "patch": correction,
+            "predict_config": {**selection, "decision_mode": "assisted"},
             "trigger_predict": True,
         },
     )
     assert r_cf.status_code == 200
     cf_pred = r_cf.json()["predicted_action"]
+    assert cf_pred["decision_mode"] == "assisted"
     assert cf_pred["action"] != 0, f"禁用谢拉格后动作应立刻脱离买卡 0: {cf_pred}"
     assert qt_browser.console_errors == []
 

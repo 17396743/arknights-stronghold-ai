@@ -1,0 +1,2319 @@
+{
+  "commit": "9aeb1e8b025ba6719a299dd915161b92a989af3e",
+  "version": "act3autochess.V3_1_1",
+  "mode": "mode_single_20",
+  "source_sha256": {
+    "excel/activity_table.json": "1c3fb61fd8694c64d805af229435b8620ed72c1034b629b619dd664a26b56645",
+    "excel/character_table.json": "2da6efabc403692b2d1275071323b5e3c96173a24df42de6ff3da38a36f099af",
+    "excel/skill_table.json": "7703a230943cace0494f7afcca33cb80cf2b33dd06da4ce1f217489f8c90a092",
+    "levels/enemydata/enemy_database.json": "ece6fca47ebc76e534cabb7a705f154bed0dfcda12956a9156628143f0ff4af3",
+    "levels/activities/act3autochess/level_act3autochess_h07_01_s.json": "f6fc6d71232450c2d4f3d1aef1b575cfc6f405ea7309c4af9028ad127dfcddaf",
+    "levels/activities/act3autochess/level_act3autochess_h07_02_s.json": "95375210b1199000776e0f0340f6d269861f9432ddc597e1df40832dd86b290b",
+    "levels/activities/act3autochess/level_act3autochess_h07_03_s.json": "f53ae8490ecbff2569d90d556b6750e3d08476f9b8c95e9b1d31baacd4dd6c90",
+    "levels/activities/act3autochess/level_act3autochess_h07_04_s.json": "d86c8690be40a87dd47c25816327ba8f36484adbf955fc480b13ecbd5ef48c08",
+    "levels/activities/act3autochess/level_act3autochess_h07_06_s.json": "68d536d2069455025aad6778ca8a377689ff9110474cc86e9d5e353aea13ad4a",
+    "levels/activities/act3autochess/level_act3autochess_h07_07_s.json": "e6201ff345c015450f29a98ce069d58eb64d64381921384727042f939d7919a8",
+    "levels/activities/act3autochess/level_act3autochess_h07_08_s.json": "8e0a9db25165e99f4a7c5c6a8fad7e45ba21b6ceeb6d7d0624a7d7f81027cb83",
+    "levels/activities/act3autochess/level_act3autochess_h07_09_s.json": "78d6117990fe0ae800ad9bdcff8f4f0a7b3fea66536579de80af6f097587b307",
+    "levels/activities/act3autochess/level_act3autochess_h07_10_s.json": "1752f15be4e6cfac4d3ed49ee7843a7ce612ec649fda1607ca4f606558c4da7c",
+    "levels/activities/act3autochess/level_act3autochess_h07_11_s.json": "2ef68ba2a5dba55a84dc1cc111d7a06146d0cd3387ec939f67529f489981921b",
+    "levels/activities/act3autochess/level_act3autochess_01.json": "098675f9bb9594181c0f174daebe4aa482a60bf94b77e354ca316e8962ae25b3",
+    "levels/activities/act3autochess/level_act3autochess_02.json": "121ab045b8672041a41b4385a9f9d5abd542e21243e46ec8bd75018e42cd2078",
+    "levels/activities/act3autochess/level_act3autochess_03.json": "e74e76b2932d3b3ffb46b50a10516143be475e3d4633648fe9066c5f46f0421d",
+    "levels/activities/act3autochess/level_act3autochess_04.json": "39f0221f5b6c550e9c2e465a13ee6d935f1e64b590fd9fc146e19dd7d928cfc9",
+    "levels/activities/act3autochess/level_act3autochess_05.json": "2efe9738ace2ddc487da4a521fa9798029063285c3640e6dfb8d8a152571fa2a",
+    "levels/activities/act3autochess/level_act3autochess_06.json": "9fb8b4565388bba80ce6f6a9978be1a5dd464158cc313cc981787031deeb6a3e",
+    "levels/activities/act3autochess/level_act3autochess_07.json": "e88e1b90d71bc2b8dbb31da70f365115ae0974c83c4c088119664d46e75d05fc",
+    "levels/activities/act3autochess/level_act3autochess_h01.json": "18c60358798e8c59c7ebe6d36760013db6b54289e84d920a62c1aed347a73ed0",
+    "levels/activities/act3autochess/level_act3autochess_h02.json": "00cf2bdb2c834c3a2c7d726a16de756760edb3563e6c452f6a848b67fa97e8f7",
+    "levels/activities/act3autochess/level_act3autochess_h03.json": "fede046fa8c181f1027da37337ab04b305ab00378586a4dcf6ee7b1d1765eccf",
+    "levels/activities/act3autochess/level_act3autochess_h04.json": "043463f127bb1279dcf26b5c22bd8e74de0a0b58715c8476c77b9708914c2ee1",
+    "levels/activities/act3autochess/level_act3autochess_h05.json": "d101316039b9f008c62236804b72055e91939005bdaccf07de731068d04fbb13",
+    "levels/activities/act3autochess/level_act3autochess_h06.json": "e5eb8d8030d7c1be9f819293f11b6f3eb83110852610b51c071cdd0df80f958d"
+  },
+  "limits": [
+    45.0,
+    45.0,
+    55.0,
+    55.0,
+    55.0,
+    70.0,
+    85.0,
+    85.0,
+    95.0,
+    95.0,
+    115.0,
+    115.0,
+    115.0
+  ],
+  "bonds": {
+    "victoria": {
+      "threshold": 3,
+      "base": [
+        {
+          "action": "env_gbuff_new",
+          "key": "act1autochess_bond_eff_victoria",
+          "damage_scale_per_stack": 0.008,
+          "base_damage_scale": 1.25,
+          "power_bond_char_cnt": 6.0,
+          "atk_normal_equip": 0.4,
+          "atk_golden_equip": 0.4
+        },
+        {
+          "action": "bond_layer_added_reward_equip",
+          "layer": 25.0,
+          "count": 1.0,
+          "pool": "pool_equip_vict"
+        }
+      ],
+      "alternate": [
+        {
+          "action": "bond_layer_added_reward_equip",
+          "layer": 25.0,
+          "count": 1.0,
+          "pool": "pool_equip_vict"
+        },
+        {
+          "action": "env_gbuff_new",
+          "key": "act3autochess_bond_eff_victoria",
+          "damage_scale_per_stack": 0.008,
+          "base_damage_scale": 1.25,
+          "power_bond_char_cnt": 6.0,
+          "share_equip_duration_base": 30.0,
+          "share_equip_duration_per_stack": 0.1,
+          "share_equip_duration_max": 200.0
+        }
+      ]
+    },
+    "siracusa": {
+      "threshold": 3,
+      "base": [
+        {
+          "action": "env_gbuff_new",
+          "key": "act2autochess_bond_eff_siracusa",
+          "base_duration": 32.0,
+          "duration_per_stack": 0.4,
+          "base_attack_speed": 25.0,
+          "attack_speed_per_stack": 0.8,
+          "power_bond_char_cnt": 6.0,
+          "ex_bond_char_cnt": 6.0,
+          "end_duration": 10.0,
+          "prob": 0.03,
+          "base_damage": 5000.0,
+          "damage_per_stack": 50.0,
+          "fear": 3.0
+        }
+      ],
+      "alternate": [
+        {
+          "action": "env_gbuff_new",
+          "key": "act3autochess_bond_eff_siracusa",
+          "base_duration": 32.0,
+          "duration_per_stack": 0.4,
+          "base_attack_speed": 25.0,
+          "attack_speed_per_stack": 0.8,
+          "power_bond_char_cnt": 6.0,
+          "prob": 0.65,
+          "ab_buff_duration_per_stack": 0.003,
+          "ab_buff_duration_base": 1.5,
+          "ab_buff_duration_max": 100.0,
+          "abnormal_buff_count_limit": 2.0,
+          "damage_value_per_stack": 12.0,
+          "damage_value_base": 1400.0
+        }
+      ]
+    }
+  },
+  "strategies": {
+    "victoria": {
+      "hp": 25,
+      "effects": [
+        {
+          "action": "buy_bond_char_cnt_gain_equip",
+          "bond": "victoriaShip",
+          "count": 3.0,
+          "count2": 1.0
+        },
+        {
+          "action": "auto_chess_effect_replace",
+          "bondeffect_victoria": "bondeffect_victoria_2"
+        }
+      ]
+    },
+    "siracusa": {
+      "hp": 26,
+      "effects": [
+        {
+          "action": "n_round_refresh_cnt_gain_coin",
+          "round": 1.0,
+          "refresh_count": 1.0,
+          "coin": 1.0
+        },
+        {
+          "action": "auto_chess_effect_replace",
+          "bondeffect_siracusa": "bondeffect_siracusa_2"
+        }
+      ]
+    }
+  },
+  "operators": {
+    "慕斯": {
+      "id": "char_185_frncat",
+      "tier": 1,
+      "slots": 2,
+      "default_id": "skchr_frncat_1",
+      "default_name": "挠伤",
+      "default_index": 0,
+      "profile_index": 0,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 5,
+          "initial": 0,
+          "duration": 0.0,
+          "params": {
+            "atk": 0.45,
+            "frncat_s_1[debuff].atk": -0.2,
+            "frncat_s_1[debuff].duration": 5.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 5,
+          "initial": 0,
+          "duration": 0.0,
+          "params": {
+            "atk": 0.6,
+            "frncat_s_1[debuff].atk": -0.25,
+            "frncat_s_1[debuff].duration": 5.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_1",
+          "charLevel": 55,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 50,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        505,
+        627
+      ],
+      "sim_atk": [
+        732.25,
+        1230.18
+      ]
+    },
+    "拉普兰德": {
+      "id": "char_140_whitew",
+      "tier": 1,
+      "slots": 2,
+      "default_id": "skchr_whitew_2",
+      "default_name": "狼魂",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 27,
+          "initial": 0,
+          "duration": 15.0,
+          "params": {
+            "atk": 0.75
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 24,
+          "initial": 0,
+          "duration": 17.0,
+          "params": {
+            "atk": 0.9
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_1",
+          "charLevel": 55,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 50,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        526,
+        655
+      ],
+      "sim_atk": [
+        762.7,
+        1281.336
+      ]
+    },
+    "复奏": {
+      "id": "char_4031_liesel",
+      "tier": 2,
+      "slots": 2,
+      "default_id": "skchr_liesel_2",
+      "default_name": "直到终曲",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 15,
+          "initial": 0,
+          "duration": -1.0,
+          "params": {
+            "atk_scale": 1.3,
+            "max_target_cnt": 3.0,
+            "liesel_s_2[dot].duration": 6.0,
+            "liesel_s_2[dot].atk_scale": 0.15
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 13,
+          "initial": 0,
+          "duration": -1.0,
+          "params": {
+            "atk_scale": 1.6,
+            "max_target_cnt": 3.0,
+            "liesel_s_2[dot].duration": 6.0,
+            "liesel_s_2[dot].atk_scale": 0.3
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_1",
+          "charLevel": 60,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 55,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        638,
+        800
+      ],
+      "sim_atk": [
+        925.1,
+        1554.168
+      ]
+    },
+    "奥斯塔": {
+      "id": "char_346_aosta",
+      "tier": 2,
+      "slots": 2,
+      "default_id": "skchr_aosta_2",
+      "default_name": "影钉",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 57,
+          "initial": 15,
+          "duration": 21.0,
+          "params": {
+            "base_attack_time": 0.5,
+            "atk": 0.35,
+            "attack@frozen_duration": 1.0,
+            "talent_scale": 2.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 54,
+          "initial": 19,
+          "duration": 22.0,
+          "params": {
+            "base_attack_time": 0.5,
+            "atk": 0.5,
+            "attack@frozen_duration": 1.2,
+            "talent_scale": 2.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_1",
+          "charLevel": 60,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 55,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        561,
+        691
+      ],
+      "sim_atk": [
+        813.45,
+        1366.596
+      ]
+    },
+    "Miss.Christine": {
+      "id": "char_4198_christ",
+      "tier": 2,
+      "slots": 2,
+      "default_id": "skchr_christ_2",
+      "default_name": "狂饮之宴",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 42,
+          "initial": 5,
+          "duration": 20.0,
+          "params": {
+            "atk": 0.0,
+            "projectile_delay_time": 20.0,
+            "atk_scale_ep": 0.6,
+            "interval": 1.0,
+            "projectile_range": 1.5,
+            "atk_scale": 0.75
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 39,
+          "initial": 10,
+          "duration": 20.0,
+          "params": {
+            "atk": 0.0,
+            "projectile_delay_time": 20.0,
+            "atk_scale_ep": 0.75,
+            "interval": 1.0,
+            "projectile_range": 1.5,
+            "atk_scale": 0.85
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_1",
+          "charLevel": 60,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 55,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        469,
+        581
+      ],
+      "sim_atk": [
+        680.05,
+        1142.484
+      ]
+    },
+    "哈洛德": {
+      "id": "char_4114_harold",
+      "tier": 2,
+      "slots": 2,
+      "default_id": "skchr_harold_2",
+      "default_name": "重症优先",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 37,
+          "initial": 13,
+          "duration": 25.0,
+          "params": {
+            "attack_speed": 55.0,
+            "trait_scale": 1.6
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 35,
+          "initial": 15,
+          "duration": 25.0,
+          "params": {
+            "attack_speed": 80.0,
+            "trait_scale": 2.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_1",
+          "charLevel": 60,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 55,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        295,
+        381
+      ],
+      "sim_atk": [
+        427.75,
+        729.234
+      ]
+    },
+    "忍冬": {
+      "id": "char_4026_vulpis",
+      "tier": 3,
+      "slots": 2,
+      "default_id": "skchr_vulpis_3",
+      "default_name": "隐狐之艺",
+      "default_index": 2,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 21,
+          "initial": 6,
+          "duration": 10.0,
+          "params": {
+            "cost": 7.0,
+            "atk": 0.65,
+            "attack_speed": 160.0,
+            "attack@stun": 0.2
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 20,
+          "initial": 7,
+          "duration": 10.0,
+          "params": {
+            "cost": 8.0,
+            "atk": 0.8,
+            "attack_speed": 170.0,
+            "attack@stun": 0.2
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        460,
+        563
+      ],
+      "sim_atk": [
+        667.0,
+        1120.56
+      ]
+    },
+    "伺夜": {
+      "id": "char_427_vigil",
+      "tier": 3,
+      "slots": 2,
+      "default_id": "skchr_vigil_3",
+      "default_name": "领袖的尊严",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 42,
+          "initial": 6,
+          "duration": 15.0,
+          "params": {
+            "attack@vigil_s_3.atk_scale": 0.2,
+            "value": 10.0,
+            "interval": 1.5,
+            "cost": 1.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 39,
+          "initial": 7,
+          "duration": 15.0,
+          "params": {
+            "attack@vigil_s_3.atk_scale": 0.3,
+            "value": 11.0,
+            "interval": 1.364,
+            "cost": 1.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        378,
+        454
+      ],
+      "sim_atk": [
+        548.1,
+        920.808
+      ]
+    },
+    "水灯心": {
+      "id": "char_4177_brigid",
+      "tier": 3,
+      "slots": 2,
+      "default_id": "skchr_brigid_2",
+      "default_name": "可驯服的",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 31,
+          "initial": 10,
+          "duration": 25.0,
+          "params": {
+            "atk": 0.2,
+            "attack@interval": 0.25,
+            "attack@cut_duration": 1.0,
+            "attack@sluggish": 1.0,
+            "attack@projectile_delay_time": 1.0,
+            "attack@cut_scale": 1.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 28,
+          "initial": 15,
+          "duration": 25.0,
+          "params": {
+            "atk": 0.35,
+            "attack@interval": 0.25,
+            "attack@cut_duration": 1.0,
+            "attack@sluggish": 1.0,
+            "attack@projectile_delay_time": 1.0,
+            "attack@cut_scale": 1.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        518,
+        627
+      ],
+      "sim_atk": [
+        751.1,
+        1261.848
+      ]
+    },
+    "凯瑟琳": {
+      "id": "char_4162_cathy",
+      "tier": 3,
+      "slots": 2,
+      "default_id": "skchr_cathy_2",
+      "default_name": "战火淬炼",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 35,
+          "initial": 15,
+          "duration": 30.0,
+          "params": {
+            "max_hp": 0.4,
+            "def": 0.1,
+            "overwrite_ratio": 0.06,
+            "interval": 1.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 32,
+          "initial": 15,
+          "duration": 30.0,
+          "params": {
+            "max_hp": 0.55,
+            "def": 0.15,
+            "overwrite_ratio": 0.06,
+            "interval": 1.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        456,
+        546
+      ],
+      "sim_atk": [
+        661.2,
+        1110.816
+      ]
+    },
+    "涤火杰西卡": {
+      "id": "char_1034_jesca2",
+      "tier": 4,
+      "slots": 2,
+      "default_id": "skchr_jesca2_3",
+      "default_name": "饱和迸射",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 50,
+          "initial": 20,
+          "duration": -1.0,
+          "params": {
+            "atk": 2.4,
+            "jesca2_s_3_token[def].def": 1.0,
+            "ability_range_forward_extend": 1.0,
+            "base_attack_time": 0.6,
+            "attack@extrabomb.stun": 5.0,
+            "attack@extrabomb.atk_scale": 2.5,
+            "attack@trigger_time": 20.0,
+            "attack@extrabomb.projectile_range": 1.7,
+            "jesca2_s_3[def].def": 0.5
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 45,
+          "initial": 25,
+          "duration": -1.0,
+          "params": {
+            "atk": 2.7,
+            "jesca2_s_3_token[def].def": 1.35,
+            "ability_range_forward_extend": 1.0,
+            "base_attack_time": 0.6,
+            "attack@extrabomb.stun": 5.0,
+            "attack@extrabomb.atk_scale": 2.5,
+            "attack@trigger_time": 20.0,
+            "attack@extrabomb.projectile_range": 1.7,
+            "jesca2_s_3[def].def": 0.65
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        433,
+        542
+      ],
+      "sim_atk": [
+        627.85,
+        1054.788
+      ]
+    },
+    "白铁": {
+      "id": "char_4072_ironmn",
+      "tier": 4,
+      "slots": 2,
+      "default_id": "skchr_ironmn_3",
+      "default_name": "铁钳号·原型机",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 45,
+          "initial": 15,
+          "duration": 30.0,
+          "params": {
+            "atk": 0.25,
+            "attack_speed": 25.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 40,
+          "initial": 20,
+          "duration": 30.0,
+          "params": {
+            "atk": 0.4,
+            "attack_speed": 40.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        492,
+        584
+      ],
+      "sim_atk": [
+        713.4,
+        1198.512
+      ]
+    },
+    "斥罪": {
+      "id": "char_4065_judge",
+      "tier": 4,
+      "slots": 2,
+      "default_id": "skchr_judge_2",
+      "default_name": "坚心苦修",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 37,
+          "initial": 12,
+          "duration": 20.0,
+          "params": {
+            "damage_resistance": 0.4,
+            "atk_scale": 0.9,
+            "shield_scale": 0.6
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 34,
+          "initial": 14,
+          "duration": 20.0,
+          "params": {
+            "damage_resistance": 0.5,
+            "atk_scale": 1.1,
+            "shield_scale": 0.8
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        683,
+        846
+      ],
+      "sim_atk": [
+        990.35,
+        1663.788
+      ]
+    },
+    "安洁莉娜": {
+      "id": "char_291_aglina",
+      "tier": 4,
+      "slots": 2,
+      "default_id": "skchr_aglina_3",
+      "default_name": "秘杖·反重力模式",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 25,
+          "initial": 3,
+          "duration": 14.0,
+          "params": {
+            "atk": 0.9,
+            "attack@max_target": 4.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 25,
+          "initial": 6,
+          "duration": 18.0,
+          "params": {
+            "atk": 1.05,
+            "attack@max_target": 5.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        449,
+        546
+      ],
+      "sim_atk": [
+        651.05,
+        1093.764
+      ]
+    },
+    "铃兰": {
+      "id": "char_358_lisa",
+      "tier": 5,
+      "slots": 2,
+      "default_id": "skchr_lisa_3",
+      "default_name": "狐火渺然",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 70,
+          "initial": 43,
+          "duration": 27.0,
+          "params": {
+            "scale_delta_to_one": 1.4,
+            "attack@atk_to_hp_recovery_ratio": 0.09
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 70,
+          "initial": 46,
+          "duration": 29.0,
+          "params": {
+            "scale_delta_to_one": 1.7,
+            "attack@atk_to_hp_recovery_ratio": 0.11
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        432,
+        491
+      ],
+      "sim_atk": [
+        626.4,
+        1052.352
+      ]
+    },
+    "贝洛内": {
+      "id": "char_4037_demetr",
+      "tier": 5,
+      "slots": 2,
+      "default_id": "skchr_demetr_2",
+      "default_name": "军师的手段",
+      "default_index": 1,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 29,
+          "initial": 14,
+          "duration": 15.0,
+          "params": {
+            "attack@atk_scale": 1.55,
+            "attack@max_target": 3.0,
+            "attack_speed": 40.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 26,
+          "initial": 14,
+          "duration": 18.0,
+          "params": {
+            "attack@atk_scale": 1.7,
+            "attack@max_target": 3.0,
+            "attack_speed": 60.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        490,
+        616
+      ],
+      "sim_atk": [
+        710.5,
+        1193.64
+      ]
+    },
+    "维娜·维多利亚": {
+      "id": "char_1019_siege2",
+      "tier": 5,
+      "slots": 2,
+      "default_id": "skchr_siege2_3",
+      "default_name": "俱以我之名",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 65,
+          "initial": 25,
+          "duration": 25.0,
+          "params": {
+            "base_attack_time": -0.25,
+            "atk": 1.45,
+            "attack@max_target": 2.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 60,
+          "initial": 30,
+          "duration": 25.0,
+          "params": {
+            "base_attack_time": -0.25,
+            "atk": 1.6,
+            "attack@max_target": 3.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 1
+        }
+      ],
+      "profile_atk": [
+        546,
+        660
+      ],
+      "sim_atk": [
+        934.206,
+        1569.4661
+      ]
+    },
+    "烛煌": {
+      "id": "char_1040_blaze2",
+      "tier": 6,
+      "slots": 2,
+      "default_id": "skchr_blaze2_3",
+      "default_name": "众恶的焚场",
+      "default_index": 2,
+      "profile_index": 1,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 37,
+          "initial": 13,
+          "duration": -1.0,
+          "params": {
+            "atk": 0.7,
+            "base_attack_time": -1.3,
+            "attack@trigger_time": 18.0,
+            "attack@atk_scale": 0.6,
+            "lose_hp_scale": 0.03,
+            "ammo_recover": 2.0,
+            "skill_max_trigger_time": -1.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 34,
+          "initial": 16,
+          "duration": -1.0,
+          "params": {
+            "atk": 0.85,
+            "base_attack_time": -1.3,
+            "attack@trigger_time": 21.0,
+            "attack@atk_scale": 0.7,
+            "lose_hp_scale": 0.03,
+            "ammo_recover": 2.0,
+            "skill_max_trigger_time": -1.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 3
+        }
+      ],
+      "profile_atk": [
+        556,
+        708
+      ],
+      "sim_atk": [
+        806.2,
+        1355.112
+      ]
+    },
+    "荒芜拉普兰德": {
+      "id": "char_1038_whitw2",
+      "tier": 6,
+      "slots": 2,
+      "default_id": "skchr_whitw2_3",
+      "default_name": "终幕·浩劫",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 69,
+          "initial": 38,
+          "duration": 40.0,
+          "params": {
+            "atk": 0.45,
+            "attack@cnt": 2.0,
+            "attack@times": 1.3,
+            "attack@move_speed": -0.3,
+            "attack@magic_atk_scale": 1.0,
+            "attack@fear": 2.0,
+            "attack@projectile_move_speed": 1.0,
+            "attack@range_radius": 0.9,
+            "attack@projectile_turn_speed": 5.0
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 63,
+          "initial": 38,
+          "duration": 40.0,
+          "params": {
+            "atk": 0.6,
+            "attack@cnt": 2.0,
+            "attack@times": 1.3,
+            "attack@move_speed": -0.4,
+            "attack@magic_atk_scale": 1.0,
+            "attack@fear": 2.0,
+            "attack@projectile_move_speed": 1.0,
+            "attack@range_radius": 0.9,
+            "attack@projectile_turn_speed": 5.0
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 3
+        }
+      ],
+      "profile_atk": [
+        287,
+        356
+      ],
+      "sim_atk": [
+        416.15,
+        699.132
+      ]
+    },
+    "酒神": {
+      "id": "char_1042_phatm2",
+      "tier": 6,
+      "slots": 2,
+      "default_id": "skchr_phatm2_3",
+      "default_name": "空剧场",
+      "default_index": 2,
+      "profile_index": 2,
+      "skills": [
+        {
+          "rank": 4,
+          "sp": 40,
+          "initial": 9,
+          "duration": 30.0,
+          "params": {
+            "atk": 0.75,
+            "ep_damage_ratio": 0.1,
+            "interval": 1.0,
+            "phatm2_s_3[token_cooldown].interval": 30.0,
+            "talent@ep_break_recover_speed": 0.5
+          }
+        },
+        {
+          "rank": 7,
+          "sp": 40,
+          "initial": 18,
+          "duration": 30.0,
+          "params": {
+            "atk": 0.95,
+            "ep_damage_ratio": 0.1,
+            "interval": 1.0,
+            "phatm2_s_3[token_cooldown].interval": 30.0,
+            "talent@ep_break_recover_speed": 0.5
+          }
+        }
+      ],
+      "client_status": [
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 1,
+          "skillLevel": 4,
+          "favorPoint": 0,
+          "equipLevel": 0
+        },
+        {
+          "evolvePhase": "PHASE_2",
+          "charLevel": 60,
+          "skillLevel": 7,
+          "favorPoint": 0,
+          "equipLevel": 3
+        }
+      ],
+      "profile_atk": [
+        411,
+        505
+      ],
+      "sim_atk": [
+        595.95,
+        1001.196
+      ]
+    }
+  },
+  "garrisons": {
+    "garrison_80_a": {
+      "name": "慕斯",
+      "action": "SERVER_ADD_BOND",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "victoriaShip",
+      "count": 3.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_80_b": {
+      "name": "慕斯",
+      "action": "SERVER_ADD_BOND",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "victoriaShip",
+      "count": 6.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_211_a": {
+      "name": "拉普兰德",
+      "action": "SERVER_ADD_BOND",
+      "phase": "SERVER_GAIN",
+      "bond": "siracusaShip",
+      "count": 3.0
+    },
+    "garrison_211_b": {
+      "name": "拉普兰德",
+      "action": "SERVER_ADD_BOND",
+      "phase": "SERVER_GAIN",
+      "bond": "siracusaShip",
+      "count": 6.0
+    },
+    "garrison_05_a": {
+      "name": "复奏",
+      "action": "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT",
+      "phase": "SERVER_REFRESH_SHOP",
+      "refresh_cnt": 1.0,
+      "bond": "siracusaShip,lethaniaShip",
+      "layer": 3.0
+    },
+    "garrison_05_b": {
+      "name": "复奏",
+      "action": "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT",
+      "phase": "SERVER_REFRESH_SHOP",
+      "refresh_cnt": 1.0,
+      "bond": "siracusaShip,lethaniaShip",
+      "layer": 6.0
+    },
+    "garrison_74_a": {
+      "name": "奥斯塔",
+      "action": "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT",
+      "phase": "SERVER_GAIN",
+      "count": 1.0,
+      "n": 2.0,
+      "delta_count": 1.0,
+      "max_count": 2.0
+    },
+    "garrison_74_b": {
+      "name": "奥斯塔",
+      "action": "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT",
+      "phase": "SERVER_GAIN",
+      "count": 1.0,
+      "n": 2.0,
+      "delta_count": 1.0,
+      "max_count": 2.0
+    },
+    "garrison_82_a": {
+      "name": "Miss.Christine",
+      "action": "SERVER_ADD_BOND",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "victoriaShip,arcaneShip",
+      "count": 3.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_82_b": {
+      "name": "Miss.Christine",
+      "action": "SERVER_ADD_BOND",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "victoriaShip,arcaneShip",
+      "count": 6.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_89_a": {
+      "name": "哈洛德",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_attrByBond",
+      "divide_num": 5.0,
+      "bond_id": "victoriaShip,kjeragShip",
+      "atk": 0.01,
+      "garrison_key": "garrison_89_a"
+    },
+    "garrison_248_a": {
+      "name": "哈洛德",
+      "action": "SERVER_ADD_BOND_CHESS_ALL",
+      "phase": "SERVER_GAIN",
+      "count": 4.0
+    },
+    "garrison_89_b": {
+      "name": "哈洛德",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_attrByBond",
+      "divide_num": 5.0,
+      "bond_id": "victoriaShip,kjeragShip",
+      "atk": 0.02,
+      "garrison_key": "garrison_89_b"
+    },
+    "garrison_248_b": {
+      "name": "哈洛德",
+      "action": "SERVER_ADD_BOND_CHESS_ALL",
+      "phase": "SERVER_GAIN",
+      "count": 8.0
+    },
+    "garrison_239_a": {
+      "name": "忍冬",
+      "action": "SERVER_ADD_BOND_CHESS_ALL",
+      "phase": "SERVER_GAIN",
+      "count": 6.0
+    },
+    "garrison_239_b": {
+      "name": "忍冬",
+      "action": "SERVER_ADD_BOND_CHESS_ALL",
+      "phase": "SERVER_GAIN",
+      "count": 12.0
+    },
+    "garrison_75_a": {
+      "name": "伺夜",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_chaos",
+      "garrison_key": "garrison_75_a"
+    },
+    "garrison_76_a": {
+      "name": "伺夜",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_event_selfkillenemy",
+      "garrison_event_key": "gar_event_selfkillenemy",
+      "garrison_type": "garrison_add_bond",
+      "check_cnt": 1.0,
+      "bond_type": "bond_by_id",
+      "bond_id": "siracusaShip,preciShip",
+      "bond_add_type": "by_count",
+      "bond_add_count": 2.0,
+      "max_add_count_per_battle": 8.0,
+      "garrison_key": "garrison_76_a"
+    },
+    "garrison_75_b": {
+      "name": "伺夜",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_chaos",
+      "garrison_key": "garrison_75_b"
+    },
+    "garrison_76_b": {
+      "name": "伺夜",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_event_selfkillenemy",
+      "garrison_event_key": "gar_event_selfkillenemy",
+      "garrison_type": "garrison_add_bond",
+      "check_cnt": 1.0,
+      "bond_type": "bond_by_id",
+      "bond_id": "siracusaShip,preciShip",
+      "bond_add_type": "by_count",
+      "bond_add_count": 4.0,
+      "max_add_count_per_battle": 16.0,
+      "garrison_key": "garrison_76_b"
+    },
+    "garrison_176_a": {
+      "name": "水灯心",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_chaos",
+      "garrison_key": "garrison_176_a"
+    },
+    "garrison_176_b": {
+      "name": "水灯心",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_chaos",
+      "garrison_key": "garrison_176_b"
+    },
+    "garrison_139_a": {
+      "name": "凯瑟琳",
+      "action": "SERVER_POOL_EQUIP",
+      "phase": "SERVER_GAIN",
+      "pool": "pool_equip_kathe_0",
+      "count": 1.0
+    },
+    "garrison_139_b": {
+      "name": "凯瑟琳",
+      "action": "SERVER_POOL_EQUIP",
+      "phase": "SERVER_GAIN",
+      "pool": "pool_equip_rockr",
+      "count": 1.0
+    },
+    "garrison_83_a": {
+      "name": "涤火杰西卡",
+      "action": "SERVER_ADD_BOND_BOARD_EQUIP_CHAR",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "victoriaShip,steadShip",
+      "count": 2.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_83_b": {
+      "name": "涤火杰西卡",
+      "action": "SERVER_ADD_BOND_BOARD_EQUIP_CHAR",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "victoriaShip,steadShip",
+      "count": 4.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_84_a": {
+      "name": "白铁",
+      "action": "SERVER_UPGRADE_SELF_EQUIP",
+      "phase": "SERVER_PREP_START",
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_84_b": {
+      "name": "白铁",
+      "action": "SERVER_UPGRADE_SELF_EQUIP",
+      "phase": "SERVER_PREP_START",
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_90_a": {
+      "name": "斥罪",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_attrByBond",
+      "divide_num": 3.0,
+      "bond_id": "siracusaShip,indomShip",
+      "atk": 0.01,
+      "garrison_key": "garrison_90_a"
+    },
+    "garrison_90_b": {
+      "name": "斥罪",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_attrByBond",
+      "divide_num": 3.0,
+      "bond_id": "siracusaShip,indomShip",
+      "atk": 0.02,
+      "garrison_key": "garrison_90_b"
+    },
+    "garrison_91_a": {
+      "name": "安洁莉娜",
+      "action": "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "siracusaShip",
+      "multiplier": 2.0,
+      "max_layer": 8.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_236_a": {
+      "name": "安洁莉娜",
+      "action": "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "miraShip",
+      "multiplier": 1.0,
+      "max_layer": 4.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_91_b": {
+      "name": "安洁莉娜",
+      "action": "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "siracusaShip",
+      "multiplier": 4.0,
+      "max_layer": 16.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_236_b": {
+      "name": "安洁莉娜",
+      "action": "SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER",
+      "phase": "SERVER_PREP_FIN",
+      "bond": "miraShip",
+      "multiplier": 2.0,
+      "max_layer": 8.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_77_a": {
+      "name": "铃兰",
+      "action": "SERVER_TRIGGER_ANOTHER",
+      "phase": "SERVER_PREP_START",
+      "scope": "front",
+      "event": "SERVER_GAIN",
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_77_b": {
+      "name": "铃兰",
+      "action": "SERVER_TRIGGER_FRONT_COUNT",
+      "phase": "SERVER_PREP_START",
+      "event": "SERVER_GAIN",
+      "count": 2.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_78_a": {
+      "name": "贝洛内",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_attrByBond",
+      "divide_num": 2.0,
+      "bond_id": "siracusaShip,raidShip",
+      "atk": 0.01,
+      "garrison_key": "garrison_78_a"
+    },
+    "garrison_78_b": {
+      "name": "贝洛内",
+      "action": "GAIN_BUFF",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_eff_attrByBond",
+      "divide_num": 2.0,
+      "bond_id": "siracusaShip,raidShip",
+      "atk": 0.02,
+      "garrison_key": "garrison_78_b"
+    },
+    "garrison_86_a": {
+      "name": "维娜·维多利亚",
+      "action": "SERVER_ADD_BOND_METHOD",
+      "phase": "SERVER_PREP_FIN",
+      "add_method": "same_bond_diff_lv",
+      "bond": "victoriaShip,miraShip",
+      "multi": 2.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_86_b": {
+      "name": "维娜·维多利亚",
+      "action": "SERVER_ADD_BOND_METHOD",
+      "phase": "SERVER_PREP_FIN",
+      "add_method": "same_bond_diff_lv",
+      "bond": "victoriaShip,miraShip",
+      "multi": 4.0,
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_41_a": {
+      "name": "烛煌",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act3autochess_gar_event_enemy_epbreak_inrange",
+      "at_root": 1.0,
+      "garrison_event_key": "gar_event_enemy_epbreak_inrange",
+      "garrison_type": "garrison_add_bond",
+      "bond_type": "bond_by_id",
+      "bond_id": "yanShip,victoriaShip",
+      "bond_add_type": "by_count",
+      "bond_add_count": 1.0,
+      "max_add_count_per_battle": 12.0,
+      "garrison_key": "garrison_41_a"
+    },
+    "garrison_41_b": {
+      "name": "烛煌",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act3autochess_gar_event_enemy_epbreak_inrange",
+      "at_root": 1.0,
+      "garrison_event_key": "gar_event_enemy_epbreak_inrange",
+      "garrison_type": "garrison_add_bond",
+      "bond_type": "bond_by_id",
+      "bond_id": "yanShip,victoriaShip",
+      "bond_add_type": "by_count",
+      "bond_add_count": 2.0,
+      "max_add_count_per_battle": 24.0,
+      "garrison_key": "garrison_41_b"
+    },
+    "garrison_79_a": {
+      "name": "荒芜拉普兰德",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_event_selfkillenemy",
+      "garrison_key": "garrison_79_a",
+      "garrison_event_key": "gar_event_selfkillenemy",
+      "garrison_type": "garrison_add_bond",
+      "check_cnt": 1.0,
+      "bond_type": "bond_by_id",
+      "bond_id": "siracusaShip",
+      "bond_add_type": "by_count",
+      "bond_add_count": 2.0,
+      "max_add_count_per_battle": 20.0
+    },
+    "garrison_79_b": {
+      "name": "荒芜拉普兰德",
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "check_bond_id": "siracusaShip",
+      "give_garrison_id": "garrison_145_a",
+      "garrison_key": "garrison_79_b"
+    },
+    "garrison_158_a": {
+      "name": "酒神",
+      "action": "SERVER_GAIN_RANDOM_EQUIP",
+      "phase": "SERVER_PREP_START",
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_158_b": {
+      "name": "酒神",
+      "action": "SERVER_GAIN_RANDOM_EQUIP",
+      "phase": "SERVER_PREP_START",
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_159_b": {
+      "name": "酒神",
+      "action": "SERVER_GAIN_RANDOM_EQUIP",
+      "phase": "SERVER_PREP_START",
+      "conditionkey": "character_target_inboard"
+    },
+    "garrison_145_a": {
+      "action": "ADD_BOND",
+      "phase": "IN_BATTLE",
+      "key": "act1autochess_gar_event_selfkillenemy",
+      "garrison_event_key": "gar_event_selfkillenemy",
+      "garrison_type": "garrison_add_bond",
+      "check_cnt": 1.0,
+      "bond_type": "bond_by_id",
+      "bond_add_type": "by_count",
+      "max_add_count_per_battle": 40.0,
+      "bond_id": "siracusaShip",
+      "bond_add_count": 4.0,
+      "garrison_key": "garrison_145_a"
+    }
+  },
+  "owned_buffs": {
+    "aceffect_char_4": [
+      {
+        "action": "char_attribute_mul",
+        "atk": 1.1,
+        "def": 1.1,
+        "max_hp": 1.1
+      },
+      {
+        "action": "acbattle_shop_char_cultivate_effect",
+        "atk": 1.1,
+        "def": 1.1,
+        "max_hp": 1.1
+      }
+    ],
+    "aceffect_char_3": [
+      {
+        "action": "char_attribute_mul",
+        "atk": 1.1,
+        "def": 1.05,
+        "max_hp": 1.05
+      },
+      {
+        "action": "acbattle_shop_char_cultivate_effect",
+        "atk": 1.1,
+        "def": 1.05,
+        "max_hp": 1.05
+      }
+    ],
+    "aceffect_char_2": [
+      {
+        "action": "char_attribute_mul",
+        "atk": 1.05,
+        "def": 1.05
+      },
+      {
+        "action": "acbattle_shop_char_cultivate_effect",
+        "atk": 1.05,
+        "def": 1.05
+      }
+    ],
+    "aceffect_char_1": [
+      {
+        "action": "char_attribute_mul",
+        "atk": 1.0
+      },
+      {
+        "action": "acbattle_shop_char_cultivate_effect",
+        "atk": 1.0
+      }
+    ]
+  },
+  "equipment": {
+    "维式重锤": {
+      "sim_atk": [
+        0.15,
+        0.25
+      ],
+      "sim_aspd": [
+        0.0,
+        0.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.15
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.25
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": false
+    },
+    "战栗维式重锤": {
+      "sim_atk": [
+        0.2,
+        0.35
+      ],
+      "sim_aspd": [
+        0.0,
+        0.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.2
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm045_global_buff",
+            "prob": 0.1,
+            "disarmed_duration": 2.0,
+            "big_hammer": "none"
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.35
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm045_global_buff",
+            "prob": 0.1,
+            "disarmed_duration": 2.0,
+            "big_hammer": "none"
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": true
+    },
+    "叙拉古正装": {
+      "sim_atk": [
+        0.0,
+        0.0
+      ],
+      "sim_aspd": [
+        15.0,
+        25.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "attack_speed": 15.0
+          },
+          {
+            "action": "char_dynamic_ability_new",
+            "at_root": 1.0,
+            "key": "act2autochess_equip_acarm121_ability",
+            "attack_speed": 10.0
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "attack_speed": 25.0
+          },
+          {
+            "action": "char_dynamic_ability_new",
+            "at_root": 1.0,
+            "key": "act2autochess_equip_acarm121_ability",
+            "attack_speed": 15.0
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": false
+    },
+    "坚固维式重锤": {
+      "sim_atk": [
+        0.25,
+        0.45
+      ],
+      "sim_aspd": [
+        0.0,
+        0.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.25
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm043_global_buff",
+            "undeadable_duration": 8.0,
+            "big_hammer": "none"
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.45
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm043_global_buff",
+            "undeadable_duration": 8.0,
+            "big_hammer": "none"
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": true
+    },
+    "加速维式重锤": {
+      "sim_atk": [
+        0.25,
+        0.45
+      ],
+      "sim_aspd": [
+        30.0,
+        30.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.25
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm044_global_buff",
+            "attack_speed": 30.0,
+            "big_hammer": "none"
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.45
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm044_global_buff",
+            "attack_speed": 30.0,
+            "big_hammer": "none"
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": true
+    },
+    "灼燃维式重锤": {
+      "sim_atk": [
+        0.3,
+        0.5
+      ],
+      "sim_aspd": [
+        0.0,
+        0.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.3
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm042_global_buff",
+            "damage_scale": 0.1,
+            "big_hammer": "none"
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.5
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm042_global_buff",
+            "damage_scale": 0.1,
+            "big_hammer": "none"
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": true
+    },
+    "电流维式重锤": {
+      "sim_atk": [
+        0.3,
+        0.5
+      ],
+      "sim_aspd": [
+        0.0,
+        0.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.3
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act3autochess_equip_acarm140_global_buff",
+            "palsy_prob": 0.05,
+            "def_penetrate": 0.3,
+            "magic_resist_penetrate": 0.3,
+            "big_hammer": "none"
+          }
+        ],
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "attr_common_global_buff",
+            "atk": 0.5
+          },
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act3autochess_equip_acarm140_global_buff",
+            "palsy_prob": 0.05,
+            "def_penetrate": 0.3,
+            "magic_resist_penetrate": 0.3,
+            "big_hammer": "none"
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": false
+    },
+    "终极维式重锤": {
+      "sim_atk": [
+        0.0,
+        0.0
+      ],
+      "sim_aspd": [
+        0.0,
+        0.0
+      ],
+      "effects": [
+        [
+          {
+            "action": "env_gbuff_new_with_verify",
+            "key": "act1autochess_equip_acarm079_global_buff",
+            "hammer_1": "chess_item_4_05_e",
+            "hammer_2": "chess_item_3_08_e",
+            "hammer_3": "chess_item_3_09_e",
+            "hammer_4": "chess_item_2_03_e",
+            "hammer_5": "chess_item_5_07_e",
+            "damage_scale": 0.1,
+            "undeadable_duration": 8.0,
+            "attack_speed": 30.0,
+            "prob": 0.1,
+            "disarmed_duration": 2.0,
+            "palsy_prob": 0.05,
+            "def_penetrate": 0.3,
+            "magic_resist_penetrate": 0.3,
+            "atk_per_hammer": 0.2
+          }
+        ]
+      ],
+      "client_hidden": false,
+      "local_excluded": false
+    }
+  },
+  "no_upgrade": [
+    "不退者之盾",
+    "不退者力场",
+    "不退者卫护系统",
+    "人事部文档",
+    "人事部记录",
+    "信标",
+    "动能加速器",
+    "动能单手弩",
+    "动能轰击弩",
+    "定期存折",
+    "寻呼模块",
+    "投机骰子",
+    "汲取者之喙",
+    "汲取者之心",
+    "汲取者之镰",
+    "驱逐者瓦斯",
+    "驱逐者警棍",
+    "驱逐者防暴装备"
+  ],
+  "bosses": {
+    "enemy_9013_acstmk": {
+      "name": "假想敌：胄",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_01_S",
+      "level": 0,
+      "hp": 4334000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "silence",
+        "sleep",
+        "frozen",
+        "levitate",
+        "feared",
+        "attract"
+      ]
+    },
+    "enemy_9017_achunt": {
+      "name": "假想敌：铳",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_02_S",
+      "level": 0,
+      "hp": 2025000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "silence",
+        "sleep",
+        "frozen",
+        "levitate",
+        "disarmedCombat",
+        "feared",
+        "palsy"
+      ]
+    },
+    "enemy_9021_acduml": {
+      "name": "假想敌：管",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_03_S",
+      "level": 0,
+      "hp": 4410000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "silence",
+        "sleep",
+        "frozen",
+        "levitate",
+        "feared"
+      ]
+    },
+    "enemy_1521_dslily": {
+      "name": "盐风主教昆图斯",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_04_S",
+      "level": 0,
+      "hp": 4370000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "silence",
+        "sleep",
+        "frozen",
+        "levitate",
+        "disarmedCombat",
+        "feared",
+        "attract"
+      ]
+    },
+    "enemy_9032_aclionk": {
+      "name": "阿利斯泰尔，帝国余晖",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_06_S",
+      "level": 0,
+      "hp": 3885000,
+      "max_time": 120.0,
+      "immune": [
+        "sleep",
+        "levitate",
+        "feared",
+        "attract"
+      ]
+    },
+    "enemy_9033_acdeer": {
+      "name": "“萨米的意志”",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_07_S",
+      "level": 0,
+      "hp": 4444000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "silence",
+        "sleep",
+        "frozen",
+        "levitate",
+        "disarmedCombat",
+        "feared",
+        "attract"
+      ]
+    },
+    "enemy_9029_acfnc": {
+      "name": "假想敌：械",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_08_S",
+      "level": 0,
+      "hp": 2660000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "sleep",
+        "frozen",
+        "levitate",
+        "feared",
+        "palsy",
+        "attract"
+      ]
+    },
+    "enemy_9035_acspider": {
+      "name": "假想敌：茧",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_09_S",
+      "level": 0,
+      "hp": 4150000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "sleep",
+        "frozen",
+        "levitate",
+        "feared",
+        "palsy",
+        "attract"
+      ]
+    },
+    "enemy_9037_aceel": {
+      "name": "假想敌：鳍",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_10_S",
+      "level": 0,
+      "hp": 2310000,
+      "max_time": 120.0,
+      "immune": [
+        "stun",
+        "sleep",
+        "frozen",
+        "disarmedCombat",
+        "feared",
+        "palsy"
+      ]
+    },
+    "enemy_2124_dyjsfg": {
+      "name": "矩兽",
+      "stage": "Activities/ACT3AUTOCHESS/level_act3autochess_h07_11_S",
+      "level": 0,
+      "hp": 1657500,
+      "max_time": 120.0,
+      "immune": [
+        "silence",
+        "levitate",
+        "disarmedCombat",
+        "feared",
+        "attract"
+      ]
+    }
+  },
+  "immunity_counts": {
+    "stun": 8,
+    "silence": 6,
+    "sleep": 9,
+    "frozen": 8,
+    "levitate": 9,
+    "feared": 10,
+    "attract": 7,
+    "disarmedCombat": 5,
+    "palsy": 4
+  }
+}

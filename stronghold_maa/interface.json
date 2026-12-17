@@ -54,6 +54,7 @@
       "entry": "Stronghold_AutoPlay",
       "option": [
         "决策大脑",
+        "ONNX 决策模式",
         "买卖牌操作模式",
         "执行模式",
         "自动点击准备就绪"
@@ -65,6 +66,7 @@
       "entry": "Stronghold_SingleRestTurn",
       "option": [
         "决策大脑",
+        "ONNX 决策模式",
         "买卖牌操作模式",
         "执行模式"
       ],
@@ -79,10 +81,10 @@
   "option": {
     "决策大脑": {
       "type": "select",
-      "default_case": "V7 强化学习 ONNX 模型（1227/56逐格 · 兼容V6/无模型回退纯规则）",
+      "default_case": "ONNX 强化学习模型（V7 / V8 逐格，兼容 V6）",
       "cases": [
         {
-          "name": "V7 强化学习 ONNX 模型（1227/56逐格 · 兼容V6/无模型回退纯规则）",
+          "name": "ONNX 强化学习模型（V7 / V8 逐格，兼容 V6）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
               "custom_action_param": {
@@ -94,24 +96,6 @@
               "custom_action_param": {
                 "brain": "onnx",
                 "model_path": "models/best.onnx",
-                "auto_ready": false
-              }
-            }
-          }
-        },
-        {
-          "name": "纯规则专家引擎（全十阵营 · 免 ONNX 模型）",
-          "pipeline_override": {
-            "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
-                "brain": "rule",
-                "model_path": "rule:auto"
-              }
-            },
-            "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
-                "brain": "rule",
-                "model_path": "rule:auto",
                 "auto_ready": false
               }
             }
@@ -197,6 +181,82 @@
                 "brain": "nana",
                 "model_path": "nana:auto",
                 "auto_ready": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ONNX 决策模式": {
+      "type": "select",
+      "default_case": "AI 原始决策",
+      "cases": [
+        {
+          "name": "AI 原始决策",
+          "pipeline_override": {
+            "Stronghold_HandleManualControl": {
+              "custom_action_param": {
+                "decision_mode": "model"
+              }
+            },
+            "Stronghold_PickReward": {
+              "custom_action_param": {
+                "decision_mode": "model"
+              }
+            },
+            "Stronghold_AutoStrategyConfirm": {
+              "custom_action_param": {
+                "decision_mode": "model"
+              }
+            },
+            "Stronghold_PickStrategy": {
+              "custom_action_param": {
+                "decision_mode": "model"
+              }
+            },
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "decision_mode": "model"
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "decision_mode": "model"
+              }
+            }
+          }
+        },
+        {
+          "name": "规则辅助",
+          "pipeline_override": {
+            "Stronghold_HandleManualControl": {
+              "custom_action_param": {
+                "decision_mode": "assisted"
+              }
+            },
+            "Stronghold_PickReward": {
+              "custom_action_param": {
+                "decision_mode": "assisted"
+              }
+            },
+            "Stronghold_AutoStrategyConfirm": {
+              "custom_action_param": {
+                "decision_mode": "assisted"
+              }
+            },
+            "Stronghold_PickStrategy": {
+              "custom_action_param": {
+                "decision_mode": "assisted"
+              }
+            },
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "decision_mode": "assisted"
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "decision_mode": "assisted"
               }
             }
           }

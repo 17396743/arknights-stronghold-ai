@@ -74,6 +74,69 @@ class PixelRect:
         return [nx, ny, nw, nh]
 
 
+class BoardSampling:
+    """识别、调试视图共用的 7×4 透视校正和格内取样窗口。"""
+
+    cell_width, cell_height = 64, 56
+    size = (7 * cell_width, 4 * cell_height)
+
+    @classmethod
+    def matrix(cls, corners: tuple[PixelPoint, ...], width: int, height: int) -> np.ndarray | None:
+        src = np.float32([(p.x, p.y) for p in corners])
+        if (len(src) != 4 or cv2.contourArea(src) < 28 * 12 * 12 or np.any(src < 0)
+                or np.any(src[:, 0] >= width) or np.any(src[:, 1] >= height)
+                or not cv2.isContourConvex(src)):
+            return None
+        w, h = cls.size
+        return cv2.getPerspectiveTransform(src, np.float32([(0, 0), (w, 0), (w, h), (0, h)]))
+
+    @classmethod
+    def window(cls, col: int, row: int) -> PixelRect:
+        # 取躯干内部，排除脚下格线、上方装备徽标和侧边特效。
+        return PixelRect(col * cls.cell_width + 14, row * cls.cell_height + 4, 36, 30)
+
+    @classmethod
+    def upper_window(cls, col: int, row: int) -> PixelRect:
+        # y 可为负数。顶排立绘也超出地面边界，需投影回原始画面读取。
+        return PixelRect(col * cls.cell_width + 20, row * cls.cell_height - 18, 24, 20)
+
+    @classmethod
+    def top_margin(cls, matrix: np.ndarray, width: int, height: int) -> int:
+        """顶排取样区必须完整落在截图内，禁止拿补黑的像素当作空地。"""
+        margin = -cls.upper_window(0, 0).y
+        points = np.float32([[(0, -margin), (cls.size[0], -margin)]])
+        top = cv2.perspectiveTransform(points, np.linalg.inv(matrix))[0]
+        if not np.isfinite(top).all() or (top < 0).any() or (top >= (width, height)).any():
+            return 0
+        return margin
+
+    @classmethod
+    def core_window(cls, col: int, row: int) -> PixelRect:
+        area = cls.window(col, row)
+        return PixelRect(area.x + 8, area.y + 8, 20, 12)
+
+    @classmethod
+    def cells(cls, matrix: np.ndarray | None) -> list[dict]:
+        if matrix is None:
+            return []
+        inverse = np.linalg.inv(matrix)
+
+        def project(rect: PixelRect):
+            x, y, width, height = rect.to_roi()
+            points = np.float32([[(x, y), (x + width, y), (x + width, y + height), (x, y + height)]])
+            mapped = cv2.perspectiveTransform(points, inverse)[0]
+            return [[round(float(u), 2), round(float(v), 2)] for u, v in mapped]
+
+        return [
+            {"col": c, "row": r,
+             "boundary": project(PixelRect(c * cls.cell_width, r * cls.cell_height, cls.cell_width, cls.cell_height)),
+             "sample": project(cls.window(c, r)),
+             "core": project(cls.core_window(c, r)),
+             "upper": project(cls.upper_window(c, r))}
+            for r in range(4) for c in range(7)
+        ]
+
+
 class BoardHomography:
     """将网格坐标 (col, row) 精确透视投影到归一化屏幕坐标 (nx, ny) ∈ [0, 1]^2。"""
 
@@ -216,7 +279,28 @@ class StrongholdGeometry:
             return int(np.count_nonzero(np.count_nonzero(sides - center > 30, axis=0) >= 12))
 
         # 右移后接缝落在原格心。两种位置都有密集竖纹时保持默认坐标。
-        return seam_count(40) >= 5 and seam_count(20) <= 2
+        sc_shifted = seam_count(40)
+        sc_default = seam_count(20)
+        if sc_shifted >= 5 and sc_default <= 2:
+            return True
+        if sc_default >= 3:
+            return False
+        # 无明显竖向地砖接缝的平滑木板/沙地整备区（如沙漠 m04）在整备人数 <= 1 时，
+        # 通过整备区左边缘相对默认 hand.x 的 +0.5 格亮度阶跃位置判定首领战右移镜头（避开右侧提示条与弹窗）。
+        x0 = max(0, hand.x - round(width * 0.35))
+        x1 = min(image.shape[1], hand.x + round(width * 0.85))
+        y0 = hand.y + round(hand.h * 0.25)
+        y1 = min(image.shape[0], hand.y + round(hand.h * 0.80))
+        step = max(2, round(width * 0.065))
+        if y1 - y0 >= 8 and x1 - x0 > step + 4:
+            edge_gray = cv2.cvtColor(image[y0:y1, x0:x1, :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+            diff = edge_gray[:, step:].mean(axis=0) - edge_gray[:, :-step].mean(axis=0)
+            idx = int(np.argmax(diff))
+            peak = float(diff[idx])
+            offset = (x0 + idx + step * 0.5 - hand.x) / width
+            if 0.38 <= offset <= 0.68 and peak >= 22.0:
+                return True
+        return False
 
     def update_viewport_from_image(self, image: Any, *, k: float = 1.0) -> tuple[int, int, int, int]:
         """从实机截图刷新自动黑边视口缓存，并返回最终生效的 (vx, vy, vw, vh)。"""
@@ -273,14 +357,21 @@ class StrongholdGeometry:
         y2 = int(round((ny + nh) * h))
         return self._clamp_rect(x1, y1, x2, y2, w, h)
 
+    def _expanded_col_shift(self, w: int, h: int, *, shop_expanded: bool, ignore_override: bool = False) -> float:
+        """首领战展开态镜头整体右移半格（与整备区 bench_shifted_right 同步）。"""
+        if shop_expanded and not ignore_override and self.bench_shifted_right(w, h):
+            return 0.5
+        return 0.0
+
     def _raw_board_bbox(self, w: int, h: int, *, shop_expanded: bool) -> PixelRect:
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
+        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
         pts = (
-            cam.project_px(0, 0, vw, vh, offset_x=vx, offset_y=vy),
-            cam.project_px(7, 0, vw, vh, offset_x=vx, offset_y=vy),
-            cam.project_px(7, 4, vw, vh, offset_x=vx, offset_y=vy),
-            cam.project_px(0, 4, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(0 + dx, 0, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(7 + dx, 0, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(7 + dx, 4, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(0 + dx, 4, vw, vh, offset_x=vx, offset_y=vy),
         )
         return self._clamp_rect(
             min(p.x for p in pts),
@@ -365,16 +456,40 @@ class StrongholdGeometry:
         return self.center_point(w, h, 1240.0, 240.0)
 
     # ── 商店 6 卡位与升级按钮矩形（对齐 ShopLayout.cs：原公式以 90% UI 为 k_rel=1.0，此处将 ui_scale 折算为 k/0.9）──
+    def classic_card_row(self, w: int, h: int, k: float = 1.0, *, ignore_overrides=False) -> PixelRect:
+        """Right-aligned six-slot footprint, including locked/empty positions."""
+        custom = self._override_rect("classic_cards", w, h, ignore_overrides=ignore_overrides)
+        if custom is not None:
+            return custom
+        vx, vy, vw, vh = self.resolve_viewport(w, h, ignore_overrides=ignore_overrides)
+        s = self.base_scale(vw, vh) * max(0.75, float(k) / 0.9)
+        first = self._classic_card(vx, vy, vw, vh, s, 0)
+        last = self._classic_card(vx, vy, vw, vh, s, 5)
+        return PixelRect(first.x, first.y, last.x + last.w - first.x, first.h)
+
+    @staticmethod
+    def _classic_card(vx: int, vy: int, vw: int, vh: int, scale: float, slot: int) -> PixelRect:
+        cx = vx + vw - (360 + (5 - slot) * 218.7) * scale
+        return PixelRect(round(cx - 104 * scale), round(vy + vh - 266 * scale),
+                         round(208 * scale), round(252 * scale))
+
     def shop_card_rect(self, slot: int, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> PixelRect:
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         bs = self.base_scale(vw, vh)
         k_rel = max(0.75, float(k) / 0.9)
         s = bs * k_rel
         if theme == "terminal":
-            # 经典主题从右侧企鹅面板向左排布。1280×720 / 100% 下末卡中心 1014，间距 162。
-            cx = vx + vw - (360 + (5 - slot) * 218.7) * s
-            return PixelRect(round(cx - 104 * s), round(vy + vh - 266 * s),
-                             round(208 * s), round(252 * s))
+            row = self._override_rect("classic_cards", w, h)
+            card = self._classic_card(vx, vy, vw, vh, s, slot)
+            if row is None:
+                return card
+            # 以实测原始六格做统一缩放。只移动父框 1 px 时六个格子应各自恰好移动 1 px。
+            first = self._classic_card(vx, vy, vw, vh, s, 0)
+            last = self._classic_card(vx, vy, vw, vh, s, 5)
+            ratio = row.w / max(1, last.x + last.w - first.x)
+            left = round((card.x - first.x) * ratio)
+            right = round((card.x + card.w - first.x) * ratio)
+            return PixelRect(row.x + left, row.y, max(1, right - left), row.h)
         top, bottom = (815.0, 1068.0) if theme == "ursus" else (808.0, 1070.0)
         anchor = (k_rel - 1.0) * bs
         left = vx + vw - 960.0 * s + (-599.0 + slot * 220.0) * s - 72.0 * anchor
@@ -411,7 +526,8 @@ class StrongholdGeometry:
         """
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        pt = cam.project_px(col + 0.5, row + (0.38 if is_drag_start else 0.50), vw, vh, offset_x=vx, offset_y=vy)
+        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
+        pt = cam.project_px(col + 0.5 + dx, row + (0.38 if is_drag_start else 0.50), vw, vh, offset_x=vx, offset_y=vy)
         return self._remap_board_pt(pt, w, h, shop_expanded=shop_expanded)
 
     def bench_slot_point(self, bench_idx: int, w: int, h: int, *, shop_expanded: bool, k: float = 1.0) -> PixelPoint:
@@ -445,7 +561,8 @@ class StrongholdGeometry:
                 return PixelPoint(ovr.x + int(round((idx + 0.5) * sw)), ovr.y + ovr.h // 2)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        return cam.project_px((idx + 1) + 0.5, 4.22, vw, vh, offset_x=vx, offset_y=vy)
+        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
+        return cam.project_px((idx + 1) + 0.5 + dx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
 
     def deploy_drag_target(
         self,
@@ -585,8 +702,9 @@ class StrongholdGeometry:
         """7×4 棋盘在当前视口的左上、右上、右下、左下四角，含手动校准。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
+        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
         return tuple(
-            self._remap_board_pt(cam.project_px(x, y, vw, vh, offset_x=vx, offset_y=vy),
+            self._remap_board_pt(cam.project_px(x + dx, y, vw, vh, offset_x=vx, offset_y=vy),
                                  w, h, shop_expanded=shop_expanded)
             for x, y in ((0, 0), (7, 0), (7, 4), (0, 4))
         )
@@ -595,9 +713,10 @@ class StrongholdGeometry:
         """单应投影棋盘格 (col 0..6, row 0..3) 四角外接矩形。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
+        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
         corners = tuple(
             self._remap_board_pt(
-                cam.project_px(cc, rr, vw, vh, offset_x=vx, offset_y=vy),
+                cam.project_px(cc + dx, rr, vw, vh, offset_x=vx, offset_y=vy),
                 w,
                 h,
                 shop_expanded=shop_expanded,
@@ -656,11 +775,12 @@ class StrongholdGeometry:
                 return ovr
         vx, vy, vw, vh = self.resolve_viewport(w, h, ignore_overrides=_ignore_override)
         cam = self.expanded if shop_expanded else self.collapsed
+        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
         s = self.base_scale(vw, vh)
         half_w = max(14, int(round(44.0 * s)))
         half_h = max(14, int(round(34.0 * s)))
-        p_left = cam.project_px(1.5, 4.22, vw, vh, offset_x=vx, offset_y=vy)
-        p_right = cam.project_px(5.5, 4.22, vw, vh, offset_x=vx, offset_y=vy)
+        p_left = cam.project_px(1.5 + dx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
+        p_right = cam.project_px(5.5 + dx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
         return self._clamp_rect(p_left.x - half_w, min(p_left.y, p_right.y) - half_h, p_right.x + half_w, max(p_left.y, p_right.y) + half_h, w, h)
 
     # ── 局内顶栏状态与详情栏固定左栏 ROI ─────────────────────────────────────
@@ -740,5 +860,6 @@ class StrongholdGeometry:
             "board_area": board_rect.to_norm_rect(w, h),
             "equip_row": self.roi_equip_row(w, h, shop_expanded=shop_expanded, _ignore_override=ignore_overrides).to_norm_rect(w, h),
             "hand_area": self.roi_hand_area(w, h, k, _ignore_override=ignore_overrides).to_norm_rect(w, h),
+            "classic_cards": self.classic_card_row(w, h, k, ignore_overrides=ignore_overrides).to_norm_rect(w, h),
             "shop_strip": self.roi_shop_strip(w, h, _ignore_override=ignore_overrides).to_norm_rect(w, h),
         }

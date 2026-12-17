@@ -1,0 +1,2444 @@
+"""AlphaArk bridge regression tests. No device, network, local presets or game files."""
+import copy
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agent.alphaark_live import AlphaArkTurn
+from agent.alphaark_policy import AlphaArkBrain, Choice
+from agent.alphaark_runtime import ROOT, AlphaArkError, AlphaArkRuntime, alphaark_status
+from agent.main import StrongholdAgentController, _AutoInputStopped, _ShopPurchase
+from agent.vision import DetailPanelReading, LiveScreenState, RewardOptionReading, ShopSlotReading
+from test_live_guards import game
+
+
+class DemoRunner:
+    def __init__(self):
+        self.rows = []
+        self.calls = []
+        self.plan = []
+
+    def request(self, op, state=None):
+        self.calls.append((op, copy.deepcopy(state)))
+        if op == "status":
+            return {"econ": "0.3.0"}
+        if op == "catalog":
+            return {"operators": ["拜松", "霜叶", "慕斯", "深靛", "角峰", "伊桑"],
+                    "items": ["盟约之币", "简易通讯机", "维式重锤", "人事部记录"]}
+        if op == "layout":
+            return dict(plan=self.plan, source="scorer", scored=2, samples=16)
+        if op in ("rank", "card"):
+            return dict(phase="offer" if state.get("promo") else "econ",
+                        ranked=[dict(logit=1.0, **row) for row in self.rows], value=0.25, tokens=24)
+        raise AssertionError(op)
+
+
+def screen(**changes):
+    return LiveScreenState(**(dict(
+        width=1280, height=720, is_rest_phase=True, shop_expanded=True, level=1,
+        round_num=2, money=5, hp=18, upgrade_cost=4, frozen=False, remaining_deploy=6,
+        shop_cards={2: ShopSlotReading(2, "盟约之币", "equipment"),
+                    3: ShopSlotReading(3, "拜松", "operator"),
+                    5: ShopSlotReading(5, "深靛", "operator")}) | changes))
+
+
+def scene(o, b):
+    o.match_map_id = "m10"
+    o.board_unit_records = {(3, 3): "拜松", (4, 3): "霜叶"}
+    o.occupied_board_cells = set(o.board_unit_records)
+    o.live_bench_slots = [(9, "慕斯")]
+    o._last_detected_bench_occ = [9]
+    st = screen()
+    b.sync_live_state(st, map_id="m10")
+    return st
+
+
+@pytest.fixture
+def demo(game, monkeypatch):
+    o, _, device = game
+    runner = DemoRunner()
+    monkeypatch.setattr("agent.alphaark_policy.runtime", runner)
+    b = o._get_brain("onnx", "alphaark")
+    st = scene(o, b)
+    o.vision.read_state = Mock(side_effect=lambda *a, **k: copy.deepcopy(st))
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[9])
+    o.vision.has_detail_panel = Mock(return_value=False)
+    return o, b, runner, st, device
+
+
+def test_unsupported_or_missing_engine_never_loads_onnx(game, monkeypatch):
+    o, _, _ = game
+    for mode, path in (("onnx", "models/alphaark.onnx"), ("astra", "alphaark"), ("onnx", "ALPHAARK")):
+        with pytest.raises(ValueError):
+            o._get_brain(mode, path)
+    monkeypatch.setattr("agent.alphaark_policy.runtime.request", Mock(side_effect=AlphaArkError("missing")))
+    with pytest.raises(AlphaArkError, match="missing"):
+        o._get_brain("onnx", "alphaark")
+
+
+def test_bare_inference_rejected_and_preset_does_not_take_over(demo):
+    _, b, _, st, _ = demo
+    assert b.teacher is None and b.session is None
+    with pytest.raises(AlphaArkError):
+        b.predict_action()
+    with pytest.raises(AlphaArkError):
+        b.set_custom_preset({"name": "x"})
+    with pytest.raises(AlphaArkError):
+        b.predict_opening_strategy(["band_amiya"])
+    assert b.predict_opening_strategy(["band_amiya", "band_bonus"])[0] == "band_bonus"
+
+
+@pytest.mark.parametrize("level,left", [(1, 2), (2, 1), (3, 1), (4, 0), (5, 0), (6, 0)])
+def test_slot_translation_with_holes_and_bought_cards(demo, level, left):
+    o, b, r, st, _ = demo
+    st.level = level
+    st.shop_cards = {left: ShopSlotReading(left, "盟约之币", "equipment"),
+                     left + 1: ShopSlotReading(left + 1, "拜松", "operator", bought=True),
+                     5: ShopSlotReading(5, "角峰", "operator")}
+    b.sync_live_state(st)
+    seat = b.observe(o, st)
+    assert seat.slots == {5-left: left, 4-left: 5}
+    r.rows = [dict(kind="buy", idx=4-left, price=2)]
+    assert b.decide(seat, st).slot == 5
+
+
+def test_expanded_shop_keeps_operator_left_of_retained_item(demo):
+    o, b, r, st, _ = demo
+    st.level, st.shop_capacity = 4, 6
+    st.shop_cards = {0: ShopSlotReading(0, "拜松", "operator"),
+                     1: ShopSlotReading(1, "盟约之币", "equipment"),
+                     2: ShopSlotReading(2, "霜叶", "operator"),
+                     5: ShopSlotReading(5, "角峰", "operator")}
+    b.sync_live_state(st)
+    seat = b.observe(o, st)
+    assert seat.slots == {0: 0, 5: 1, 1: 2, 4: 5}
+    r.rows = [dict(kind="buy", idx=0, price=3)]
+    assert b.decide(seat, st).slot == 0
+    del st.shop_cards[1]
+    b.sync_live_state(st)
+    assert b.observe(o, st).slots == {0: 0, 1: 2, 4: 5}
+    b.record("refresh")
+    st.shop_cards.pop(0)
+    b.sync_live_state(st)
+    assert b.observe(o, st).slots == {1: 2, 4: 5}
+
+
+def test_promo_and_unsupported_slot(demo):
+    o, b, r, st, _ = demo
+    st.in_promo_pick = True
+    st.shop_cards[3].name = "未知自编"
+    b.sync_live_state(st)
+    seat = b.observe(o, st)
+    assert seat.slots == {0: 2, 1: 5}
+    r.rows = [dict(kind="offer", idx=1)]
+    assert b.decide(seat, st).slot == 5
+    r.rows = [dict(kind="skipOffer")]
+    with pytest.raises(AlphaArkError):
+        b.decide(seat, st)
+
+
+def test_same_names_and_unknown_occupied_cells(demo):
+    o, b, _, st, _ = demo
+    o.board_unit_records[(3, 2)] = "拜松"
+    o.board_unit_meta[(3, 2)] = {"elite": True, "equips": ["维式重锤"]}
+    o.occupied_board_cells.add((5, 2))
+    o.summon_board_cells[(4, 2)] = "召唤物"
+    o._last_detected_bench_occ = [2, 9]
+    o._last_detected_equip_occ = [0, 3]
+    o._inspected_equip_cache[0] = DetailPanelReading("人事部记录", "equipment", elite=0)
+    q = b.observe(o, st).state
+    a, c = sorted((p for p in q["board"] if p["name"] == "拜松"), key=lambda x: x["uid"])
+    assert a["uid"] != c["uid"] and a["elite"] and not c["elite"]
+    assert a["items"][0]["name"] == "维式重锤"
+    assert q["unknown_bench"] == [2] and q["unknown_bag"] == [3]
+    assert not {(5, 2), (4, 2)} & {tuple(row[:2]) for row in q["tiles"]}
+
+
+def test_unknown_money_cannot_end_rest(demo):
+    o, b, r, st, _ = demo
+    r.rows = [dict(kind="end")]
+    st.money = None
+    with pytest.raises(AlphaArkError, match="余额"):
+        b.observe(o, st)
+
+
+def test_masks_are_only_applied_after_original_order(demo):
+    o, b, r, st, _ = demo
+    o._last_detected_equip_occ = [0]
+    o._inspected_equip_cache[0] = DetailPanelReading("简易通讯机", "equipment")
+    s = b.observe(o, st)
+    r.rows = [dict(kind="equip", item=300, target=225), dict(kind="sell", uid=109), dict(kind="end")]
+    assert b.decide(s, st).slot == 0
+    assert b.decide(s, st, auto_equip=False).kind == "sell"
+    assert b.decide(s, st, locked={"bench", "equip_bag"}).kind == "end"
+    assert b.last_decision["rank"] == 3
+
+
+def test_layout_exact_uid_cell_and_facing(demo):
+    o, b, r, st, _ = demo
+    s = b.observe(o, st)
+    r.rows = [dict(kind="field", uid=109)]
+    r.plan = [dict(uid=109, cell=[2, 3], dir="up")]
+    choice = b.decide(s, st)
+    assert choice.placement == r.plan[0]
+    assert b.plan_board_deployment()[0].facing == "up"
+    for change in (dict(uid=100), dict(cell=[3, 3]), dict(cell=[7, 3]), dict(dir="x")):
+        r.plan = [dict(uid=109, cell=[2, 3], dir="up") | change]
+        with pytest.raises(AlphaArkError):
+            b.decide(s, st)
+
+
+def test_purchase_never_simulates_decisions(demo):
+    o, b, r, st, _ = demo
+    b.env.step = Mock(side_effect=AssertionError)
+    from agent.onnx_brain import ACT_BUY_START
+    b.observe(o, st)
+    b.apply_shadow_action(ACT_BUY_START + 3)
+    assert b.env.shop[3].bought and b.counts["buys"] == 1
+    b.env.step.assert_not_called()
+    assert b.env.money == st.money
+
+
+def test_blank_shop_needs_receipts_for_all_slots_until_refresh(demo):
+    from agent.onnx_brain import ACT_BUY_START
+    o, b, r, st, _ = demo
+    st.shop_cards[4] = ShopSlotReading(4, "霜叶", "operator")
+    b.sync_live_state(st)
+    b.observe(o, st)
+    st.shop_cards.clear()
+    for pos in range(2, 6):
+        with pytest.raises(AlphaArkError, match="商店卡牌均未确认"):
+            b.observe(o, st)
+        b.apply_shadow_action(ACT_BUY_START + pos)
+    assert not b.observe(o, st).slots
+    b.record("refresh")
+    with pytest.raises(AlphaArkError, match="商店卡牌均未确认"):
+        b.observe(o, st)
+
+
+def test_contradictory_shop_price_blocks_purchase_before_input(demo):
+    o, b, r, st, _ = demo
+    st.shop_cards[3].price = 3
+    r.rows = [dict(kind="buy", idx=0, price=2), dict(kind="end")]
+    with pytest.raises(AlphaArkError, match="画面价格"):
+        b.decide(b.observe(o, st), st)
+
+
+def test_rest_preview_uses_native_choice_and_no_gestures(demo):
+    o, b, r, st, device = demo
+    r.rows = [dict(kind="buy", idx=0, price=2)]
+    o._preview_rest_turn = Mock(side_effect=AssertionError("legacy preview"))
+    result = o.execute_rest_turn(None, device, dict(brain="onnx", model_path="alphaark",
+                                                   map_id="m10", dry_run=True, auto_ready=False))
+    assert result["gestures"] == 0
+    assert "拜松" in result["actions"][0]
+    assert result["preview"]["decision"]["engine"] == "alphaark"
+    assert not o._preview_rest_turn.called
+
+
+def test_recovery_never_sends_ready_on_alphaark_errors(demo):
+    o, _, _, _, device = demo
+    o._finish_unattended = Mock(side_effect=AssertionError)
+    o._run_rest_turn = Mock(side_effect=AlphaArkError("未成交"))
+    result = o.execute_rest_turn(object(), device, {"model_path": "alphaark", "auto_recover": True})
+    assert "未成交" in result["reason"] and not result["clicked"]
+    assert o.read_manual_control()["paused"]
+    o._finish_unattended.assert_not_called()
+
+
+def test_sale_cannot_target_stale_occupant(demo):
+    o, b, r, st, device = demo
+    turn = AlphaArkTurn(o, b, object(), device, 1, [])
+    turn.actor = Mock()
+    turn._read = Mock(return_value=DetailPanelReading("角峰", "operator", elite=0))
+    with pytest.raises(AlphaArkError, match="不一致"):
+        turn._remove(b.observe(o, st).identity(109), sale=True)
+    turn.actor.sell_bench_unit.assert_not_called()
+
+
+def test_no_repeated_freeze_or_free_pick(demo):
+    o, b, _, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t._pending_freeze = True
+    with pytest.raises(AlphaArkError, match="冻结"):
+        t._verify_previous(st)
+    t._pending_freeze = False
+    st.in_promo_pick = True
+    t._last_offer = t._shop_sig(st)
+    with pytest.raises(AlphaArkError, match="晋升"):
+        t._verify_previous(st)
+
+def test_field_recall_sell_and_link_locks(demo):
+    o, b, r, st, _ = demo
+    b.observe(o, st)
+    b.record("field", uid=109, dest=223)
+    b.record("bench", uid=225, dest=108)
+    b.record("link", uid=223, dest=224)
+    q = b.observe(o, st).state
+    assert q["fielded"] == [223] and q["benched"] == [108] and q["links"] == [[223, 224]]
+    b.record("sell", uid=223)
+    assert not b.fielded and not b.links and b.counts["sells"] == 1
+    st.round_num += 1
+    q = b.observe(o, st).state
+    assert not q["benched"] and q["steps"] == 0
+
+
+def test_placement_swap_and_turn_use_empty_buffer(demo):
+    o, b, r, st, device = demo
+    r.plan = [dict(uid=224, cell=[4, 3], dir="left"), dict(uid=225, cell=[3, 3], dir="up")]
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.st = st
+    t.deployment = Mock()
+    t.deployment.visual_blocks.return_value = set()
+    def place(slot, name, dest, face, source):
+        assert source in o.board_unit_records and dest not in o.occupied_board_cells
+        return dest, None, None
+    t.deployment.place.side_effect = place
+    t._reposition(b.observe(o, st))
+    assert t.deployment.place.call_count == 3
+    assert o.board_unit_records == {(3, 3): "霜叶", (4, 3): "拜松"}
+    assert o.board_unit_meta[(3, 3)]["facing"] == "up"
+    assert o.board_unit_meta[(4, 3)]["facing"] == "left"
+
+
+def test_stopped_layout_persists_completed_moves_and_reports_block_before_drag(demo):
+    o, b, r, st, device = demo
+    r.plan = [dict(uid=224, cell=[4, 3], dir="left"), dict(uid=225, cell=[3, 3], dir="up")]
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.st = st
+    t.deployment = Mock(move_blocked="")
+    t.deployment.visual_blocks.return_value = set()
+    saved = []
+    o._save_ai_memory_snapshot = lambda **kw: saved.append((kw["phase"], dict(o.board_unit_records)))
+
+    def place(slot, name, dest, face, source):
+        if len(saved) == 1:
+            return dest, [], None
+        t.deployment.move_blocked = "画面显示目标格有人"
+        return None, None, None
+
+    t.deployment.place.side_effect = place
+    with pytest.raises(AlphaArkError, match="换位前检查未通过，未拖动.*目标格有人"):
+        t._reposition(b.observe(o, st))
+    assert t.deployment.place.call_count == 2
+    assert len(saved) == 2 and "换位计划" in saved[0][0] and "换位确认" in saved[1][0]
+    assert set(saved[0][1]) == {(3, 3), (4, 3)}
+    assert saved[1][1] == o.board_unit_records and saved[0][1] != saved[1][1]
+    assert len(t.actions) == 1 and not t.ended
+
+
+def test_browser_corrected_observation_is_native_not_legacy(demo):
+    o, b, r, st, _ = demo
+    o._last_live_state = st
+    r.rows = [dict(kind="buy", idx=2, price=2)]
+    action = b.preview_correction(o)
+    assert action["native_action"] == "buy" and "深靛" in action["desc"]
+    assert action["logit"] == 1.0 and st.money == 5
+
+
+def test_end_does_not_use_local_rearrangement_or_auto_equip(demo, monkeypatch):
+    o, b, r, st, device = demo
+    r.rows = [dict(kind="end")]
+    r.plan = [dict(uid=224, cell=[3, 3], dir="right"), dict(uid=225, cell=[4, 3], dir="right")]
+    o._auto_equip_remaining = Mock(side_effect=AssertionError)
+    o._plan_live_board = Mock(side_effect=AssertionError)
+    o._try_trigger_closeout_in_rest = Mock(side_effect=AssertionError)
+    o._submit_ready = Mock(side_effect=AssertionError)
+    o._verify_turn_money = Mock(return_value=5)
+    o._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability",
+                        lambda capture, *a, **kw: capture())
+    result = o.execute_rest_turn(None, device, dict(brain="onnx", model_path="alphaark", map_id="m10",
+                                                   strategy_id="band_bonus", auto_ready=False))
+    assert result["actions"] == ["结束采购，规划站位"], result
+    assert result["gestures"] == 0
+    assert b.teacher is None and b.session is None
+    o._auto_equip_remaining.assert_not_called()
+    o._plan_live_board.assert_not_called()
+    o._try_trigger_closeout_in_rest.assert_not_called()
+    o._submit_ready.assert_not_called()
+
+
+def test_midmatch_round_jump_rechecks_before_alphaark_sees_old_round(demo):
+    o, b, r, st, device = demo
+    st.round_num = 5
+    o._last_turn_round = 1
+    b.env.round_num = 1
+    r.rows = [dict(kind="end")]
+    r.plan = [dict(uid=224, cell=[3, 3], dir="right"), dict(uid=225, cell=[4, 3], dir="right")]
+    result = o.execute_rest_turn(None, device, dict(brain="onnx", model_path="alphaark", map_id="m10",
+                                                   strategy_id="band_bonus", auto_ready=False))
+    assert result["actions"] == ["结束采购，规划站位"]
+    assert result["gestures"] == 0 and o._last_turn_round == 5
+    assert [state["round"] for op, state in r.calls if op == "rank"] == [5]
+    assert o._pending_round_glitch is None
+
+
+def test_refresh_and_freeze_are_separate_and_acknowledged(demo):
+    o, b, r, st, device = demo
+    turn = AlphaArkTurn(o, b, object(), device, 1, [])
+    turn.current = Mock()
+    actor = Mock(history=[])
+    r.rows = [dict(kind="refresh")]
+    turn.step(actor, st, None, set(), set(), "m10", lambda _: True)
+    actor.refresh_shop.assert_called_once()
+    assert b.counts["refreshes"] == 1
+    with pytest.raises(AlphaArkError, match="刷新"):
+        turn.step(actor, st, None, set(), set(), "m10", lambda _: True)
+    actor.refresh_shop.assert_called_once()
+
+
+def test_confirmed_purchase_uses_native_price_and_physical_slot(demo, monkeypatch):
+    o, b, r, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor = Mock(dry_run=False, k=1)
+    t.st, t.locked = st, set()
+    r.rows = [dict(kind="buy", idx=0, price=2)]
+    choice = b.decide(b.observe(o, st), st)
+    def run(purchase):
+        assert purchase.card.slot == 3 and purchase.card.name == "拜松"
+        assert purchase.price == 2 and purchase.paid
+        from agent.main import _PurchaseReceipt
+        return _PurchaseReceipt(True, True, 8, frozenset({8, 9}))
+    monkeypatch.setattr(_ShopPurchase, "run", run)
+    o.live_bench_summon_slots[8] = dict(name="旧召唤物")
+    import numpy as np
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    result = t._purchase(choice, frame, set())
+    assert result.money == 3 and result.bought_operator
+    assert b.counts["buys"] == 1 and b.env.shop[3].bought
+    assert o.live_bench_meta[8]["name"] == "拜松" and 8 not in o.live_bench_summon_slots
+
+
+def test_repeated_changed_card_does_not_mask_best_action_or_sell(demo, monkeypatch):
+    import numpy as np
+    from agent.main import _CardChangedBeforeTouch
+
+    o, b, r, st, device = demo
+    r.rows = [dict(kind="buy", idx=0, price=2), dict(kind="sell", uid=224)]
+    turn = AlphaArkTurn(o, b, object(), device, 1, [])
+    actor = Mock(dry_run=False, k=1.0)
+    failed = Mock(side_effect=_CardChangedBeforeTouch("选卡前变化"))
+    monkeypatch.setattr(_ShopPurchase, "run", failed)
+    turn._remove = Mock(side_effect=AssertionError)
+    blocked = set()
+    args = (actor, st, np.zeros((720, 1280, 3), dtype=np.uint8), set(), blocked, "m10", lambda _: True)
+    turn.step(*args)
+    with pytest.raises(AlphaArkError, match="未改选"):
+        turn.step(*args)
+    assert failed.call_count == 2 and blocked == set()
+    assert not turn.actions
+    turn._remove.assert_not_called()
+    actor.select_shop_card.assert_not_called()
+
+
+@pytest.mark.parametrize("item", [True, False])
+def test_disappearing_unread_candidate_rescans_without_tapping(demo, item):
+    o, b, r, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.st, t.locked = st, set()
+    t.current = Mock()
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    t._hand = t._bag = Mock(return_value=set())
+    o.inspect_point_via_detail = Mock(side_effect=AssertionError)
+    seat = SimpleNamespace(state={"unknown_bench": [] if item else [0], "unknown_bag": [0] if item else []})
+    assert t._resolve_unread(seat)
+    assert not t._resolve_unread(seat)
+    with pytest.raises(AlphaArkError, match="已变化"):
+        t._read({"slot": 0, "name": "原物品"}, item=item)
+    o.inspect_point_via_detail.assert_not_called()
+    assert not t.actions
+
+
+def test_board_sale_must_be_credited_and_vacated(demo):
+    o, b, r, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor = Mock()
+    t.st, t.locked = st, set()
+    t._confirm = Mock()
+    t.current = Mock()
+    t.deployment = Mock()
+    t.deployment._grid_frame.side_effect = [
+        SimpleNamespace(scores={(3, 3), (4, 3)}), SimpleNamespace(scores={(4, 3)}), SimpleNamespace(scores={(4, 3)})]
+    o.vision.read_money = Mock(return_value=6)
+    t._remove(b.observe(o, st).identity(224), sale=True)
+    t.actor.sell_board_unit.assert_called_once_with(3, 3, shop_expanded=True, unit_name="拜松")
+    assert o.board_unit_records == {(4, 3): "霜叶"} and b.counts["sells"] == 1
+
+
+@pytest.mark.parametrize("owner,credit,accept", [("拜松", 6, True), ("霜叶", 6, False), ("拜松", 5, False)])
+def test_sale_disappearing_reserve_requires_linked_token_and_credit(demo, owner, credit, accept):
+    o, b, _, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor, t.st, t.locked = Mock(), st, set()
+    t._confirm, t.current, t.deployment = Mock(), Mock(), Mock()
+    t.deployment._grid_frame.side_effect = [
+        SimpleNamespace(scores={(3, 3), (4, 3)}), *[SimpleNamespace(scores={(4, 3)})] * 6]
+    o.live_bench_summon_slots[7] = {"name": "召唤物", "owners": [owner]}
+    o.live_bench_meta[7] = {"name": "召唤物", "is_summon": True}
+    o.vision.detect_occupied_bench_slots.side_effect = [[7, 9]] + [[9]] * 6
+    o.vision.read_money = Mock(return_value=credit)
+    p = b.observe(o, st).identity(224)
+    if accept:
+        t._remove(p, sale=True)
+        assert not o.live_bench_summon_slots and 7 not in o.live_bench_meta
+        assert o._last_detected_bench_occ == [9] and b.counts["sells"] == 1
+    else:
+        with pytest.raises(AlphaArkError, match="离场结果无法确认"):
+            t._remove(p, sale=True)
+        assert 7 in o.live_bench_summon_slots and not b.counts["sells"]
+    t.actor.sell_board_unit.assert_called_once()
+
+
+def test_failed_bench_sale_never_replays(demo):
+    o, b, _, st, device = demo
+    turn = AlphaArkTurn(o, b, object(), device, 1, [])
+    turn.actor = Mock()
+    turn.st, turn.locked = st, set()
+    turn._confirm, turn.current = Mock(), Mock()
+    o.vision.read_money = Mock(return_value=5)
+    with pytest.raises(AlphaArkError, match="离场结果"):
+        turn._remove(b.observe(o, st).identity(109), sale=True)
+    turn.actor.sell_bench_unit.assert_called_once()
+    assert o.live_bench_slots == [(9, "慕斯")] and b.counts["sells"] == 0
+
+
+def test_targeted_consumable_uses_native_recipient(demo):
+    o, b, r, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor, t.st, t.locked = Mock(), st, set()
+    t._confirm, t.current = Mock(), Mock()
+    t._bag = Mock(return_value={3})
+    o._check_auto_input = Mock()
+    o._checked_equip_drag = Mock(return_value=(None, []))
+    o._last_detected_equip_occ = [3]
+    o._inspected_equip_cache[3] = DetailPanelReading("人事部记录", "equipment", confidence=1.0)
+    s = b.observe(o, st)
+    assert t._equip(s.identity(303), s.identity(225)) == "人事部记录"
+    assert o._checked_equip_drag.call_args.args[3:5] == (3, (4, 3))
+    assert not o._last_detected_equip_occ
+
+
+def test_pre_move_transient_score_retries_and_persistent_score_blocks(demo):
+    import numpy as np
+    from agent.main import _BoardDeployment
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    actor = Mock()
+    actor.w, actor.h = 1280, 720
+    actor.dry_run = False
+    dep = _BoardDeployment(o, object(), device, actor, b, st, 1.0, set(), lambda s: True)
+    dep.frame = Mock(return_value=np.zeros((720, 1280, 3), np.uint8))
+    dep.scan = Mock(return_value=(True, [9]))
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[9])
+    o._operator_tile_allowed = Mock(return_value=True)
+
+    # 1) 持续 3 帧都报目标格有人：必须保持阻断，绝不拖动。
+    p = np.zeros((30, 36), np.uint8)
+    busy = BoardScan((), {(4, 3): p, (2, 1): p}, {(4, 3): 0.80, (2, 1): 0.46})
+    dep._grid_frame = Mock(return_value=busy)
+    landed, _, _ = dep.place(None, "霜叶", (2, 1), "right", source=(4, 3))
+    assert landed is None
+    assert "画面显示目标格有人" in dep.move_blocked
+    actor.move_board_unit.assert_not_called()
+
+    # 2) 仅首帧抖动，随后连续两帧清空目标格：允许拖动并确认落格。
+    p_after = np.full((30, 36), 180, np.uint8)
+    clear = BoardScan((), {(4, 3): p_after, (2, 1): p}, {(4, 3): 0.80})
+    after = BoardScan((), {(4, 3): p, (2, 1): p_after}, {(2, 1): 0.82})
+    dep._grid_frame = Mock(side_effect=[busy, clear, clear, after, after])
+    dep.last_scan_frame = np.zeros((720, 1280, 3), np.uint8)
+    landed, _, _ = dep.place(None, "霜叶", (2, 1), "right", source=(4, 3))
+    assert landed == (2, 1)
+    assert dep.move_blocked == ""
+    actor.move_board_unit.assert_called_once()
+
+
+def test_bench_slots_snapshot_preserves_duplicate_operator_equips(demo):
+    o, b, _, st, _ = demo
+    o._last_live_state = st
+    o.live_bench_slots = [(5, "空弦"), (8, "空弦")]
+    o.live_bench_meta = {
+        5: {"name": "空弦", "elite": False, "equips": ["灵巧涡轮手套"], "equip_items": [{"name": "灵巧涡轮手套", "elite": False}]},
+        8: {"name": "空弦", "elite": True, "equips": ["奥术法阵"], "equip_items": [{"name": "奥术法阵", "elite": True}]},
+    }
+    o._last_detected_bench_occ = [5, 8]
+    snap = o.build_ai_memory_snapshot(phase="测试整备装备")
+    by_slot = {row["slot"]: row for row in snap["bench_slots"]}
+    assert by_slot[5]["equips"] == ["灵巧涡轮手套"]
+    assert by_slot[5]["equip_items"] == [{"name": "灵巧涡轮手套", "elite": False}]
+    assert by_slot[8]["equips"] == ["奥术法阵"]
+    assert by_slot[8]["equip_items"] == [{"name": "奥术法阵", "elite": True}]
+
+
+def test_duplicate_link_candidate_is_skipped(demo):
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    b.record("link", uid=b.board_uid((3, 3)), dest=b.board_uid((4, 3)))
+    r.rows = [
+        {"kind": "link", "source": b.board_uid((3, 3)), "target": b.board_uid((4, 3))},
+        {"kind": "end"},
+    ]
+    choice = b.decide(seat, st)
+    assert choice.kind == "end"
+    assert "该摆位关联已建立" in b.last_decision["reason"]
+
+
+def test_unbuyable_shop_card_dismisses_and_blocks_slot(demo):
+    import numpy as np
+    from agent.vision import OcrBox
+
+    o, b, r, st, device = demo
+    img = np.full((720, 1280, 3), 80, np.uint8)
+    img[0:20, 0:20] = 200
+    selected = img.copy()
+    selected[500:700, 100:260] = 160
+    card = st.shop_cards[2]
+    card.norm_rect = [0.0984, 0.7264, 0.1203, 0.2597]
+    o.vision.purchase_confirm_point = Mock(return_value=None)
+    o.vision.purchase_card_vacated = Mock(return_value=False)
+    o.vision.purchase_phase_active = Mock(return_value=True)
+    o.vision.has_detail_panel = Mock(side_effect=[False, True, True, True, True, True, False])
+    o.vision.read_money = Mock(return_value=5)
+    o.vision.detect_occupied_equip_slots = Mock(return_value=[])
+    o.vision._custom_ocr_fn = lambda _im, roi: [OcrBox("马无法购买", roi.x + 5, roi.y + 5, 60, 20, 0.99)]
+    actor = Mock()
+    actor.dry_run = False
+    actor.timings.post_buy_wait_ms = 0
+    actor.win32_seize = False
+    actor.select_shop_card = Mock(return_value=(150, 600))
+    frames = Mock(side_effect=[img, img, selected, selected, selected, selected, selected, selected, img])
+    purchase = _ShopPurchase(o, object(), actor, frames, st, card, img, 4, set(), [])
+    receipt = purchase.run()
+    assert not receipt.confirmed and receipt.full is True and receipt.debit is False
+    actor.dismiss_detail_safe.assert_called_once()
+
+
+@pytest.mark.skipif(not (ROOT / "manifest.json").is_file(), reason="Optional AlphaArk CPU release not installed")
+class TestInstalled:
+    def test_native_inference_t5_and_maps(self, game):
+        o, _, _ = game
+        b = o._get_brain("onnx", "alphaark")
+        assert b.ops <= b.env.catalog.operators.keys()
+        assert b.gear <= b.env.catalog.equipments.keys()
+        assert "莫菲丝" in o.vision.matcher.shop_op_names
+        st = scene(o, b)
+        s = b.observe(o, st)
+        assert b.runner.request("rank", s.state)["features"] == 92
+        assert b.layout(s, 109)["plan"][0]["uid"] == 109
+        assert b.layout(s)["samples"] == 16
+        assert b.runner.request("layout", {**s.state, "round": 14})["samples"] == 0
+        for mid, data in b.env.catalog.maps.items():
+            grid = b.runner.request("tiles", dict(map=mid))["tiles"]
+            assert {(c, y, t.is_high) for (c, y), t in data.tiles.items()} == {tuple(k) for k in grid}
+        o._get_brain("rule", "rule:auto")
+        assert not hasattr(o.vision, "_pre_alphaark_names")
+
+    def test_native_sorts_actual_cards_not_frontend_scores(self, game):
+        o, _, _ = game
+        b = o._get_brain("onnx", "alphaark")
+        b.observe(o, scene(o, b))
+        opts = [RewardOptionReading(i, name, (i, 66), 1e4 * (2-i))
+                for i, name in enumerate(("维式重锤", "盟约之币", "人事部记录"))]
+        best = b.pick_reward(SimpleNamespace(kind="tactical_reward", options=opts))
+        assert best in opts
+        assert best is b.pick_reward(SimpleNamespace(kind="tactical_reward", options=opts[::-1]))
+        opts[0] = RewardOptionReading(0, "奖励卡#1", (0, 0), 1e6)
+        with pytest.raises(AlphaArkError):
+            b.pick_reward(SimpleNamespace(kind="tactical_reward", options=opts))
+
+    def test_serial_concurrent_protocol_and_integrity(self, monkeypatch, tmp_path):
+        assert alphaark_status()["available"]
+        run = AlphaArkRuntime()
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                rows = list(pool.map(lambda x: run.request("tiles", {"map": x}), ["m01", "m10"]*4))
+            assert all(len(row["tiles"]) == (19 if i % 2 == 0 else 24) for i, row in enumerate(rows))
+            with pytest.raises(AlphaArkError, match="duplicate slot"):
+                run.request("rank", {"bench": [dict(name="拜松", uid=i, slot=3) for i in (101, 102)]})
+            assert run.request("status")["econ"] == "0.3.0"
+        finally:
+            run.close()
+        assert run._proc is None
+        monkeypatch.setattr("agent.alphaark_runtime.ROOT", tmp_path)
+        assert not alphaark_status()["available"]
+        (tmp_path / "manifest.json").write_text('{"api":1, "commit":"wrong","sha256":{}}')
+        assert not alphaark_status()["available"]
+
+
+
+def test_checked_equip_drag_to_bench_uses_collapsed_bench_point(demo):
+    o, _, _, _, device = demo
+    actor = Mock(w=1280, h=720)
+    o._check_auto_input = Mock()
+    o._scan_equip_slots_safe = Mock(return_value=[])
+    o._last_equip_readings = []
+    res = o._checked_equip_drag(
+        None, device, actor, 1, None, [1],
+        expanded=True, scale=1.0, locked=False, bench_slot=8,
+    )
+    assert res is not None and res[1] == []
+    actor.equip_to_pixel.assert_called_once()
+    eq_idx, pt = actor.equip_to_pixel.call_args.args
+    assert eq_idx == 1
+    assert pt == o.geo.recall_bench_drop_point(8, 1280, 720)
+    assert pt != o.geo.bench_slot_point(8, 1280, 720, shop_expanded=True, k=1.0)
+
+
+
+def test_checked_equip_drag_allows_question_round_and_blocks_leave(demo):
+    from agent.main import _AutoInputStopped
+    from agent.vision import LiveScreenState
+
+    o, _, _, _, device = demo
+    actor = Mock(w=1280, h=720)
+    o._check_auto_input = Mock()
+    o._last_observed_ocr_round = 14
+    o._last_observed_question_round = True
+    o._last_equip_readings = []
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+
+    q_state = LiveScreenState(
+        width=1280, height=720, is_rest_phase=True, is_ready=False, is_battle=False,
+        shop_expanded=True, in_promo_pick=False, round_num=None, is_question_round=True,
+    )
+    o.vision.read_state = Mock(return_value=q_state)
+    o._scan_equip_slots_safe = Mock(side_effect=[[4], [], []])
+    res = o._checked_equip_drag(
+        object(), device, actor, 4, (2, 1), [4],
+        expanded=True, scale=1.0, locked=False,
+    )
+    assert res is not None and res[1] == []
+
+    # 一旦离开回合 ??（is_question_round=False），仍必须立即中断
+    left_state = LiveScreenState(
+        width=1280, height=720, is_rest_phase=True, is_ready=False, is_battle=False,
+        shop_expanded=True, in_promo_pick=False, round_num=None, is_question_round=False,
+    )
+    o.vision.read_state = Mock(return_value=left_state)
+    with pytest.raises(_AutoInputStopped, match="穿装复核时已离开原休整回合"):
+        o._checked_equip_drag(
+            object(), device, actor, 4, (2, 1), [4],
+            expanded=True, scale=1.0, locked=False,
+        )
+
+
+
+def test_move_board_unit_inserts_detour_when_cross_camera_endpoints_overlap():
+    from agent.actions import NativeMaaActions
+    from agent.geometry import StrongholdGeometry
+    from agent.onnx_brain import resolve_data_dir
+
+    geo = StrongholdGeometry(resolve_data_dir(), roi_config_path=None)
+    geo._shifted_hand_frame = (1280, 720)
+    moves: list[tuple[int, int]] = []
+
+    class _FakeCtrl:
+        def post_touch_down(self, x, y):
+            return SimpleNamespace(wait=lambda: None, succeeded=True)
+
+        def post_touch_move(self, x, y):
+            moves.append((x, y))
+            return SimpleNamespace(wait=lambda: None, succeeded=True)
+
+        def post_touch_up(self):
+            return SimpleNamespace(wait=lambda: None, succeeded=True)
+
+    actor = NativeMaaActions(_FakeCtrl(), geo, 1280, 720, dry_run=False)
+    actor._sleep = lambda _ms: None
+    origin = geo.board_cell_point(2, 1, 1280, 720, shop_expanded=True, is_drag_start=True)
+    target = geo.deploy_drag_target(2, 0, 1280, 720, shop_expanded=True)
+    actor.move_board_unit(2, 1, 2, 0, shop_expanded=True, unit_name="逻各斯")
+    assert moves and moves[-1] == (target.x, target.y)
+    max_disp = max(((x - origin.x) ** 2 + (y - origin.y) ** 2) ** 0.5 for x, y in moves)
+    assert max_disp >= 45.0
+
+    # 长距离换位不插多余绕行（首尾单调移动）
+    moves.clear()
+    actor.move_board_unit(0, 3, 2, 1, shop_expanded=True, unit_name="铃兰")
+    assert len(moves) == 8
+
+
+
+def test_pick_reward_bounty_disambiguates_same_name_and_solo_wording(demo):
+    _, b, runner, _, _ = demo
+    runner.request = Mock(return_value={"ranked": [{"kind": "card", "idx": 1, "logit": 2.5}]})
+    opts = [
+        SimpleNamespace(
+            col_idx=2, label="悬赏·损伤II",
+            raw_text="悬赏·损伤II 为自身接下来两场作战添加1只控潮术师，将其击倒获得2资金",
+        ),
+        SimpleNamespace(
+            col_idx=0, label="悬赏·持续I",
+            raw_text="悬赏·持续I 为自身接下来两场作战添加1只萨卡兹枯朽战士，将其击倒获得1资金",
+        ),
+        SimpleNamespace(
+            col_idx=1, label="悬赏·损伤ⅡI",
+            raw_text="悬赏·损伤ⅡI 为自身接下来两场作战添加1只无胃 盟清扫小队，将其击倒者获得2资金",
+        ),
+    ]
+    picked = b.pick_reward(SimpleNamespace(kind="bounty", options=opts))
+    assert picked.col_idx == 1
+    sent_cards = runner.request.call_args.args[1]["cards"]
+    assert [c["id"] for c in sent_cards] == ["enemyeffect_20_1", "enemyeffect_20_5", "enemyeffect_12_5"]
+
+    bad_opts = [
+        SimpleNamespace(col_idx=0, label="悬赏·持续I", raw_text="悬赏·持续I 乱码无法识别"),
+        SimpleNamespace(
+            col_idx=1, label="悬赏·损伤II",
+            raw_text="悬赏·损伤II 为自身接下来两场作战添加1只控潮术师，将其击倒获得2资金",
+        ),
+    ]
+    with pytest.raises(AlphaArkError, match="奖励第 1 列无法唯一匹配"):
+        b.pick_reward(SimpleNamespace(kind="bounty", options=bad_opts))
+
+
+
+def test_reward_decision_reading_sorts_card_lines_and_boundary_for_bounty(demo):
+    import numpy as np
+    from agent.vision import OcrBox, StrongholdVision
+    from agent.onnx_brain import resolve_data_dir
+
+    o, b, runner, _, _ = demo
+    runner.request = Mock(return_value={"ranked": [{"kind": "card", "idx": 1, "logit": 1.8}]})
+
+    def fake_ocr(_img, rect):
+        if rect.y == 0:
+            return [OcrBox("悬赏决策", 180, 30, 140, 30)]
+        return [
+            # 卡 1
+            OcrBox("悬赏·持续I", 290, 295, 130, 26),
+            OcrBox("为自身接下来两场作战添加1只萨卡兹", 185, 368, 250, 22),
+            OcrBox("枯朽战士，将其击倒获得1资金", 185, 396, 230, 22),
+            # 卡 2（右侧标题 + 左侧分段两行描述，含靠右 0.622 的尾部词段）
+            OcrBox("悬赏·损伤II", 635, 295, 130, 26),
+            OcrBox("为自身接下来两场作战添加1只", 530, 368, 230, 22),
+            OcrBox("无胃", 772, 368, 48, 22),
+            OcrBox("盟清扫小队，将其击倒获得2资金", 530, 396, 250, 22),
+            # 卡 3
+            OcrBox("悬赏·损伤II", 975, 295, 130, 26),
+            OcrBox("为自身接下来两场作战添加1只控潮", 875, 368, 240, 22),
+            OcrBox("术师，将其击倒获得2资金", 875, 396, 210, 22),
+        ]
+
+    vis = StrongholdVision(o.geo, resolve_data_dir(), ocr_fn=fake_ocr)
+    reading = vis.read_reward_decision_screen(None, np.zeros((720, 1280, 3), dtype=np.uint8))
+    assert reading is not None and reading.kind == "bounty"
+    picked = b.pick_reward(reading)
+    assert picked.col_idx == 1
+    sent_cards = runner.request.call_args.args[1]["cards"]
+    assert [c["id"] for c in sent_cards] == ["enemyeffect_20_1", "enemyeffect_20_5", "enemyeffect_12_5"]
+
+
+def test_alphaark_read_board_retries_transient_single_frame_miss(demo):
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor = Mock(w=1280, h=720)
+    t.st, t.locked = st, set()
+    t.current = Mock(return_value="frame")
+    t.deployment = Mock()
+    t.deployment._grid_frame.side_effect = [
+        SimpleNamespace(scores={(4, 3): 0.9}),
+        SimpleNamespace(scores={(3, 3): 0.85, (4, 3): 0.9}),
+    ]
+    expected_rd = DetailPanelReading("拜松", "operator", confidence=1.0, elite=0)
+    o.inspect_point_via_detail = Mock(return_value=expected_rd)
+    rd = t._read({"cell": [3, 3], "name": "拜松"})
+    assert rd is expected_rd
+    t.actor._sleep.assert_called_once_with(140)
+    o.inspect_point_via_detail.assert_called_once()
+
+
+def test_alphaark_auto_reconcile_recovers_after_merge_and_promo_popup(demo, monkeypatch):
+    o, b, r, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    r.rows = [dict(kind="end")]
+    r.plan = [dict(uid=224, cell=[3, 3], dir="right"), dict(uid=225, cell=[4, 3], dir="right")]
+    o._verify_turn_money = Mock(return_value=5)
+    o._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    calls = {"n": 0, "reset": 0}
+    orig_step = AlphaArkTurn.step
+    orig_reset = AlphaArkTurn.reset_after_reconcile
+
+    def flaky_step(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise AlphaArkError("回合、镜头或详情遮挡发生变化，停止触控")
+        return orig_step(self, *args, **kwargs)
+
+    def track_reset(self):
+        calls["reset"] += 1
+        return orig_reset(self)
+
+    monkeypatch.setattr(AlphaArkTurn, "step", flaky_step)
+    monkeypatch.setattr(AlphaArkTurn, "reset_after_reconcile", track_reset)
+    o._self_heal_alphaark_state = Mock(return_value=True)
+
+    result = o.execute_rest_turn(
+        None,
+        device,
+        dict(brain="onnx", model_path="alphaark", map_id="m10", strategy_id="band_bonus", auto_ready=False),
+    )
+    assert calls["n"] == 2
+    assert calls["reset"] == 1
+    o._self_heal_alphaark_state.assert_called_once()
+    assert not o.read_manual_control()["paused"]
+    assert result["actions"] == ["结束采购，规划站位"]
+
+
+def test_alphaark_auto_reconcile_respects_max_heals_and_hard_blocks(demo, monkeypatch):
+    o, b, r, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    r.rows = [dict(kind="end")]
+    o._verify_turn_money = Mock(return_value=5)
+    o._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    # 1) 硬阻断错误绝不触发自动对账
+    for msg in ("晋升界面提示满员，未自动卖人", "余额被手动锁定，无法核对连续交易，请先解除", "收到人工指令，暂停当前操作"):
+        assert not o._can_auto_reconcile_alphaark(AlphaArkError(msg), {}, 0)
+
+    # 2) 可自愈错误超过单回合上限（默认 3 次）后必须安全暂停，避免死循环
+    monkeypatch.setattr(AlphaArkTurn, "step", Mock(side_effect=AlphaArkError("场上 [1, 1] 无法确认占用")))
+    o._self_heal_alphaark_state = Mock(return_value=True)
+    result = o.execute_rest_turn(
+        None,
+        device,
+        dict(brain="onnx", model_path="alphaark", map_id="m10", strategy_id="band_bonus", auto_ready=False),
+    )
+    assert o._self_heal_alphaark_state.call_count == 3
+    assert o.read_manual_control()["paused"]
+    assert "无法确认占用" in result["reason"]
+
+
+def test_self_heal_alphaark_state_rebuilds_board_elite_and_equips_from_detail_panel(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    actor = Mock(w=1280, h=720)
+
+    # 模拟 R5 卖出后触发三合一并弹出免费 4 阶晋升：场上只剩 (3,3) 精锐拜松 + (4,3) 霜叶，整备空，装备 #4 有灵巧涡轮手套
+    st.in_promo_pick = True
+    st.money = 4
+    st.remaining_deploy = b.env.deploy_cap - 2
+    o.match_map_id = "m10"
+    o.board_unit_records = {(2, 3): "拜松", (3, 3): "拜松", (4, 3): "霜叶"}
+    o.occupied_board_cells = {(2, 3), (3, 3), (4, 3)}
+    o.board_unit_meta = {
+        (2, 3): {"name": "拜松", "elite": False, "facing": "right", "equips": []},
+        (3, 3): {"name": "拜松", "elite": False, "facing": "down", "equips": []},
+        (4, 3): {"name": "霜叶", "elite": False, "facing": "left", "equips": []},
+    }
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.read_state = Mock(return_value=st)
+    o.vision.scan_board = Mock(return_value=BoardScan((), {}, {(3, 3): 0.9, (4, 3): 0.88}))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 3), (4, 3), (2, 3)])
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    o._scan_equip_slots_safe = Mock(return_value=[4])
+
+    def fake_inspect(_ctx, _ctrl, _actor, pt, expected_kind="operator", label="", **_kw):
+        if expected_kind == "equipment":
+            return DetailPanelReading("灵巧涡轮手套", "equipment", confidence=1.0, elite=0, panel_opened=True)
+        if "(3, 3)" in label:
+            return DetailPanelReading("拜松", "operator", confidence=1.0, elite=1, equips=["精准狙击镜"], panel_opened=True)
+        if "(4, 3)" in label:
+            return DetailPanelReading("霜叶", "operator", confidence=1.0, elite=0, equips=[], panel_opened=True)
+        return DetailPanelReading(None, None, confidence=0.0, panel_opened=False)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    healed = o._self_heal_alphaark_state(
+        object(),
+        device,
+        actor,
+        b,
+        1.0,
+        set(),
+        o._state_round_token(st),
+        reason="回合、镜头或详情遮挡发生变化，停止触控",
+        heal_idx=1,
+    )
+    assert healed is True
+    assert o.board_unit_records == {(3, 3): "拜松", (4, 3): "霜叶"}
+    assert o.board_unit_meta[(3, 3)]["elite"] is True
+    assert o.board_unit_meta[(3, 3)]["facing"] == "down"
+    assert o.board_unit_meta[(3, 3)]["equips"] == ["精准狙击镜"]
+    assert o.live_bench_slots == []
+    assert 4 in o._inspected_equip_cache and o._inspected_equip_cache[4].name == "灵巧涡轮手套"
+
+
+def test_pre_move_below_overlap_probe_allows_empty_and_blocks_real_unit(demo):
+    import numpy as np
+    from agent.main import _BoardDeployment
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    actor = Mock()
+    actor.w, actor.h = 1280, 720
+    actor.dry_run = False
+    dep = _BoardDeployment(o, object(), device, actor, b, st, 1.0, set(), lambda s: True)
+    dep.frame = Mock(return_value=np.zeros((720, 1280, 3), np.uint8))
+    dep.last_scan_frame = np.zeros((720, 1280, 3), np.uint8)
+    dep.scan = Mock(return_value=(True, []))
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[])
+    o._operator_tile_allowed = Mock(return_value=True)
+
+    p_empty = np.zeros((30, 36), np.uint8)
+    p_unit = np.full((30, 36), 180, np.uint8)
+    # (0, 2) 下方有真实干员（如异客 IV 徽标遮挡），导致空格 (0, 1) 持续报 0.61
+    busy_scores = {(2, 2): 0.90, (0, 2): 0.82, (0, 1): 0.61}
+    busy_patches = {(2, 2): p_unit, (0, 2): p_unit, (0, 1): p_empty}
+    after_patches = {(2, 2): p_empty, (0, 2): p_unit, (0, 1): p_unit}
+    after_scores = {(0, 2): 0.82, (0, 1): 0.91}
+
+    # Case A: 详情复核确认为空格 -> 放行拖动并正常确认落格 (0, 1)
+    def make_busy():
+        return BoardScan((), dict(busy_patches), dict(busy_scores))
+
+    dep._grid_frame = Mock(side_effect=[
+        make_busy(), make_busy(), make_busy(), make_busy(),
+        BoardScan((), dict(after_patches), dict(after_scores)),
+        BoardScan((), dict(after_patches), dict(after_scores)),
+    ])
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, None, 0.0, panel_opened=False))
+    landed, _, _ = dep.place(None, "空弦", (0, 1), "right", source=(2, 2))
+    assert landed == (0, 1)
+    actor.move_board_unit.assert_called_once()
+    o.inspect_point_via_detail.assert_called_once()
+
+    # Case B: 详情复核发现目标格确有未记账干员 -> 必须继续阻断，绝不拖动撞人
+    actor.move_board_unit.reset_mock()
+    dep._grid_frame = Mock(side_effect=[make_busy(), make_busy(), make_busy()])
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading("地灵", "operator", 1.0, panel_opened=True))
+    landed2, _, _ = dep.place(None, "空弦", (0, 1), "right", source=(2, 2))
+    assert landed2 is None
+    assert "画面显示目标格有人" in dep.move_blocked
+    actor.move_board_unit.assert_not_called()
+
+
+def test_rejected_equip_drag_blocks_pair_and_falls_back_to_next_model_candidate(demo):
+    from agent.alphaark_live import _EQUIP_REJECTED
+
+    o, b, r, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor, t.st, t.locked = Mock(history=[]), st, set()
+    t._confirm, t.current = Mock(), Mock()
+    t._bag = Mock(return_value={3})
+    o._check_auto_input = Mock()
+    o._last_detected_equip_occ = [3]
+    o._inspected_equip_cache[3] = DetailPanelReading("维式重锤", "equipment", confidence=1.0)
+    seat = b.observe(o, st)
+    target_uid = b.board_uid((4, 3))
+
+    # 1) 两帧确认仍在原槽（目标满装拒收）-> 返回 _EQUIP_REJECTED 且记录屏蔽配对，不抛错、不扣槽
+    o._checked_equip_drag = Mock(return_value=("frame", [3]))
+    assert t._equip(seat.identity(303), seat.identity(target_uid)) is _EQUIP_REJECTED
+    assert (3, target_uid) in t._rejected_equips
+    assert o._last_detected_equip_occ == [3]
+
+    # 2) 下一步模型候选自动跳过已拒收配对，顺延到模型 #2 候选
+    r.rows = [
+        {"kind": "equip", "item": 303, "target": target_uid},
+        {"kind": "end"},
+    ]
+    choice = b.decide(seat, st, rejected_equips=t._rejected_equips)
+    assert choice.kind == "end"
+    assert "已拒收" in b.last_decision["reason"]
+
+    # 3) 若 _checked_equip_drag 返回 None（无法确认是否消耗）-> 仍严格抛 AlphaArkError
+    o._checked_equip_drag = Mock(return_value=None)
+    with pytest.raises(AlphaArkError, match="未能确认.*是否消耗"):
+        t._equip(seat.identity(303), seat.identity(target_uid))
+
+
+def test_self_heal_preserves_existing_equips_when_detail_panel_returns_empty(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    actor = Mock(w=1280, h=720)
+
+    st.remaining_deploy = b.env.deploy_cap - 1
+    o.match_map_id = "m10"
+    o.board_unit_records = {(3, 3): "拜松"}
+    o.occupied_board_cells = {(3, 3)}
+    o.board_unit_meta = {
+        (3, 3): {
+            "name": "拜松",
+            "elite": True,
+            "facing": "down",
+            "equips": ["灵巧涡轮手套", "精准狙击镜"],
+            "equip_items": [
+                {"name": "灵巧涡轮手套", "elite": False},
+                {"name": "精准狙击镜", "elite": False},
+            ],
+        }
+    }
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.read_state = Mock(return_value=st)
+    o.vision.scan_board = Mock(return_value=BoardScan((), {}, {(3, 3): 0.9}))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 3)])
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+    # 详情栏未读出 equips（返回 []），应保留同格同干员既有装备
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("拜松", "operator", confidence=1.0, elite=1, equips=[], panel_opened=True)
+    )
+    healed = o._self_heal_alphaark_state(
+        object(), device, actor, b, 1.0, set(), o._state_round_token(st), reason="测试", heal_idx=1
+    )
+    assert healed is True
+    assert o.board_unit_meta[(3, 3)]["equips"] == ["灵巧涡轮手套", "精准狙击镜"]
+
+
+def test_read_equip_replace_cancel_detects_modal_and_returns_close_point(demo):
+    import numpy as np
+    from agent.vision import OcrBox, StrongholdVision
+    from agent.onnx_brain import resolve_data_dir
+
+    o, _, _, _, _ = demo
+    img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    vis_hit = StrongholdVision(
+        o.geo,
+        resolve_data_dir(),
+        ocr_fn=lambda _im, roi: [OcrBox("装备已满，请选择已穿戴装备销毁并替换", roi.x + 20, roi.y + 30, 300, 28, 0.99)],
+    )
+    pt = vis_hit.read_equip_replace_cancel(None, img)
+    assert pt is not None
+    assert abs(pt.x - round(1280 * 0.9609)) <= 1
+    assert abs(pt.y - round(720 * 0.2620)) <= 1
+
+    vis_miss = StrongholdVision(
+        o.geo,
+        resolve_data_dir(),
+        ocr_fn=lambda _im, roi: [OcrBox("剩余可放置角色：2", roi.x + 10, roi.y + 10, 120, 24, 0.99)],
+    )
+    assert vis_miss.read_equip_replace_cancel(None, img) is None
+
+
+def test_checked_equip_drag_dismisses_equip_full_modal_and_returns_slot_unconsumed(demo):
+    import numpy as np
+    from agent.geometry import PixelPoint
+    from agent.vision import EquipSlotReading
+
+    o, _, _, _, device = demo
+    o._last_observed_ocr_round = 11
+    o._last_observed_question_round = False
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True})
+    frame = np.full((720, 1280, 3), 80, dtype=np.uint8)
+    frame[0:10, 0:10] = 200
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+
+    st_exp = SimpleNamespace(
+        is_rest_phase=True, is_battle=False, is_ready=False, shop_expanded=True,
+        round_num=11, in_promo_pick=False, is_question_round=False,
+    )
+    st_modal = SimpleNamespace(
+        is_rest_phase=True, is_battle=False, is_ready=False, shop_expanded=False,
+        round_num=11, in_promo_pick=False, is_question_round=False,
+    )
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_shop_expanded = Mock(return_value=False)
+    o.vision.read_state = Mock(side_effect=[st_exp, st_modal, st_exp, st_exp])
+    o.vision.read_equip_replace_cancel = Mock(return_value=PixelPoint(1230, 189))
+    o._scan_equip_slots_safe = Mock(return_value=[4])
+    o._last_equip_readings = [EquipSlotReading(slot=4, occupied=True, occluded=False)]
+
+    actor = Mock(w=1280, h=720)
+    res = o._checked_equip_drag(
+        object(), device, actor, 4, (4, 1), [4], expanded=True, scale=1.0, locked=False
+    )
+    assert res is not None and res[1] == [4]
+    actor.click.assert_called_once_with(PixelPoint(1230, 189), "取消装备已满替换弹窗")
+    actor.ensure_shop_open.assert_called_once_with(False)
+
+
+def test_hand_shifted_right_detects_smooth_boss_bench_left_edge_with_one_or_zero_units(demo):
+    import numpy as np
+
+    o, _, _, _, _ = demo
+    geo = o.geo
+    h, w = 720, 1280
+    hand = geo.roi_hand_area(w, h, 1.0)
+    width = hand.w / 10.0
+
+    # 1) 常规平滑木板整备区（从 hand.x 起亮）：应判定为未右移 (False)
+    normal = np.full((h, w, 3), 70, dtype=np.uint8)
+    normal[hand.y:hand.y + hand.h, hand.x:hand.x + hand.w] = 140
+    geo.update_viewport_from_image(normal)
+    assert geo.bench_shifted_right(w, h) is False
+    assert geo._expanded_col_shift(w, h, shop_expanded=True) == 0.0
+
+    # 2) 首领战平滑木板整备区（右移 +0.5 格，0 个整备干员）：应判定为右移 (True, dx=0.5)
+    boss = np.full((h, w, 3), 70, dtype=np.uint8)
+    shift_px = int(round(width * 0.50))
+    boss[hand.y:hand.y + hand.h, hand.x + shift_px:min(w, hand.x + hand.w + shift_px)] = 140
+    geo.update_viewport_from_image(boss)
+    assert geo.bench_shifted_right(w, h) is True
+    assert geo._expanded_col_shift(w, h, shop_expanded=True) == 0.5
+
+    # 3) 全黑/弹窗平坦图：应判定为未右移 (False)
+    blank = np.full((h, w, 3), 40, dtype=np.uint8)
+    geo.update_viewport_from_image(blank)
+    assert geo.bench_shifted_right(w, h) is False
+
+
+def test_mid_round_upgrade_empty_shop_accepted_with_explicit_sold_slots(demo):
+    from agent.onnx_brain import ACT_BUY_START
+
+    o, b, r, st, _ = demo
+    st.level, st.shop_capacity = 1, 4
+    st.shop_cards = {pos: ShopSlotReading(pos, "拜松", "operator") for pos in range(2, 6)}
+    b.sync_live_state(st)
+    b.observe(o, st)
+    # 1本先买 #3，再升 2 本解锁空槽 #1（游戏原生显示 [NO INFO]），随后买完 #4/#5/#2
+    b.apply_shadow_action(ACT_BUY_START + 3)
+    st.level, st.shop_capacity = 2, 5
+    for pos in (4, 5, 2):
+        b.apply_shadow_action(ACT_BUY_START + pos)
+    st.shop_cards.clear()
+
+    # 无显式空槽证据时（疑似 OCR 漏读）必须继续拦截
+    st.sold_shop_slots = []
+    with pytest.raises(AlphaArkError, match="商店卡牌均未确认"):
+        b.observe(o, st)
+
+    # 实测全部 5 槽均为显式空槽 [NO INFO] 且无待核卡位时，应接受合法买空
+    st.sold_shop_slots = [1, 2, 3, 4, 5]
+    seat = b.observe(o, st)
+    assert seat.slots == {}
+
+    # 若仍有待核卡位，仍须拦截
+    st.uncertain_shop_slots = [1]
+    with pytest.raises(AlphaArkError, match="商店卡牌均未确认"):
+        b.observe(o, st)
+
+
+def test_vision_read_state_reports_classic_sold_shop_slots_on_r4_screenshot():
+    from pathlib import Path
+    import cv2
+    import numpy as np
+    from agent.geometry import StrongholdGeometry
+    from agent.onnx_brain import resolve_data_dir
+    from agent.vision import OcrBox, StrongholdVision
+
+    shot = Path(__file__).resolve().parents[1] / "debug" / "relay1216" / "solo_iter1_r4_shop_empty" / "last_self_check.png"
+    if not shot.is_file():
+        pytest.skip("缺少 R4 空商店实机截图样本")
+    raw = cv2.imdecode(np.fromfile(str(shot), dtype=np.uint8), cv2.IMREAD_COLOR)
+    img = cv2.resize(raw, (1280, 720))
+    data_dir = resolve_data_dir()
+    vis = StrongholdVision(StrongholdGeometry(data_dir), data_dir)
+
+    # 注入最小 OCR 桩仅返回横幅、就绪与等级，验证 read_state 在无卡名时正确输出 sold_shop_slots
+    def stub_ocr(_img, rect):
+        if rect.y < 80 and rect.x < 900:
+            return [OcrBox("回合4休息一下18", rect.x + 10, rect.y + 10, 120, 24)]
+        if rect.x > 1050 and rect.y < 140:
+            return [OcrBox("准备就绪", rect.x + 10, rect.y + 10, 80, 24)]
+        return []
+
+    vis._custom_ocr_fn = stub_ocr
+    st = vis.read_state(None, img, read_shop=True)
+    assert st.shop_expanded is True
+    assert st.shop_cards == {}
+    assert st.uncertain_shop_slots == []
+    assert st.sold_shop_slots == [1, 2, 3, 4, 5]
+
+
+def test_resume_roster_tolerates_confirmed_bench_summon_flicker(demo):
+    from agent.actions import NativeMaaActions
+    from agent.main import _AutoInputStopped
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m06"
+    b.set_map("m06")
+    o.board_unit_records.clear()
+    o.occupied_board_cells.clear()
+    o.board_unit_meta.clear()
+    st.round_num = 4
+    st.remaining_deploy = 7  # deploy_cap=8 -> expected=1
+
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False)
+    o.vision.recognize_board_map = Mock(return_value=("m06", 0.99, 0.2))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 3)])
+    o.vision.read_state = Mock(return_value=st)
+    # 初始扫描整备 [8, 9]，终帧召唤物 #8 闪烁掉出变成 [9]
+    bench_scans = iter([[8, 9], [9]])
+    o._scan_bench_slots_safe = Mock(side_effect=lambda *a, **kw: next(bench_scans, [9]))
+    # 仅当 occupied_bench_slots 不含 #8 时才会露出被遮挡装备 #4；传入 extra_bench={8} 应保持一致 []
+    o._scan_equip_slots_safe = Mock(side_effect=lambda *a, **kw: [] if 8 in (kw.get("occupied_bench_slots") or ()) else [4])
+
+    def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        if "场上" in lbl:
+            return DetailPanelReading("拜松", "operator", 1.0, elite=1, panel_opened=True)
+        if "#8" in lbl:
+            return DetailPanelReading("全自动造型仪", "summon", 1.0, panel_opened=True)
+        return DetailPanelReading("镜匠", "operator", 1.0, elite=0, panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    assert o._recover_missing_roster(object(), device, actor, b, st, device.image, 1.0, set()) is True
+    assert not o.read_manual_control()["paused"]
+    assert 8 in o.live_bench_summon_slots
+    assert o.live_bench_slots == [(9, "镜匠")]
+
+    # 若真实非召唤物整备槽 #9 消失或新增 #7，仍必须暂停拦截
+    o.board_unit_records.clear()
+    o.occupied_board_cells.clear()
+    bad_scans = iter([[8, 9], [7, 8, 9]])
+    o._scan_bench_slots_safe = Mock(side_effect=lambda *a, **kw: next(bad_scans, [7, 8, 9]))
+    with pytest.raises(_AutoInputStopped):
+        o._recover_missing_roster(object(), device, actor, b, st, device.image, 1.0, set())
+    assert o.read_manual_control()["paused"]
+
+
+def test_equip_post_drag_detail_check_distinguishes_shifted_or_badge_ghost_from_rejection(demo):
+    import numpy as np
+    from agent.alphaark_live import _EQUIP_REJECTED
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor, t.st, t.locked = Mock(w=1280, h=720, history=[]), st, set()
+    t._confirm, t.current, t._avoid = Mock(), Mock(), Mock(return_value=set())
+    t._bag = Mock(return_value={4})
+    o._check_auto_input = Mock()
+    target_uid = b.board_uid((4, 3))
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    o._checked_equip_drag = Mock(return_value=(frame, [4]))
+
+    # 1) 装备已消耗但原槽被下方角标伪占（无装备详情）-> 确认消耗、清缓存并加入 _unreadable
+    o._last_detected_equip_occ = [4]
+    o._inspected_equip_cache[4] = DetailPanelReading("维式重锤", "equipment", confidence=1.0)
+    seat = b.observe(o, st)
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, "equipment", 0.0, panel_opened=False))
+    assert t._equip(seat.identity(304), seat.identity(target_uid)) is None
+    assert 4 not in o._inspected_equip_cache
+    assert ("unknown_bag", 4) in t._unreadable
+    assert (4, target_uid) not in t._rejected_equips
+
+    # 2) 原装备已消耗且相邻装备顺移补位到 #4 -> 确认消耗并用新装备替换缓存
+    o._last_detected_equip_occ = [4]
+    o._inspected_equip_cache[4] = DetailPanelReading("维式重锤", "equipment", confidence=1.0)
+    seat2 = b.observe(o, st)
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading("盟约之币", "equipment", 1.0, panel_opened=True))
+    assert t._equip(seat2.identity(304), seat2.identity(target_uid)) is None
+    assert o._inspected_equip_cache[4].name == "盟约之币"
+    assert (4, target_uid) not in t._rejected_equips
+
+    # 3) 详情仍为同名原装备 -> 确认为真实拒收，加入 _rejected_equips 并返回 _EQUIP_REJECTED
+    o._last_detected_equip_occ = [4]
+    o._inspected_equip_cache[4] = DetailPanelReading("维式重锤", "equipment", confidence=1.0)
+    seat3 = b.observe(o, st)
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading("维式重锤", "equipment", 1.0, panel_opened=True))
+    assert t._equip(seat3.identity(304), seat3.identity(target_uid)) is _EQUIP_REJECTED
+    assert (4, target_uid) in t._rejected_equips
+
+
+def test_self_heal_stops_board_scan_once_expected_operators_confirmed(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    actor = Mock(w=1280, h=720)
+    st.remaining_deploy = b.env.deploy_cap - 1
+    o.match_map_id = "m10"
+    o.board_unit_records = {(3, 3): "拜松"}
+    o.occupied_board_cells = {(3, 3)}
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.read_state = Mock(return_value=st)
+    o.vision.scan_board = Mock(return_value=BoardScan((), {}, {(3, 3): 0.9, (4, 0): 0.6}))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 3), (4, 0)])
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+
+    clicked_labels = []
+
+    def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+        clicked_labels.append(kw.get("label", ""))
+        return DetailPanelReading("拜松", "operator", confidence=1.0, elite=1, equips=[], panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    healed = o._self_heal_alphaark_state(
+        object(), device, actor, b, 1.0, set(), o._state_round_token(st), reason="测试", heal_idx=1
+    )
+    assert healed is True
+    assert clicked_labels == ["自动对账场上(3, 3)"]
+
+
+def test_resume_roster_skips_ghost_equip_slot_without_detail_panel(demo):
+    from agent.actions import NativeMaaActions
+    from agent.main import _AutoInputStopped
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m06"
+    b.set_map("m06")
+    o.board_unit_records.clear()
+    o.occupied_board_cells.clear()
+    o.board_unit_meta.clear()
+    st.round_num = 8
+    st.remaining_deploy = 7
+
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False)
+    o.vision.recognize_board_map = Mock(return_value=("m06", 0.99, 0.2))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 3)])
+    o.vision.read_state = Mock(return_value=st)
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    # 首帧伪占装备格 #4，终帧恢复 []；点击 #4 无详情栏应安全跳过
+    bag_scans = iter([[4], []])
+    o._scan_equip_slots_safe = Mock(side_effect=lambda *a, **kw: next(bag_scans, []))
+
+    def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+        if "装备" in kw.get("label", ""):
+            return DetailPanelReading(None, "equipment", 0.0, panel_opened=False)
+        return DetailPanelReading("拜松", "operator", 1.0, elite=1, panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    assert o._recover_missing_roster(object(), device, actor, b, st, device.image, 1.0, set()) is True
+    assert not o.read_manual_control()["paused"]
+    assert o._inspected_equip_cache == {}
+    assert o._last_detected_equip_occ == []
+
+    # 若点击装备格弹出详情栏但读不出有效装备名（panel_opened=True, name=None），仍须严格暂停
+    o.board_unit_records.clear()
+    o.occupied_board_cells.clear()
+    o._scan_equip_slots_safe = Mock(return_value=[4])
+    o.inspect_point_via_detail = Mock(
+        side_effect=lambda *a, **kw: (
+            DetailPanelReading(None, "equipment", 0.0, panel_opened=True)
+            if "装备" in kw.get("label", "")
+            else DetailPanelReading("拜松", "operator", 1.0, elite=1, panel_opened=True)
+        )
+    )
+    with pytest.raises(_AutoInputStopped):
+        o._recover_missing_roster(object(), device, actor, b, st, device.image, 1.0, set())
+    assert o.read_manual_control()["paused"]
+
+
+def test_self_heal_checks_known_board_cells_before_visual_noise_and_breaks_at_expected(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    actor = Mock(w=1280, h=720)
+    st.remaining_deploy = b.env.deploy_cap - 1
+    o.match_map_id = "m10"
+    o.board_unit_records = {(3, 1): "拜松"}
+    o.occupied_board_cells = {(3, 1)}
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.read_state = Mock(return_value=st)
+    # (3, 0) 排在视觉列表最前且若被点到会返回异常 panel_opened=True, name=None
+    o.vision.scan_board = Mock(return_value=BoardScan((), {}, {(3, 0): 0.65, (3, 1): 0.92}))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 0), (3, 1)])
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+
+    clicked = []
+
+    def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        clicked.append(lbl)
+        if "(3, 0)" in lbl:
+            return DetailPanelReading(None, "operator", 0.0, panel_opened=True)
+        return DetailPanelReading("拜松", "operator", 1.0, elite=1, equips=[], panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    healed = o._self_heal_alphaark_state(
+        object(), device, actor, b, 1.0, set(), o._state_round_token(st), reason="测试", heal_idx=1
+    )
+    assert healed is True
+    assert clicked == ["自动对账场上(3, 1)"]
+
+
+def test_remove_board_sale_confirms_when_below_unit_keeps_source_visually_lit(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m06"
+    b.set_map("m06")
+    o.board_unit_records = {(3, 2): "拜松", (3, 3): "角峰"}
+    o.occupied_board_cells = {(3, 2), (3, 3)}
+    o.board_unit_meta = {
+        (3, 2): {"name": "拜松", "elite": False, "facing": "right", "equips": []},
+        (3, 3): {"name": "角峰", "elite": False, "facing": "right", "equips": []},
+    }
+    o.live_bench_summon_slots = {8: {"name": "全自动造型仪", "kind": "summon", "confidence": 1.0}}
+    st.money = 1
+    st.remaining_deploy = 0
+
+    t = AlphaArkTurn(o, b, object(), device, 1.0, set())
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    t.actor = Mock(w=1280, h=720, history=[])
+    t.st = st
+    t.current = Mock(return_value=frame)
+    t._confirm = Mock()
+    # 整备 #8 已知召唤物在操作前漏检、操作后帧间闪现重现 [8, 9]
+    hand_seq = iter([{9}, {8, 9}, {8, 9}, {9}])
+    t._hand = Mock(side_effect=lambda _im: next(hand_seq, {9}))
+    dep = Mock()
+    # 卖出 (3, 2) 后下方 (3, 3) 角标使 (3, 2) 仍保持在 scores 中
+    dep._grid_frame = Mock(return_value=BoardScan((), {}, {(3, 2): 0.85, (3, 3): 0.92}))
+    t._deployment = Mock(return_value=dep)
+    o.vision.read_money = Mock(return_value=2)
+    o.vision.read_state = Mock(return_value=SimpleNamespace(remaining_deploy=1))
+    o._check_auto_input = Mock()
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, "operator", 0.0, panel_opened=False))
+
+    piece = {"name": "拜松", "uid": b.board_uid((3, 2)), "cell": [3, 2], "elite": False, "items": []}
+    t._remove(piece, sale=True)
+    assert (3, 2) not in o.board_unit_records
+    o.inspect_point_via_detail.assert_called_once()
+
+    # 若详情点击 (3, 2) 仍看到原干员（未卖掉），必须严格抛 AlphaArkError
+    o.board_unit_records[(3, 2)] = "拜松"
+    o.occupied_board_cells.add((3, 2))
+    t._hand = Mock(return_value={9})
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading("拜松", "operator", 1.0, panel_opened=True))
+    with pytest.raises(AlphaArkError, match="离场结果无法确认"):
+        t._remove(piece, sale=True)
+
+
+def test_self_heal_rereads_remaining_deploy_when_initial_count_lags_board_rows(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    actor = Mock(w=1280, h=720)
+    o.match_map_id = "m10"
+    o.board_unit_records = {(3, 3): "拜松"}
+    o.occupied_board_cells = {(3, 3)}
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    # 初帧 remaining_deploy 滞后少 1（期望 2 人），实查仅 1 人后终帧补读更新为正确剩余人数（期望 1 人）
+    st_lag = SimpleNamespace(**{**st.__dict__, "remaining_deploy": b.env.deploy_cap - 2})
+    st_ok = SimpleNamespace(**{**st.__dict__, "remaining_deploy": b.env.deploy_cap - 1})
+    reads = iter([st_lag, st_lag, st_ok, st_ok])
+    o.vision.read_state = Mock(side_effect=lambda *a, **kw: next(reads, st_ok))
+    o.vision.scan_board = Mock(return_value=BoardScan((), {}, {(3, 3): 0.92}))
+    o.vision.rank_board_candidates = Mock(return_value=[(3, 3)])
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("拜松", "operator", 1.0, elite=1, equips=[], panel_opened=True)
+    )
+    healed = o._self_heal_alphaark_state(
+        object(), device, actor, b, 1.0, set(), o._state_round_token(st_ok), reason="测试", heal_idx=1
+    )
+    assert healed is True
+    assert o.board_unit_records == {(3, 3): "拜松"}
+
+
+def test_pre_move_side_neighbor_and_mire_probe_allows_empty_and_blocks_real_unit(demo):
+    import numpy as np
+    from agent.main import _BoardDeployment
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m06"
+    b.set_map("m06")
+    actor = Mock()
+    actor.w, actor.h = 1280, 720
+    actor.dry_run = False
+    dep = _BoardDeployment(o, object(), device, actor, b, st, 1.0, set(), lambda s: True)
+    dep.frame = Mock(return_value=np.zeros((720, 1280, 3), np.uint8))
+    dep.last_scan_frame = np.zeros((720, 1280, 3), np.uint8)
+    dep.scan = Mock(return_value=(True, []))
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[])
+    o._operator_tile_allowed = Mock(return_value=True)
+
+    p_empty = np.zeros((30, 36), np.uint8)
+    p_unit = np.full((30, 36), 180, np.uint8)
+    # 模拟 m06 (4,2) 沼泽格且左侧 (3,2) 站着干员，导致空位 (4,2) 持续报 0.75（正下方 (4,3) 为空）
+    busy_scores = {(3, 2): 0.88, (4, 2): 0.75}
+    busy_patches = {(3, 2): p_unit, (4, 2): p_empty}
+    after_patches = {(3, 2): p_empty, (4, 2): p_unit}
+    after_scores = {(4, 2): 0.90}
+
+    def make_busy():
+        return BoardScan((), dict(busy_patches), dict(busy_scores))
+
+    # Case A: 详情复核确认为空格 -> 放行拖动并确认落格 (4,2)
+    dep._grid_frame = Mock(side_effect=[
+        make_busy(), make_busy(), make_busy(), make_busy(),
+        BoardScan((), dict(after_patches), dict(after_scores)),
+        BoardScan((), dict(after_patches), dict(after_scores)),
+    ])
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, None, 0.0, panel_opened=False))
+    landed, _, _ = dep.place(None, "隐德来希", (4, 2), "left", source=(3, 2))
+    assert landed == (4, 2)
+    actor.move_board_unit.assert_called_once()
+    o.inspect_point_via_detail.assert_called_once()
+
+    # Case B: 详情复核发现目标格确有未记账干员 -> 依然严格阻断，绝不拖动
+    actor.move_board_unit.reset_mock()
+    dep._grid_frame = Mock(side_effect=[make_busy(), make_busy(), make_busy()])
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading("地灵", "operator", 1.0, panel_opened=True))
+    landed2, _, _ = dep.place(None, "隐德来希", (4, 2), "left", source=(3, 2))
+    assert landed2 is None
+    assert "画面显示目标格有人" in dep.move_blocked
+    actor.move_board_unit.assert_not_called()
+
+
+def test_equip_consumable_opening_promo_shop_confirms_and_invalidates_shop(demo):
+    import numpy as np
+    from agent.main import _AutoInputStopped
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True, "click_inspect_uncertain": True})
+    o._last_observed_ocr_round = st.round_num
+    o._last_observed_question_round = False
+    o._shop_inspect_cache[0] = (DetailPanelReading("旧卡", "operator", 1.0), "confirmed")
+    o._inspected_shop_sig = (st.round_num, "terminal")
+    o._inspected_equip_cache[0] = DetailPanelReading("一次性促销券", "equipment", 1.0, equip_role="special")
+    o.live_bench_slots = [(1, "霜叶")]
+    o.live_bench_meta = {1: {"name": "霜叶", "elite": False, "equips": [], "equip_items": []}}
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.st = st
+    t.locked = set()
+    t.actor = Mock(w=1280, h=720, dry_run=False)
+    dragged = {"done": False}
+    t.actor.equip_to_pixel = Mock(side_effect=lambda *a, **kw: dragged.update(done=True))
+    t.current = Mock(return_value=frame)
+    t._confirm = Mock(return_value=DetailPanelReading("一次性促销券", "equipment", 1.0, panel_opened=True))
+    t._hand = Mock(return_value={1})
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    st_promo = SimpleNamespace(**{**st.__dict__, "in_promo_pick": True})
+    o.vision.read_state = Mock(side_effect=lambda *a, **kw: st_promo if dragged["done"] else st)
+    o._scan_equip_slots_safe = Mock(side_effect=lambda *a, **kw: [] if dragged["done"] else [0])
+    o._last_equip_readings = []
+    b.record = Mock()
+
+    # Case A: 一次性促销券（consumed_on_equip）拖后切入 in_promo_pick 且 #0 清空 -> 正常确认消耗并失效商店缓存
+    eq = {"slot": 0, "name": "一次性促销券", "elite": False}
+    tgt = {"slot": 1, "name": "霜叶", "items": [], "uid": 101}
+    assert t._equip(eq, tgt) is None
+    assert 0 not in o._inspected_equip_cache
+    assert o._shop_inspect_cache == {}
+    assert o._inspected_shop_sig is None
+    assert o.live_bench_meta[1]["equips"] == []
+    assert not o.read_manual_control()["paused"]
+
+    # Case B: 永久装备（非消耗品）拖后意外切入 in_promo_pick -> 仍必须按离开原休整回合拦截
+    dragged["done"] = False
+    o._inspected_equip_cache[0] = DetailPanelReading("坚守盾牌", "equipment", 1.0, equip_role="tank")
+    with pytest.raises(_AutoInputStopped, match="穿装复核时已离开原休整回合"):
+        t._equip({"slot": 0, "name": "坚守盾牌", "elite": False}, tgt)
+
+
+def test_equip_post_drag_detail_check_with_3d_frame_handles_shift_and_ghost(demo):
+    import numpy as np
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True, "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.st = st
+    t.locked = set()
+    t.actor = Mock(w=1280, h=720, dry_run=False)
+    t.current = Mock(return_value=frame)
+    t._confirm = Mock(return_value=DetailPanelReading("源石溶剂", "equipment", 1.0, panel_opened=True))
+    t._hand = Mock(return_value={1})
+    t._bag = Mock(return_value={3})
+    o.board_unit_records = {(2, 2): "霜叶"}
+    o.occupied_board_cells = {(2, 2)}
+    o._checked_equip_drag = Mock(return_value=(frame, [3]))
+    b.record = Mock()
+
+    eq = {"slot": 3, "name": "源石溶剂", "elite": False}
+    tgt = {"slot": 1, "name": "霜叶", "items": [], "uid": 101}
+
+    # Case A: 3D 帧触发穿装后详情核对 -> 顺移补位为另一装备「简易通讯机」
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("简易通讯机", "equipment", 1.0, panel_opened=True)
+    )
+    assert t._equip(eq, tgt) is None
+    assert o._inspected_equip_cache[3].name == "简易通讯机"
+
+    # Case B: 3D 帧触发穿装后详情核对 -> 空位伪占（panel_opened=False）
+    o._inspected_equip_cache[3] = DetailPanelReading("源石溶剂", "equipment", 1.0, panel_opened=True)
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, None, 0.0, panel_opened=False))
+    assert t._equip(eq, tgt) is None
+    assert 3 not in o._inspected_equip_cache
+    assert ("unknown_bag", 3) in t._unreadable
+
+
+def test_auto_next_subsequent_match_ignores_stale_cfg_map_id(demo):
+    import numpy as np
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "paused": False})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    st_r1 = SimpleNamespace(**{**st.__dict__, "round_num": 1, "is_ready": False, "is_battle": False})
+    o.vision.read_state = Mock(return_value=st_r1)
+    o.vision.recognize_board_map = Mock(return_value=("m02", 22.0, 5.5))
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[])
+    o._scan_bench_slots_safe = Mock(return_value=[])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+    o._get_brain = Mock(return_value=b)
+    b.begin_rest_turn = Mock()
+    b.sync_live_state = Mock()
+    b.is_alphaark = False
+    o._preview_rest_turn = Mock(return_value={})
+
+    # Case A: 第 2 局（_matches_finished=1）即使启动参数带着旧局 map_id="m06"，也必须自动识别锁定新地图 m02
+    o._matches_finished = 1
+    o.reset_match_state()
+    o._run_rest_turn(
+        object(), device,
+        {"map_id": "m06", "strategy_id": "band_bonus", "auto_ready": False, "max_actions_per_round": 1, "dry_run": True},
+    )
+    assert o.match_map_id == "m02"
+    assert b.env.map_data.map_id == "m02"
+
+    # Case B: 第 1 局（_matches_finished=0）仍尊重启动参数显式指定的 map_id="m06"
+    o._matches_finished = 0
+    o.reset_match_state()
+    o._run_rest_turn(
+        object(), device,
+        {"map_id": "m06", "strategy_id": "band_bonus", "auto_ready": False, "max_actions_per_round": 1, "dry_run": True},
+    )
+    assert o.match_map_id == "m06"
+    assert b.env.map_data.map_id == "m06"
+
+
+def test_checked_equip_drag_retries_dismiss_when_first_click_eaten_by_animation(demo):
+    import numpy as np
+    from agent.geometry import PixelPoint
+    from agent.vision import EquipSlotReading
+
+    o, _, _, _, device = demo
+    o._last_observed_ocr_round = 15
+    o._last_observed_question_round = True
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True})
+    frame = np.full((720, 1280, 3), 80, dtype=np.uint8)
+    frame[0:10, 0:10] = 200
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+
+    st_exp = SimpleNamespace(
+        is_rest_phase=True, is_battle=False, is_ready=False, shop_expanded=True,
+        round_num=None, in_promo_pick=False, is_question_round=True,
+    )
+    st_modal = SimpleNamespace(
+        is_rest_phase=True, is_battle=False, is_ready=False, shop_expanded=False,
+        round_num=None, in_promo_pick=False, is_question_round=True,
+    )
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_shop_expanded = Mock(return_value=False)
+    # 首帧展开 -> 拖后弹窗 -> 首次点击被动画吞掉仍弹窗 -> 补点后恢复展开两帧确认
+    o.vision.read_state = Mock(side_effect=[st_exp, st_modal, st_modal, st_exp, st_exp])
+    o.vision.read_equip_replace_cancel = Mock(side_effect=[PixelPoint(1230, 189), PixelPoint(1230, 189), None])
+    o._scan_equip_slots_safe = Mock(return_value=[4])
+    o._last_equip_readings = [EquipSlotReading(slot=4, occupied=True, occluded=False)]
+
+    actor = Mock(w=1280, h=720)
+    res = o._checked_equip_drag(
+        object(), device, actor, 4, (2, 1), [4], expanded=True, scale=1.0, locked=False
+    )
+    assert res is not None and res[1] == [4]
+    assert o._last_equip_replace_dismissed is True
+    assert actor.click.call_count == 2
+
+
+def test_full_equip_target_blocks_subsequent_permanent_items_but_allows_consumables(demo):
+    import numpy as np
+    from agent.alphaark_live import _EQUIP_REJECTED
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True, "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.st = st
+    t.locked = set()
+    t.actor = Mock(w=1280, h=720, dry_run=False)
+    t.current = Mock(return_value=frame)
+    t._confirm = Mock(return_value=DetailPanelReading("精准狙击镜", "equipment", 1.0, panel_opened=True))
+    t._bag = Mock(return_value={4})
+    o.board_unit_records = {(2, 1): "异客"}
+    o.occupied_board_cells = {(2, 1)}
+    o._checked_equip_drag = Mock(return_value=(frame, [4]))
+    o._last_equip_replace_dismissed = True
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("精准狙击镜", "equipment", 1.0, panel_opened=True)
+    )
+
+    tgt = {"cell": [2, 1], "name": "异客", "items": [], "uid": 201}
+    eq = {"slot": 4, "name": "精准狙击镜", "elite": False}
+    assert t._equip(eq, tgt) is _EQUIP_REJECTED
+    assert 201 in t._full_equip_targets
+
+    # 模拟 #4 已换成新永久装「动能单手弩」与消耗品「盟约之币」：前者应加入 effective_rejected，后者不屏蔽
+    seat = SimpleNamespace(
+        state={"bag": [{"uid": 301}, {"uid": 302}], "round": 15, "board": [{"uid": 201}], "promo": False},
+        identity=lambda uid: (
+            {"slot": 4, "name": "动能单手弩", "elite": False}
+            if uid == 301
+            else {"slot": 3, "name": "盟约之币", "elite": False}
+        ),
+    )
+    captured = {}
+
+    def fake_decide(s, st_, **kw):
+        captured["rejected"] = set(kw.get("rejected_equips") or ())
+        b.last_decision = {"rank": 1, "logit": 0.0, "reason": "test"}
+        return SimpleNamespace(kind="link", label="test", raw={"source": 1, "target": 2})
+
+    t._verify_previous = Mock()
+    t._resolve_unread = Mock(return_value=False)
+    t._snapshot = Mock()
+    t.check = Mock()
+    b.observe = Mock(return_value=seat)
+    b.decide = Mock(side_effect=fake_decide)
+    b.record = Mock()
+    t.step(t.actor, st, frame, set(), set(), "m02", lambda s: True)
+    assert (4, 201) in captured["rejected"]
+    assert (3, 201) not in captured["rejected"]
+
+
+def test_submit_ready_verify_exit_retries_button_center_and_delayed_confirm_dialog(demo):
+    from agent.actions import NativeMaaActions
+    from agent.geometry import PixelPoint
+    from test_live_guards import screen
+
+    o, _, _, _, device = demo
+    o._unattended = True
+    actor = NativeMaaActions(device, o.geo, 1280, 720, prefer_hotkeys=False)
+
+    still_rest = screen(round_num=11, is_rest_phase=True, is_ready=False, is_battle=False, raw_ready="准备就绪")
+    battle = screen(round_num=11, is_rest_phase=False, is_ready=True, is_battle=True, raw_ready="")
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    # 1) 首次点击 (1200,103) 被吞，复核仍在 R11 休整期 -> 补点绿按钮垂向中心 (1200,115)
+    # 2) 补点后延迟弹出二次确认框 -> 点击确认 (967,484) -> 再次复核确认已离开休整期
+    o.vision.read_ready_confirm_dialog = Mock(side_effect=[None, None, PixelPoint(967, 484), None])
+    o.vision.read_state = Mock(side_effect=[still_rest, battle])
+
+    o._submit_ready(object(), device, actor, 11, verify_exit=True, ui_scale=1.0)
+    assert device.clicks == [(1200, 103), (1200, 115), (967, 484)]
+
+    # 有出售遮罩时绝不盲点补发
+    device.clicks.clear()
+    o.vision.is_sell_overlay_visible = Mock(return_value=True)
+    o.vision.read_ready_confirm_dialog = Mock(return_value=None)
+    o.vision.read_state = Mock(return_value=still_rest)
+    o._submit_ready(object(), device, actor, 11, verify_exit=True, ui_scale=1.0)
+    assert device.clicks == [(1200, 103)]
+
+
+def test_alphaark_reentry_after_submitted_ready_retries_once_without_replaying_actions_then_pauses(demo):
+    from test_live_guards import screen
+
+    o, _, _, _, device = demo
+    st11 = screen(round_num=11, is_rest_phase=True, is_ready=False, is_battle=False, raw_ready="准备就绪", money=0)
+    o.vision.read_state = Mock(return_value=st11)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.read_ready_confirm_dialog = Mock(return_value=None)
+    o._submit_ready = Mock()
+
+    cfg = {"brain": "onnx", "model_path": "alphaark", "map_id": "m02", "strategy_id": "band_bonus", "auto_recover": True}
+
+    # 场景 1：AlphaArk 已正常提交过 R11 就绪，第 1 次重入同回合应不重放交易、仅补发 1 次就绪
+    o._finish_only_round = 11
+    o._alpha_ready_submitted_round = 11
+    o._alpha_ready_retry_round = None
+    res1 = o.execute_rest_turn(object(), device, cfg)
+    assert res1["actions"] == ["补发就绪"]
+    assert res1["clicked"] is True
+    assert o._submit_ready.call_count == 1
+    assert not o.read_manual_control()["paused"]
+
+    # 场景 2：第 2 次重入仍未离开 R11 -> 必须安全暂停，不再无限重发
+    res2 = o.execute_rest_turn(object(), device, cfg)
+    assert o._submit_ready.call_count == 1
+    assert o.read_manual_control()["paused"]
+    assert "已提交过本回合就绪" in res2["reason"]
+
+    # 场景 3：AlphaArk 未正常提交过就绪（例如中途异常）-> 首次重入即安全暂停，绝不替模型点就绪
+    o._write_manual_control({**o.read_manual_control(), "paused": False})
+    o._finish_only_round = 11
+    o._alpha_ready_submitted_round = None
+    o._alpha_ready_retry_round = None
+    res3 = o.execute_rest_turn(object(), device, cfg)
+    assert o._submit_ready.call_count == 1
+    assert o.read_manual_control()["paused"]
+    assert "已提交过本回合就绪" in res3["reason"]
+
+
+def test_checked_equip_drag_rescans_bench_after_consumable_spawns_bench_units(demo):
+    import numpy as np
+    from agent.vision import EquipSlotReading
+    from test_live_guards import screen
+
+    o, _, _, _, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True})
+    # 模拟真实非纯色帧（min != max），触发拖后现扫整备区
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[10, 10] = (40, 80, 120)
+    device.image = frame
+
+    o._last_observed_ocr_round = 9
+    o._last_detected_bench_occ = [5, 8]
+    st9 = screen(round_num=9, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
+    o.vision.read_state = Mock(return_value=st9)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    # 拖后消耗品（如简易通讯机）在整备 #7/#9 生成新干员
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[9, 8, 7, 5])
+
+    scans = {"n": 0}
+
+    def fake_scan(_img, *, shop_expanded=True, k=1.0, occupied_bench_slots=None):
+        scans["n"] += 1
+        occ_b = set(occupied_bench_slots or ())
+        if scans["n"] == 1:
+            o._last_equip_readings = [EquipSlotReading(slot=2, occupied=True, occluded=False)]
+            return [2]
+        # 拖后：若仍用旧 bench [5,8] 则会把 #7 干员头顶误判为 #3 装备；用现扫 [9,8,7,5] 则返回 []
+        if 7 not in occ_b:
+            o._last_equip_readings = [EquipSlotReading(slot=3, occupied=True, occluded=False)]
+            return [3]
+        o._last_equip_readings = [
+            EquipSlotReading(slot=2, occupied=False, occluded=False),
+            EquipSlotReading(slot=3, occupied=False, occluded=True),
+        ]
+        return []
+
+    o._scan_equip_slots_safe = Mock(side_effect=fake_scan)
+    actor = Mock(w=1280, h=720, dry_run=False)
+    res = o._checked_equip_drag(
+        object(), device, actor, 2, (2, 1), [2],
+        expanded=True, scale=1.0, locked=False, allow_promo_after_drag=True, allow_occluded_slot=True,
+    )
+    assert res is not None and res[1] == []
+    assert o._last_detected_bench_occ == [9, 8, 7, 5]
+
+
+def test_occluded_equip_can_be_inspected_confirmed_observed_and_equipped(demo):
+    import numpy as np
+    from agent.vision import EquipSlotReading
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True, "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (10, 20, 30)
+    device.image = frame
+    st.round_num = 9
+    o._last_observed_ocr_round = 9
+    o.board_unit_records = {(2, 1): "卡达"}
+    o.occupied_board_cells = {(2, 1)}
+    o._last_detected_equip_occ = []
+    o._last_equip_readings = [EquipSlotReading(slot=2, occupied=False, occluded=True)]
+    o._occluded_equip_probe_slots.add(2)
+
+    # 1) observe 应将待探查的遮挡槽 #2 放入 unknown_bag
+    seat = b.observe(o, st)
+    assert 2 in seat.state["unknown_bag"]
+
+    # 2) _resolve_unread 点击装备栏确认：首次点中前方干员 operator，上移 12px 避让后点出「简易通讯机」
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.st = st
+    t.locked = set()
+    t.actor = Mock(w=1280, h=720, dry_run=False)
+    t.current = Mock(return_value=frame)
+    t._hand = Mock(return_value={6})
+    o._scan_equip_slots_safe = Mock(return_value=[])
+    clicks_y = []
+
+    def fake_detail(_ctx, _ctrl, _act, pt, **_kw):
+        clicks_y.append(pt.y)
+        if len(clicks_y) == 1:
+            return DetailPanelReading("克莱门莎", "operator", 1.0, panel_opened=True)
+        return DetailPanelReading("简易通讯机", "equipment", 1.0, elite=0, panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_detail)
+    assert t._resolve_unread(seat) is True
+    assert len(clicks_y) == 2 and clicks_y[1] == clicks_y[0] - 12
+    assert 2 in o._confirmed_occluded_equip_slots
+    assert 2 not in o._occluded_equip_probe_slots
+    assert o._inspected_equip_cache[2].name == "简易通讯机"
+
+    # 3) 确认后再次 observe，遮挡装备 #2 正常进入 bag 供模型使用
+    seat2 = b.observe(o, st)
+    assert any(x["slot"] == 2 and x["name"] == "简易通讯机" for x in seat2.state["bag"])
+
+    # 4) 拖动该被遮挡装备并在拖后仍被遮挡时通过点击装备栏确认已清空消耗
+    st9 = screen(round_num=9, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
+    o.vision.read_state = Mock(return_value=st9)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[6])
+    o._invalidate_after_recruitment_use = Mock()
+    t._confirm = Mock(return_value=DetailPanelReading("简易通讯机", "equipment", 1.0, panel_opened=True))
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, None, 0.0, panel_opened=False))
+
+    t._equip({"slot": 2, "name": "简易通讯机", "elite": False}, {"cell": [2, 1], "name": "卡达", "items": [], "uid": 201})
+    assert 2 not in o._confirmed_occluded_equip_slots
+    assert 2 not in o._inspected_equip_cache
+
+
+def test_self_heal_inspects_occluded_equip_slots_and_skips_empty_or_operator(demo):
+    import numpy as np
+    from agent.actions import NativeMaaActions
+    from agent.vision import EquipSlotReading
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[1, 1] = (10, 10, 10)
+    device.image = frame
+    o.match_map_id = "m10"
+    b.set_map("m10")
+    st9 = screen(round_num=9, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True, remaining_deploy=8, money=7)
+    o.vision.read_state = Mock(return_value=st9)
+    o.vision.read_equip_replace_cancel = Mock(return_value=None)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.scan_board = Mock(return_value=SimpleNamespace(scores={}))
+    o.vision.rank_board_candidates = Mock(return_value=[])
+    o._scan_bench_slots_safe = Mock(return_value=[6, 7])
+
+    def fake_eq_scan(*_a, **_kw):
+        o._last_equip_readings = [
+            EquipSlotReading(slot=2, occupied=False, occluded=True),
+            EquipSlotReading(slot=3, occupied=False, occluded=True),
+        ]
+        return []
+
+    o._scan_equip_slots_safe = Mock(side_effect=fake_eq_scan)
+
+    def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        if "整备#6" in lbl:
+            return DetailPanelReading("克莱门莎", "operator", 1.0, panel_opened=True)
+        if "整备#7" in lbl:
+            return DetailPanelReading("维伊", "operator", 1.0, panel_opened=True)
+        if "遮挡装备#2" in lbl:
+            return DetailPanelReading("简易通讯机", "equipment", 1.0, elite=0, panel_opened=True)
+        if "遮挡装备#3" in lbl:
+            return DetailPanelReading("维伊", "operator", 1.0, panel_opened=True)
+        return DetailPanelReading(None, None, 0.0, panel_opened=False)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False)
+    assert o._self_heal_alphaark_state(object(), device, actor, b, 1.0, set(), 9, reason="test", heal_idx=1) is True
+    assert 2 in o._confirmed_occluded_equip_slots
+    assert o._inspected_equip_cache[2].name == "简易通讯机"
+    assert 3 not in o._inspected_equip_cache
+    assert o._last_detected_equip_occ == []
+
+
+def test_checked_equip_drag_multiple_occluded_slots_and_post_shift_invalidation(demo):
+    """复现 R11 实机现场：多格遮挡装备 (#2/#3/#4 全被整备遮挡) 拖 #4 时不得误报来源已变。"""
+    import numpy as np
+    from agent.vision import EquipSlotReading
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True, "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (20, 40, 60)
+    device.image = frame
+    st.round_num = 11
+    o._last_observed_ocr_round = 11
+    o.board_unit_records = {(1, 1): "卡达"}
+    o.occupied_board_cells = {(1, 1)}
+    o._last_detected_bench_occ = [3, 4, 5, 6, 7, 8, 9]
+    o._last_detected_equip_occ = []
+    all_occ = [EquipSlotReading(slot=i, occupied=False, occluded=True) for i in range(5)]
+    o._last_equip_readings = list(all_occ)
+    o._confirmed_occluded_equip_slots = {2, 3, 4}
+    o._inspected_equip_cache = {
+        2: DetailPanelReading("简易通讯机", "equipment", 1.0, elite=0, panel_opened=True),
+        3: DetailPanelReading("盟约之币", "equipment", 1.0, elite=0, panel_opened=True),
+        4: DetailPanelReading("维式重锤", "equipment", 1.0, elite=0, panel_opened=True),
+    }
+    o._equip_inspect_status = {2: "confirmed", 3: "confirmed", 4: "confirmed"}
+
+    st11 = screen(round_num=11, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
+    o.vision.read_state = Mock(return_value=st11)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[3, 4, 5, 6, 7, 8, 9])
+
+    def fake_scan(_img, *, shop_expanded=True, k=1.0, occupied_bench_slots=None):
+        o._last_equip_readings = [EquipSlotReading(slot=i, occupied=False, occluded=True) for i in range(5)]
+        return []
+
+    o._scan_equip_slots_safe = Mock(side_effect=fake_scan)
+
+    # 1) 多格全遮挡下拖 #4：拖前不应误判 {4} != {2,3,4}，拖后返回 [4] 并标记 occluded_after，点查无详情确认消耗并保留 #2/#3
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.st = st
+    t.locked = set()
+    t.actor = Mock(w=1280, h=720, dry_run=False)
+    t.current = Mock(return_value=frame)
+    t._confirm = Mock(return_value=DetailPanelReading("维式重锤", "equipment", 1.0, panel_opened=True))
+    o.inspect_point_via_detail = Mock(return_value=DetailPanelReading(None, None, 0.0, panel_opened=False))
+
+    t._equip({"slot": 4, "name": "维式重锤", "elite": False}, {"cell": [1, 1], "name": "卡达", "items": [], "uid": 101})
+    assert t.actor.equip_to_board_cell.call_count == 1
+    assert 4 not in o._confirmed_occluded_equip_slots
+    assert 4 not in o._inspected_equip_cache
+    assert o._confirmed_occluded_equip_slots == {2, 3}
+    assert o._inspected_equip_cache[2].name == "简易通讯机"
+    assert o._inspected_equip_cache[3].name == "盟约之币"
+
+    # 2) 若消耗后相邻装备右移补位到 #4（点查 #4 读出「盟约之币」），应更新 #4 并将旧 #2/#3 标为待重新探查防重名残留
+    o._confirmed_occluded_equip_slots = {2, 3, 4}
+    o._inspected_equip_cache = {
+        2: DetailPanelReading("简易通讯机", "equipment", 1.0, elite=0, panel_opened=True),
+        3: DetailPanelReading("盟约之币", "equipment", 1.0, elite=0, panel_opened=True),
+        4: DetailPanelReading("维式重锤", "equipment", 1.0, elite=0, panel_opened=True),
+    }
+    o._equip_inspect_status = {2: "confirmed", 3: "confirmed", 4: "confirmed"}
+    o._occluded_equip_probe_slots.clear()
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("盟约之币", "equipment", 1.0, elite=0, panel_opened=True)
+    )
+    t._equip({"slot": 4, "name": "维式重锤", "elite": False}, {"cell": [1, 1], "name": "卡达", "items": [], "uid": 101})
+    assert o._inspected_equip_cache[4].name == "盟约之币"
+    assert 4 in o._confirmed_occluded_equip_slots
+    assert 2 not in o._inspected_equip_cache and 3 not in o._inspected_equip_cache
+    assert {2, 3}.issubset(o._occluded_equip_probe_slots)
+
+
+def test_checked_equip_drag_mixed_visible_and_occluded_and_full_modal_occluded(demo):
+    """混合可见槽+遮挡槽拖可见槽、遮挡槽触发满装弹窗关闭复核、以及未遮挡空槽仍严格拦截。"""
+    import numpy as np
+    from agent.geometry import PixelPoint
+    from agent.vision import EquipSlotReading
+    from test_live_guards import screen
+
+    o, _, _, _, device = demo
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (30, 50, 70)
+    device.image = frame
+    o._last_observed_ocr_round = 11
+    o._last_detected_bench_occ = [6, 7]
+    st11 = screen(round_num=11, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
+    o.vision.read_state = Mock(return_value=st11)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[6, 7])
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_shop_expanded = Mock(return_value=True)
+
+    # A) #0 可见、#2/#3 被遮挡：拖 #0 成功后 visible 变为 []，应通过复核并返回 []
+    scans_a = {"n": 0}
+
+    def fake_scan_a(_img, *, shop_expanded=True, k=1.0, occupied_bench_slots=None):
+        scans_a["n"] += 1
+        o._last_equip_readings = [
+            EquipSlotReading(slot=0, occupied=(scans_a["n"] == 1), occluded=False),
+            EquipSlotReading(slot=2, occupied=False, occluded=True),
+            EquipSlotReading(slot=3, occupied=False, occluded=True),
+        ]
+        return [0] if scans_a["n"] == 1 else []
+
+    o._scan_equip_slots_safe = Mock(side_effect=fake_scan_a)
+    actor_a = Mock(w=1280, h=720, dry_run=False)
+    res_a = o._checked_equip_drag(
+        object(), device, actor_a, 0, (1, 1), [0, 2, 3],
+        expanded=True, scale=1.0, locked=False, allow_occluded_slot=True,
+    )
+    assert res_a is not None and res_a[1] == []
+    assert o._last_equip_drag_occluded_after is False
+
+    # B) #4 未遮挡但已空（仅 #2/#3 遮挡）-> 拖前严格拦截，不发出拖动
+    def fake_scan_b(_img, *, shop_expanded=True, k=1.0, occupied_bench_slots=None):
+        o._last_equip_readings = [
+            EquipSlotReading(slot=2, occupied=False, occluded=True),
+            EquipSlotReading(slot=3, occupied=False, occluded=True),
+            EquipSlotReading(slot=4, occupied=False, occluded=False),
+        ]
+        return []
+
+    o._scan_equip_slots_safe = Mock(side_effect=fake_scan_b)
+    actor_b = Mock(w=1280, h=720, dry_run=False)
+    assert o._checked_equip_drag(
+        object(), device, actor_b, 4, (1, 1), [2, 3, 4],
+        expanded=True, scale=1.0, locked=False, allow_occluded_slot=True,
+    ) is None
+    assert actor_b.equip_to_board_cell.call_count == 0
+
+    # C) 全遮挡槽 #4 拖向满装干员触发替换弹窗 -> 关闭弹窗后复核循环应接受遮挡帧并返回 [4]
+    st_modal = screen(round_num=11, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=False)
+    state_seq = [st11, st_modal, st11, st11, st11]
+    idx = {"i": 0}
+
+    def fake_read_state(*_a, **_kw):
+        cur = state_seq[min(idx["i"], len(state_seq) - 1)]
+        idx["i"] += 1
+        return cur
+
+    o.vision.read_state = Mock(side_effect=fake_read_state)
+    o.vision.read_equip_replace_cancel = Mock(return_value=PixelPoint(1080, 140))
+
+    def fake_scan_c(_img, *, shop_expanded=True, k=1.0, occupied_bench_slots=None):
+        o._last_equip_readings = [EquipSlotReading(slot=s, occupied=False, occluded=True) for s in (2, 3, 4)]
+        return []
+
+    o._scan_equip_slots_safe = Mock(side_effect=fake_scan_c)
+    actor_c = Mock(w=1280, h=720, dry_run=False)
+    res_c = o._checked_equip_drag(
+        object(), device, actor_c, 4, (1, 1), [2, 3, 4],
+        expanded=True, scale=1.0, locked=False, allow_occluded_slot=True,
+    )
+    assert res_c is not None and res_c[1] == [4]
+    assert o._last_equip_replace_dismissed is True
+    assert o._last_equip_drag_occluded_after is True
+
+
+def test_board_deployment_scan_waits_facing_fadeout_and_dismisses_in_collapsed_camera(demo):
+    """复现 R14 换位后部署遮罩脱困现场：
+    1) 朝向补滑后首帧淡出期 overlay=True、次帧已淡出 -> 不应误触发脱困点击；
+    2) 真正卡在遮罩时，脱困必须用收起态镜头 shop_expanded=False（不能用拖前 self.expanded=True 误点别格干员），
+       若一次安全点击后遮罩仍在（镜头缩放偏移），再兜底点击顶部空白 blank_dismiss_point 脱困。
+    """
+    import numpy as np
+    from agent.main import _BoardDeployment
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[2, 2] = (10, 20, 30)
+    device.image = frame
+    st.round_num = 14
+    st14 = screen(round_num=14, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=False)
+    o.vision.read_state = Mock(return_value=st14)
+    o.vision.read_facing_cancel = Mock(return_value=None)
+    o._scan_bench_slots_safe = Mock(return_value=[4])
+    o.occupied_board_cells = {(3, 0), (2, 2)}
+    o.board_unit_records = {(3, 0): "溯光星源", (2, 2): "逻各斯"}
+
+    # 1) 补滑后首帧淡出期仍为 overlay，再等一拍即恢复展开 -> 零脱困点击
+    actor1 = Mock(w=1280, h=720, dry_run=False)
+    dep1 = _BoardDeployment(o, object(), device, actor1, b, st, 1.0, set(), lambda _s: True)
+    dep1.expanded = True
+    seq1 = iter([
+        (True, False, False),   # 首次检测 overlay
+        (True, True, False),    # 静等 180ms 后识别方向提示 -> 触发补滑
+        (True, False, False),   # 补滑后 280ms 首帧仍在淡出
+        (False, False, True),   # 再等一拍淡出完成并恢复展开
+    ])
+    dep1._panel_state = Mock(side_effect=lambda *_a, **_kw: next(seq1))
+    ok1, bench1 = dep1.scan(last_deploy=(2, 2, "right"))
+    assert ok1 is True and bench1 == [4]
+    actor1.aim_on_tile.assert_called_once()
+    actor1.dismiss_detail_safe.assert_not_called()
+    actor1.dismiss_detail.assert_not_called()
+
+    # 2) 真卡在遮罩时：先以 shop_expanded=False 调 dismiss_detail_safe，若仍未关闭再调 dismiss_detail 兜底脱困
+    actor2 = Mock(w=1280, h=720, dry_run=False)
+    dep2 = _BoardDeployment(o, object(), device, actor2, b, st, 1.0, set(), lambda _s: True)
+    dep2.expanded = True
+    seq2 = iter([
+        (True, False, False),   # 首次检测 overlay
+        (True, True, False),    # 识别方向提示 -> 补滑
+        (True, False, False),   # 补滑后首帧仍 overlay
+        (True, False, False),   # 补滑后二次静等仍 overlay -> 进入脱困复位
+        (True, False, False),   # dismiss_detail_safe 后镜头缩放仍 overlay -> 兜底 dismiss_detail
+        (False, False, True),   # dismiss_detail 后恢复展开
+    ])
+    dep2._panel_state = Mock(side_effect=lambda *_a, **_kw: next(seq2))
+    ok2, bench2 = dep2.scan(last_deploy=(2, 2, "right"))
+    assert ok2 is True and bench2 == [4]
+    actor2.dismiss_detail_safe.assert_called_once()
+    assert actor2.dismiss_detail_safe.call_args.kwargs.get("shop_expanded") is False
+    actor2.dismiss_detail.assert_called_once()
+
+
+def test_remove_waits_for_transient_shop_reexpand_after_drag(demo):
+    """复现 R13 撤回/卖出拖放后商店回弹首帧 shop_expanded=False 误抛回合镜头变化错误。"""
+    import numpy as np
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[3, 3] = (15, 25, 35)
+    device.image = frame
+    st.round_num = 13
+    st.money = 5
+    o._last_observed_ocr_round = 13
+
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.actor = Mock(w=1280, h=720, dry_run=False)
+    t.st, t.locked, t.same_rest = st, set(), lambda s: bool(getattr(s, "is_rest_phase", False))
+    t._confirm = Mock()
+    o.vision.has_detail_panel = Mock(return_value=False)
+
+    st_exp = screen(round_num=13, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
+    st_col = screen(round_num=13, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=False)
+    # 拖前展开；拖后第 1 帧仍在商店回弹 (collapsed)，第 2/3 帧恢复展开且余额已入账、槽位已清空
+    o.vision.read_state = Mock(side_effect=[st_exp, st_col, st_exp, st_exp])
+    o.vision.detect_occupied_bench_slots = Mock(side_effect=[[9], [], []])
+    o.vision.read_money = Mock(return_value=6)
+
+    t._remove(b.observe(o, st).identity(109), sale=True)
+    t.actor.sell_bench_unit.assert_called_once_with(9, shop_expanded=True)
+    assert o.live_bench_slots == [] and b.counts["sells"] == 1
+
+    # 若真实切换回合/退出休整期，必须立即中止不等待
+    st_battle = screen(round_num=13, is_rest_phase=False, is_ready=False, is_battle=True, shop_expanded=False)
+    o.live_bench_slots = [(9, "慕斯")]
+    o.live_bench_meta[9] = {"name": "慕斯", "elite": False, "equips": []}
+    o._last_detected_bench_occ = [9]
+    o.vision.read_state = Mock(side_effect=[st_exp, st_battle])
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[9])
+    with pytest.raises(AlphaArkError, match="回合、镜头或详情遮挡发生变化"):
+        t._remove(b.observe(o, st).identity(109), sale=True)
+
+
+def test_shop_expand_auto_dismisses_residual_detail_panel_once(demo):
+    """商店展开前若仅残留普通干员详情栏（非朝向轮盘/售出拖拽），应先点顶部空白区自动关闭再展开商店。"""
+    import numpy as np
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (10, 20, 30)
+    device.image = frame
+    st_col = screen(round_num=14, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=False, money=0)
+    st_exp = screen(round_num=14, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True, money=0)
+    st_exp.level = 5
+    st_exp.upgrade_cost = 7
+    st_battle = screen(round_num=14, is_rest_phase=False, is_ready=False, is_battle=True, shop_expanded=False)
+
+    # 帧 0/1: 收起+残留详情栏 -> 帧 2: 关闭详情后仍收起 -> 帧 3: 点展开后进入展开态 -> 随后跳出测试循环
+    read_seq = iter([st_col, st_col, st_col, st_exp, st_battle])
+    o.vision.read_state = Mock(side_effect=lambda *_a, **_kw: next(read_seq, st_battle))
+    o.vision.is_shop_collapsed = Mock(return_value=True)
+    o.vision.read_equip_replace_cancel = Mock(return_value=None)
+    overlay_seq = iter([True, False, False])
+    o.vision.is_sell_overlay_visible = Mock(side_effect=lambda *_a, **_kw: next(overlay_seq, False))
+    o.vision.has_detail_panel = Mock(return_value=True)
+    o.vision.has_facing_prompt = Mock(return_value=False)
+
+    # 拦截 _run_rest_turn 中展开成功后的后续续局检查，只验证商店展开前能自动关详情并展开
+    o._recover_missing_roster = Mock(side_effect=RuntimeError("expanded_ok"))
+    cfg = {
+        "mode": "auto", "brain": "onnx", "model_path": "alphaark",
+        "strategy_id": "band_bonus", "auto_ready": True, "dry_run": False,
+    }
+    with pytest.raises(RuntimeError, match="expanded_ok"):
+        o._run_rest_turn(object(), device, cfg)
+    # 至少有 2 次点击：1 次 blank_dismiss_point 关闭详情 + 1 次展开商店
+    assert len(device.clicks) >= 2
+    assert device.clicks[0] == (o.geo.blank_dismiss_point(1280, 720).x, o.geo.blank_dismiss_point(1280, 720).y)
+
+
+def test_recognize_board_map_applies_boss_round_half_col_shift(demo):
+    """首领战展开态整备/棋盘右移半格时，recognize_board_map 必须同步应用 _expanded_col_shift(+0.5)。"""
+    import cv2
+    import numpy as np
+
+    o, _, _, _, _ = demo
+    refs_doc = o.vision._load_board_refs()
+    assert refs_doc and "m10" in refs_doc.get("maps", {})
+    w, h = 1280, 720
+    # 按 m10 展开态参考点在右移 +0.5 列位置绘制合成棋盘帧，验证仅当 _expanded_col_shift 生效时精准识出 m10
+    cam_corners = refs_doc["cameras"]["expanded"]
+    src = np.array([p[0] for p in cam_corners], dtype=np.float32)
+    dst = np.array([p[1] for p in cam_corners], dtype=np.float32)
+    M = cv2.getPerspectiveTransform(src, dst)
+    ref_rgb = np.array(refs_doc["maps"]["m10"]["expanded"], dtype=np.uint8)
+    img = np.full((h, w, 3), 24, dtype=np.uint8)
+    idx = 0
+    for r in range(5):
+        for c in range(-1, 8):
+            for sx, sy in ((0.32, 0.72), (0.72, 0.32)):
+                pt = cv2.perspectiveTransform(np.array([[[c + 0.5 + sx, r + sy]]], dtype=np.float32), M)[0][0]
+                cx, cy = int(round(pt[0] * w)), int(round(pt[1] * h))
+                rgb = ref_rgb[idx]
+                bgr = (int(rgb[2]), int(rgb[1]), int(rgb[0]))
+                cv2.rectangle(img, (max(0, cx - 10), max(0, cy - 10)), (min(w - 1, cx + 10), min(h - 1, cy + 10)), bgr, -1)
+                idx += 1
+
+    # 模拟 update_viewport_from_image 检测到首领战半格右移，绕开 demo 夹具对 recognize_board_map 的 Mock
+    from agent.vision import StrongholdVision
+    o.geo.update_viewport_from_image = Mock(
+        side_effect=lambda im, **kw: (setattr(o.geo, "_shifted_hand_frame", (im.shape[1], im.shape[0])), (0, 0, w, h))[1]
+    )
+    mid, err, gap = StrongholdVision.recognize_board_map(o.vision, img, shop_expanded=True)
+    assert mid == "m10" and err < 10.0 and gap > 10.0
+
+
+def test_recover_missing_roster_skips_ghost_empty_bench_slot(demo):
+    """续局重建时若某个视觉误报的整备槽点击后无详情栏（空位伪占），应记为 ghost_bench 跳过而非暂停。"""
+    import numpy as np
+    from agent.vision import BoardScan
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    o.board_unit_records.clear()
+    o.occupied_board_cells.clear()
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (10, 20, 30)
+    device.image = frame
+    st14 = screen(
+        round_num=14, is_rest_phase=True, is_ready=False, is_battle=False,
+        shop_expanded=True, remaining_deploy=b.env.deploy_cap - 1, money=0,
+    )
+    o.vision.read_state = Mock(return_value=st14)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.recognize_board_map = Mock(return_value=("m10", 20.0, 6.0))
+    o.vision.rank_board_candidates = Mock(return_value=[(1, 1)])
+    o.vision.detect_occupied_bench_slots = Mock(return_value=[7, 4])
+    o.vision.detect_occupied_equip_slots = Mock(return_value=[])
+
+    def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        if "场上" in lbl:
+            return DetailPanelReading("卡达", "operator", 1.0, panel_opened=True)
+        if "#4" in lbl:
+            return DetailPanelReading("慕斯", "operator", 1.0, panel_opened=True)
+        if "#7" in lbl:
+            return DetailPanelReading(None, None, 0.0, panel_opened=False)
+        return DetailPanelReading(None, None, 0.0, panel_opened=False)
+
+    o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+    actor = Mock(w=1280, h=720, dry_run=False)
+    assert o._recover_missing_roster(object(), device, actor, b, st14, frame, 1.0, set()) is True
+    assert o.live_bench_slots == [(4, "慕斯")]
+    assert o._last_detected_bench_occ == [4]

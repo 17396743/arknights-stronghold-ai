@@ -210,6 +210,10 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
     assert len(models) >= 1, "models 列表为空"
     assert any(m.get("exists") for m in models), f"未发现任何存在的模型文件: {models}"
     for item in models:
+        if item.get("virtual"):
+            assert item["id"] == "alphaark" and item["exists"] and meta["alphaark"]["available"]
+            assert (item["obs_dim"], item["num_actions"]) == (0, 0)
+            continue
         if item.get("exists"):
             assert (item["obs_dim"], item["num_actions"]) in {
                 (335, 28), (879, 28), (1227, 56), (2119, 56)
@@ -222,12 +226,12 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
 
 
 def test_t1_f2_01_ui_brain_selector_deduplicated(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T1-F2-01: 真实浏览器渲染首页，#selBrain 仅含 onnx、rule、astra、nana，不含冗余 teacher。"""
+    """T1-F2-01: 真实浏览器渲染首页，#selBrain 仅含 onnx、astra、nana，不含冗余 teacher。"""
     assert qt_browser.open(live_server["base_url"] + "/")
-    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length >= 4")
+    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length === 3")
     vals = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
-    assert vals == ["onnx", "rule", "astra", "nana"], f"#selBrain 存在冗余或缺失选项: {vals}"
-    assert "teacher" not in vals
+    assert vals == ["onnx", "astra", "nana"], f"#selBrain 存在冗余或缺失选项: {vals}"
+    assert "rule" not in vals and "teacher" not in vals
 
 
 def test_t1_f2_02_legacy_v5_v6_text_cleaned(live_server: dict[str, Any]) -> None:
@@ -243,7 +247,7 @@ def test_t1_f2_02_legacy_v5_v6_text_cleaned(live_server: dict[str, Any]) -> None
         c.get("pipeline_override", {}).get("Stronghold_ExecuteRestTurn", {}).get("custom_action_param", {}).get("brain")
         for c in cases
     ]
-    assert "teacher" not in brain_vals, f"interface.json 仍残留冗余 teacher 选项: {brain_vals}"
+    assert brain_vals == ["onnx", "astra", "nana"]
 
 
 def test_t1_f2_03_ui_auto_next_control_passes_start_payload(live_server: dict[str, Any], qt_browser: Any) -> None:
@@ -254,7 +258,7 @@ def test_t1_f2_03_ui_auto_next_control_passes_start_payload(live_server: dict[st
     has_ctrl = qt_browser.eval_js(f"Boolean(document.querySelector({json.dumps(auto_next_sel)}))")
     assert has_ctrl, "ui/index.html 缺少 auto_next 开关控件（F2）"
 
-    assert qt_browser.set_value("#selBrain", "rule")
+    assert qt_browser.set_value("#selBrain", "astra")
     assert qt_browser.click(".mode-opt[data-mode='check']")
     assert qt_browser.set_value(auto_next_sel, False)
     assert qt_browser.click("#btnStart")
@@ -265,11 +269,11 @@ def test_t1_f2_03_ui_auto_next_control_passes_start_payload(live_server: dict[st
         qt_browser.pump_events(100)
         status = live_server["client"].get("/api/status").json()
         cfg = status.get("config") or {}
-        if cfg.get("brain") == "rule" and cfg.get("mode") == "check" and "auto_next" in cfg:
+        if cfg.get("brain") == "astra" and cfg.get("mode") == "check" and "auto_next" in cfg:
             break
     live_server["client"].post("/api/stop")
     cfg = status.get("config") or {}
-    assert cfg.get("brain") == "rule", f"点击 #btnStart 未启动 rule 模式: {cfg}"
+    assert cfg.get("brain") == "astra", f"点击 #btnStart 未启动 Astra 模式: {cfg}"
     assert cfg.get("auto_next") is False, f"取消勾选 auto_next 并点击 #btnStart 后未透传 auto_next=False: {cfg}"
 
 

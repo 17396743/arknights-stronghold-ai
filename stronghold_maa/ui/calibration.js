@@ -9,12 +9,20 @@ let roiState = {
   hasScreenshot: false,
   autoViewport: null,
   defaults: {},
+  effective: {},
+  classic: null,
+  guide: "all",
+  frameId: "",
+  pixels: true,
+  zoom: false,
   viewportOverride: null,
   roiOverrides: {},
   activeKey: "viewport",
   dirty: false,
 };
 let roiDragState = null;
+let roiPreviewTimer = null;
+let roiRequestId = 0;
 
 function _clampRoiRect(rc, minSpan) {
   const ms = minSpan || 0.015;
@@ -39,6 +47,7 @@ function _clampRoiRect(rc, minSpan) {
 }
 
 function _getRoiRect(key) {
+  if (roiReferenceOnly(key) && roiState.effective[key]) return roiState.effective[key];
   if (key === "viewport") {
     return roiState.viewportOverride || roiState.defaults.viewport || [0, 0, 1, 1];
   }
@@ -52,8 +61,15 @@ function _isRoiModified(key) {
 function _setRoiRect(key, rc) {
   const minSpan = key === "viewport" ? 0.35 : 0.015;
   const clean = _clampRoiRect(rc, minSpan);
+  if (key === "classic_cards") {
+    clean[2] = Math.max(0.30, clean[2]);
+    clean[3] = Math.max(0.10, clean[3]);
+    clean[0] = Math.min(1 - clean[2], clean[0]);
+    clean[1] = Math.min(1 - clean[3], clean[1]);
+  }
+  roiRequestId++;
   if (key === "viewport") {
-    if (clean[0] <= 0.002 && clean[1] <= 0.002 && clean[2] >= 0.996 && clean[3] >= 0.996) {
+    if (clean[0] === 0 && clean[1] === 0 && clean[2] === 1 && clean[3] === 1) {
       roiState.viewportOverride = null;
     } else {
       roiState.viewportOverride = clean;
@@ -84,6 +100,15 @@ function _updateRoiStageAspect() {
     boxH = availH;
     boxW = boxH * ar;
   }
+  const zoom = document.getElementById("roiZoom");
+  zoom.setAttribute("aria-pressed", String(roiState.zoom));
+  const zoomLabel = roiState.zoom ? "适应窗口" : "原图大小";
+  if (zoom.textContent !== zoomLabel) zoom.textContent = zoomLabel;
+  outer.classList.toggle("is-zoomed", roiState.zoom);
+  if (roiState.zoom) {
+    boxW = w;
+    boxH = h;
+  }
   inner.style.width = `${Math.floor(boxW)}px`;
   inner.style.height = `${Math.floor(boxH)}px`;
   inner.style.aspectRatio = `${w} / ${h}`;
@@ -103,20 +128,23 @@ function _loadRoiSnapshotImage() {
     empty.style.display = "flex";
     return;
   }
+  const frame = roiState.frameId;
+  img.style.display = "none";
+  img.dataset.frame = "";
   img.onload = () => {
-    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      roiState.frameW = img.naturalWidth;
-      roiState.frameH = img.naturalHeight;
-    }
+    if (frame !== roiState.frameId) return;
+    img.dataset.frame = frame;
     img.style.display = "block";
     empty.style.display = "none";
+    renderRoiGuides();
     _updateRoiStageAspect();
+    centerRoiSelection();
   };
   img.onerror = () => {
     img.style.display = "none";
     empty.style.display = "flex";
   };
-  img.src = `/api/screenshot?fmt=jpeg&q=88&t=${Date.now()}`;
+  img.src = "/api/roi-frame?id=" + encodeURIComponent(frame);
 }
 
 function _applyRoiPayload(data, keepDraft) {
@@ -128,6 +156,15 @@ function _applyRoiPayload(data, keepDraft) {
   roiState.hasScreenshot = Boolean(fr.has_screenshot);
   roiState.autoViewport = Array.isArray(fr.auto_viewport) ? fr.auto_viewport : null;
   roiState.defaults = data.defaults || {};
+  roiState.effective = data.effective || {};
+  roiState.guides = data.guides || {};
+  roiState.classic = data.classic || null;
+  roiState.frameId = fr.id || "";
+  if (!keepDraft) {
+    const classic = roiState.classic && roiState.classic.detected && roiState.shopExpanded;
+    roiState.guide = classic ? "labels" : "all";
+    roiState.activeKey = classic ? "classic_cards" : "viewport";
+  }
 
   const sel = document.getElementById("roiAspectSel");
   if (sel && Array.isArray(data.aspect_presets) && data.aspect_presets.length) {
@@ -186,11 +223,18 @@ function renderRoiNodeList() {
     const isAct = n.key === roiState.activeKey;
     const isMod = _isRoiModified(n.key);
     const isVp = n.key === "viewport";
-    return `<button type="button" class="roi-node-btn${isAct ? " active" : ""}${isVp ? " is-vp" : ""}" onclick="selectRoiNode(${jsAttr(n.key)})">`
+    return `<button type="button" title="${escHtml(n.label)}" aria-pressed="${isAct}" class="roi-node-btn${isAct ? " active" : ""}${isVp ? " is-vp" : ""}" onclick="selectRoiNode(${jsAttr(n.key)})">`
       + `<span class="roi-node-title">${escHtml(n.label)}<span class="roi-node-key">(${escHtml(n.key)})</span></span>`
       + (isMod ? `<span class="roi-badge-mod">已改</span>` : "")
       + `</button>`;
   }).join("");
+  const active = box.querySelector(".roi-node-btn.active");
+  if (active) {
+    const delta = active.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    if (delta < 0 || delta + active.offsetHeight > box.clientHeight) {
+      box.scrollTop += delta - (box.clientHeight - active.offsetHeight) / 2;
+    }
+  }
 }
 
 function syncRoiCoordInputs() {
@@ -200,24 +244,32 @@ function syncRoiCoordInputs() {
   const nameEl = document.getElementById("roiActiveNodeName");
   if (nameEl) nameEl.textContent = `当前：${meta.label}`;
   const hintEl = document.getElementById("roiActiveNodeHint");
-  if (hintEl) hintEl.textContent = meta.hint || "";
-  const roEl = document.getElementById("roiCoordReadout");
-  if (roEl) {
-    roEl.textContent = `X=${(rc[0] * 100).toFixed(2)}%, Y=${(rc[1] * 100).toFixed(2)}%, W=${(rc[2] * 100).toFixed(2)}%, H=${(rc[3] * 100).toFixed(2)}%`;
-  }
-  const inX = document.getElementById("roiInX");
-  const inY = document.getElementById("roiInY");
-  const inW = document.getElementById("roiInW");
-  const inH = document.getElementById("roiInH");
-  if (inX) inX.value = (rc[0] * 100).toFixed(2);
-  if (inY) inY.value = (rc[1] * 100).toFixed(2);
-  if (inW) inW.value = (rc[2] * 100).toFixed(2);
-  if (inH) inH.value = (rc[3] * 100).toFixed(2);
+  const reference = roiReferenceOnly(key);
+  if (hintEl) hintEl.textContent = reference ? "收起态仅供位置对照，切换到商店展开态可校准。" : meta.hint || "";
+  document.getElementById("btnRoiResetNode").disabled = reference;
+  const pixels = roiState.pixels;
+  const px = roiPixels(rc);
+  const dims = [roiState.frameW, roiState.frameH];
+  document.getElementById("roiUnitPixel").setAttribute("aria-pressed", String(pixels));
+  document.getElementById("roiUnitRatio").setAttribute("aria-pressed", String(!pixels));
+  document.getElementById("roiCoordReadout").textContent = pixels
+    ? rc.map(n => (100*n).toFixed(2) + "%").join(" · ")
+    : px[0] + ", " + px[1] + " · " + px[2] + " × " + px[3] + " px";
+  ["X", "Y", "W", "H"].forEach((label, i) => {
+    const el = document.getElementById("roiIn" + label);
+    el.disabled = reference;
+    el.previousElementSibling.textContent = label + (pixels ? " px" : "%");
+    el.setAttribute("aria-label", ["横坐标", "纵坐标", "宽度", "高度"][i] + (pixels ? "（像素）" : "（百分比）"));
+    el.max = pixels ? dims[i % 2] : 100;
+    el.min = i < 2 ? 0 : pixels ? 1 : 0.01;
+    el.step = pixels ? 1 : 0.01;
+    el.value = pixels ? px[i] : (100 * rc[i]).toFixed(4);
+  });
   const stEl = document.getElementById("roiSaveStatus");
   if (stEl) {
     stEl.textContent = roiState.dirty
-      ? "有未保存更改，请点击左下角「保存生效」"
-      : "修改后点击左下角「保存生效」写入 presets/roi_overrides.json";
+      ? "草稿未保存"
+      : "当前配置";
   }
 }
 
@@ -225,8 +277,12 @@ function renderRoiBoxes() {
   const layer = document.getElementById("roiBoxesLayer");
   if (!layer) return;
   layer.innerHTML = "";
+  const focused = roiState.guide !== "all";
+  document.getElementById("roiStageInner").classList.toggle("roi-focused", focused);
   for (const n of roiState.nodes) {
     const key = n.key;
+    if (focused && key !== roiState.activeKey) continue;
+    if (!focused && key === "classic_cards") continue;
     const rc = _getRoiRect(key);
     const isAct = key === roiState.activeKey;
     const isVp = key === "viewport";
@@ -251,10 +307,7 @@ function renderRoiBoxes() {
       if (ev.target && ev.target.classList && ev.target.classList.contains("roi-handle")) return;
       ev.stopPropagation();
       if (roiState.activeKey !== key) {
-        roiState.activeKey = key;
-        renderRoiNodeList();
-        renderRoiBoxes();
-        syncRoiCoordInputs();
+        selectRoiNode(key);
         const freshBox = layer.querySelector(`.roi-box[data-key="${key}"]`);
         if (freshBox) _beginRoiDrag(ev, freshBox, key, "move");
         return;
@@ -262,7 +315,7 @@ function renderRoiBoxes() {
       _beginRoiDrag(ev, div, key, "move");
     });
 
-    if (isAct) {
+    if (isAct && !roiReferenceOnly(key)) {
       for (const dir of ROI_HANDLES) {
         const hd = document.createElement("span");
         hd.className = "roi-handle";
@@ -276,6 +329,8 @@ function renderRoiBoxes() {
     }
     layer.appendChild(div);
   }
+  renderRoiGuides();
+  _updateRoiStageAspect();
 }
 
 function _beginRoiDrag(ev, captureEl, key, mode) {
@@ -283,6 +338,7 @@ function _beginRoiDrag(ev, captureEl, key, mode) {
   if (!inner) return;
   const bounds = inner.getBoundingClientRect();
   if (bounds.width <= 0 || bounds.height <= 0) return;
+  if (roiReferenceOnly(key)) return;
   const startRect = _getRoiRect(key).slice(0, 4);
   roiDragState = {
     key,
@@ -328,6 +384,7 @@ function _beginRoiDrag(ev, captureEl, key, mode) {
       activeDiv.style.height = `${cur[3] * 100}%`;
       activeDiv.classList.toggle("is-modified", _isRoiModified(roiDragState.key));
     }
+    renderRoiGuides();
     syncRoiCoordInputs();
   };
   const onEnd = (uev) => {
@@ -340,39 +397,70 @@ function _beginRoiDrag(ev, captureEl, key, mode) {
     captureEl.removeEventListener("pointercancel", onEnd);
     roiDragState = null;
     renderRoiNodeList();
+    document.getElementById("roiStageInner").focus({preventScroll:true});
+    queueRoiPreview();
   };
   captureEl.addEventListener("pointermove", onMove);
   captureEl.addEventListener("pointerup", onEnd);
   captureEl.addEventListener("pointercancel", onEnd);
 }
 
-function selectRoiNode(key) {
+function selectRoiNode(key, keepGuide = false) {
   roiState.activeKey = String(key || "viewport");
+  if (!keepGuide) {
+    const guides = {classic_cards: "labels", board_area: "board", equip_row: "equip", hand_area: "hand"};
+    if (roiState.classic?.detected) guides.right_controls = "controls";
+    roiState.guide = guides[key] || "all";
+  }
   renderRoiNodeList();
   renderRoiBoxes();
   syncRoiCoordInputs();
+  centerRoiSelection();
+  document.getElementById("roiStageInner").focus({preventScroll:true});
 }
 
 function onRoiCoordInputChange() {
-  const x = (parseFloat((document.getElementById("roiInX") || {}).value) || 0) / 100;
-  const y = (parseFloat((document.getElementById("roiInY") || {}).value) || 0) / 100;
-  const w = (parseFloat((document.getElementById("roiInW") || {}).value) || 0) / 100;
-  const h = (parseFloat((document.getElementById("roiInH") || {}).value) || 0) / 100;
-  _setRoiRect(roiState.activeKey, [x, y, w, h]);
+  const dims = [roiState.frameW, roiState.frameH];
+  const values = ["X", "Y", "W", "H"].map((label, i) => {
+    const n = document.getElementById("roiIn" + label).valueAsNumber;
+    return roiState.pixels ? Math.round(n) / dims[i % 2] : n / 100;
+  });
+  if (values.every(Number.isFinite)) {
+    _setRoiRect(roiState.activeKey, values);
+    queueRoiPreview();
+  }
   renderRoiNodeList();
   renderRoiBoxes();
   syncRoiCoordInputs();
 }
 
-async function _fetchRoiConfig(aspectPreview, keepDraft) {
-  const qs = new URLSearchParams();
-  if (aspectPreview) qs.set("aspect_mode", aspectPreview);
-  qs.set("shop_expanded", roiState.shopExpanded ? "1" : "0");
-  const r = await fetch(`/api/roi-config?${qs.toString()}`, { cache: "no-store" });
+function roiDraftConfig() {
+  return { aspect_mode: roiState.aspectMode || "auto",
+    viewport: roiState.viewportOverride, rois: roiState.roiOverrides };
+}
+
+function queueRoiPreview() {
+  clearTimeout(roiPreviewTimer);
+  roiPreviewTimer = setTimeout(() => {
+    _fetchRoiConfig(roiState.aspectMode, true).catch(e => showToast("校准预览失败 · " + e.message));
+  }, 110);
+}
+
+async function _fetchRoiConfig(aspectPreview, keepDraft, refresh = false) {
+  clearTimeout(roiPreviewTimer);
+  const id = ++roiRequestId;
+  const query = new URLSearchParams({shop_expanded: roiState.shopExpanded ? "1" : "0"});
+  if (aspectPreview) query.set("aspect_mode", aspectPreview);
+  const r = keepDraft
+    ? await fetch("/api/roi-config/preview", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({config: roiDraftConfig(), frame_id: refresh ? null : roiState.frameId,
+          shop_expanded: roiState.shopExpanded}),
+      })
+    : await fetch("/api/roi-config?" + query.toString(), {cache:"no-store"});
   const data = await r.json();
-  if (!r.ok || !data.ok) {
-    throw new Error(data.error || `HTTP ${r.status}`);
-  }
+  if (id !== roiRequestId || roiDragState) return;
+  if (!r.ok || !data.ok) throw new Error(data.error || "HTTP " + r.status);
   _applyRoiPayload(data, keepDraft);
   return data;
 }
@@ -382,9 +470,24 @@ async function openRoiEditor() {
   if (!dlg) return;
   if (!dlg._roiCloseBound) {
     dlg._roiCloseBound = true;
+    const stage = document.getElementById("roiStageInner");
+    stage.addEventListener("keydown", roiStepKey);
+    // 等浏览器完成当前布局再写回画布尺寸，切换裁片行数时避免触发同帧嵌套布局。
+    let resizeFrame = 0;
+    new ResizeObserver(() => {
+      if (!dlg.open || resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        if (dlg.open) _updateRoiStageAspect();
+      });
+    }).observe(stage.parentElement);
     dlg.addEventListener("close", () => {
+      roiReadout = null;
       dlg.returnValue = "";
+      roiState.zoom = false;
       roiDragState = null;
+      clearTimeout(roiPreviewTimer);
+      roiRequestId++;
     });
   }
   if (!dlg.open) dlg.showModal();
@@ -418,6 +521,7 @@ async function onRoiAspectChange() {
 
 async function onRoiCamModeChange(expanded) {
   roiState.shopExpanded = Boolean(expanded);
+  if (!expanded && ["labels", "confirm", "controls"].includes(roiState.guide)) showRoiGuide("all");
   try {
     await _fetchRoiConfig(roiState.aspectMode, true);
   } catch (e) {
@@ -433,28 +537,26 @@ function resetCurrentRoiNode() {
     delete roiState.roiOverrides[key];
   }
   roiState.dirty = true;
+  roiRequestId++;
+  queueRoiPreview();
   renderRoiNodeList();
   renderRoiBoxes();
   syncRoiCoordInputs();
 }
 
-async function resetAllRoiNodes() {
-  try {
-    const r = await fetch("/api/roi-config/reset", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ aspect_mode: roiState.aspectMode || "auto" }),
-    });
-    const data = await r.json();
-    if (!r.ok || !data.ok) {
-      showToast(`重置失败：${data.error || r.status}`);
-      return;
-    }
-    _applyRoiPayload(data, false);
-    showToast("已重置全部识别区为默认坐标");
-  } catch (e) {
-    showToast(`重置失败：${e.message || e}`);
-  }
+function resetAllRoiNodes() {
+  // 重置也先预览。关闭或取消时不应改写正在运行的识别器。
+  roiState.aspectMode = "auto";
+  roiState.viewportOverride = null;
+  roiState.roiOverrides = {};
+  roiState.dirty = true;
+  roiRequestId++;
+  document.getElementById("roiAspectSel").value = "auto";
+  renderRoiNodeList();
+  renderRoiBoxes();
+  syncRoiCoordInputs();
+  queueRoiPreview();
+  showToast("已恢复默认草稿，点击保存后生效");
 }
 
 async function captureFreshRoiFrame() {
@@ -471,7 +573,7 @@ async function captureFreshRoiFrame() {
       showToast(data.message || data.error || "抓帧失败，请确认模拟器或游戏窗口已连接");
       return;
     }
-    await _fetchRoiConfig(roiState.aspectMode, true);
+    await _fetchRoiConfig(roiState.aspectMode, true, true);
     _loadRoiSnapshotImage();
     showToast("已抓取最新静帧");
   } catch (e) {
@@ -482,14 +584,12 @@ async function captureFreshRoiFrame() {
 }
 
 async function saveRoiConfig() {
+  clearTimeout(roiPreviewTimer);
+  roiRequestId++;
   const btn = document.getElementById("btnRoiSave");
   if (btn) btn.disabled = true;
   try {
-    const payload = {
-      aspect_mode: roiState.aspectMode || "auto",
-      viewport: roiState.viewportOverride,
-      rois: roiState.roiOverrides,
-    };
+    const payload = roiDraftConfig();
     const r = await fetch("/api/roi-config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -36,6 +36,7 @@ desktop.ini
 /.agents/
 
 # 打包压缩包与训练产物
+/dist/
 *.zip
 *.7z
 *.rar
@@ -45,9 +46,18 @@ desktop.ini
 *.ckpt
 *.onnx.data
 /stronghold_rl_ai/runs/
+/nana_placement/alphaark_bloodwolf/bin/
+/nana_placement/alphaark_bloodwolf/out/
+/nana_placement/alphaark_bloodwolf/results/
+/nana_placement/junge_ai/out/
 
 # 大体积 ONNX 模型与 OCR 权重（请从 GitHub Release 下载并解压到仓库根目录）
 *.onnx
+*.facing.npz
+*.item.npz
+/stronghold_maa/models/alphaark/
+/stronghold_maa/models/alphaark_bloodwolf/
+/stronghold_maa/models/alphaark_damaztic/
 *.chunkpart
 /stronghold_maa/models/staging_*/
 /stronghold_maa/models/coop_backup_*/

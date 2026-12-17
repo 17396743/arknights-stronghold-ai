@@ -47,6 +47,7 @@ ROI_NODE_DEFS: tuple[dict[str, str], ...] = (
     {"key": "board_area", "label": "战斗棋盘 7×4 外框", "group": "board", "hint": "覆盖 7 列 4 行可部署棋盘外接区域（商店展开态）"},
     {"key": "equip_row", "label": "第 4 行 5 格装备区", "group": "board", "hint": "覆盖底部 5 个装备格横条（商店展开态）"},
     {"key": "hand_area", "label": "整备区 10 格横条", "group": "board", "hint": "覆盖 10 个待部署干员槽位"},
+    {"key": "classic_cards", "label": "经典商店六格", "group": "ocr", "hint": "框住最左至最右的六个商品位（含空位）。用Ⅳ本以上展开的商店校准，不含升级牌和企鹅。价签、卡名和确认区会随框同步移动。"},
     {"key": "shop_strip", "label": "底部商店与升级条", "group": "ocr", "hint": "包含升级卡价格与 6 张商店卡完整区域"},
 )
 VALID_ROI_KEYS: frozenset[str] = frozenset(d["key"] for d in ROI_NODE_DEFS if d["key"] != "viewport")
@@ -106,8 +107,8 @@ def normalize_and_validate_roi_config(raw: Any) -> tuple[dict[str, Any] | None, 
         vp_clean = _clean_norm_rect(raw_vp, min_span=0.35)
         if vp_clean is None:
             return None, "viewport 必须为合法的 4 元归一化数组 [x, y, w, h]（宽高 >= 0.35）"
-        # 接近整帧 [0, 0, 1, 1] 时归一化为 None（零裁切）
-        if vp_clean[0] <= 0.002 and vp_clean[1] <= 0.002 and vp_clean[2] >= 0.996 and vp_clean[3] >= 0.996:
+        # 只折叠完整画面，不能吞掉用户手动设置的 1 像素裁边。
+        if vp_clean == [0.0, 0.0, 1.0, 1.0]:
             vp_clean = None
 
     raw_rois = raw.get("rois")
@@ -125,6 +126,8 @@ def normalize_and_validate_roi_config(raw: Any) -> tuple[dict[str, Any] | None, 
         rc = _clean_norm_rect(v, min_span=0.015)
         if rc is None:
             return None, f"识别区「{ks}」坐标格式非法，需为 [x, y, w, h] 归一化数组"
+        if ks == "classic_cards" and (rc[2] < 0.30 or rc[3] < 0.10):
+            return None, "经典商店请框住全部六个商品位，不要只框一张卡"
         rois_clean[ks] = rc
 
     return (
@@ -205,6 +208,20 @@ def detect_active_viewport(image: Any, *, dark_thresh: float = 28.0) -> tuple[in
         lum = image.max(axis=2)
     else:
         lum = image
+
+    # Genuine black letterboxing takes precedence over a dark game HUD.
+    # In particular, the classic top bar and the left detail panel can be
+    # darker than dark_thresh for another 10–20 pixels inside the viewport.
+    axis = 0 if ar > target else 1
+    means = lum.mean(axis=axis)
+    visible = np.flatnonzero(means > 8.0)
+    if visible.size:
+        start, end = int(visible[0]), int(visible[-1]) + 1
+        trailing = len(means) - end
+        inner = end - start
+        ratio = inner / h if axis == 0 else w / inner
+        if min(start, trailing) >= 6 and abs(start - trailing) <= 3 and abs(ratio - target) < 0.012:
+            return (start, 0, inner, h) if axis == 0 else (0, start, w, inner)
 
     # 仅在确实存在对称暗边或非 16:9 时裁切
     if ar > target + 0.045:

@@ -266,6 +266,43 @@ class TestVisionFixes(unittest.TestCase):
             if r.occluded:
                 self.assertFalse(r.occupied)
 
+        # 5) 满装柔光装备（得分 ~150）在 540p/720p/1080p 下均被完整检出，不因 base_cap 自杀或高分辨率稀释漏检
+        for w_res, h_res in ((960, 540), (1280, 720), (1920, 1080)):
+            img_soft = np.full((h_res, w_res, 3), (95, 95, 95), dtype=np.uint8)
+            for s in range(4):
+                r = self.geo.equip_slot_rect(s, w_res, h_res, shop_expanded=True)
+                # 绘制柔光色块（模拟拟态物质/蓝环等边缘较柔和的真实装备）
+                cx, cy = r.x + r.w // 2, r.y + r.h // 2
+                rad = max(5, min(r.w, r.h) // 4)
+                cv2.circle(img_soft, (cx, cy), rad, (50, 210, 245), -1)
+                cv2.circle(img_soft, (cx - rad // 3, cy - rad // 3), max(2, rad // 2), (245, 245, 255), -1)
+                cv2.circle(img_soft, (cx, cy), rad, (30, 80, 110), max(1, rad // 4))
+            occ_soft = self.vision.detect_occupied_equip_slots(img_soft, shop_expanded=True, occupied_bench_slots=[])
+            self.assertEqual(occ_soft, [3, 2, 1, 0], msg=f"{w_res}x{h_res} 满装柔光装备不应漏检: {occ_soft}")
+
+        # 6) 首领战右移态（_shifted_hand_frame=(w,h)）下，展开态装备区与棋盘坐标同步右移 +0.5 列，收起态保持不变
+        self.geo._shifted_hand_frame = None
+        eq0_norm = self.geo.equip_slot_point(0, 1280, 720, shop_expanded=True)
+        bc_norm = self.geo.board_corners(1280, 720, shop_expanded=True)
+        bp_norm = self.geo.board_cell_point(0, 0, 1280, 720, shop_expanded=True)
+        eq_col_norm = self.geo.equip_slot_point(0, 1280, 720, shop_expanded=False)
+        bp_col_norm = self.geo.board_cell_point(0, 0, 1280, 720, shop_expanded=False)
+        self.geo._shifted_hand_frame = (1280, 720)
+        try:
+            eq0_shift = self.geo.equip_slot_point(0, 1280, 720, shop_expanded=True)
+            bc_shift = self.geo.board_corners(1280, 720, shop_expanded=True)
+            bp_shift = self.geo.board_cell_point(0, 0, 1280, 720, shop_expanded=True)
+            self.assertGreater(eq0_shift.x - eq0_norm.x, 25)
+            self.assertLess(eq0_shift.x - eq0_norm.x, 50)
+            self.assertEqual(eq0_shift.y, eq0_norm.y)
+            self.assertGreater(bp_shift.x - bp_norm.x, 25)
+            self.assertGreater(bc_shift[0].x - bc_norm[0].x, 25)
+            # 收起态拖拽目标不受展开态右移影响
+            self.assertEqual(self.geo.equip_slot_point(0, 1280, 720, shop_expanded=False), eq_col_norm)
+            self.assertEqual(self.geo.board_cell_point(0, 0, 1280, 720, shop_expanded=False), bp_col_norm)
+        finally:
+            self.geo._shifted_hand_frame = None
+
     def test_covenant_bar_teal_ring_and_digit_templates(self) -> None:
         # 确认 Apache-2.0 字模已同步并可加载 30 个模板
         tmpl_path = self.data_dir / "covenant_bar_digits.json"
@@ -483,6 +520,27 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
         self.assertEqual(v_hi, 1)
         self.assertEqual(self.ctrl.match_map_id, "m04")
         self.assertEqual(set_calls, ["m11", "m04"])
+
+    def test_vacated_cell_requires_panel_and_population_room(self) -> None:
+        actor = SimpleNamespace(dry_run=False, w=1280, h=720, _sleep=lambda _ms: None)
+        brain = SimpleNamespace(env=SimpleNamespace(deploy_cap=8))
+        for count, remaining, panel in ((8, None, True), (5, 3, True), (5, None, False)):
+            with self.subTest(count=count, remaining=remaining, panel=panel):
+                cells = {(i % 6, i // 6) for i in range(count)}
+                self.ctrl.board_unit_records = {c: "霜叶" for c in cells}
+                self.ctrl.occupied_board_cells = cells.copy()
+                self.ctrl._mark_board_cell_operated((4, 3), "", op_kind="vacate", round_num=8)
+                self.ctrl.inspect_point_via_detail = lambda *a, **kw: DetailPanelReading(
+                    name="山", kind="operator", confidence=1.0, panel_opened=panel
+                )
+                st = self.ctrl._verify_operated_board_cells(
+                    None, None, actor, None, shop_expanded=True, round_num=8, brain=brain,
+                    remaining_deploy=remaining, allow_fallback_last_rem=False,
+                )
+                self.assertEqual(st["checked"], 1)
+                self.assertEqual(st["restored"], 0)
+                self.assertEqual(set(self.ctrl.board_unit_records), cells)
+                self.assertEqual(self.ctrl.occupied_board_cells, cells)
 
     def test_post_turn_operated_board_cell_verify_and_sync(self) -> None:
         from agent.onnx_brain import OnnxStrongholdBrain
@@ -734,6 +792,33 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
         self.assertIsNotNone(pt_ok)
         self.assertEqual((pt_ok.x, pt_ok.y), (815, 474))
 
+        # 3b) 长文案「临时整备区干员和装备将在进入战斗后自动销毁」确认弹窗（横跨 x=188..1089）
+        seen_rects = []
+
+        def fake_ocr_temp_bench_dlg(_img, rect):
+            seen_rects.append(rect)
+            return [
+                OcrBox("确认准备就绪吗?当前仍处于临时整备区的干员和装备,将在进入战斗后自动销毁", 188, 290, 900, 34),
+                OcrBox("取消", 280, 463, 80, 40),
+                OcrBox("确认", 890, 463, 100, 40),
+            ]
+
+        vis_temp_dlg = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_temp_bench_dlg)
+        pt_temp = vis_temp_dlg.read_ready_confirm_dialog(None, np.zeros((720, 1280, 3), dtype=np.uint8))
+        self.assertIsNotNone(pt_temp)
+        self.assertEqual((pt_temp.x, pt_temp.y), (940, 483))
+        self.assertLessEqual(seen_rects[0].x, 180)
+        self.assertGreaterEqual(seen_rects[0].x + seen_rects[0].w, 1100)
+
+        # 3c) 无文字对勾图标兜底命中右侧确认按钮中心
+        def fake_ocr_icon_only(_img, _rect):
+            return [OcrBox("当前仍处于临时整备区的干员和装备将在进入战斗后自动销毁", 200, 290, 880, 34)]
+
+        vis_icon_dlg = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_icon_only)
+        pt_fb = vis_icon_dlg.read_ready_confirm_dialog(None, np.zeros((720, 1280, 3), dtype=np.uint8))
+        self.assertIsNotNone(pt_fb)
+        self.assertEqual((pt_fb.x, pt_fb.y), (947, 490))
+
         # 4) read_detail_panel 在全黑废帧上返回 panel_opened=None（防误删），在正常纹理静态画面上返回 False
         rd_black = vis_no_ocr.read_detail_panel(None, np.zeros((720, 1280, 3), dtype=np.uint8))
         self.assertIsNone(rd_black.panel_opened)
@@ -741,6 +826,148 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
         textured[100:200, 100:200] = 180
         rd_empty_board = vis_no_ocr.read_detail_panel(None, textured, before_image=textured.copy())
         self.assertIs(rd_empty_board.panel_opened, False)
+
+        # 5) 无蓝血条且无任何详情关键词时，拦截棋盘/整备区阶数徽标（VI->W / III->山）单字干员误识
+        def fake_ocr_badge_w(_img, _rect):
+            return [
+                OcrBox("W", 309, 381, 33, 31, 0.74),
+                OcrBox("精准", 362, 113, 33, 20, 0.99),
+                OcrBox("准备就绪", 1131, 102, 110, 25, 0.99),
+            ]
+
+        vis_badge_w = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_badge_w)
+        rd_ghost = vis_badge_w.read_detail_panel(None, textured, before_image=textured.copy(), expected_kind="operator")
+        self.assertIsNone(rd_ghost.name)
+        self.assertIs(rd_ghost.panel_opened, False)
+
+        # 有详情栏关键词（特质/攻击等）时，真实单字干员「W」仍能正常识别
+        def fake_ocr_real_w(_img, _rect):
+            return [
+                OcrBox("W", 60, 290, 40, 32, 0.99),
+                OcrBox("特质", 40, 380, 60, 24, 0.99),
+                OcrBox("攻击", 40, 420, 60, 24, 0.99),
+            ]
+
+        vis_real_w = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_real_w)
+        rd_real = vis_real_w.read_detail_panel(None, textured, expected_kind="operator")
+        self.assertEqual(rd_real.name, "W")
+        self.assertEqual(rd_real.kind, "operator")
+
+        # 6) 整备区底部叠加红色警示横幅（「当前存在无法放置的单位」）时，空槽不被红底白字误报为占用
+        bench_img = np.full((720, 1280, 3), 55, dtype=np.uint8)
+        rng_b = np.random.default_rng(77)
+        for occ_slot in (2, 3, 5, 7, 8, 9):
+            sr = geo.bench_slot_rect(occ_slot, 1280, 720, shop_expanded=True)
+            bench_img[sr.y + 4 : sr.y + sr.h - 4, sr.x + 8 : sr.x + sr.w - 8] = rng_b.integers(
+                10, 245, size=(sr.h - 8, sr.w - 16, 3), dtype=np.uint8
+            )
+        # 在整备区下半部（槽 3..8）叠加红底白字警示横幅，空槽 #4/#6 必须保持为空
+        hand_r = geo.roi_hand_area(1280, 720, 1.0)
+        y_ban = hand_r.y + int(hand_r.h * 0.56)
+        x_ban_l = hand_r.x + int(hand_r.w * 0.25)
+        x_ban_r = hand_r.x + int(hand_r.w * 0.88)
+        bench_img[y_ban : hand_r.y + hand_r.h, x_ban_l:x_ban_r] = (35, 35, 195)
+        bench_img[y_ban + 4 : hand_r.y + hand_r.h - 4 : 3, x_ban_l + 6 : x_ban_r - 6 : 4] = (240, 240, 245)
+        self.assertEqual(vis_no_ocr.detect_occupied_bench_slots(bench_img, k=1.0), [9, 8, 7, 5, 3, 2])
+
+        # 6b) 红条横幅裁切后仅剩少量干员（如仅 #8 在位）时，空槽顶部接缝/反光（得分 ~85–95）也不被误报
+        sparse_img = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        sr8 = geo.bench_slot_rect(8, 1280, 720, shop_expanded=True)
+        sparse_img[sr8.y + 4 : sr8.y + sr8.h - 4, sr8.x + 8 : sr8.x + sr8.w - 8] = rng_b.integers(
+            10, 245, size=(sr8.h - 8, sr8.w - 16, 3), dtype=np.uint8
+        )
+        for noisy_empty in (2, 7, 9):
+            srn = geo.bench_slot_rect(noisy_empty, 1280, 720, shop_expanded=True)
+            # 模拟空地砖顶部接缝/金色纹饰（得分约 85–105，高于常规 ~82 门限但低于红条裁切底线 125）
+            patch = sparse_img[srn.y + 4 : y_ban - 2, srn.x + 12 : srn.x + srn.w - 12]
+            patch[:, ::3] = (82, 92, 100)
+            patch[:, 1::3] = (55, 62, 68)
+        sparse_img[y_ban : hand_r.y + hand_r.h, x_ban_l:x_ban_r] = (35, 35, 195)
+        sparse_img[y_ban + 4 : hand_r.y + hand_r.h - 4 : 3, x_ban_l + 6 : x_ban_r - 6 : 4] = (240, 240, 245)
+        self.assertEqual(vis_no_ocr.detect_occupied_bench_slots(sparse_img, k=1.0), [8])
+
+        # 7) 棋盘经典遮挡：上下两格均有人（between_units=True）且同时压边（top10>=0.16, bottom>=0.15）
+        # 但格心躯干平坦（core_detail<0.16, body.std<24）时判定为邻格遮挡；若格心有躯干细节则保留
+        from agent.vision import BoardSampling
+        bw, bh = BoardSampling.size
+        flat_gray = np.full((bh, bw), 92, dtype=np.uint8)
+        cell = (2, 1)
+        area, core = BoardSampling.window(*cell), BoardSampling.core_window(*cell)
+        # 模拟略带棋盘纹理的空地（body.std ~ 17 < 24 且 gap_std ~ 17 >= 12，不走 gap 分支）
+        flat_gray[core.y : core.y + core.h, core.x : core.x + core.w : 2] = 75
+        flat_gray[core.y : core.y + core.h, core.x + 1 : core.x + core.w : 2] = 109
+        det_sandwiched = np.zeros((area.h, area.w), dtype=bool)
+        det_sandwiched[:10, :12] = True   # 上邻格脚底/箭头压边 ~0.33
+        det_sandwiched[-10:, :8] = True   # 下邻格帽檐/头饰压边 ~0.22（低于 0.25）
+        det_sandwiched[12:18, 12:15] = True  # gap_det ~ 0.25 >= 0.10，而 core_detail < 0.16
+        self.assertEqual(
+            StrongholdVision._classic_overlap(flat_gray, cell, det_sandwiched, between_units=True),
+            "core",
+        )
+        # 仅下方有人、上方无人时，不触发上下夹击规则
+        self.assertIsNone(
+            StrongholdVision._classic_overlap(flat_gray, cell, det_sandwiched, between_units=False),
+        )
+        # 格心有真实干员躯干纹理时绝不误杀
+        det_real = det_sandwiched.copy()
+        cy, cx = core.y - area.y, core.x - area.x
+        det_real[cy : cy + core.h, cx : cx + core.w] = True
+        self.assertIsNone(
+            StrongholdVision._classic_overlap(flat_gray, cell, det_real, between_units=True),
+        )
+
+        # 7b) 高立绘干员下方侵入 + 阶数徽标压进 upper_window（crop.std~32 但底重顶空且躯干低对比）
+        cell_u = (0, 1)
+        area_u, core_u, upper_u = (
+            BoardSampling.window(*cell_u),
+            BoardSampling.core_window(*cell_u),
+            BoardSampling.upper_window(*cell_u),
+        )
+        tall_gray = np.full((bh, bw), 95, dtype=np.uint8)
+        # 躯干核心轻度对比（body.std ~ 25 < 32，高于 24 不走 gap 分支）
+        tall_gray[core_u.y : core_u.y + core_u.h, core_u.x : core_u.x + core_u.w : 2] = 70
+        tall_gray[core_u.y : core_u.y + core_u.h, core_u.x + 1 : core_u.x + core_u.w : 2] = 120
+        # upper_window 左角模拟漂浮阶数徽标（crop.std ~ 31，高于 27 且 upper_lap < 0.32）
+        tall_gray[upper_u.y : upper_u.y + upper_u.h, upper_u.x : upper_u.x + 6] = 25
+        det_tall = np.zeros((area_u.h, area_u.w), dtype=bool)
+        det_tall[-10:, :] = True           # bottom=1.0
+        det_tall[:10, :3] = True           # top_edge~0.083 < 0.20
+        det_tall[12:20, 8:28] = True       # core_det > 0.20，跳过 Rule 1
+        self.assertEqual(
+            StrongholdVision._classic_overlap(tall_gray, cell_u, det_tall, between_units=False),
+            "upper",
+        )
+        # 真实干员顶部同样有高密度纹理（top_edge >= 0.50）时绝不误杀
+        det_real_u = det_tall.copy()
+        det_real_u[:10, :] = True
+        self.assertIsNone(
+            StrongholdVision._classic_overlap(tall_gray, cell_u, det_real_u, between_units=False),
+        )
+
+        # 7c) 顶排 row==0 的 upper_window 落入顶部盟约图标 HUD（高对比干扰）时，仍凭上半格空旷+底沿压边判为遮挡
+        cell_top = (2, 0)
+        area_t, core_t = BoardSampling.window(*cell_top), BoardSampling.core_window(*cell_top)
+        margin_t = -BoardSampling.upper_window(0, 0).y
+        hud_gray = np.full((bh + margin_t, bw), 95, dtype=np.uint8)
+        # 在顶部 margin 区填充高对比盟约图标噪声（使 upper_window 的 std 与 lap 飙高）
+        hud_gray[:margin_t, ::2] = 15
+        hud_gray[:margin_t, 1::2] = 240
+        hud_gray[core_t.y + margin_t : core_t.y + margin_t + core_t.h, core_t.x : core_t.x + core_t.w : 2] = 72
+        hud_gray[core_t.y + margin_t : core_t.y + margin_t + core_t.h, core_t.x + 1 : core_t.x + core_t.w : 2] = 122
+        det_top_empty = np.zeros((area_t.h, area_t.w), dtype=bool)
+        det_top_empty[-10:, :16] = True   # 下方干员装备条/阶数徽标压底（bottom~0.44）
+        det_top_empty[15:20, 8:24] = True  # 装备条延伸至格心下沿（core_detail>0.16，跳过 Rule 1）
+        det_top_empty[:10, :3] = True     # 上半格几乎全空（top_edge~0.08, top15<0.18）
+        self.assertEqual(
+            StrongholdVision._classic_overlap(hud_gray, cell_top, det_top_empty, between_units=False),
+            "upper",
+        )
+        # 顶排真实干员上半格同样高纹理时绝不误杀
+        det_top_real = det_top_empty.copy()
+        det_top_real[:15, :26] = True
+        self.assertIsNone(
+            StrongholdVision._classic_overlap(hud_gray, cell_top, det_top_real, between_units=False),
+        )
 
     def test_reconcile_shadow_board_from_live_aligns_board_and_bench(self) -> None:
         from agent.onnx_brain import OnnxStrongholdBrain

@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import webbrowser
+import zipfile
 from collections.abc import Iterator
 from ctypes import wintypes
 from http import HTTPStatus
@@ -383,10 +384,13 @@ for _p in (str(_ROOT), str(_RL_DIR)):
         sys.path.insert(0, _p)
 
 from agent import generic_adb
+from agent import ldplayer9 as ld
 from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
-from agent.geometry import StrongholdGeometry  # noqa: E402
+from agent.roi_preview import RoiPreview  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
+from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
+    route_decision_mode,
     ASTRA_LABEL,
     NANA_LABEL,
     RULE_BRAIN_MODES,
@@ -395,6 +399,36 @@ from agent.onnx_brain import (  # noqa: E402
     resolve_data_dir,
 )
 from agent.strategy_preferences import FIRST_CHOICE, LABELS, RULE_PREFERENCES, model_labels
+
+
+ALPHAARK_MODEL_ID = "alphaark"
+ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
+ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
+ALPHAARK_DISPLAY_NAME = "AlphaArk · 单人 20（实验）"
+ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼破军无复奏多策略版（单人 20）"
+ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
+ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 v0.3.0 / 摆位 + 评分 v0.1.0"
+ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼无复奏多策略版 · 14策略经济 PPO 微调 / 原版摆位 + 评分 v0.1.0"
+ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
+ALPHAARK_DESC = (
+    "复用单人 20 难（mode_single_20）路由接入原版经济决策（v0.3.0）与摆位 + 评分（v0.1.0）。"
+    "当前为实验版本，无实机胜率数据，不承诺支持全部动作；默认开局选策优先「二重奏(复奏)」(band_bonus)，"
+    "未识别到复奏时等待人工选择；遇到未支持界面请人工接管。"
+)
+ALPHAARK_BLOODWOLF_DESC = (
+    "基于 AlphaArk v0.3.0 经济网络扩展 13 列策略嵌入并全程禁用复奏（0 局 band_bonus）训练的 14 策略血狼破军版："
+    "504 局（14 个非复奏策略 × 36 局）桌面端配对盲测 R14 93.06% / 隐藏解锁 92.06% / R15 84.13%，"
+    "升 6 本率从原版 0.2% 飙至 88.7%，双电表+ 从 39.9% 飙至 63.3%，"
+    "支持哈洛德、变形者集群、阿米娅、歌利亚、伊奥莱塔、杰西卡、陈、贾维、休露丝、玛恩纳、奥达、老鲤、佩佩、坎诺特，与原版完全隔离并存。"
+)
+ALPHAARK_DAMAZTIC_DESC = (
+    "专为「变形者集群」(band_damaztic) 打造的血狼远见奇迹双电表 + 同构体广度专精版：七阶段累计 140,480 局专精迭代，"
+    "512 局桌面端配对盲测 R14 86.52% / 隐藏解锁 84.38% / R15 75.39%，升 6 本率 76.0%，双电表+ 高达 77.9%，"
+    "远见激活 81.2%（场均 60.6 层 / 最高 297 层 / 百层率 22.7%，较原版均层翻 3.2 倍），"
+    "奇迹激活 95.5%（场均 82.5 层 / 最高 223 层 / 百层率 43.8%），双电表同步破 60 层率达 26.8%（原版 3.3%）；"
+    "同时保持场均 3.04 件生效跨盟约变形同构体、5/6 阶核心载体占比 55.3%（6 阶 23.6%）、Top 4 干员集中度 37.8% 与场均 7.13 激活盟约，与原版及多策略血狼版完全隔离并存。"
+)
+
 from agent.preset_store import (  # noqa: E402
     MAX_PRESETS,
     PresetStoreReader,
@@ -408,13 +442,30 @@ from agent.roi_store import (  # noqa: E402
     ROI_NODE_DEFS,
     VALID_ASPECT_MODES,
     RoiConfigReader,
-    detect_active_viewport,
 )
 from env import STRAT_META, V5_PASSIVE_STRATEGIES, GameCatalog  # noqa: E402
 
 
 # 本地 models/ 目录下全能自主择阵 + 全十阵营 V7 (1227/56) 与兜底模型显示名、说明、排序及推荐开局策略
 MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
+    "solo20_tiny3_recruit.onnx": (
+        "单人 20 · 3M 自主朝向＋检索采购（实验）",
+        "保留自由选策和自主朝向。在刷新或结束前估计购买简易通讯机、寻呼模块的收益。人事部记录仍由原模型决定购买。",
+        14,
+        (),
+    ),
+    "solo20_tiny3_facing.onnx": (
+        "单人 20 · 3M 自主朝向（实验）",
+        "自由选策、逐格摆位。配套朝向模型在落格后比较上下左右，保留已锁定的朝向。",
+        15,
+        (),
+    ),
+    "solo20_junge_tiny3.onnx": (
+        "单人 20 · 3M 血狼军哥特化版（自主朝向）",
+        "基于单人 20 难 3M 模型针对血狼破军高贪欲风格强化微调，配套自主朝向头，支持自由选策与逐格摆位。",
+        16,
+        (),
+    ),
     "generalist_v7_2801.onnx": (
         "全阵营自主择阵·V8(2.8.01)",
         "V8 96-Token 单人20难精调@0800（2119维/56动作 · 负血重罚+R14主通关 · 200局真单人20难R14通关35.0% · 样本外81%进R14/29%通关反超十专精接力 · R15隐秘11.5% · 废金0.47）",
@@ -880,7 +931,7 @@ class StrongholdWebController:
         self._catalog = GameCatalog.load(self.data_dir)
         self._preset_store = PresetStoreReader(self.presets_file)
         self._roi_store = RoiConfigReader(self.roi_file)
-        self._roi_geo: StrongholdGeometry | None = None
+        self._roi_preview = RoiPreview(self.data_dir)
         self._jpeg_cache: tuple[int, int, int, bytes] | None = None
         avatar_cands: list[Path] = [
             self.root_dir / "data" / "operator_avatars",
@@ -903,7 +954,7 @@ class StrongholdWebController:
         self._log_reader: threading.Thread | None = None
         self._sync_proc: subprocess.Popen[bytes] | None = None
         self._syncing: bool = False
-        self._model_inspect_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._model_inspect_cache: dict[tuple[str, int, int, int, int, int, int], dict[str, Any]] = {}
         self._status: str = "idle"  # idle | running | stopping
         self._current_cfg: dict[str, Any] = {}
         self._logs: list[dict[str, Any]] = []
@@ -1020,7 +1071,7 @@ class StrongholdWebController:
 
     def enqueue_manual_command(self, payload: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         cmd_name = str(payload.get("cmd") or "").strip()
-        allowed = {"manual_equip", "equip_now", "inspect_equips", "sync_board", "skip_shop_round", "click_ready"}
+        allowed = {"manual_equip", "equip_now", "inspect_equips", "sync_board", "skip_shop_round", "click_ready", "dismiss_detail"}
         if cmd_name not in allowed:
             return False, f"不支持的手动纠正指令：{cmd_name}", self.get_manual_control()
 
@@ -1063,6 +1114,7 @@ class StrongholdWebController:
             "sync_board": "🔄 已下发指令：重置棋盘与整备区记忆并重新同步",
             "skip_shop_round": "✋ 已下发指令：本回合停止买牌，保留剩余资金",
             "click_ready": "✅ 已下发指令：纠正完毕，立即准备就绪开打！",
+            "dismiss_detail": "❎ 已下发指令：安全关闭当前详情栏遮罩",
         }
         msg = labels[cmd_name]
         self.append_log("ok", msg)
@@ -1274,9 +1326,9 @@ class StrongholdWebController:
             "operators": operators,
             "equipments": equipments,
             "default_avoid": sorted(DEFAULT_AVOID_COVENANTS),
+            "decision_modes": [{"id": k, "label": v} for k, v in DECISION_LABELS.items()],
             "brain_modes": [
                 {"id": "onnx", "label": "ONNX 强化学习大模型"},
-                {"id": "rule", "label": "纯规则专家引擎（全十阵营 · 免模型）"},
                 {"id": "astra", "label": ASTRA_LABEL},
                 {"id": "nana", "label": NANA_LABEL},
             ],
@@ -1298,7 +1350,19 @@ class StrongholdWebController:
                 "updated_at": "-",
             }
         st = mp.stat()
-        cache_key = (str(mp.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        sidecar = mp.with_suffix(".facing.npz")
+        try:
+            head = sidecar.stat()
+        except OSError:
+            head = None
+        item_path = mp.with_suffix(".item.npz")
+        try:
+            item = item_path.stat()
+        except OSError:
+            item = None
+        cache_key = (str(mp.resolve()), int(st.st_mtime_ns), int(st.st_size),
+                     head.st_mtime_ns if head else 0, head.st_size if head else 0,
+                     item.st_mtime_ns if item else 0, item.st_size if item else 0)
         with self._lock:
             cached = self._model_inspect_cache.get(cache_key)
         if cached is not None:
@@ -1356,8 +1420,40 @@ class StrongholdWebController:
         disp, desc, _order, pref_strats = MODEL_DISPLAY_CATALOG.get(
             mp.name, (mp.stem, f"本地模型 ({mp.name})", 50, ())
         )
+        model_facing = False
+        model_items = False
+        needs_items = mp.name == "solo20_tiny3_recruit.onnx"
+        needs_facing = needs_items or mp.name == "solo20_tiny3_facing.onnx"
+        if head is not None or needs_facing:
+            try:
+                from facing_policy import FacingPolicy
+
+                if obs_dim not in (1227, 2119) or num_actions != 56:
+                    raise ValueError("需要 V7 或 V8 逐格模型")
+                FacingPolicy.load(sidecar, base_path=mp)
+                model_facing = True
+                arch += " · 模型自主朝向"
+            except (OSError, ValueError, ImportError, KeyError, EOFError, TypeError, zipfile.BadZipFile):
+                if needs_facing:
+                    disp = "单人 20 · 3M（规则朝向）"
+                desc = "配套朝向权重缺失或不匹配，将由规则选择方向。"
+        if item is not None or needs_items:
+            try:
+                from item_head import ItemHead
+
+                if not model_facing or obs_dim != 2119:
+                    raise ValueError("检索采购需要匹配的 V8 模型和朝向网络")
+                ItemHead.load(item_path, base_path=mp, facing_path=sidecar)
+                model_items = True
+                arch += " · 检索采购"
+            except (OSError, ValueError, ImportError, KeyError, EOFError, TypeError, zipfile.BadZipFile):
+                if needs_items and model_facing:
+                    disp = "单人 20 · 3M 自主朝向（原采购）"
+                desc = ("保留自主朝向。" if model_facing else desc) + "检索采购权重缺失或不匹配，保留原采购动作。"
         res_info = {
             "exists": True,
+            "model_facing": model_facing,
+            "model_items": model_items,
             "id": f"models/{mp.name}",
             "display_name": disp,
             "desc": desc,
@@ -1379,9 +1475,254 @@ class StrongholdWebController:
         "pivot_solo": "动态转型接力（先规则等核 → 单人V7 AI）",
     }
 
+    @staticmethod
+    def _is_alphaark_model_intent(raw: Any) -> bool:
+        """判断模型标识是否指向 AlphaArk（含原版与血狼衍生版，及非法前缀/后缀/大小写/联机变体）。"""
+        txt = str(raw or "").strip().replace("\\", "/")
+        if not txt:
+            return False
+        parts = [p.lower() for p in txt.split("/") if p]
+        for seg in parts:
+            if (
+                seg in (
+                    ALPHAARK_MODEL_ID,
+                    f"{ALPHAARK_MODEL_ID}.onnx",
+                    ALPHAARK_BLOODWOLF_ID,
+                    f"{ALPHAARK_BLOODWOLF_ID}.onnx",
+                    ALPHAARK_DAMAZTIC_ID,
+                    f"{ALPHAARK_DAMAZTIC_ID}.onnx",
+                )
+                or seg.startswith(f"{ALPHAARK_MODEL_ID}:")
+                or seg.startswith(f"{ALPHAARK_BLOODWOLF_ID}:")
+                or seg.startswith(f"{ALPHAARK_DAMAZTIC_ID}:")
+            ):
+                return True
+        return False
+
+    def _is_alphaark_portable_default(self) -> bool:
+        """仅当分发包内置标记文件 models/alphaark/portable.default 存在时返回 True。"""
+        return (self.root_dir / "models" / ALPHAARK_MODEL_ID / "portable.default").is_file()
+
+    def get_alphaark_status(self) -> dict[str, Any]:
+        """懒加载查询 agent.alphaark_runtime.alphaark_status()；缺失或异常时不影响其他模式。"""
+        try:
+            import importlib
+
+            mod = importlib.import_module("agent.alphaark_runtime")
+            engine_dir = getattr(mod, "ROOT", None)
+            if engine_dir is not None and engine_dir.resolve() != (self.root_dir / "models" / ALPHAARK_MODEL_ID).resolve():
+                return {"available": False, "error": "当前工作台与 AlphaArk 安装目录不同"}
+            status_fn = getattr(mod, "alphaark_status", None)
+            if not callable(status_fn):
+                return {"available": False, "error": "agent.alphaark_runtime 缺少 alphaark_status()"}
+            raw = status_fn()
+        except ModuleNotFoundError as exc:
+            missing = getattr(exc, "name", "") or str(exc)
+            if missing in ("agent.alphaark_runtime", "alphaark_runtime"):
+                return {"available": False, "error": "未安装 AlphaArk 运行时模块"}
+            return {"available": False, "error": f"AlphaArk 运行时缺少依赖：{missing}"}
+        except Exception as exc:
+            return {"available": False, "error": f"AlphaArk 状态检查异常：{exc}"}
+        if not isinstance(raw, dict):
+            return {"available": False, "error": "AlphaArk 状态返回值无效"}
+        available = bool(raw.get("available", False))
+        error = str(raw.get("error") or "").strip()
+        if not available and not error:
+            error = "AlphaArk 模型或运行环境未就绪"
+        return {"available": available, "error": "" if available else error}
+
+    def get_alphaark_bloodwolf_status(self) -> dict[str, Any]:
+        """懒加载查询独立并存的 AlphaArk 血狼破军版状态；未安装时静默返回不可用，不影响原版。"""
+        bw_dir = self.root_dir / "models" / ALPHAARK_BLOODWOLF_ID
+        if not (bw_dir / "manifest.json").is_file():
+            return {"available": False, "error": "未安装 models/alphaark_bloodwolf"}
+        try:
+            import importlib
+
+            mod = importlib.import_module("agent.alphaark_runtime")
+            engine_dir = getattr(mod, "BLOODWOLF_ROOT", None)
+            if engine_dir is not None and engine_dir.resolve() != bw_dir.resolve():
+                return {"available": False, "error": "当前工作台与 AlphaArk 血狼版目录不同"}
+            status_fn = getattr(mod, "bloodwolf_status", None)
+            if not callable(status_fn):
+                return {"available": False, "error": "agent.alphaark_runtime 缺少 bloodwolf_status()"}
+            raw = status_fn()
+        except Exception as exc:
+            return {"available": False, "error": f"AlphaArk 血狼版状态检查异常：{exc}"}
+        if not isinstance(raw, dict):
+            return {"available": False, "error": "AlphaArk 血狼版状态返回值无效"}
+        available = bool(raw.get("available", False))
+        error = str(raw.get("error") or "").strip()
+        return {"available": available, "error": "" if available else (error or "AlphaArk 血狼版未就绪")}
+
+    def get_alphaark_damaztic_status(self) -> dict[str, Any]:
+        """懒加载查询独立并存的 AlphaArk 血狼变形者集群专精版状态；未安装时静默返回不可用。"""
+        dm_dir = self.root_dir / "models" / ALPHAARK_DAMAZTIC_ID
+        if not (dm_dir / "manifest.json").is_file():
+            return {"available": False, "error": "未安装 models/alphaark_damaztic"}
+        try:
+            import importlib
+
+            mod = importlib.import_module("agent.alphaark_runtime")
+            engine_dir = getattr(mod, "DAMAZTIC_ROOT", None)
+            if engine_dir is not None and engine_dir.resolve() != dm_dir.resolve():
+                return {"available": False, "error": "当前工作台与 AlphaArk 变形者集群专精版目录不同"}
+            status_fn = getattr(mod, "damaztic_status", None)
+            if not callable(status_fn):
+                return {"available": False, "error": "agent.alphaark_runtime 缺少 damaztic_status()"}
+            raw = status_fn()
+        except Exception as exc:
+            return {"available": False, "error": f"AlphaArk 变形者集群专精版状态检查异常：{exc}"}
+        if not isinstance(raw, dict):
+            return {"available": False, "error": "AlphaArk 变形者集群专精版状态返回值无效"}
+        available = bool(raw.get("available", False))
+        error = str(raw.get("error") or "").strip()
+        return {"available": available, "error": "" if available else (error or "AlphaArk 变形者集群专精版未就绪")}
+
+    def _build_alphaark_damaztic_model_entry(self) -> dict[str, Any]:
+        dm_label = LABELS.get("band_damaztic", "变形同构(变形者集群)")
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "model_facing": False,
+            "model_items": False,
+            "id": ALPHAARK_DAMAZTIC_ID,
+            "display_name": ALPHAARK_DAMAZTIC_DISPLAY_NAME,
+            "desc": ALPHAARK_DAMAZTIC_DESC,
+            "preferred_strategies": [dm_label],
+            "first_choice": dm_label,
+            "name": ALPHAARK_DAMAZTIC_ID,
+            "size_mb": 4.37,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": ALPHAARK_DAMAZTIC_ARCH_LABEL,
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": "damaztic",
+                "economy_version": "v0.3.0-bloodwolf-damaztic",
+                "placement_version": "v0.1.0",
+                "preferred_strategy_id": "band_damaztic",
+                "preferred_strategy_label": dm_label,
+                "portable_default": False,
+            },
+        }
+
+    def _build_alphaark_bloodwolf_model_entry(self) -> dict[str, Any]:
+        top_labels = [
+            LABELS.get("band_harold", "人才盲盒(哈洛德)"),
+            LABELS.get("band_damaztic", "变形同构(变形者集群)"),
+            LABELS.get("band_amiya", "众志合一(阿米娅)"),
+            LABELS.get("band_sarkazb", "坚不可摧(歌利亚)"),
+            LABELS.get("band_cannot", "利滚利(坎诺特)"),
+            LABELS.get("band_lmlee", "得闲饮茶(老鲤)"),
+        ]
+        first_label = top_labels[0]
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "model_facing": False,
+            "model_items": False,
+            "id": ALPHAARK_BLOODWOLF_ID,
+            "display_name": ALPHAARK_BLOODWOLF_DISPLAY_NAME,
+            "desc": ALPHAARK_BLOODWOLF_DESC,
+            "preferred_strategies": top_labels,
+            "first_choice": first_label,
+            "name": ALPHAARK_BLOODWOLF_ID,
+            "size_mb": 4.37,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": ALPHAARK_BLOODWOLF_ARCH_LABEL,
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": "bloodwolf",
+                "economy_version": "v0.3.0-bloodwolf-multiband",
+                "placement_version": "v0.1.0",
+                "preferred_strategy_id": "band_harold",
+                "preferred_strategy_label": first_label,
+                "portable_default": False,
+            },
+        }
+
+    def _build_alphaark_model_entry(self) -> dict[str, Any]:
+        bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "model_facing": False,
+            "model_items": False,
+            "id": ALPHAARK_MODEL_ID,
+            "display_name": ALPHAARK_DISPLAY_NAME,
+            "desc": ALPHAARK_DESC,
+            "preferred_strategies": [bonus_label],
+            "first_choice": bonus_label,
+            "name": ALPHAARK_MODEL_ID,
+            "size_mb": 0.0,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": ALPHAARK_ARCH_LABEL,
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "economy_version": "v0.3.0",
+                "placement_version": "v0.1.0",
+                "preferred_strategy_id": "band_bonus",
+                "preferred_strategy_label": bonus_label,
+                "portable_default": self._is_alphaark_portable_default(),
+            },
+        }
+
+    def _validate_alphaark_request(
+        self,
+        *,
+        raw_brain: str,
+        raw_model: str,
+        raw_focus: str,
+        zone: str = "",
+        game_mode: str = "",
+        coop_flag: bool = False,
+    ) -> str | None:
+        """严格校验 AlphaArk 单人路由与冲突约束；不合法时返回明确中文错误，绝不静默回退。"""
+        if raw_brain.lower() == ALPHAARK_MODEL_ID:
+            return "AlphaArk 须复用单人 onnx 路由（--brain onnx --model alphaark），不支持独立 brain 路由。"
+        if raw_brain and raw_brain.lower() != "onnx":
+            return f"AlphaArk 仅支持单人 onnx 路由，禁止与阵营或规则脚本（{raw_brain}）混用。"
+        norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
+        if "coop" in norm_parts or (zone and zone != "solo") or coop_flag:
+            return "AlphaArk 仅支持单人 20 难（mode_single_20），禁止联机/coop 路由。"
+        if game_mode and game_mode != "mode_single_20":
+            return f"AlphaArk 仅支持单人 20 难（mode_single_20），不支持对局模式：{game_mode}。"
+        if raw_model not in (ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID):
+            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_bloodwolf 或 alphaark_damaztic，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+        if raw_focus:
+            return "AlphaArk 不支持指定目标阵营脚本参数（focus_faction），请清空后再启动。"
+        preset_state = self._ensure_preset_store().load_state()
+        active_preset = extract_active_preset(preset_state)
+        if preset_state.get("enabled") and active_preset:
+            pname = str(active_preset.get("name") or "当前预设").strip()
+            return f"AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「{pname}」后再启动。"
+        if raw_model == ALPHAARK_DAMAZTIC_ID:
+            aa_st = self.get_alphaark_damaztic_status()
+        elif raw_model == ALPHAARK_BLOODWOLF_ID:
+            aa_st = self.get_alphaark_bloodwolf_status()
+        else:
+            aa_st = self.get_alphaark_status()
+        if not aa_st.get("available"):
+            err = str(aa_st.get("error") or "模型或运行时未就绪").strip()
+            return f"AlphaArk 引擎不可用，已拒绝启动：{err}"
+        return None
+
     def _resolve_allowed_model_rel(self, raw: str) -> str | None:
         """
         严格白名单校验模型相对路径，仅允许：
+          - 虚拟单人 AlphaArk 标识：精确小写 alphaark（仅在引擎可用时放行，绝不拼接 models/ 或 .onnx）
           - 虚拟动态转型接力标识：pivot_coop / pivot_solo（兼容 models/pivot_* 与 models/coop/pivot_coop）
           - models/<name>.onnx（或单段文件名 <name>.onnx 映射至 models/<name>.onnx）
           - models/coop/<name>.onnx
@@ -1389,6 +1730,14 @@ class StrongholdWebController:
         """
         txt = str(raw or "").strip().replace("\\", "/")
         if not txt or "\x00" in txt or ":" in txt or txt.startswith("/"):
+            return None
+        if txt == ALPHAARK_MODEL_ID:
+            return ALPHAARK_MODEL_ID if self.get_alphaark_status().get("available") else None
+        if txt == ALPHAARK_BLOODWOLF_ID:
+            return ALPHAARK_BLOODWOLF_ID if self.get_alphaark_bloodwolf_status().get("available") else None
+        if txt == ALPHAARK_DAMAZTIC_ID:
+            return ALPHAARK_DAMAZTIC_ID if self.get_alphaark_damaztic_status().get("available") else None
+        if self._is_alphaark_model_intent(txt):
             return None
         while txt.startswith("./"):
             txt = txt[2:]
@@ -1428,6 +1777,12 @@ class StrongholdWebController:
     def _model_display_label(self, model_rel: str) -> str:
         if model_rel == "auto":
             return "自动按Ban选绝活"
+        if str(model_rel or "").strip() == ALPHAARK_MODEL_ID:
+            return ALPHAARK_DISPLAY_NAME
+        if str(model_rel or "").strip() == ALPHAARK_BLOODWOLF_ID:
+            return ALPHAARK_BLOODWOLF_DISPLAY_NAME
+        if str(model_rel or "").strip() == ALPHAARK_DAMAZTIC_ID:
+            return ALPHAARK_DAMAZTIC_DISPLAY_NAME
         low_key = str(model_rel or "").strip().lower()
         if low_key in self._VIRTUAL_PIVOT_LABELS:
             return self._VIRTUAL_PIVOT_LABELS[low_key]
@@ -1441,7 +1796,7 @@ class StrongholdWebController:
         return Path(model_rel).stem
 
     def list_available_models(self) -> list[dict[str, Any]]:
-        """扫描 models/ 目录全部 ONNX 模型（保留旧版 best.onnx 并展示「小乌萨斯」等新专精模型）。"""
+        """扫描 models/ 目录全部 ONNX 模型；若 AlphaArk 引擎可用则附加单人虚拟入口。"""
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
         if models_dir.is_dir():
@@ -1449,6 +1804,12 @@ class StrongholdWebController:
                 info = self.inspect_model(fp)
                 order = MODEL_DISPLAY_CATALOG.get(fp.name, (fp.stem, "", 50, ()))[2]
                 items.append((order, info))
+        if (not (self.root_dir / "alphaark.only").is_file()) and self.get_alphaark_damaztic_status().get("available"):
+            items.append((23, self._build_alphaark_damaztic_model_entry()))
+        if (not (self.root_dir / "alphaark.only").is_file()) and self.get_alphaark_bloodwolf_status().get("available"):
+            items.append((24, self._build_alphaark_bloodwolf_model_entry()))
+        if self.get_alphaark_status().get("available"):
+            items.append((25, self._build_alphaark_model_entry()))
         items.sort(key=lambda pair: (pair[0], pair[1]["name"]))
         return [info for _, info in items]
 
@@ -1485,15 +1846,15 @@ class StrongholdWebController:
         items.sort(key=lambda pair: (pair[0], pair[1]["name"]))
         return [info for _, info in items]
 
-    def discover_devices(self, *, generic: bool = False) -> dict[str, Any]:
+    def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
             from run_live import _discover_targets
 
             # 控制台仅扫描设备，绝不调用 Toolkit.init_option 避免在桌面端进程内长期占用 debug/maafw.log 句柄
             wins, adbs = _discover_targets(init_toolkit=False)
             message = ""
-            if generic:
-                adbs, message = generic_adb.scan(adbs)
+            if ldplayer9 or generic:
+                adbs, message = ld.scan(adbs) if ldplayer9 else generic_adb.scan(adbs)
                 wins = []
             win_list = [
                 {
@@ -1569,6 +1930,8 @@ class StrongholdWebController:
             self._logs.clear()
 
     def get_meta(self) -> dict[str, Any]:
+        aa_st = self.get_alphaark_status()
+        portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = self.list_coop_models()
         default_model = models[0] if models else self.inspect_model()
@@ -1579,6 +1942,19 @@ class StrongholdWebController:
             "models": models,
             "coop_models": coop_models,
             "presets_state": presets_state,
+            "alphaark": {
+                "id": ALPHAARK_MODEL_ID,
+                "exclusive": (self.root_dir / "alphaark.only").is_file(),
+                "display_name": ALPHAARK_DISPLAY_NAME,
+                "available": bool(aa_st.get("available")),
+                "error": str(aa_st.get("error") or ""),
+                "portable_default": portable_default,
+                "economy_version": "v0.3.0",
+                "placement_version": "v0.1.0",
+                "preferred_strategy_id": "band_bonus",
+                "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),
+            },
+            "default_model_id": ALPHAARK_MODEL_ID if portable_default else "",
         }
 
     def _ensure_preset_store(self) -> PresetStoreReader:
@@ -1936,12 +2312,15 @@ class StrongholdWebController:
             "cleared_running_sync": bool(is_running),
         }
 
-    def capture_frame(self, device: str = "auto", adb_address: str = "") -> tuple[bool, str]:
+    def capture_frame(self, device: str = "auto", adb_address: str = "", ld_touch: str = "auto") -> tuple[bool, str]:
         """快速抓取一帧当前游戏实机画面（运行中则直接提示已开启实时画面流；保留当前记忆不重置）。"""
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return True, "任务运行中已开启实时截屏流（约每 1.2 秒自动刷新）！"
-        return self.start_task({"mode": "check", "device": device, "adb_address": adb_address, "reset_memory": False})
+        payload = {"mode": "check", "device": device, "adb_address": adb_address, "reset_memory": False}
+        if device == "ldplayer9":
+            payload["ld_touch"] = ld_touch
+        return self.start_task(payload)
 
     def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
         with self._lock:
@@ -1957,20 +2336,55 @@ class StrongholdWebController:
             if mode not in ("check", "dry", "single", "auto"):
                 return False, f"非法运行模式：{mode}"
             device = str(payload.get("device") or "auto")
-            if device not in ("auto", "adb", "win32", "adb-generic"):
-                device = "auto"
+            if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
+                return False, "未知的设备通道，请重新选择。"
             try:
                 adb_address = generic_adb.local_address(str(payload.get("adb_address") or ""))
             except ValueError as exc:
                 return False, str(exc)
-            if adb_address and device != "adb-generic":
-                return False, "指定模拟器实例时请选择「通用 ADB」。"
+            ld_touch = str(payload.get("ld_touch") or "auto")
+            if device == "ldplayer9":
+                if not adb_address.startswith("emulator-"):
+                    return False, "请先扫描并选择雷电 9 实例。"
+                if ld_touch not in ld.TOUCH_MODES:
+                    return False, "无效的雷电 9 触控方式。"
+            elif ld_touch != "auto":
+                return False, "只有雷电 9 通道支持指定雷电触控方式。"
+            elif adb_address and device != "adb-generic":
+                return False, "指定模拟器实例时请选择「通用 ADB」或「雷电 9」。"
+            raw_brain = str(payload.get("brain") or "").strip()
             brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
             raw_focus = str(payload.get("focus_faction") or "").strip()
             valid_cores = set(self._meta_cache.get("core_covenants") or ())
             focus_faction = raw_focus if raw_focus in valid_cores else ""
             model_sel = str(payload.get("model_path") or "").strip()
-            if brain == "onnx":
+            if (self.root_dir / "alphaark.only").is_file() and model_sel != ALPHAARK_MODEL_ID:
+                return False, "此版本仅运行 AlphaArk，请检查是否完整解压并重新扫描模型"
+            is_alphaark_req = (
+                raw_brain.lower() == ALPHAARK_MODEL_ID
+                or self._is_alphaark_model_intent(model_sel)
+            )
+            if is_alphaark_req:
+                zone = str(payload.get("zone") or payload.get("brain_zone") or "").strip().lower()
+                game_mode = str(payload.get("game_mode") or "").strip()
+                err_msg = self._validate_alphaark_request(
+                    raw_brain=raw_brain,
+                    raw_model=model_sel,
+                    raw_focus=raw_focus,
+                    zone=zone,
+                    game_mode=game_mode,
+                    coop_flag=bool(payload.get("coop")),
+                )
+                if err_msg:
+                    return False, err_msg
+                brain = "onnx"
+                if model_sel not in (ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID):
+                    model_sel = ALPHAARK_MODEL_ID
+            try:
+                selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
+            except ValueError as exc:
+                return False, str(exc)
+            if brain == "onnx" and not is_alphaark_req:
                 if not model_sel:
                     avail = [
                         m
@@ -1987,9 +2401,12 @@ class StrongholdWebController:
                 # 安全校验：仅允许 auto、pivot_coop、pivot_solo、models/<name>.onnx 或 models/coop/<name>.onnx
                 if model_sel != "auto":
                     resolved_rel = self._resolve_allowed_model_rel(model_sel)
+                    if not resolved_rel and mode != "check" and payload.get("model_path") and selected_mode == MODEL:
+                        return False, "未找到选定的 ONNX 模型，请重新扫描。AI 原始决策不会改用其他模型"
                     model_sel = resolved_rel or "models/best.onnx"
-            else:
+            elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
+            selectable = brain == "onnx" and model_sel != ALPHAARK_MODEL_ID
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             reset_memory = bool(payload.get("reset_memory", True))
@@ -2012,6 +2429,9 @@ class StrongholdWebController:
             else:
                 avoid_list = sorted(DEFAULT_AVOID_COVENANTS)
 
+            # 工作台保留用户选择，原始模型进程不接收阵营偏好。
+            effective_avoid = [] if selected_mode == MODEL else avoid_list
+
             cmd = [
                 sys.executable,
                 "-X",
@@ -2029,10 +2449,14 @@ class StrongholdWebController:
                 "--ui-scale",
                 f"{ui_scale:.2f}",
                 "--avoid-covenants",
-                (",".join(avoid_list) if avoid_list else "none"),
+                (",".join(effective_avoid) if effective_avoid else "none"),
             ]
+            if selectable:
+                cmd.extend(["--decision-mode", selected_mode])
             if adb_address:
                 cmd.extend(["--adb-address", adb_address])
+            if device == "ldplayer9":
+                cmd.extend(["--ld-touch", ld_touch])
             if focus_faction:
                 cmd.extend(["--focus-faction", focus_faction])
             if not prefer_hotkeys:
@@ -2079,6 +2503,7 @@ class StrongholdWebController:
                 "mode": mode,
                 "device": device,
                 "brain": brain,
+                **({"decision_mode": selected_mode} if selectable else {}),
                 "model_path": model_sel,
                 "focus_faction": focus_faction,
                 "prefer_hotkeys": prefer_hotkeys,
@@ -2088,6 +2513,7 @@ class StrongholdWebController:
                 "strategy_id": strategy_id,
                 "map_id": map_id,
                 "avoid_covenants": avoid_list,
+                "effective_avoid_covenants": effective_avoid,
             }
             self._live_metrics["steps"] = 0
             self._live_metrics["self_check"] = None
@@ -2101,6 +2527,8 @@ class StrongholdWebController:
                 model_label = f"{engine_label}({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
             else:
                 model_label = self._model_display_label(model_sel)
+            if selectable:
+                model_label = f"{model_label} · {DECISION_LABELS[selected_mode]}"
             self.append_log(
                 "info",
                 f"🚀 启动实机任务：mode={mode} | device={device} | AI={model_label}({model_sel}) | 避开阵营={avoid_list or '无'}",
@@ -3566,9 +3994,27 @@ class StrongholdWebController:
         ctrl._preset_path = self.presets_file
         # 待机重算读取当前下拉框。实机任务仍使用启动时的配置，不能被界面临时切换。
         cfg = self._current_cfg
-        if (isinstance(selection, dict) and selection.get("brain") in ("onnx", *RULE_BRAIN_MODES)
+        if (isinstance(selection, dict)
+                and (selection.get("brain") in ("onnx", *RULE_BRAIN_MODES)
+                     or str(selection.get("brain") or "").strip().lower() == ALPHAARK_MODEL_ID
+                     or self._is_alphaark_model_intent(selection.get("model_path")))
                 and self._attached_controller is None and (self._proc is None or self._proc.poll() is not None)):
             cfg = selection
+        raw_cfg_brain = str(cfg.get("brain") or "").strip()
+        cfg_mp = str(cfg.get("model_path") or "").strip()
+        if raw_cfg_brain.lower() == ALPHAARK_MODEL_ID or self._is_alphaark_model_intent(cfg_mp):
+            err_msg = self._validate_alphaark_request(
+                raw_brain=raw_cfg_brain,
+                raw_model=cfg_mp,
+                raw_focus=str(cfg.get("focus_faction") or "").strip(),
+                zone=str(cfg.get("zone") or cfg.get("brain_zone") or "").strip().lower(),
+                game_mode=str(cfg.get("game_mode") or "").strip(),
+                coop_flag=bool(cfg.get("coop")),
+            )
+            if err_msg:
+                raise ValueError(err_msg)
+            return ctrl._get_brain("onnx", ALPHAARK_MODEL_ID)
+
         cfg_brain = StrongholdAgentController._normalize_brain_mode(cfg.get("brain"))
         if cfg_brain in RULE_BRAIN_MODES:
             raw_focus = str(cfg.get("focus_faction") or "").strip()
@@ -3583,12 +4029,21 @@ class StrongholdWebController:
                 focus_faction=focus,
             )
 
+        selected_mode = route_decision_mode(cfg_brain, cfg_mp, cfg.get("decision_mode"))
+        if cfg_mp == "auto":
+            cfg_mp, _ = ctrl.resolve_specialist_model_path(
+                "models/best.onnx", models_dir=self.root_dir / "models",
+                avoid_covenants=[] if selected_mode == MODEL else cfg.get("avoid_covenants"),
+            )
+            if Path(cfg_mp).is_absolute():
+                cfg_mp = Path(cfg_mp).relative_to(self.root_dir).as_posix()
         selected: Path | None = None
-        cfg_mp = str(cfg.get("model_path") or "").strip()
         if cfg_mp and cfg_mp != "auto":
             resolved_rel = self._resolve_allowed_model_rel(cfg_mp)
             if resolved_rel in self._VIRTUAL_PIVOT_LABELS:
-                return ctrl._get_brain("onnx", resolved_rel)
+                return ctrl._get_brain("onnx", resolved_rel, decision_mode=selected_mode)
+            if not resolved_rel and selected_mode == MODEL:
+                raise DecisionUnavailable("未找到选定模型，未切换其他模型或规则引擎")
             if resolved_rel:
                 selected = self.root_dir / resolved_rel
         if selected is None and self.model_path.is_file() and self.model_path.name != "best.onnx":
@@ -3604,9 +4059,11 @@ class StrongholdWebController:
                 selected = self.model_path
 
         if selected is not None and selected.is_file():
-            brain = ctrl._get_brain("onnx", str(selected))
+            brain = ctrl._get_brain("onnx", str(selected), decision_mode=selected_mode)
             if getattr(brain, "session", None) is not None:
                 return brain
+        if selected_mode == MODEL and (cfg_mp or raw_cfg_brain == "onnx"):
+            raise DecisionUnavailable("重算缺少可用的 ONNX 模型，未改用规则动作")
         return ctrl._get_brain("rule", "rule:auto")
 
     def apply_ai_memory_patch(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
@@ -3625,7 +4082,6 @@ class StrongholdWebController:
             effective_locked = self._compute_effective_locked(ctrl, patch)
             if self._attached_controller is None:
                 self._hydrate_shadow_from_disk_if_newer(ctrl, effective_locked=effective_locked)
-            self._write_memory_override_atomic(patch)
 
             brain = None
             if trigger_predict:
@@ -3640,7 +4096,10 @@ class StrongholdWebController:
                     if isinstance(getattr(ctrl, "_pending_brain_override", None), dict)
                     else {}
                 )
-                brain = self._resolve_predict_brain(ctrl, selection)
+                try:
+                    brain = self._resolve_predict_brain(ctrl, selection)
+                except ValueError as exc:
+                    return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": str(exc)}
                 ctrl._active_brain = brain
                 if id(brain) not in before_brain_ids:
                     disk_deploy_cap = None
@@ -3708,15 +4167,34 @@ class StrongholdWebController:
                         brain._override_round = cur_env_rnd if cur_env_rnd > 0 else ctrl._override_round
                         brain._override_ocr_round = None
 
+            # 参数和模型均通过校验后再写入。重算配置错误时保留之前的纠正内容。
+            self._write_memory_override_atomic(patch)
             res = ctrl.apply_memory_override(patch)
             snap = res.get("ai_memory") or ctrl.build_ai_memory_snapshot(phase="手动记忆覆盖")
 
             predicted_action: dict[str, Any] | None = None
-            if trigger_predict and brain is not None:
-                act, conf = brain.predict_action()
+            if trigger_predict and brain is not None and getattr(brain, "is_alphaark", False) is True:
+                from agent.alphaark_runtime import AlphaArkError
+                try:
+                    predicted_action = brain.preview_correction(ctrl)
+                    snap["decision"] = dict(brain.last_decision)
+                except AlphaArkError as exc:
+                    predicted_action = dict(action="—", confidence=0, engine="AlphaArk", logit=None,
+                                            desc=f"已保存纠正，重算需要完整休整画面。{exc}")
+                self._live_metrics["last_action"] = predicted_action["desc"]
+            elif trigger_predict and brain is not None:
+                try:
+                    act, conf = brain.predict_action()
+                except DecisionUnavailable as exc:
+                    return False, int(HTTPStatus.CONFLICT), {
+                        "ok": False, "saved": True, "ai_memory": snap,
+                        "error": f"纠正已保存，未生成新的 AI 动作。{exc}",
+                    }
+                snap["decision"] = dict(brain.last_decision)
                 act_i = int(act)
                 predicted_action = {
                     "action": act_i,
+                    "decision_mode": brain.last_decision.get("decision_mode"),
                     "confidence": round(float(conf), 4),
                     "desc": brain.action_name(act_i),
                     "engine": getattr(brain, "active_engine_name", "rule"),
@@ -3760,76 +4238,26 @@ class StrongholdWebController:
             out["predicted_action"] = predicted_action
         return True, int(HTTPStatus.OK), out
 
-    def _get_roi_geo(self) -> StrongholdGeometry:
-        with self._lock:
-            if self._roi_geo is None:
-                self._roi_geo = StrongholdGeometry(self.data_dir, roi_config_path=self.roi_file)
-            return self._roi_geo
-
-    def _probe_preview_frame_for_roi(self) -> tuple[int, int, tuple[int, int, int, int] | None, bool]:
-        """读取最新预览截图的尺寸与自动黑边视口（支持中文路径，缺图时安全回退 1280×720）。"""
-        if not self.debug_img.is_file():
-            return 1280, 720, None, False
-        try:
-            import cv2
-            import numpy as np
-
-            raw = np.fromfile(str(self.debug_img), dtype=np.uint8)
-            img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-            if img is None or img.ndim < 2:
-                return 1280, 720, None, False
-            fh, fw = int(img.shape[0]), int(img.shape[1])
-            if fw < 16 or fh < 16:
-                return 1280, 720, None, False
-            det = detect_active_viewport(img)
-            return fw, fh, det, True
-        except Exception:
-            return 1280, 720, None, False
-
     def get_roi_config_payload(
-        self,
-        *,
-        aspect_mode_preview: str | None = None,
-        shop_expanded: bool = True,
-        ui_scale: float = 1.0,
+        self, *, aspect_mode_preview: str | None = None,
+        shop_expanded: bool = True, ui_scale: float = 1.0,
     ) -> dict[str, Any]:
-        """返回已保存的 ROI 配置、当前预览帧尺寸、默认/生效归一化框、比例预设与节点定义。"""
-        cfg = self._roi_store.load()
-        fw, fh, det_vp, has_shot = self._probe_preview_frame_for_roi()
-        k_val = max(0.5, min(2.0, float(ui_scale or 1.0)))
-        geo = self._get_roi_geo()
-        with self._lock:
-            if det_vp is not None:
-                geo.set_active_viewport(fw, fh, *det_vp)
-            else:
-                geo.clear_active_viewport()
-            preview_mode = str(aspect_mode_preview or "").strip().lower()
-            if preview_mode and preview_mode in VALID_ASPECT_MODES:
-                geo.set_roi_config({"aspect_mode": preview_mode, "viewport": None, "rois": {}})
-                defaults = geo.compute_roi_nodes_norm(fw, fh, k=k_val, shop_expanded=shop_expanded, ignore_overrides=True)
-                geo.set_roi_config(None)
-            else:
-                defaults = geo.compute_roi_nodes_norm(fw, fh, k=k_val, shop_expanded=shop_expanded, ignore_overrides=True)
-            effective = geo.compute_roi_nodes_norm(fw, fh, k=k_val, shop_expanded=shop_expanded, ignore_overrides=False)
+        return self._roi_preview.payload(
+            self.debug_img, self._roi_store.load(), aspect_mode_preview=aspect_mode_preview,
+            shop_expanded=shop_expanded, ui_scale=ui_scale,
+        )
 
-        auto_vp_norm: list[float] | None = None
-        if det_vp is not None and fw > 0 and fh > 0:
-            vx, vy, vw, vh = det_vp
-            auto_vp_norm = [round(vx / fw, 6), round(vy / fh, 6), round(vw / fw, 6), round(vh / fh, 6)]
-        return {
-            "ok": True,
-            "config": cfg,
-            "frame": {
-                "width": fw,
-                "height": fh,
-                "has_screenshot": has_shot,
-                "auto_viewport": auto_vp_norm,
-            },
-            "defaults": defaults,
-            "effective": effective,
-            "aspect_presets": list(ASPECT_PRESETS),
-            "nodes": list(ROI_NODE_DEFS),
-        }
+    def preview_roi_draft(self, raw_obj: Any) -> dict[str, Any]:
+        """预览草稿只计算几何位置，绝不写入校准文件或修改运行中任务。"""
+        if not isinstance(raw_obj, dict) or not isinstance(raw_obj.get("config"), dict):
+            raise ValueError("缺少识别区草稿")
+        frame_id = raw_obj.get("frame_id")
+        if frame_id is not None and not isinstance(frame_id, str):
+            raise ValueError("无效的校准画面编号")
+        return self._roi_preview.payload(
+            self.debug_img, raw_obj["config"], frame_id=frame_id,
+            shop_expanded=raw_obj.get("shop_expanded", True) is not False,
+        )
 
     def save_roi_config(self, raw_obj: Any) -> tuple[bool, int, dict[str, Any]]:
         """校验并原子保存 ROI 与长宽比预设（实机托管按 mtime_ns 热重载，无需重启）。"""
@@ -3951,14 +4379,16 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     return
                 self._send_bytes(html_path.read_bytes(), "text/html; charset=utf-8")
                 return
-            # 仅允许发布工作台随附文件，不能将任意 URL 拼接到本地目录。
-            if path in {"/ui/console.css", "/ui/components.css", "/ui/board.js",
-                        "/ui/calibration.js", "/ui/console.js"}:
+            # Only bundled top-level assets are public. A custom UI root may
+            # override a bundled module, but cannot publish arbitrary files.
+            if re.fullmatch(r"/ui/[A-Za-z0-9_-]+\.(?:js|css)", path):
                 name = path.rsplit("/", 1)[1]
+                bundled = _ROOT / "ui" / name
                 asset = ctrl.ui_dir / name
                 if not asset.is_file():
-                    asset = _ROOT / "ui" / name
-                if not asset.is_file():
+                    asset = bundled
+                if (not bundled.is_file() or bundled.is_symlink()
+                        or asset.resolve().parent != asset.parent.resolve()):
                     self._send_bytes(b"UI asset missing", "text/plain", HTTPStatus.NOT_FOUND)
                     return
                 mime = "text/css" if name.endswith(".css") else "text/javascript"
@@ -3968,8 +4398,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 self._send_json(ctrl.get_meta())
                 return
             if path == "/api/devices":
-                generic = parse_qs(parsed.query).get("device") == ["adb-generic"]
-                self._send_json(ctrl.discover_devices(generic=True) if generic else ctrl.discover_devices())
+                device = parse_qs(parsed.query).get("device")
+                if device == ["ldplayer9"]:
+                    self._send_json(ctrl.discover_devices(ldplayer9=True))
+                elif device == ["adb-generic"]:
+                    self._send_json(ctrl.discover_devices(generic=True))
+                else:
+                    self._send_json(ctrl.discover_devices())
                 return
             if path == "/api/status":
                 qs = parse_qs(parsed.query)
@@ -3986,6 +4421,11 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 qs = parse_qs(parsed.query)
                 mid = (qs.get("map_id") or [""])[0]
                 self._send_json(ctrl.get_presets_payload(map_id=mid or None))
+                return
+            if path == "/api/roi-frame":
+                frame_id = (parse_qs(parsed.query).get("id") or [""])[0]
+                png = ctrl._roi_preview.png(frame_id)
+                self._send_bytes(png or b"", "image/png", HTTPStatus.OK if png else HTTPStatus.NOT_FOUND)
                 return
             if path == "/api/roi-config":
                 qs = parse_qs(parsed.query)
@@ -4040,7 +4480,10 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     return
                 if path == "/api/capture-frame":
                     body = self._read_json()
-                    ok, msg = ctrl.capture_frame(str(body.get("device") or "auto"), str(body.get("adb_address") or ""))
+                    ok, msg = ctrl.capture_frame(
+                        str(body.get("device") or "auto"), str(body.get("adb_address") or ""),
+                        str(body.get("ld_touch") or "auto"),
+                    )
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/stop":
@@ -4102,6 +4545,21 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         return
                     _ok, status_code, resp_obj = ctrl.delete_preset(raw_obj)
                     self._send_json(resp_obj, status_code)
+                    return
+                if path in ("/api/roi-config/preview", "/api/roi-config/read"):
+                    raw_obj, read_err = self._read_json_strict()
+                    try:
+                        if read_err is not None:
+                            raise ValueError(read_err)
+                        result = (ctrl._roi_preview.read_draft(raw_obj) if path == "/api/roi-config/read"
+                                  else ctrl.preview_roi_draft(raw_obj))
+                    except RuntimeError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.SERVICE_UNAVAILABLE)
+                        return
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(result)
                     return
                 if path == "/api/roi-config":
                     raw_obj, read_err = self._read_json_strict()

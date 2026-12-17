@@ -336,6 +336,34 @@ def test_grid_scan_needs_a_local_change_and_same_camera(game):
     assert before.arrivals(after) is None
 
 
+def test_grid_scan_arrivals_ignores_idle_animation_on_stable_occupied_cells():
+    from agent.vision import BoardScan
+
+    corners = ((100, 100), (700, 100), (740, 420), (60, 420))
+    cells = [
+        (0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1),
+        (0, 2), (1, 2), (2, 2), (3, 2), (4, 2), (5, 2),
+        (0, 3), (1, 3), (5, 3), (6, 3),
+    ]
+    stable = {(1, 1), (2, 1), (3, 1), (4, 1), (3, 2), (4, 2), (5, 2)}
+    src, dst = (1, 2), (2, 2)
+    before_patches = {c: np.full((36, 36), 120, dtype=np.uint8) for c in cells}
+    after_patches = {c: p.copy() for c, p in before_patches.items()}
+    # 模拟满场 5 个稳定在场干员因待机动画/精锐金光/隐匿产生的像素差分 + 原格/目标格移动变化（共 7 > 5）
+    for c in ((1, 1), (2, 1), (3, 1), (3, 2), (5, 2), src, dst):
+        after_patches[c] = np.full((36, 36), 200, dtype=np.uint8)
+    before = BoardScan(corners, before_patches, {c: 0.9 for c in (stable | {src})})
+    after = BoardScan(corners, after_patches, {c: 0.9 for c in (stable | {dst})})
+    assert before.arrivals(after, moving_from=src, guard_vacated=True) == {dst}
+
+    # 若空格地面也同时大面积变化（镜头漂移/全屏遮罩），仍必须判定不可比返回 None
+    drifted_patches = {c: p.copy() for c, p in after_patches.items()}
+    for c in ((0, 1), (5, 1), (0, 2), (0, 3)):
+        drifted_patches[c] = np.full((36, 36), 40, dtype=np.uint8)
+    drifted = BoardScan(corners, drifted_patches, dict(after.scores))
+    assert before.arrivals(drifted, moving_from=src, guard_vacated=True) is None
+
+
 def test_grid_projection_and_grip_stay_in_viewport(game):
     ctrl, brain, fake = game
     geo = ctrl.geo
@@ -433,6 +461,45 @@ def test_grid_boss_push_requires_new_cell_and_vacated_source(game, change):
     expected = dst if change == "move" else src
     assert ctrl.board_unit_records == {expected: "银灰", other: "耶拉"}
     assert ctrl.board_unit_meta[expected]["elite"]
+
+
+@pytest.mark.parametrize("failure", [None, "count", "wrong_name", "closed", "different_elite", "lost_after", "no_detail"])
+def test_tall_reposition_requires_unchanged_count_confirmed_name_and_same_final_board(game, failure):
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": failure != "no_detail"})
+    ctrl.match_map_id = "m02"
+    brain.set_map(ctrl.match_map_id)
+    src, dest, above, other = (2, 1), (1, 1), (1, 0), (3, 3)
+    ctrl.board_unit_records = {src: "银灰", other: "耶拉"}
+    ctrl.occupied_board_cells = {src, other}
+    ctrl._set_board_unit_meta(src, "银灰", elite=True, facing="right")
+    before = _board_image(ctrl, src, other)
+    fake.image = before
+    moved = _board_image(ctrl, dest, above, other)
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved))
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(
+        remaining_deploy=int(failure == "count" and not np.array_equal(frame, before)))
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(), 1.0, set(), lambda st: st.is_rest_phase)
+
+    def details(*a, **kw):
+        assert kw["expected_kind"] == "operator"
+        fake.image = _board_image(ctrl, dest) if failure == "lost_after" else _board_image(ctrl, dest, other)
+        return DetailPanelReading("耶拉" if failure == "wrong_name" else "银灰", "operator", 1.0,
+                                  elite=int(failure != "different_elite"), panel_opened=failure != "closed")
+
+    ctrl.inspect_point_via_detail = Mock(side_effect=details)
+    if not failure:
+        assert session.place(None, "银灰", dest, "left", source=src) == (dest, [], None)
+    else:
+        with pytest.raises(_AutoInputStopped):
+            session.place(None, "银灰", dest, "left", source=src)
+        assert ctrl.read_manual_control()["paused"]
+    actor.move_board_unit.assert_called_once()
+    assert ctrl.inspect_point_via_detail.call_count == (0 if failure in ("count", "no_detail") else 1)
+    assert ctrl.board_unit_records == {src: "银灰", other: "耶拉"}
 
 
 def test_grid_summon_range_follows_actual_owner_facing(game):
@@ -1774,3 +1841,427 @@ def test_bench_ghost_slot_pruned_when_detail_panel_does_not_open(game):
     assert 0 not in ctrl.live_bench_meta
     assert 0 not in ctrl._last_detected_bench_occ
     assert dragged_slots == [9]
+
+
+def test_data_sync_popup_clicks_checkmark_not_ocr_text_box(game):
+    import json
+    from pathlib import Path
+
+    ctrl, _, fake = game
+    pipe_path = Path(__file__).resolve().parents[1] / "resource" / "base" / "pipeline" / "stronghold.json"
+    pipe = json.loads(pipe_path.read_text(encoding="utf-8"))
+    next_nodes = pipe["Stronghold_AutoPlay"]["next"]
+    assert "Stronghold_FlowDataSync" in next_nodes
+    assert next_nodes.index("Stronghold_ExecuteRestTurn") < next_nodes.index("Stronghold_FlowDataSync")
+    assert next_nodes.index("Stronghold_FlowDataSync") < next_nodes.index("Stronghold_WaitRestPhase")
+    node = pipe["Stronghold_FlowDataSync"]
+    assert node["recognition"] == "OCR"
+    assert "数据已更新" in node["expected"]
+    assert node["custom_action_param"]["step"] == "data_sync"
+
+    # 1280x720：传入 OCR 文本框 (400, 310, 480, 40)，仍应点击下方白底对勾 (640, 491) 而非文字中心 (640, 330)
+    fake.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    res_720 = ctrl.execute_match_flow(None, fake, {"step": "data_sync", "label": "数据同步确认"}, box=(400, 310, 480, 40))
+    assert res_720["clicked"] is True
+    assert fake.clicks == [(640, 491)]
+
+    # 1920x1080：按比例缩放至 (960, 736)（491 * 1.5 = 736.5，Python round 为 736）
+    fake.clicks.clear()
+    fake.image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    res_1080 = ctrl.execute_match_flow(None, fake, {"step": "data_sync", "label": "数据同步确认"}, box=(600, 465, 720, 60))
+    assert res_1080["clicked"] is True
+    assert fake.clicks == [(960, 736)]
+
+    # 人工暂停时不触发点击
+    fake.clicks.clear()
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": True})
+    res_paused = ctrl.execute_match_flow(None, fake, {"step": "data_sync", "label": "数据同步确认"}, box=(600, 465, 720, 60))
+    assert res_paused["clicked"] is False and res_paused["reason"] == "paused"
+    assert fake.clicks == []
+
+    # 校验 Stronghold_FlowDailySupply（「今日配给」弹窗确认）
+    assert "Stronghold_FlowDailySupply" in next_nodes
+    assert next_nodes.index("Stronghold_FlowDataSync") < next_nodes.index("Stronghold_FlowDailySupply")
+    assert next_nodes.index("Stronghold_FlowDailySupply") < next_nodes.index("Stronghold_WaitRestPhase")
+    supply_node = pipe["Stronghold_FlowDailySupply"]
+    assert supply_node["recognition"] == "OCR"
+    assert supply_node["expected"] == "^今日配给$"
+    assert supply_node["custom_action_param"]["step"] == "daily_supply"
+
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": False})
+    fake.clicks.clear()
+    fake.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    res_sup_720 = ctrl.execute_match_flow(None, fake, {"step": "daily_supply", "label": "今日配给确认"}, box=(560, 120, 160, 40))
+    assert res_sup_720["clicked"] is True
+    assert fake.clicks == [(640, 640)]
+
+    fake.clicks.clear()
+    fake.image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    res_sup_1080 = ctrl.execute_match_flow(None, fake, {"step": "daily_supply", "label": "今日配给确认"}, box=(840, 180, 240, 60))
+    assert res_sup_1080["clicked"] is True
+    assert fake.clicks == [(960, 960)]
+
+    # 校验 Stronghold_FlowDailyCheckIn（每日签到关闭）、Stronghold_FlowArkNotice（活动公告关闭）与 Stronghold_FlowArknightsTerminal（主界面返回终端）
+    assert "Stronghold_FlowDailyCheckIn" in next_nodes
+    assert "Stronghold_FlowArkNotice" in next_nodes
+    assert "Stronghold_FlowArknightsTerminal" in next_nodes
+    assert next_nodes.index("Stronghold_FlowDailySupply") < next_nodes.index("Stronghold_FlowDailyCheckIn")
+    assert next_nodes.index("Stronghold_FlowDailyCheckIn") < next_nodes.index("Stronghold_FlowArkNotice")
+    assert next_nodes.index("Stronghold_FlowArkNotice") < next_nodes.index("Stronghold_FlowArknightsTerminal")
+    assert next_nodes.index("Stronghold_FlowArknightsTerminal") < next_nodes.index("Stronghold_WaitRestPhase")
+    assert pipe["Stronghold_FlowDailyCheckIn"]["custom_action_param"]["step"] == "daily_checkin"
+    assert pipe["Stronghold_FlowArkNotice"]["custom_action_param"]["step"] == "ark_notice"
+    assert pipe["Stronghold_FlowArknightsTerminal"]["custom_action_param"]["step"] == "ark_terminal"
+
+    fake.clicks.clear()
+    fake.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    res_notice_720 = ctrl.execute_match_flow(None, fake, {"step": "ark_notice", "label": "关闭活动公告"}, box=(360, 95, 180, 45))
+    assert res_notice_720["clicked"] is True
+    assert fake.clicks == [(1200, 66)]
+
+    fake.clicks.clear()
+    fake.image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    res_notice_1080 = ctrl.execute_match_flow(None, fake, {"step": "ark_notice", "label": "关闭活动公告"}, box=(540, 142, 270, 68))
+    assert res_notice_1080["clicked"] is True
+    assert fake.clicks == [(1800, 99)]
+
+    fake.clicks.clear()
+    fake.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    res_chk_720 = ctrl.execute_match_flow(None, fake, {"step": "daily_checkin", "label": "关闭每日签到"}, box=(150, 80, 200, 40))
+    assert res_chk_720["clicked"] is True
+    assert fake.clicks == [(1215, 68)]
+
+    fake.clicks.clear()
+    fake.image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    res_chk_1080 = ctrl.execute_match_flow(None, fake, {"step": "daily_checkin", "label": "关闭每日签到"}, box=(225, 120, 300, 60))
+    assert res_chk_1080["clicked"] is True
+    assert fake.clicks == [(1822, 102)]
+
+    # ark_terminal 二次防误触护栏：含主界面按钮关键词才点击，不含则拦截
+    from agent.vision import OcrBox
+
+    fake.clicks.clear()
+    fake.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    ctrl.vision._run_ocr = Mock(return_value=[OcrBox("干员", 900, 400, 80, 40)])
+    res_term_ok = ctrl.execute_match_flow(object(), fake, {"step": "ark_terminal", "label": "返回终端"}, box=(910, 175, 100, 50))
+    assert res_term_ok["clicked"] is True
+    assert fake.clicks == [(960, 200)]
+
+    fake.clicks.clear()
+    ctrl.vision._run_ocr = Mock(return_value=[OcrBox("商店", 900, 400, 80, 40)])
+    res_term_block = ctrl.execute_match_flow(object(), fake, {"step": "ark_terminal", "label": "返回终端"}, box=(910, 175, 100, 50))
+    assert res_term_block["clicked"] is False and res_term_block["reason"] == "home_unconfirmed"
+    assert fake.clicks == []
+
+    # 校验 Stronghold_FlowEnterStrongholdEvent（终端页二次护栏点击卫戍协议）
+    assert "Stronghold_FlowEnterStrongholdEvent" in next_nodes
+    assert next_nodes.index("Stronghold_FlowArknightsTerminal") < next_nodes.index("Stronghold_FlowEnterStrongholdEvent")
+    assert next_nodes.index("Stronghold_FlowEnterStrongholdEvent") < next_nodes.index("Stronghold_WaitRestPhase")
+    assert pipe["Stronghold_FlowEnterStrongholdEvent"]["custom_action_param"]["step"] == "ark_enter_stronghold"
+
+    fake.clicks.clear()
+    ctrl.vision._run_ocr = Mock(return_value=[OcrBox("合成玉0/1800", 1020, 120, 160, 40)])
+    res_ent_ok = ctrl.execute_match_flow(object(), fake, {"step": "ark_enter_stronghold", "label": "进入卫戍协议"}, box=(1030, 325, 140, 60))
+    assert res_ent_ok["clicked"] is True
+    assert fake.clicks == [(1100, 355)]
+
+    fake.clicks.clear()
+    ctrl.vision._run_ocr = Mock(return_value=[OcrBox("独立模拟", 1080, 631, 180, 70)])
+    res_ent_block = ctrl.execute_match_flow(object(), fake, {"step": "ark_enter_stronghold", "label": "进入卫戍协议"}, box=(1030, 325, 140, 60))
+    assert res_ent_block["clicked"] is False and res_ent_block["reason"] == "terminal_unconfirmed"
+    assert fake.clicks == []
+
+
+def test_arrivals_allows_empty_above_source_vacated_only_when_explicitly_permitted():
+    from agent.vision import BoardScan
+
+    corners = ((0, 0), (100, 0), (100, 100), (0, 100))
+    cells = [(c, r) for c in range(3, 6) for r in range(0, 3)]
+    base = {c: np.full((36, 36), 120, dtype=np.uint8) for c in cells}
+    before_patches = {c: p.copy() for c, p in base.items()}
+    after_patches = {c: p.copy() for c, p in base.items()}
+    # (5,2) 高立绘及其上方空位角标 (5,1) 一起移至 (3,1) 及其上方 (3,0)
+    for c in ((5, 2), (5, 1), (4, 1)):
+        before_patches[c] = np.full((36, 36), 210, dtype=np.uint8)
+    for c in ((3, 1), (3, 0), (4, 1)):
+        after_patches[c] = np.full((36, 36), 210, dtype=np.uint8)
+    before = BoardScan(corners, before_patches, {(5, 2): 0.9, (5, 1): 0.65, (4, 1): 0.9})
+    after = BoardScan(corners, after_patches, {(3, 1): 0.9, (3, 0): 0.65, (4, 1): 0.9})
+
+    # 未显式放行时仍拒绝
+    assert before.arrivals(after, moving_from=(5, 2), guard_vacated=True) is None
+    # 显式放行原格正上方空位 (5,1) 后放行
+    assert before.arrivals(after, moving_from=(5, 2), guard_vacated=True, allow_vacated={(5, 1)}) == {(3, 0), (3, 1)}
+    # 若另一名真实干员 (4,1) 也消失，即使放行 (5,1) 仍必须拒绝
+    missing_patches = {c: p.copy() for c, p in after_patches.items()}
+    missing_patches[(4, 1)] = np.full((36, 36), 120, dtype=np.uint8)
+    missing = BoardScan(corners, missing_patches, {(3, 1): 0.9, (3, 0): 0.65})
+    assert before.arrivals(missing, moving_from=(5, 2), guard_vacated=True, allow_vacated={(5, 1)}) is None
+
+
+def test_tall_move_tolerates_source_badge_clear_other_tall_overlap_and_bench_summon_flicker(game):
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m06"
+    brain.set_map(ctrl.match_map_id)
+    ctrl.board_unit_records = {(5, 2): "夏栎", (4, 1): "卡达"}
+    ctrl.occupied_board_cells = {(5, 2), (4, 1)}
+    ctrl.board_unit_meta = {
+        (5, 2): {"name": "夏栎", "elite": False},
+        (4, 1): {"name": "卡达", "elite": True},
+    }
+    ctrl.live_bench_summon_slots = {8: {"name": "全自动造型仪", "kind": "summon", "confidence": 1.0}}
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(round_num=4, remaining_deploy=0), 1.0, set(), lambda st: st.is_rest_phase)
+
+    # 移动前：夏栎(5,2)点亮(5,1)，卡达(4,1)点亮(4,0)
+    prior = _board_image(ctrl, (5, 2), (5, 1), (4, 1), (4, 0))
+    moved = _board_image(ctrl, (3, 1), (3, 0), (4, 1), (4, 0))
+    fake.image = prior
+    bench_seq = iter([[8, 9], [9], [8, 9], [9], [8, 9], [9], [9], [8, 9]])
+    ctrl.vision.detect_occupied_bench_slots.side_effect = lambda *a, **kw: next(bench_seq, [9])
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(round_num=4, remaining_deploy=0, raw_ready="准备就绪")
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading("夏栎", "operator", 1.0, elite=0, panel_opened=True))
+
+    def do_move(sc, sr, dc, dr, **kw):
+        assert (sc, sr, dc, dr) == (5, 2, 3, 1)
+        fake.image = moved
+
+    actor.move_board_unit = Mock(side_effect=do_move)
+    actual, _, _ = session.place(None, "夏栎", (3, 1), "down", source=(5, 2))
+    assert actual == (3, 1)
+    assert not ctrl.read_manual_control()["paused"]
+    ctrl.inspect_point_via_detail.assert_called_once()
+
+    # 若非召唤物整备槽异常新增（如误撤回出现 #7），仍必须暂停拦截
+    fake.image = prior
+    bad_seq = iter([[8, 9]])
+    ctrl.vision.detect_occupied_bench_slots.side_effect = lambda *a, **kw: next(bad_seq, [7, 8, 9])
+    with pytest.raises(_AutoInputStopped):
+        session.place(None, "夏栎", (3, 1), "down", source=(5, 2))
+    assert ctrl.read_manual_control()["paused"]
+
+
+def test_move_ignores_reappearing_already_known_occupied_cell(game):
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m06"
+    brain.set_map(ctrl.match_map_id)
+    # 卡达已在 (4, 1) 落格记账，罗比菈塔准备从 (3, 2) 移至 (4, 3)
+    ctrl.board_unit_records = {(4, 1): "卡达", (3, 2): "罗比菈塔"}
+    ctrl.occupied_board_cells = {(4, 1), (3, 2)}
+    ctrl.board_unit_meta = {
+        (4, 1): {"name": "卡达", "elite": True},
+        (3, 2): {"name": "罗比菈塔", "elite": False},
+    }
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(round_num=4, remaining_deploy=0), 1.0, set(), lambda st: st.is_rest_phase)
+
+    # 拖动前帧因卡达落地动画余波暂漏 (4, 1)；拖动后 (4, 1) 与新落点 (4, 3) 同时可见
+    prior = _board_image(ctrl, (3, 2))
+    moved = _board_image(ctrl, (4, 1), (4, 3))
+    fake.image = prior
+    ctrl.vision.detect_occupied_bench_slots.return_value = [9]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(round_num=4, remaining_deploy=0, raw_ready="准备就绪")
+
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved))
+    actual, _, _ = session.place(None, "罗比菈塔", (4, 3), "right", source=(3, 2))
+    assert actual == (4, 3)
+    assert not ctrl.read_manual_control()["paused"]
+
+    # 若新增了不在账本中的未知空位 (2, 1) 与 (4, 3) 同增，仍必须暂停拦截
+    fake.image = prior
+    ambiguous = _board_image(ctrl, (2, 1), (4, 3))
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", ambiguous))
+    with pytest.raises(_AutoInputStopped):
+        session.place(None, "罗比菈塔", (4, 3), "right", source=(3, 2))
+    assert ctrl.read_manual_control()["paused"]
+
+
+def test_move_one_row_down_with_tall_badge_residual_on_source_verifies_via_detail(game):
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m06"
+    brain.set_map(ctrl.match_map_id)
+    ctrl.board_unit_records = {(5, 1): "夏栎"}
+    ctrl.occupied_board_cells = {(5, 1)}
+    ctrl.board_unit_meta = {(5, 1): {"name": "夏栎", "elite": False}}
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(round_num=4, remaining_deploy=0), 1.0, set(), lambda st: st.is_rest_phase)
+
+    # 下移一格 (5, 1) -> (5, 2)：落地后头顶角标仍点亮 (5, 1)，(5, 0) 消失，(5, 2) 新增
+    prior = _board_image(ctrl, (5, 0), (5, 1))
+    moved = _board_image(ctrl, (5, 1), (5, 2))
+    fake.image = prior
+    ctrl.vision.detect_occupied_bench_slots.return_value = [9]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(round_num=4, remaining_deploy=0, raw_ready="准备就绪")
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading("夏栎", "operator", 1.0, elite=0, panel_opened=True))
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved))
+
+    actual, _, _ = session.place(None, "夏栎", (5, 2), "left", source=(5, 1))
+    assert actual == (5, 2)
+    assert not ctrl.read_manual_control()["paused"]
+    ctrl.inspect_point_via_detail.assert_called_once()
+
+    # 若详情查名不符，必须暂停拦截
+    fake.image = prior
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading("空弦", "operator", 1.0, elite=0, panel_opened=True))
+    with pytest.raises(_AutoInputStopped):
+        session.place(None, "夏栎", (5, 2), "left", source=(5, 1))
+    assert ctrl.read_manual_control()["paused"]
+
+
+def test_shop_purchase_ignores_flickering_known_bench_summon_in_added_slots(game):
+    ctrl, _, fake = game
+    p, before, _, _ = _r3_purchase(game, name="拜松", slot=4)
+    p.price = 0
+    p.paid = False
+    p.before_slots = {3, 4, 5, 7, 9}
+    ctrl.live_bench_summon_slots = {8: {"name": "全自动造型仪", "kind": "summon", "confidence": 1.0}}
+    after = np.full_like(before, 40)
+    ctrl.vision.has_detail_panel = Mock(return_value=False)
+    ctrl.vision.purchase_confirm_point = Mock(return_value=None)
+    ctrl.vision.purchase_card_vacated = Mock(return_value=False)
+    ctrl._purchase_debit = Mock(return_value=None)
+    p._changed = Mock(return_value=True)
+
+    # 1) 新增槽 {6, 8} 中 #8 为已知整备召唤物 -> 过滤后唯一确认新槽 #6
+    p._slots = Mock(return_value={3, 4, 5, 6, 7, 8, 9})
+    receipt = p._observe(after, 1)
+    assert receipt.confirmed is True
+    assert receipt.new_slot == 6
+
+    # 2) 新增槽 {6, 7} 均非已知召唤物 -> 仍拒收未确认
+    p.before_slots = {3, 4, 5, 9}
+    p._slots = Mock(return_value={3, 4, 5, 6, 7, 9})
+    receipt_bad = p._observe(after, 2)
+    assert receipt_bad.confirmed is False
+    assert receipt_bad.new_slot is None
+
+
+def test_move_with_below_neighbor_keeping_source_lit_verifies_dest_and_empty_source(game):
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m06"
+    brain.set_map(ctrl.match_map_id)
+    # 模拟卡达从 (2,1) 移至 (3,3)，正下方 (2,2) 站着霍尔海雅持续点亮 (2,1)
+    ctrl.board_unit_records = {(2, 1): "卡达", (2, 2): "霍尔海雅"}
+    ctrl.occupied_board_cells = {(2, 1), (2, 2)}
+    ctrl.board_unit_meta = {
+        (2, 1): {"name": "卡达", "elite": True},
+        (2, 2): {"name": "霍尔海雅", "elite": False},
+    }
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(round_num=9, remaining_deploy=0), 1.0, set(), lambda st: st.is_rest_phase)
+
+    prior = _board_image(ctrl, (2, 1), (2, 2))
+    moved = _board_image(ctrl, (2, 1), (2, 2), (3, 3))
+    fake.image = prior
+    ctrl.vision.detect_occupied_bench_slots.return_value = [3, 5]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(round_num=9, remaining_deploy=0, raw_ready="准备就绪")
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved))
+
+    # Case A: 目标 (3,3) 查名为卡达且源格 (2,1) 详情为空 -> 放行
+    ctrl.inspect_point_via_detail = Mock(side_effect=[
+        DetailPanelReading("卡达", "operator", 1.0, elite=1, panel_opened=True),
+        DetailPanelReading(None, None, 0.0, panel_opened=False),
+    ])
+    actual, _, _ = session.place(None, "卡达", (3, 3), "down", source=(2, 1))
+    assert actual == (3, 3)
+    assert not ctrl.read_manual_control()["paused"]
+    assert ctrl.inspect_point_via_detail.call_count == 2
+
+    # Case B: 若源格 (2,1) 依然打开详情栏 -> 必须暂停拦截
+    fake.image = prior
+    ctrl.inspect_point_via_detail = Mock(side_effect=[
+        DetailPanelReading("卡达", "operator", 1.0, elite=1, panel_opened=True),
+        DetailPanelReading("卡达", "operator", 1.0, elite=1, panel_opened=True),
+    ])
+    with pytest.raises(_AutoInputStopped):
+        session.place(None, "卡达", (3, 3), "down", source=(2, 1))
+    assert ctrl.read_manual_control()["paused"]
+
+
+def test_tall_move_ignores_transient_attempt0_conflict_and_static_mire_noise(game):
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m06"
+    brain.set_map(ctrl.match_map_id)
+    ctrl.board_unit_records = {(2, 3): "夏栎", (4, 2): "隐德来希", (3, 3): "卡达"}
+    ctrl.occupied_board_cells = {(2, 3), (4, 2), (3, 3)}
+    ctrl.board_unit_meta = {
+        (2, 3): {"name": "夏栎", "elite": True},
+        (4, 2): {"name": "隐德来希", "elite": False},
+        (3, 3): {"name": "卡达", "elite": True},
+    }
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(round_num=9, remaining_deploy=0), 1.0, set(), lambda st: st.is_rest_phase)
+
+    # 移动前存在静态噪点格 (4,0)（沼泽）
+    prior = _board_image(ctrl, (2, 3), (4, 2), (3, 3), (4, 0))
+    # attempt==0 时 (4,1) 瞬态闪入；随后两帧稳定为 (3,2)+(3,1) 与静态噪点 (4,0)
+    flash = _board_image(ctrl, (3, 2), (3, 1), (4, 2), (3, 3), (4, 0), (4, 1))
+    stable = _board_image(ctrl, (3, 2), (3, 1), (4, 2), (3, 3), (4, 0))
+    lost = _board_image(ctrl, (3, 2), (3, 1), (3, 3), (4, 0))
+
+    ctrl.vision.detect_occupied_bench_slots.return_value = [3, 5]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(round_num=9, remaining_deploy=0, raw_ready="准备就绪")
+
+    # Case A: 首帧瞬态冲突收敛后 + 静态沼泽噪点 -> 经详情确认放行
+    frames = iter([prior, stable, stable, stable])
+    fake.image = prior
+    session.frame = Mock(side_effect=lambda: next(frames, stable))
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", flash))
+    session.scan = Mock(side_effect=lambda **kw: (setattr(session, "last_scan_frame", flash) or (True, [3, 5])))
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading("夏栎", "operator", 1.0, elite=1, panel_opened=True))
+    actual, _, _ = session.place(None, "夏栎", (3, 2), "down", source=(2, 3))
+    assert actual == (3, 2)
+    assert not ctrl.read_manual_control()["paused"]
+
+    # Case B: 查名后终帧若丢失其他已知干员 (4,2) -> 依然必须暂停拦截
+    frames_bad = iter([prior, stable, lost])
+    session.frame = Mock(side_effect=lambda: next(frames_bad, lost))
+    session.scan = Mock(side_effect=lambda **kw: (setattr(session, "last_scan_frame", stable) or (True, [3, 5])))
+    with pytest.raises(_AutoInputStopped):
+        session.place(None, "夏栎", (3, 2), "down", source=(2, 3))
+    assert ctrl.read_manual_control()["paused"]
+
+
+def test_tall_move_allows_hidden_boss_question_round_without_numeric_round(game):
+    from agent.main import _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m06"
+    brain.set_map(ctrl.match_map_id)
+    ctrl.board_unit_records = {(0, 3): "迷迭香", (2, 2): "逻各斯"}
+    ctrl.occupied_board_cells = {(0, 3), (2, 2)}
+    ctrl.board_unit_meta = {
+        (0, 3): {"name": "迷迭香", "elite": False},
+        (2, 2): {"name": "逻各斯", "elite": False},
+    }
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    boss_st = screen(round_num=None, is_question_round=True, remaining_deploy=0, raw_ready="准备就绪")
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, boss_st, 1.0, set(), lambda st: st.is_rest_phase)
+
+    prior = _board_image(ctrl, (0, 3), (2, 2), (2, 1))
+    moved = _board_image(ctrl, (4, 1), (4, 0), (2, 2), (2, 1))
+    fake.image = prior
+    ctrl.vision.detect_occupied_bench_slots.return_value = [6, 8]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: boss_st
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading("迷迭香", "operator", 1.0, elite=0, panel_opened=True))
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved))
+
+    actual, _, _ = session.place(None, "迷迭香", (4, 1), "down", source=(0, 3))
+    assert actual == (4, 1)
+    assert not ctrl.read_manual_control()["paused"]

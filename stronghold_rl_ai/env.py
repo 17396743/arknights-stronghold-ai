@@ -3,8 +3,8 @@
 《明日方舟·卫戍协议：盟约》V3 终极高保真强化学习环境（StrongholdRLEnv）
 ===============================================================================
 
-V3 核心升级（100% 联机终极模拟数值 + 飞行对空 + 官方 4 种特殊地形）：
-  1. 联机终极模拟（mode_multi_abyss）+ 全部 225 种真实敌人（含 18 种飞行敌人）：
+V3 核心升级（分模式数值 + 飞行对空 + 4 种特殊地形）：
+  1. 规程普通怪组与单人、联机首领波次：
      - 完整还原 R1~R15 终极模拟血量/攻击/攻速/移速倍率与官方真实移速换算；
      - 飞行敌人沿空中航线直飞蓝门、不可阻挡，仅对空干员（远程非投掷手 / 领主 / 哨戒铁卫 / 巡空者）可攻击！
   2. 全部 10 张官方地图 + 严格地形规则 + 官方 4 种特殊地块（garrison_maps.json）：
@@ -23,7 +23,10 @@ import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from facing_policy import FacingPolicy
 
 import numpy as np
 
@@ -125,9 +128,12 @@ CLOSEOUT_BASE_COST = 9
 STRAT_META["band_closeout"] = (-1, "打包速递(拜松)", 23, None, True, False)
 STRAT_META["band_clementia"] = (-1, "崇高牺牲(克莱门莎)", 26, "阿戈尔", False, True)
 STRAT_META["band_kjerag2"] = (-1, "不融信念(耶拉)", 23, "谢拉格", True, True)
+STRAT_META["band_jesica"] = (-1, "集结指示(杰西卡)", 22, None, True, False)
 
 # 官方无精锐版本、禁止同名二合一或被白铁升精锐的特殊装备
 NON_ELITE_EQUIPS: frozenset[str] = frozenset({
+    "寻呼模块",
+    "人事部记录",
     "变形同构体",
     "拟态物质",
     "天马之盔",
@@ -142,6 +148,12 @@ SPECIAL_VICTORIA_HAMMERS: tuple[str, ...] = (
     "灼燃维式重锤",
     "电流维式重锤",
 )
+# 官方定向招募消耗品（严格对应 data/equipment.json；无「电台」条目）
+RECRUITMENT_ITEMS: frozenset[str] = frozenset({
+    "简易通讯机",
+    "寻呼模块",
+    "人事部记录",
+})
 
 BENCH_CAPACITY = 10
 EQUIP_BAG_CAPACITY = 5
@@ -1317,6 +1329,7 @@ class StrongholdRLEnv:
         negative_hp_penalty: bool = False,
         r14_primary_clear: bool = False,
         reward_profile: dict[str, Any] | str | None = None,
+        facing_policy: FacingPolicy | None = None,
     ):
         self.difficulty_mode: str = str(difficulty_mode or "mode_multi_abyss").strip() or "mode_multi_abyss"
         self.catalog = GameCatalog.load(data_dir, difficulty_mode=self.difficulty_mode)
@@ -1328,6 +1341,11 @@ class StrongholdRLEnv:
         self._equipment_rng = random.Random(seed)
         self.enable_v8_obs: bool = bool(enable_v8_obs)
         self.enable_tile_placement: bool = bool(enable_tile_placement or self.enable_v8_obs)
+        if facing_policy is not None and not self.enable_tile_placement:
+            raise ValueError("Learned facing requires tile placement")
+        self.facing_policy = facing_policy
+        # 实机影子环境只登记已确认的购入和售出，检索结果等待下一次画面识别。
+        self.external_recruitment = False
         self.obs_dim = V8_OBS_DIM if self.enable_v8_obs else (V7_OBS_DIM if self.enable_tile_placement else OBS_DIM)
         self.num_actions = V8_NUM_ACTIONS if self.enable_v8_obs else (V7_NUM_ACTIONS if self.enable_tile_placement else NUM_ACTIONS)
         self.boss_hp_scale: float = max(0.05, min(2.0, float(boss_hp_scale)))
@@ -1398,6 +1416,8 @@ class StrongholdRLEnv:
         self._siracusa_refunded_this_round: bool = False
         self._bonus_used_this_round: bool = False
         self._pending_promo_tiers: list[int] = []
+        self._pending_custom_offers: list[str] = []
+        self.pending_recruitment_items: list[EquipInst] = []
         self._lmlee_banked_gold: int = 0
         self._pending_sell_gold: int = 0
         self._victoria_hammers_given: int = 0
@@ -1524,6 +1544,8 @@ class StrongholdRLEnv:
         self._siracusa_refunded_this_round = False
         self._bonus_used_this_round = False
         self._pending_promo_tiers = []
+        self._pending_custom_offers = []
+        self.pending_recruitment_items = []
         self._lmlee_banked_gold = 0
         self._pending_sell_gold = 0
 
@@ -1666,6 +1688,8 @@ class StrongholdRLEnv:
         kaz_bench = self._build_buffed_combat_units(source_units=kaz_bench_src) if (kaz_st >= 2 and kaz_bench_src) else []
         summon_sg = (kjerag_st >= 2) and (self.strategy_id == "band_kjerag2")
         return {
+            "round_num": self.round_num,
+            "target_hp": self.hp,
             "team_atk_mult": 1.0,
             "team_hp_mult": 1.0,
             "team_aspd_add": 0.0,
@@ -1753,6 +1777,8 @@ class StrongholdRLEnv:
         candidates: list[OperatorSpec],
         k: int,
         reserved: dict[str, int] | None = None,
+        *,
+        allow_empty_fallback: bool = True,
     ) -> list[OperatorSpec]:
         """按有限牌库剩余份数无放回抽取至多 k 名不同干员（用于晋升/吉星三选一与寻呼模块）。"""
         if not candidates or k <= 0:
@@ -1763,8 +1789,10 @@ class StrongholdRLEnv:
             ws = [self._pool_remaining(o.name, reserved) for o in rem_cands]
             if sum(ws) > 0:
                 chosen = self.rng.choices(rem_cands, weights=ws, k=1)[0]
-            else:
+            elif allow_empty_fallback:
                 chosen = self.rng.choice(rem_cands)
+            else:
+                break
             picked_list.append(chosen)
             rem_cands.remove(chosen)
             if reserved is not None:
@@ -1862,10 +1890,8 @@ class StrongholdRLEnv:
 
         self.freeze_toggles_this_shop = 0
 
-    def _open_promo_shop(self, base_level: int | None = None, *, exact_tier: int | None = None) -> None:
-        """打开 0 金三选一招募/晋升商店：常规晋升发放 min(6, level+1) 阶；exact_tier（或负整数编码如 -1/-5）用于吉星精确等阶免费三选一。"""
-        if self._saved_shop_before_promo is None:
-            self._saved_shop_before_promo = list(self.shop)
+    def _open_promo_shop(self, base_level: int | None = None, *, exact_tier: int | None = None) -> bool:
+        """打开 0 金招募/晋升商店：常规晋升发放 min(6, level+1) 阶；exact_tier（或负整数编码如 -1/-5）用于吉星精确等阶免费三选一。"""
         if exact_tier is not None:
             promo_tier = max(1, min(6, int(exact_tier)))
         elif base_level is not None and int(base_level) < 0:
@@ -1881,18 +1907,67 @@ class StrongholdRLEnv:
                     pool = cand
                     break
             if not pool:
-                pool = self.allowed_ops_by_tier.get(promo_tier) or self.allowed_ops_by_tier[1]
+                pool = self.allowed_ops_by_tier.get(promo_tier) or self.allowed_ops_by_tier.get(1) or []
         picks = self._weighted_sample_distinct_ops(pool, 3)
         while len(picks) < 3 and pool:
             picks.append(self._weighted_draw_op(pool, fallback_uniform=True) or self.rng.choice(pool))
+        if not picks:
+            return False
+        if self._saved_shop_before_promo is None:
+            self._saved_shop_before_promo = list(self.shop)
         new_shop: list[ShopCard] = []
         for s in range(SHOP_SLOTS):
-            if s < 3:
-                new_shop.append(ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True))
-            else:
-                op = picks[s - 3]
+            pick_idx = s - 3
+            if 0 <= pick_idx < len(picks):
+                op = picks[pick_idx]
                 new_shop.append(ShopCard(slot=s, kind="operator", name=op.name, tier=op.tier, price=0, op_spec=op))
+            else:
+                new_shop.append(ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True))
         self.shop = new_shop
+        return True
+
+    def _open_bond_offer_shop(self, bond: str) -> bool:
+        """寻呼模块专用：打开至多 3 名不同且免费的同盟约候选商店（严格受当前等级、禁用与有限牌库剩余保护，不补齐空位）。"""
+        pool = self._recruitment_pool_for_bond(bond)
+        if not pool:
+            return False
+        picks = self._weighted_sample_distinct_ops(pool, min(3, len(pool)), allow_empty_fallback=False)
+        if not picks:
+            return False
+        if self._saved_shop_before_promo is None:
+            self._saved_shop_before_promo = list(self.shop)
+        new_shop: list[ShopCard] = []
+        for s in range(SHOP_SLOTS):
+            pick_idx = s - 3
+            if 0 <= pick_idx < len(picks):
+                op = picks[pick_idx]
+                new_shop.append(ShopCard(slot=s, kind="operator", name=op.name, tier=op.tier, price=0, op_spec=op))
+            else:
+                new_shop.append(ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True))
+        self.shop = new_shop
+        return True
+
+    def _advance_or_close_promo_shop(self) -> None:
+        """在免费招募/晋升/寻呼模块选卡完成后，依次弹出后续排队的免费候选或恢复原商店。"""
+        while True:
+            if self._pending_promo_tiers:
+                t_ex = self._pending_promo_tiers.pop(0)
+                if self._open_promo_shop(t_ex):
+                    return
+                continue
+            if self._pending_custom_offers:
+                bond = self._pending_custom_offers.pop(0)
+                if self._open_bond_offer_shop(bond):
+                    return
+                # 若排队期间该盟约卡池恰好耗尽，不打开空店也不白白销毁寻呼模块，退回待用区等待后续时机
+                pager_spec = self.catalog.equipments.get("寻呼模块")
+                if pager_spec is not None:
+                    self._store_pending_recruitment_item(pager_spec, elite=False)
+                continue
+            if self._saved_shop_before_promo is not None:
+                self.shop = self._saved_shop_before_promo
+                self._saved_shop_before_promo = None
+            return
 
     def _covenant_counts(self, units: list[UnitInst] | None = None) -> dict[str, int]:
         """严格按官方规则统计各盟约有效人数（含转职纹章装备赋予盟约，远见/奇迹/投资人整备区也计入，绝技按精锐人数计，调和为核心盟约+1）。"""
@@ -1972,6 +2047,15 @@ class StrongholdRLEnv:
             return 5
         return None
 
+    def _can_receive_equipment(self, eq: EquipmentSpec) -> bool:
+        if eq.is_coin or eq.is_id_card or eq.name in (
+            "拟态物质", "人事部文档", "精打细算玩偶", "见钱眼开玩偶", "驮兽储蓄罐",
+        ):
+            return True
+        # 定向检索要先入手再选接收者。暂存的检索道具也占位置。
+        return (len(self.equip_bag) + len(self.pending_recruitment_items) < EQUIP_BAG_CAPACITY
+                or self._can_equip_combine_in_place(eq))
+
     def _can_equip_combine_in_place(self, eq: EquipmentSpec) -> bool:
         """统一判定装备在满包时是否可不占新格原地合成（含天马之盔+天马之枪组合天马之耀，并同步检查背包与已穿戴同名普通装）。"""
         if eq.name in ("天马之盔", "天马之枪") and "天马之耀" in self.catalog.equipments:
@@ -1982,6 +2066,8 @@ class StrongholdRLEnv:
                 return True
         if eq.name in NON_ELITE_EQUIPS:
             return False
+        if eq.name == "简易通讯机" and any(e.spec.name == "简易通讯机" and not e.elite for e in self.pending_recruitment_items):
+            return True
         if any(e.spec.name == eq.name and not e.elite for e in self.equip_bag):
             return True
         return any(w.spec.name == eq.name and not w.elite for u in self._all_units() for w in u.equips)
@@ -2190,6 +2276,7 @@ class StrongholdRLEnv:
         titi_sargon_aspd = 0.0
         board_special_hammers: set[str] = set()
         has_elite_lappland_alt = False
+        has_lappland_alt = False
         shu_team_atk = 0.0
         shu_team_aspd = 0.0
         yu_firewall_elem = 0.0
@@ -2207,8 +2294,9 @@ class StrongholdRLEnv:
             elif bu.spec.name == "缇缇":
                 # 缇缇官方天赋：场上的【萨尔贡】干员生命高于50%时获得 +20 攻速精力充沛
                 titi_sargon_aspd = max(titi_sargon_aspd, 20.0)
-            elif bu.spec.name == "荒芜拉普兰德" and bu.elite:
-                has_elite_lappland_alt = True
+            elif bu.spec.name == "荒芜拉普兰德":
+                has_lappland_alt = True
+                has_elite_lappland_alt |= bu.elite
             elif bu.spec.name == "黍":
                 # 黍『离离枯荣』播种地块全队攻/攻速光环
                 shu_team_atk = max(shu_team_atk, 0.14 if bu.elite else 0.10)
@@ -2402,6 +2490,7 @@ class StrongholdRLEnv:
             p_sp_on_atk = False
             p_sp_on_hit = False
             p_sk_active_aspd_sub = 0.0
+            p_sk_control = "stun"
             p_sk_stun_prob = 0.0
             p_sk_stun_dur = 0.0
             p_front_sp = 0.0
@@ -2434,6 +2523,18 @@ class StrongholdRLEnv:
             p_dep_shields = 0
             p_mlynar_true_r = 0.0
             p_sk_atk_m = 1.0
+            p_sk_atk_add = 0.0
+            p_sk_interval_add = 0.0
+            p_sk_def_add = 0.0
+            p_sk_ammo = 0
+            p_sk_only_attacks = False
+            p_sk_stop = False
+            p_sk_regen_ratio = 0.0
+            p_sk_slow_fragile = 0.0
+            p_sk_pulse_arts = 0.0
+            p_sk_pulse_radius = 0.0
+            p_sk_pulse_neural = 0.0
+            p_sk_drone_slow = 0.0
             p_sk_tgts_ov = 0
             p_sk_aspd_add = 0.0
             p_sk_dmg_taken_m = 1.0
@@ -2652,6 +2753,10 @@ class StrongholdRLEnv:
                     + (min(999, self.layers.get("谢拉格", 0) + temp_layers_by_cov.get("谢拉格", 0)) if "谢拉格" in active_map else 0)
                 )
                 atk_add += (hr_layers // 5) * (0.02 if u.elite else 0.01)
+                p_sk_iv = 35.0 if u.elite else 37.0
+                p_sk_init = 20.0 if u.elite else 24.0
+                p_sk_dur = 25.0
+                p_sk_aspd_add = 80.0 if u.elite else 55.0
             elif uname == "极光":
                 # 2.8.01 极光：<战斗中>对每名敌人首次造成伤害时使目标陷入 4s/精锐8s 寒冷 + 人工降雪冻结 250%/300% 爆发
                 first_hit_chill = 8.0 if u.elite else 4.0
@@ -2860,6 +2965,7 @@ class StrongholdRLEnv:
                 p_sk_iv = 30.0
                 p_sk_init = 15.0 if u.elite else 20.0
                 p_sk_dur = 25.0
+                p_sk_control = "sleep"
                 p_sk_stun_prob = 0.40 if u.elite else 0.30
                 p_sk_stun_dur = 2.4 if u.elite else 2.0
             elif uname == "娜仁图亚":
@@ -2964,7 +3070,7 @@ class StrongholdRLEnv:
                 # 直到终曲（sp=15/13, 瞬发3目标 130%/160% + 6s 15%/30%法伤DOT）
                 p_sk_iv = 13.0 if u.elite else 15.0
                 p_sk_init = 13.0 if u.elite else 15.0
-                p_sk_mult = 2.20 if u.elite else 1.75
+                p_sk_mult = 1.60 if u.elite else 1.30
                 p_sk_tgts = 3
                 p_sk_arts = True
             elif uname == "折光":
@@ -3185,34 +3291,28 @@ class StrongholdRLEnv:
             elif uname == "烛煌":
                 # 烛煌：攻击范围内敌人触发元素爆发叠炎/维多利亚 + 沸血燎原(x-2 +120%攻 + 3目标 + 高额灼燃地段)
                 p_witness_elem_mode = "range"
-                p_elem_buildup = max(p_elem_buildup, 0.32 if u.elite else 0.22)
                 p_sk_iv = 39.0 if u.elite else 42.0
                 p_sk_init = 19.0 if u.elite else 27.0
                 p_sk_dur = 35.0
-                p_sk_atk_m = 2.20 if u.elite else 1.85
+                p_sk_atk_add = 1.20 if u.elite else 0.90
+                p_sk_interval_add = 0.9
                 p_sk_tgts_ov = 3
-                p_sk_extra_arts_r = 0.35 if u.elite else 0.25
-                p_decel_dur = max(p_decel_dur, 1.8)
                 p_sk_roffs = self.catalog.ranges.get("x-2") or base.range_offsets
             elif uname == "拉普兰德":
                 # 拉普兰德：狼魂(攻击回复 +90%攻 + 双目标法伤)
                 p_sp_on_atk = True
                 p_sk_iv = 24.0 if u.elite else 27.0
                 p_sk_init = 24.0 if u.elite else 27.0
-                p_sk_dur = 17.0
-                p_sk_atk_m = 1.90 if u.elite else 1.60
+                p_sk_dur = 17.0 if u.elite else 15.0
+                p_sk_atk_add = 0.90 if u.elite else 0.75
                 p_sk_tgts_ov = 2
-                p_sk_extra_arts_r = 0.55 if u.elite else 0.40
             elif uname == "奥斯塔":
-                # 奥斯塔：影钉(+50%攻 + 1.2s束缚/停顿 + 流血法伤)
-                p_decel_dur = max(p_decel_dur, 1.2)
+                # 影钉：攻击间隔延长 50%，仅技能期束缚。未阻挡目标的流血倍率翻倍。
                 p_sk_iv = 54.0 if u.elite else 57.0
                 p_sk_init = 35.0 if u.elite else 42.0
-                p_sk_dur = 22.0
-                p_sk_atk_m = 1.65 if u.elite else 1.45
-                p_sk_extra_arts_r = 0.35 if u.elite else 0.25
-                p_sk_stun_prob = 0.45
-                p_sk_stun_dur = 1.2
+                p_sk_dur = 22.0 if u.elite else 21.0
+                p_sk_atk_add = 0.50 if u.elite else 0.35
+                p_sk_interval_add = 0.50 * base.interval
             elif uname == "伺夜":
                 # 伺夜官方词条：伤害变为弱点伤害 + 击倒敌人叠叙拉古/精准(上限8/16) + 领袖的尊严三连击
                 p_unit_weakness = True
@@ -3220,11 +3320,9 @@ class StrongholdRLEnv:
                 p_sk_iv = 39.0 if u.elite else 42.0
                 p_sk_init = 32.0 if u.elite else 36.0
                 p_sk_dur = 15.0
-                p_sk_atk_m = 2.40 if u.elite else 2.00
-                p_sk_extra_arts_r = 0.30
+                # 三连击分别扣防。暂未模拟狼群阻挡，不无条件添加狼群附伤。
             elif uname == "忍冬":
                 # 忍冬：坠刃拷问(6目标245%法伤爆发 + 4.5s停顿/眩晕)
-                p_decel_dur = max(p_decel_dur, 4.5)
                 p_sk_iv = 21.0 if u.elite else 22.0
                 p_sk_init = 4.0 if u.elite else 6.0
                 p_sk_mult = 2.45 if u.elite else 2.00
@@ -3232,13 +3330,14 @@ class StrongholdRLEnv:
                 p_sk_arts = True
                 p_sk_roffs = self.catalog.ranges.get("3-12") or base.range_offsets
             elif uname == "安洁莉娜":
-                # 安洁莉娜：凝滞停顿 + 反重力模式(y-4 +105%攻 + 5目标群法)
+                # 反重力模式：仅技能期开火，普通 / 精锐分别选 4 / 5 个目标。
                 p_decel_dur = max(p_decel_dur, 1.0)
                 p_sk_iv = 25.0
                 p_sk_init = 19.0 if u.elite else 22.0
-                p_sk_dur = 18.0
-                p_sk_atk_m = 2.05 if u.elite else 1.75
-                p_sk_tgts_ov = 5
+                p_sk_only_attacks = True
+                p_sk_dur = 18.0 if u.elite else 14.0
+                p_sk_atk_add = 1.05 if u.elite else 0.90
+                p_sk_tgts_ov = 5 if u.elite else 4
                 p_sk_roffs = self.catalog.ranges.get("y-4") or base.range_offsets
             elif uname == "斥罪":
                 # 斥罪官方作战能力：<战斗中>【叙拉古】【不屈】每叠加 3 层，攻击力 +1%（精锐 +2%）+ 坚心苦修(50%庇护 + 范围法伤 + 屏障)
@@ -3253,10 +3352,9 @@ class StrongholdRLEnv:
                 p_sk_iv = 34.0 if u.elite else 37.0
                 p_sk_init = 20.0 if u.elite else 25.0
                 p_sk_dur = 20.0
-                p_sk_atk_m = 1.45 if u.elite else 1.25
-                p_sk_tgts_ov = 5
-                p_sk_dmg_taken_m = 0.45 if u.elite else 0.55
-                p_sk_extra_arts_r = 0.60 if u.elite else 0.45
+                p_sk_stop = True
+                p_sk_pulse_arts = 1.10 if u.elite else 0.90
+                p_sk_dmg_taken_m = 0.50 if u.elite else 0.60
                 p_sk_roffs = self.catalog.ranges.get("x-4") or base.range_offsets
             elif uname == "截云":
                 # 2.8.01 新增炎/精准 T2 炮手：范围群攻物理炮击
@@ -3304,38 +3402,34 @@ class StrongholdRLEnv:
                     + temp_layers_by_cov.get("突袭", 0)
                 )
                 atk_add += (bl_lay // 2) * (0.02 if u.elite else 0.01)
-                aura_def_m = min(aura_def_m, 0.72 if u.elite else 0.80)
-                p_decel_dur = max(p_decel_dur, 1.0)
+                # 贝洛内的减防按敌人、命中和时限累计，技能叠满才停顿。
                 p_sk_iv = 26.0 if u.elite else 29.0
                 p_sk_init = 12.0 if u.elite else 15.0
-                p_sk_dur = 18.0
-                p_sk_atk_m = 1.70 if u.elite else 1.45
-                p_sk_aspd_add = 60.0 if u.elite else 45.0
+                p_sk_dur = 18.0 if u.elite else 15.0
+                p_sk_atk_m = 1.70 if u.elite else 1.55  # attack@atk_scale，保留独立倍率
+                p_sk_aspd_add = 60.0 if u.elite else 40.0
                 p_sk_tgts_ov = 3
                 p_sk_roffs = self.catalog.ranges.get("3-13") or base.range_offsets
             elif uname == "铃兰":
-                # 铃兰：凝滞停顿 + 狐火渺然(y-8 广域停顿 + 40%脆弱光环 + 群体回血)
-                p_decel_dur = max(p_decel_dur, 1.5)
-                aura_frag_b = max(aura_frag_b, 0.34 if u.elite else 0.24)
+                # 狐火渺然：停止攻击，扩大范围并持续停顿、回复；被停顿才受脆弱。
+                p_decel_dur = max(p_decel_dur, 0.8)
+                aura_frag_b = max(aura_frag_b, 0.20)
                 p_sk_iv = 70.0
                 p_sk_init = 24.0 if u.elite else 27.0
-                p_sk_dur = 29.0
-                p_sk_tgts_ov = 5
-                p_sk_hit_heal_r = 0.25 if u.elite else 0.18
+                p_sk_dur = 29.0 if u.elite else 27.0
+                p_sk_stop = True
+                p_sk_slow_fragile = 0.34 if u.elite else 0.28
+                p_sk_regen_ratio = 0.11 if u.elite else 0.09
                 p_sk_roffs = self.catalog.ranges.get("y-8") or base.range_offsets
             elif uname == "荒芜拉普兰德":
                 # 荒芜拉普兰德：击倒叠叙拉古(精锐全叙拉古共享+4上限40) + 终幕·浩劫(全图多浮游单元追击 + 恐惧 + 减速 + 高频法伤)
                 p_witness_kill = True
-                p_decel_dur = max(p_decel_dur, 1.6)
                 p_sk_iv = 63.0 if u.elite else 69.0
                 p_sk_init = 25.0 if u.elite else 31.0
                 p_sk_dur = 40.0
-                p_sk_atk_m = 2.05 if u.elite else 1.70
-                p_sk_tgts_ov = 4
-                p_sk_stun_prob = 0.45
-                p_sk_stun_dur = 2.0
-                p_sk_extra_arts_r = 0.50 if u.elite else 0.35
-                p_sk_roffs = tuple((dx, dy) for dx in range(-6, 7) for dy in range(-3, 4))
+                p_sk_atk_add = 0.60 if u.elite else 0.45
+                p_sk_drone_slow = 0.4 if u.elite else 0.3
+                p_sk_pulse_arts = 1.0
             elif uname == "深靛":
                 p_decel_dur = max(p_decel_dur, 1.0)
                 p_sk_iv = 44.0 if u.elite else 47.0
@@ -3428,19 +3522,20 @@ class StrongholdRLEnv:
                 p_sp_on_atk = True
                 p_sk_iv = 5.0
                 p_sk_init = 5.0
-                p_sk_charges_dur = True
-                p_sk_mult = 1.60 if u.elite else 1.40
-                p_sk_tgts = 1
-                p_sk_arts = True
+                p_sk_dur = 9999.0  # 只强化下一次普攻
+                p_sk_ammo = 1
+                p_sk_atk_add = 0.60 if u.elite else 0.45
             elif uname == "Miss.Christine":
-                p_elem_buildup = max(p_elem_buildup, 0.24 if u.elite else 0.16)
                 p_sk_iv = 39.0 if u.elite else 42.0
                 p_sk_init = 29.0 if u.elite else 37.0
                 p_sk_dur = 20.0
-                p_sk_atk_m = 1.55 if u.elite else 1.35
-                p_sk_tgts_ov = 4
+                p_sk_stop = True
+                p_sk_pulse_arts = 0.85 if u.elite else 0.75
+                p_sk_pulse_neural = 0.75 if u.elite else 0.60
+                p_sk_pulse_radius = 1.5
             elif uname == "凯瑟琳":
                 hp_add += 0.35 if u.elite else 0.20
+                p_sk_stop = True
                 p_sk_iv = 32.0 if u.elite else 35.0
                 p_sk_init = 17.0 if u.elite else 20.0
                 p_sk_dur = 30.0
@@ -3454,45 +3549,40 @@ class StrongholdRLEnv:
                 p_sk_iv = 28.0 if u.elite else 31.0
                 p_sk_init = 13.0 if u.elite else 21.0
                 p_sk_dur = 25.0
-                p_sk_atk_m = 2.05 if u.elite else 1.75
+                p_sk_atk_add = 0.35 if u.elite else 0.20
+                # 回旋、附着和四次斩击仍折算为平均单击，分离技能本身的百分比加攻。
+                p_sk_atk_m = (2.05 if u.elite else 1.75) / (1.0 + p_sk_atk_add)
             elif uname == "涤火杰西卡":
-                # 涤火杰西卡：哨戒铁卫对空 + 饱和迸射(+270%攻 +65%防 + 炮弹5s眩晕!)
-                def_add += 0.45 if u.elite else 0.30
+                # 饱和迸射：20 发弹药，每次攻击消耗一发。未部署机动盾牌时没有开场炮击。
                 p_sk_iv = 45.0 if u.elite else 50.0
                 p_sk_init = 20.0 if u.elite else 30.0
-                p_sk_dur = 28.0
-                p_sk_atk_m = 2.85 if u.elite else 2.25
-                p_sk_tgts_ov = 2
-                p_sk_stun_prob = 0.25
-                p_sk_stun_dur = 2.5
-                p_sk_dmg_taken_m = 0.72 if u.elite else 0.80
+                p_sk_dur = 999.0
+                p_sk_ammo = 20
+                p_sk_interval_add = 0.6
+                p_sk_def_add = bare_def * (0.65 if u.elite else 0.50)
+                p_sk_atk_add = 2.70 if u.elite else 2.40
+                p_sk_roffs = tuple(sorted(set(base.range_offsets) | {(dx + 1, dy) for dx, dy in base.range_offsets}))
             elif uname == "白铁":
                 p_sk_iv = 40.0 if u.elite else 45.0
                 p_sk_init = 20.0 if u.elite else 30.0
                 p_sk_dur = 30.0
-                p_sk_atk_m = 1.65 if u.elite else 1.40
-                p_sk_aspd_add = 40.0
-                p_sk_tgts_ov = 3
+                p_sk_atk_add = 0.40 if u.elite else 0.25
+                p_sk_aspd_add = 40.0 if u.elite else 25.0
             elif uname == "维娜·维多利亚":
-                # 维娜·维多利亚：俱以我之名(+160%攻 + 3目标 + 真实伤害 + 攻速提升!)
+                # 俱以我之名：atk 加算，缩短基础攻击间隔，最终伤害乘区保持独立。
                 p_sk_iv = 60.0 if u.elite else 65.0
                 p_sk_init = 30.0 if u.elite else 40.0
                 p_sk_dur = 25.0
-                p_sk_atk_m = 2.60 if u.elite else 2.15
-                p_sk_aspd_add = 35.0
-                p_sk_tgts_ov = 3
+                p_sk_atk_add = 1.60 if u.elite else 1.45
+                p_sk_interval_add = -0.25
+                p_sk_tgts_ov = 3 if u.elite else 2
                 p_sk_true_dmg = True
             elif uname == "酒神":
-                # 酒神：空剧场(y-8 +95%攻 + 神经损伤爆发 + 迷狂牢笼控场)
-                p_elem_buildup = max(p_elem_buildup, 0.30 if u.elite else 0.22)
-                p_decel_dur = max(p_decel_dur, 1.5)
+                # 两档均为精二。神经损伤独立于灼燃，迷狂牢笼未单独建模。
                 p_sk_iv = 40.0
                 p_sk_init = 22.0 if u.elite else 31.0
                 p_sk_dur = 30.0
-                p_sk_atk_m = 1.95 if u.elite else 1.65
-                p_sk_tgts_ov = 4
-                p_sk_stun_prob = 0.30
-                p_sk_stun_dur = 1.5
+                p_sk_atk_add = 0.95 if u.elite else 0.75
                 p_sk_roffs = self.catalog.ranges.get("y-8") or base.range_offsets
 
             # 通用干员真实技力条回退（源自 operator_profiles.json，确保莎草身前回技力与变形同构体+浓茶转职萨尔贡对全干员生效！）
@@ -3521,7 +3611,9 @@ class StrongholdRLEnv:
                     p_sk_sp_rate += tea_sp_add
                 sp_cost_m = watch_sp_mult * jueji_sp_m
                 p_sk_iv = max(1.0, p_sk_iv * sp_cost_m)
-                p_sk_init = max(0.0, p_sk_init * sp_cost_m - ration_init_sp - lone_init_sp)
+                # 本模式两档荒芜拉普兰德均为精二，在编时全队叙拉古初始技力 +5。
+                lappland_sp = 5.0 if has_lappland_alt and "叙拉古" in ucovs else 0.0
+                p_sk_init = max(0.0, p_sk_init * sp_cost_m - ration_init_sp - lone_init_sp - lappland_sp)
             # 3 叙拉古部署后 +(25+0.8*层数) 攻速持续 (32+0.4*层数) 秒，与 6 叙拉古隐匿/真伤一并在 combat_sim 精确按部署计时结算！
             # 3/6伊比利亚 10层持续法伤DOT、至多80%减速与20% 300%法伤弹射已 100% 移入 combat_sim 精确结算！
 
@@ -3595,7 +3687,10 @@ class StrongholdRLEnv:
             if p_pegasus_regen_pct > 0.0:
                 regen_extra += eff_hp * p_pegasus_regen_pct
             has_explicit_dyn_skill = (
-                p_sk_atk_m > 1.001
+                uname == "伺夜"
+                or p_sk_atk_m > 1.001
+                or p_sk_atk_add > 0.0
+                or p_sk_stop
                 or p_sk_mult > 0.0
                 or p_sk_tgts_ov > 0
                 or p_sk_aspd_add > 0.0
@@ -3617,6 +3712,7 @@ class StrongholdRLEnv:
             specs.append(
                 CombatUnitSpec(
                     name=base.name,
+                    board_index=u_idx if source_units is None else -1,
                     tier=base.tier,
                     elite=base.elite,
                     is_melee=base.is_melee,
@@ -3676,6 +3772,7 @@ class StrongholdRLEnv:
                     skill_charges_during_dur=p_sk_charges_dur,
                     sp_on_attack=p_sp_on_atk,
                     skill_active_aspd_sub=p_sk_active_aspd_sub,
+                    skill_control=p_sk_control,
                     skill_attack_stun_prob=p_sk_stun_prob,
                     skill_attack_stun_dur=p_sk_stun_dur,
                     front_ally_sp_on_skill=p_front_sp,
@@ -3715,6 +3812,27 @@ class StrongholdRLEnv:
                     deploy_atk_dur=p_dep_atk_d,
                     mlynar_true_aura_ratio=p_mlynar_true_r,
                     skill_atk_mult=p_sk_atk_m,
+                    skill_atk_add=p_sk_atk_add,
+                    skill_arts_conversion=(uname == "拉普兰德"),
+                    skill_hits=3 if uname == "伺夜" else 1,
+                    skill_bind_sec=(1.2 if u.elite else 1.0) if uname == "奥斯塔" else 0.0,
+                    bleed_ratio=(0.18 if u.elite else 0.12) if uname == "奥斯塔" else 0.0,
+                    skill_dot_ratio=(0.30 if u.elite else 0.15) if uname == "复奏" else 0.0,
+                    skill_weaken_ratio=(0.25 if u.elite else 0.20) if uname == "慕斯" else 0.0,
+                    skill_stun_on_slow=(4.5 if u.elite else 4.0) if uname == "忍冬" else 0.0,
+                    bellone_talent=(uname == "贝洛内"),
+                    burning_ground=(uname == "烛煌"),
+                    skill_interval_add=p_sk_interval_add,
+                    skill_def_add=p_sk_def_add,
+                    skill_ammo=p_sk_ammo,
+                    attacks_only_during_skill=p_sk_only_attacks,
+                    skill_stops_attacks=p_sk_stop,
+                    skill_regen_ratio=p_sk_regen_ratio,
+                    skill_slow_fragile=p_sk_slow_fragile,
+                    skill_pulse_arts=p_sk_pulse_arts,
+                    skill_pulse_neural=p_sk_pulse_neural,
+                    skill_pulse_radius=p_sk_pulse_radius,
+                    skill_drone_slow=p_sk_drone_slow,
                     skill_targets_override=p_sk_tgts_ov,
                     skill_aspd_add=p_sk_aspd_add,
                     skill_dmg_taken_mult=p_sk_dmg_taken_m,
@@ -3747,6 +3865,8 @@ class StrongholdRLEnv:
                     victoria_burn_ratio=p_vic_burn,
                     skill_true_dmg=p_sk_true_dmg,
                     elem_buildup_ratio=p_elem_buildup,
+                    neural_talent=(uname == "酒神"),
+                    palsy_interrupt_scale=(1.20 if u.elite else 0.80) if uname == "Miss.Christine" else 0.0,
                     witness_elem_burst_mode=p_witness_elem_mode,
                     irene_kill_sp_12=p_irene_sp12,
                     place_on_ranged=(base.name in PLACE_ON_RANGED_MELEE_OPS),
@@ -4046,6 +4166,295 @@ class StrongholdRLEnv:
             for _ in range(mult):
                 self._gnosis_special_refreshes.append(min_kj)
 
+    def _unit_first_covenant(self, unit: UnitInst) -> str | None:
+        """按 data/operators.json 实际顺序返回干员第一盟约（核心盟约在前、附加盟约在后；无核心时取第一附加盟约）。"""
+        bonds = unit.spec.all_covenants
+        bond = bonds[0] if bonds else None
+        if not bond or bond in UNSELECTABLE_COVENANTS:
+            return None
+        return bond
+
+    def _is_op_allowed_in_match(self, op: OperatorSpec) -> bool:
+        """检查干员在本局禁用规则下是否合法（即使空等阶兜底过也绝不放行被禁干员）。"""
+        if op.core_covenants and all(c in self.banned_core for c in op.core_covenants):
+            return False
+        if (not op.core_covenants) and bool(op.all_covenants) and all(c in self.banned_add for c in op.all_covenants):
+            return False
+        return True
+
+    def _recruitment_pool_for_bond(
+        self,
+        bond: str | None,
+        *,
+        exclude_name: str | None = None,
+        reserved: dict[str, int] | None = None,
+    ) -> list[OperatorSpec]:
+        """筛选指定盟约在当前调度等级、禁用规则与共享有限牌库剩余份数下真正可抽取的干员池。"""
+        if not bond or bond in UNSELECTABLE_COVENANTS or bond in self.banned_core or bond in self.banned_add:
+            return []
+        pool: list[OperatorSpec] = []
+        seen: set[str] = set()
+        for tier in range(1, self.level + 1):
+            for op in self.allowed_ops_by_tier.get(tier, ()):
+                if op.name in seen or op.tier > self.level:
+                    continue
+                if exclude_name and op.name == exclude_name:
+                    continue
+                if bond not in op.all_covenants:
+                    continue
+                if self._pool_remaining(op.name, reserved) <= 0:
+                    continue
+                if not self._is_op_allowed_in_match(op):
+                    continue
+                seen.add(op.name)
+                pool.append(op)
+        return pool
+
+    def _choose_recruitment_target(
+        self,
+        item_name: str,
+        units: list[UnitInst] | None = None,
+    ) -> UnitInst | None:
+        """延迟调用同级 recruitment.choose_recruitment_target，按共享排序挑出合法已拥有接收干员。"""
+        from recruitment import choose_recruitment_target
+
+        return choose_recruitment_target(self, item_name, self._all_units() if units is None else units)
+
+    def _resolve_recruitment_target(
+        self,
+        item_name: str,
+        target: UnitInst | None = None,
+    ) -> tuple[UnitInst | None, str | None, list[OperatorSpec]]:
+        """校验或自动选出定向道具的合法接收干员、其第一盟约与当前合法可抽卡池。"""
+        owned = self._all_units()
+        if not owned:
+            return None, None, []
+        if target is not None:
+            if not any(u is target for u in owned):
+                return None, None, []
+            chosen: UnitInst | None = target
+        else:
+            chosen = self._choose_recruitment_target(item_name, owned)
+            if chosen is None or not any(u is chosen for u in owned):
+                return None, None, []
+        bond = self._unit_first_covenant(chosen)
+        pool = self._recruitment_pool_for_bond(bond)
+        if not bond or not pool:
+            return None, bond, []
+        return chosen, bond, pool
+
+    def _store_pending_recruitment_item(self, eq: EquipmentSpec, *, elite: bool = False) -> bool:
+        """无合法接收者时暂存定向道具，避免无效销毁或错盟约随机抽；2 件普通简易通讯机自动合成为进阶版。"""
+        is_elite = bool(elite and eq.name == "简易通讯机")
+        if eq.name == "简易通讯机" and not is_elite:
+            for existing in self.pending_recruitment_items:
+                if existing.spec.name == "简易通讯机" and not existing.elite:
+                    existing.elite = True
+                    self.total_equip_merged += 1
+                    return True
+        self.pending_recruitment_items.append(EquipInst(spec=eq, elite=is_elite))
+        return False
+
+    def _special_refresh_shop_for_bond(self, bond: str) -> None:
+        """人事部记录专用：立刻特殊刷新调度中心，优先出现该盟约干员（受等级、禁用、卡池、锁店、免费刷新计数与已购槽位覆盖保护）。"""
+        open_slots = SHOP_SLOTS_BY_LEVEL.get(self.level, SHOP_SLOTS)
+        has_eq_slot = open_slots >= 2
+        chess_slots = (open_slots - 1) if has_eq_slot else open_slots
+        reserved_ops: dict[str, int] = {}
+        used_names: set[str] = set()
+        new_shop: list[ShopCard] = []
+
+        weights = SHOP_TIER_WEIGHTS[self.level]
+        for slot in range(SHOP_SLOTS):
+            if slot >= open_slots:
+                new_shop.append(ShopCard(slot=slot, kind="operator", name="", tier=1, price=99, bought=True))
+                continue
+            if has_eq_slot and slot == open_slots - 1:
+                new_shop.append(self._sample_shop_card(slot, is_equip=True, reserved=reserved_ops))
+                continue
+
+            picked: OperatorSpec | None = None
+            bond_distinct = [
+                o for o in self._recruitment_pool_for_bond(bond, reserved=reserved_ops) if o.name not in used_names
+            ]
+            if bond_distinct:
+                picked = self._weighted_draw_op(bond_distinct, reserved=reserved_ops, fallback_uniform=False)
+
+            if picked is None:
+                avail_tiers: list[int] = []
+                avail_probs: list[float] = []
+                tier_cands_map: dict[int, list[OperatorSpec]] = {}
+                for t_i, p_i in weights:
+                    cands_t = [
+                        o
+                        for o in self.allowed_ops_by_tier.get(t_i, ())
+                        if o.tier <= self.level
+                        and o.name not in used_names
+                        and self._pool_remaining(o.name, reserved_ops) > 0
+                        and self._is_op_allowed_in_match(o)
+                    ]
+                    if cands_t:
+                        avail_tiers.append(t_i)
+                        avail_probs.append(p_i)
+                        tier_cands_map[t_i] = cands_t
+                if avail_tiers:
+                    op_t = self.rng.choices(avail_tiers, weights=avail_probs, k=1)[0]
+                    picked = self._weighted_draw_op(tier_cands_map[op_t], reserved=reserved_ops, fallback_uniform=False)
+
+            if picked is None:
+                bond_any = self._recruitment_pool_for_bond(bond, reserved=reserved_ops)
+                if bond_any:
+                    picked = self._weighted_draw_op(bond_any, reserved=reserved_ops, fallback_uniform=False)
+
+            if picked is None:
+                any_legal = [
+                    o
+                    for t_i in range(1, self.level + 1)
+                    for o in self.allowed_ops_by_tier.get(t_i, ())
+                    if o.tier <= self.level
+                    and self._pool_remaining(o.name, reserved_ops) > 0
+                    and self._is_op_allowed_in_match(o)
+                ]
+                if any_legal:
+                    picked = self._weighted_draw_op(any_legal, reserved=reserved_ops, fallback_uniform=False)
+
+            if picked is None:
+                new_shop.append(ShopCard(slot=slot, kind="operator", name="", tier=1, price=99, bought=True))
+            else:
+                used_names.add(picked.name)
+                op_price = 1 if picked.name in SPECIAL_ONE_GOLD_OPS else OP_PRICE_BY_TIER[picked.tier]
+                new_shop.append(
+                    ShopCard(slot=slot, kind="operator", name=picked.name, tier=picked.tier, price=op_price, bought=False, op_spec=picked)
+                )
+
+        self.frozen = False
+        self.freeze_toggles_this_shop = 0
+        if self._saved_shop_before_promo is not None:
+            self._saved_shop_before_promo = new_shop
+        else:
+            self.shop = new_shop
+
+    def _can_fit_communicator(self, pool: list[OperatorSpec], *, elite: bool = False) -> bool:
+        """没有选卡界面的随机赠送要预留仓位，不能抽出以后再改抽能合成的干员。"""
+        free = max(0, self.deploy_cap - len(self.board)) + max(0, BENCH_CAPACITY - len(self.bench))
+        draws = 2 if elite else 1
+        if free >= draws:
+            return bool(pool)
+        if not pool:
+            return False
+        # 计算无需触发合成就能连续占用的格数。普通三合一会释放一个格子。
+        required = 0
+        for op in pool:
+            copies = self._pool_remaining(op.name)
+            need = 1 if op.name in TWO_MERGE_ELITE_OPS else 2
+            spare = max(0, need - self._count_non_elite(op.name))
+            required += min(copies, spare)
+            # 星极二合一不腾位，若再次抽到同名还需一格。
+            if draws == 2 and need == 1 and not spare and copies > 1 and not free:
+                return False
+            if required > free:
+                return False
+        return True
+
+    def _execute_recruitment_item(self, eq: EquipmentSpec, bond: str, *, elite: bool = False) -> bool:
+        """在已确认合法接收干员与有效第一盟约的前提下，执行对应定向检索道具效果。"""
+        if eq.name == "简易通讯机":
+            if not self._can_fit_communicator(self._recruitment_pool_for_bond(bond), elite=elite):
+                return False
+            draws = 2 if elite else 1
+            drawn_any = False
+            for _ in range(draws):
+                cur_pool = self._recruitment_pool_for_bond(bond)
+                if not cur_pool:
+                    break
+                picked = self._weighted_draw_op(cur_pool, fallback_uniform=False)
+                if picked is None:
+                    break
+                self._add_operator(picked, allow_promo=True)
+                drawn_any = True
+            return drawn_any
+        if eq.name == "寻呼模块":
+            if self.in_promo_shop:
+                self._pending_custom_offers.append(bond)
+                return True
+            return self._open_bond_offer_shop(bond)
+        if eq.name == "人事部记录":
+            self._special_refresh_shop_for_bond(bond)
+            return True
+        return False
+
+    def use_recruitment_item(
+        self,
+        item: str | EquipmentSpec | EquipInst,
+        target: UnitInst | None = None,
+        *,
+        elite: bool = False,
+        store_if_unavailable: bool = False,
+    ) -> bool:
+        """
+        显式使用定向检索道具（简易通讯机普通/进阶、寻呼模块、人事部记录）的公共入口。
+        - target 可显式传入已拥有干员，也可留空交由 recruitment.choose_recruitment_target 自动挑选；
+        - 若目标未拥有、无合法第一盟约或对应卡池在当前等级/禁用/剩余份数下为空，绝不对错误盟约随机抽卡，返回 False（可选暂存待用）。
+        """
+        if isinstance(item, EquipInst):
+            eq = item.spec
+            is_elite = bool((elite or item.elite) and eq.name == "简易通讯机")
+        elif isinstance(item, EquipmentSpec):
+            eq = item
+            is_elite = bool(elite and eq.name == "简易通讯机")
+        elif isinstance(item, str):
+            eq = self.catalog.equipments.get(item)
+            if eq is None or eq.name not in RECRUITMENT_ITEMS:
+                raise ValueError(f"不支持的定向检索道具: {item!r}")
+            is_elite = bool(elite and eq.name == "简易通讯机")
+        else:
+            raise TypeError(f"不支持的道具类型: {type(item).__name__}")
+        if eq.name not in RECRUITMENT_ITEMS:
+            raise ValueError(f"不支持的定向检索道具: {eq.name!r}")
+
+        resolved_target, bond, pool = self._resolve_recruitment_target(eq.name, target=target)
+        if resolved_target is None or not bond or not pool:
+            if store_if_unavailable:
+                self._store_pending_recruitment_item(eq, elite=is_elite)
+            return False
+        used = self._execute_recruitment_item(eq, bond, elite=is_elite)
+        if not used and store_if_unavailable:
+            self._store_pending_recruitment_item(eq, elite=is_elite)
+        return used
+
+    def use_pending_recruitment_item(self, index: int = 0, target: UnitInst | None = None) -> bool:
+        """显式使用暂存在 pending_recruitment_items 中的指定定向道具；未成功消费时保留原位。"""
+        if index < 0 or index >= len(self.pending_recruitment_items):
+            return False
+        inst = self.pending_recruitment_items[index]
+        ok = self.use_recruitment_item(inst.spec, target=target, elite=inst.elite, store_if_unavailable=False)
+        if ok:
+            for i, cur in enumerate(self.pending_recruitment_items):
+                if cur is inst:
+                    self.pending_recruitment_items.pop(i)
+                    break
+        return ok
+
+    def consume_pending_recruitment_items(self) -> int:
+        """在常规商店态下依次尝试触发暂存待用的定向道具；一旦打开免费选卡商店则暂停，等待玩家选完后再继续。"""
+        consumed = 0
+        idx = 0
+        while idx < len(self.pending_recruitment_items):
+            if self.in_promo_shop or self.in_placement_phase or self.done:
+                break
+            inst = self.pending_recruitment_items[idx]
+            resolved_target, bond, pool = self._resolve_recruitment_target(inst.spec.name, target=None)
+            if resolved_target is None or not bond or not pool:
+                idx += 1
+                continue
+            self.pending_recruitment_items.pop(idx)
+            if self._execute_recruitment_item(inst.spec, bond, elite=inst.elite):
+                consumed += 1
+            else:
+                self.pending_recruitment_items.insert(idx, inst)
+                idx += 1
+        return consumed
+
     def _most_common_covenant(
         self,
         *,
@@ -4055,26 +4464,18 @@ class StrongholdRLEnv:
         """
         返回当前人数最多的可抽取盟约（严格对齐官方 SERVER_MOST_BOND 规则）：
           1. 剔除官方 noSelect=True / chessCnt=0 的【绝技】；
-          2. 仅保留当前 <=level 卡池中实际存在可抽干员（若指定 exclude_name 则排除自身）的盟约；
-          3. 场上已有激活盟约时优先在已激活盟约中比较人数，未激活任何盟约时回退到全部有效盟约；
+          2. 场上已有激活盟约时优先在已激活盟约中比较人数，未激活任何盟约时回退到全部有效盟约；
+          3. 在最高人数并列盟约中优先保留当前 <=level 未禁用且牌库有剩余的盟约（不降级去抽更低人数盟约）；
           4. 同人数依次按「核心盟约优先 → 当前叠层更高 → 专精阵营优先」打破平局。
         """
         counts = self._covenant_counts()
         if not counts:
             return None
-        drawable_covs: set[str] = set()
-        for t in range(1, self.level + 1):
-            for op in self.allowed_ops_by_tier.get(t, ()):
-                if exclude_name and op.name == exclude_name:
-                    continue
-                drawable_covs.update(op.all_covenants)
         cands = [
             (cov, cnt)
             for cov, cnt in counts.items()
-            if cnt > 0 and cov not in UNSELECTABLE_COVENANTS and (not drawable_covs or cov in drawable_covs)
+            if cnt > 0 and cov not in UNSELECTABLE_COVENANTS
         ]
-        if not cands:
-            cands = [(cov, cnt) for cov, cnt in counts.items() if cnt > 0 and cov not in UNSELECTABLE_COVENANTS]
         if not cands:
             return None
         if prefer_active:
@@ -4082,9 +4483,17 @@ class StrongholdRLEnv:
             active_cands = [kv for kv in cands if kv[0] in active_set]
             if active_cands:
                 cands = active_cands
+        max_cnt = max(cnt for _, cnt in cands)
+        top_cands = [kv for kv in cands if kv[1] == max_cnt]
+        drawable_top = [
+            kv
+            for kv in top_cands
+            if self._recruitment_pool_for_bond(kv[0], exclude_name=exclude_name)
+        ]
+        pick_from = drawable_top or top_cands
         core_set = set(self.catalog.core_covenants)
         return max(
-            cands,
+            pick_from,
             key=lambda kv: (
                 kv[1],
                 1 if kv[0] in core_set else 0,
@@ -4093,35 +4502,33 @@ class StrongholdRLEnv:
             ),
         )[0]
 
-    def _ethan_draw_pool(self) -> tuple[str | None, list[OperatorSpec]]:
-        """伊桑 <售出时> 真实定向抽卡池（普通与精锐官方均随机给 1 名不高于当前本数、非自身的最高人数盟约干员）。"""
-        top_cov = self._most_common_covenant(exclude_name="伊桑", prefer_active=True)
-        pool = [
-            o
-            for t in range(1, self.level + 1)
-            for o in self.allowed_ops_by_tier.get(t, ())
-            if o.name != "伊桑" and (top_cov is None or top_cov in o.all_covenants)
-        ]
-        if not pool:
-            pool = [
-                o
-                for t in range(1, self.level + 1)
-                for o in self.allowed_ops_by_tier.get(t, ())
-                if o.name != "伊桑"
-            ]
-        return top_cov, pool
+    def _ethan_top_pools(self) -> list[tuple[str, list[OperatorSpec]]]:
+        """先按人数取并列第一，再检查库存。未激活的盟约也有人数。"""
+        counts = {c: n for c, n in self._covenant_counts().items()
+                  if n > 0 and c not in UNSELECTABLE_COVENANTS}
+        maximum = max(counts.values(), default=0)
+        return [(c, self._recruitment_pool_for_bond(c, exclude_name="伊桑"))
+                for c, n in counts.items() if n == maximum]
+
+    def _ethan_draw_pool(self, *, settle: bool = False) -> tuple[str | None, list[OperatorSpec]]:
+        """售出时在有卡的并列最大盟约间随机选择，查询不消耗随机数。"""
+        top = self._ethan_top_pools()
+        available = [pair for pair in top if pair[1]]
+        if settle and len(available) > 1:
+            return self.rng.choice(available)
+        return (available or top or [(None, [])])[0]
 
     def ethan_virtual_covenant(self) -> str | None:
         """
         动态判定伊桑在商店/整备决策中的「等效抽卡核心阵营」（绝不计入真实场上羁绊人数，不破坏 3/6 核激活规则）：
           - 要求调度中心等级 >= 2；
-          - 当前人数最多（优先已激活、排除绝技）盟约属于 10 大核心阵营且未被本局 Ban 掉时返回该阵营，否则返回 None。
+          - 仅在人数最多的盟约中有唯一可抽的核心阵营且无其他可抽的并列盟约时，才把它视为确定的定向检索。
         """
         if self.level < 2:
             return None
-        top_cov = self._most_common_covenant(exclude_name="伊桑", prefer_active=True)
-        if top_cov and top_cov in self.catalog.core_covenants and top_cov not in self.banned_core:
-            return top_cov
+        eligible = [c for c, pool in self._ethan_top_pools() if pool]
+        if len(eligible) == 1 and eligible[0] in self.catalog.core_covenants:
+            return eligible[0]
         return None
 
     def _current_investor_mult(self, counts: dict[str, int] | None = None) -> int:
@@ -4305,7 +4712,13 @@ class StrongholdRLEnv:
             self.money += self._update_layer_milestones()
         return False, gained_layers
 
-    def _acquire_equipment(self, eq: EquipmentSpec) -> tuple[bool, int]:
+    def _acquire_equipment(
+        self,
+        eq: EquipmentSpec,
+        *,
+        elite: bool = False,
+        target: UnitInst | None = None,
+    ) -> tuple[bool, int]:
         """购买装备进入第 4 行装备区：官方消耗品即时生效；同名普通装备 2 合 1 自动合成精锐装备！"""
         if eq.is_coin:
             self.money += 1
@@ -4336,30 +4749,19 @@ class StrongholdRLEnv:
             self._deploy_cap = MAX_DEPLOY_CAP
             return False, 0
         # 官方消耗型定向招募道具（装备时销毁，不再白占装备格！）：简易通讯机 / 寻呼模块 / 人事部记录
-        if eq.name in ("简易通讯机", "寻呼模块", "人事部记录"):
-            target_cov = self.focus_faction or self._most_common_covenant()
-            pool_cov = [
-                o
-                for t in range(1, self.level + 1)
-                for o in self.allowed_ops_by_tier[t]
-                if target_cov and target_cov in o.all_covenants
-            ]
-            if not pool_cov:
-                pool_cov = [o for t in range(1, self.level + 1) for o in self.allowed_ops_by_tier[t]]
-            if eq.name == "简易通讯机" and pool_cov:
-                # 严格按共享有限牌库抽取并允许触发三连晋升三选一
-                picked_comm = self._weighted_draw_op(pool_cov, fallback_uniform=True)
-                if picked_comm is not None:
-                    self._add_operator(picked_comm, allow_promo=True)
-            elif eq.name == "寻呼模块" and pool_cov:
-                # 从至多 3 名同盟约候选中免费择优获取 1 名（按有限牌库无放回抽取，并允许触发三连晋升）
-                cands = self._weighted_sample_distinct_ops(pool_cov, min(3, len(pool_cov)))
-                owned_names = {u.spec.name for u in self._all_units()}
-                best_pick = max(cands, key=lambda o: (o.name not in owned_names, o.tier, o.normal_power))
-                self._add_operator(best_pick, allow_promo=True)
-            elif eq.name == "人事部记录":
-                self.free_refreshes += 1
-            return False, 0
+        if eq.name in RECRUITMENT_ITEMS:
+            is_elite_rec = bool(elite and eq.name == "简易通讯机")
+            if self.external_recruitment:
+                merges = self.total_equip_merged
+                self._return_equip_to_bag(EquipInst(eq, elite=is_elite_rec))
+                return self.total_equip_merged != merges, 0
+            resolved_target, bond, pool = self._resolve_recruitment_target(eq.name, target=target)
+            if (resolved_target is not None and bond and pool
+                    and self._execute_recruitment_item(eq, bond, elite=is_elite_rec)):
+                return False, 0
+            # 无合法接收者或目标池为空：绝不对错误盟约随机抽卡，保留到待用区等待后续合法时机
+            merged_pending = self._store_pending_recruitment_item(eq, elite=is_elite_rec)
+            return merged_pending, 0
 
         # 官方 5 阶消耗品「拟态物质」（异客休整小概率发现）：装备时销毁，若已拥有至少2名该初始干员则再获得1名该初始干员（直合精锐并触发晋升三选一！），否则按有限牌库随机获得1名同阶干员！
         if eq.name == "拟态物质":
@@ -4497,6 +4899,12 @@ class StrongholdRLEnv:
 
         chosen_eq = self.equip_bag[eq_idx]
         eq_name = chosen_eq.spec.name
+        if eq_name in RECRUITMENT_ITEMS:
+            # 工作台只在拖动并复核装备格后扣除道具，不能把它当成常驻装备。
+            if self.external_recruitment or not self.use_recruitment_item(chosen_eq):
+                return False
+            self.equip_bag.pop(eq_idx)
+            return True
         eq_cov = TRANSFORM_EQUIP_COVENANT.get(eq_name)
 
         damaztic_holders = (
@@ -4958,12 +5366,7 @@ class StrongholdRLEnv:
             if self.money < eff_price:
                 continue
             if card.kind == "equipment" and card.eq_spec is not None:
-                eq = card.eq_spec
-                is_destroy_consumable = eq.is_coin or eq.is_id_card or eq.name in (
-                    "拟态物质", "人事部文档", "精打细算玩偶", "见钱眼开玩偶", "驮兽储蓄罐", "简易通讯机", "寻呼模块", "人事部记录"
-                )
-                can_eq_merge = self._can_equip_combine_in_place(eq)
-                if is_destroy_consumable or can_eq_merge or len(self.equip_bag) < EQUIP_BAG_CAPACITY:
+                if self._can_receive_equipment(card.eq_spec):
                     return True
             elif card.kind == "operator":
                 need_m = 1 if card.name in TWO_MERGE_ELITE_OPS else 2
@@ -5091,12 +5494,7 @@ class StrongholdRLEnv:
                 if card.bought or not card.name or self.money < eff_price:
                     continue
                 if card.kind == "equipment" and card.eq_spec is not None:
-                    eq = card.eq_spec
-                    is_destroy_consumable = eq.is_coin or eq.is_id_card or eq.name in (
-                        "拟态物质", "人事部文档", "精打细算玩偶", "见钱眼开玩偶", "驮兽储蓄罐", "简易通讯机", "寻呼模块", "人事部记录"
-                    )
-                    can_eq_merge = self._can_equip_combine_in_place(eq)
-                    if is_destroy_consumable or can_eq_merge or len(self.equip_bag) < EQUIP_BAG_CAPACITY:
+                    if self._can_receive_equipment(card.eq_spec):
                         mask[ACT_BUY_START + card.slot] = True
                 elif card.kind == "operator":
                     need_m = 1 if card.name in TWO_MERGE_ELITE_OPS else 2
@@ -5244,7 +5642,14 @@ class StrongholdRLEnv:
                     finished_placing = True
 
             if finished_placing:
-                placement = TacticalPlacer.summarize_placements(self.map_data, self._placed_this_wave)
+                # 朝向是独立于 56 个基础动作的第二次决策。在公开视图切回战斗波次前完成。
+                team = self._placed_this_wave
+                if self.facing_policy is not None and team:
+                    team = self.facing_policy.orient(
+                        self.map_data, team, round_num=self.round_num,
+                        has_flying=self.current_preview.has_flying,
+                    )
+                placement = TacticalPlacer.summarize_placements(self.map_data, team)
                 reward += self._finalize_round_after_placement(placement)
             return self.get_obs(), float(reward), self.done, False, self._build_info()
 
@@ -5265,12 +5670,35 @@ class StrongholdRLEnv:
                         reward += (-0.25 if linked in self.banned_core else 0.12)
             return self.get_obs(), float(reward), self.done, False, self._build_info()
 
-        self.steps_this_round += 1
+        was_promo = self.in_promo_shop
+        if was_promo:
+            if ACT_BUY_START <= action < ACT_BUY_START + SHOP_SLOTS:
+                slot = action - ACT_BUY_START
+                card = self.shop[slot]
+                if card.bought or not card.name:
+                    return self.get_obs(), 0.0, self.done, False, self._build_info()
+                if card.kind == "operator":
+                    need_m = 1 if card.name in TWO_MERGE_ELITE_OPS else 2
+                    can_merge = self._count_non_elite(card.name) >= need_m
+                    has_space = (len(self.board) < self.deploy_cap) or (len(self.bench) < BENCH_CAPACITY)
+                    if not (can_merge or has_space):
+                        return self.get_obs(), 0.0, self.done, False, self._build_info()
+            elif ACT_SELL_START <= action < ACT_SELL_START + BENCH_CAPACITY:
+                pass
+            elif action == ACT_END_BALANCED and bool(self.action_mask()[ACT_END_BALANCED]):
+                self._pending_promo_tiers = []
+                self._pending_custom_offers = []
+                self._saved_shop_before_promo = None
+            else:
+                return self.get_obs(), 0.0, self.done, False, self._build_info()
+        else:
+            self.steps_this_round += 1
 
         if ACT_BUY_START <= action < ACT_BUY_START + SHOP_SLOTS:
             slot = action - ACT_BUY_START
             card = self.shop[slot]
-            was_promo = self.in_promo_shop
+            if card.bought or not card.name:
+                return self.get_obs(), 0.0, self.done, False, self._build_info()
             eff_price = self._effective_card_price(card)
             if (
                 not was_promo
@@ -5346,14 +5774,10 @@ class StrongholdRLEnv:
             if not self.pure_outcome_reward:
                 reward += self._covenant_breakthrough_reward(self._active_covenants(self._covenant_counts()))
 
-            if was_promo and self._saved_shop_before_promo is not None:
-                if self.shop[slot].bought:
-                    if self._pending_promo_tiers:
-                        t_ex = self._pending_promo_tiers.pop(0)
-                        self._open_promo_shop(t_ex)
-                    else:
-                        self.shop = self._saved_shop_before_promo
-                        self._saved_shop_before_promo = None
+            if was_promo and self._saved_shop_before_promo is not None and card.bought:
+                self._advance_or_close_promo_shop()
+            if (not self.in_promo_shop) and self.pending_recruitment_items and (card.kind == "operator" or was_promo):
+                self.consume_pending_recruitment_items()
 
         elif action == ACT_UPGRADE:
             self.money -= self.upgrade_cost
@@ -5399,6 +5823,8 @@ class StrongholdRLEnv:
                 if healthy_board and self._reward_v2_active:
                     up_rew *= float(self.reward_profile["upgrade_bonus_scale"])
                 reward += up_rew
+            if (not self.in_promo_shop) and self.pending_recruitment_items:
+                self.consume_pending_recruitment_items()
 
         elif action == ACT_REFRESH:
             was_paid = self.free_refreshes <= 0
@@ -5442,43 +5868,43 @@ class StrongholdRLEnv:
                 # V5.2 / 2.8.01 官方 <售出时> 倒转整备能力：波登可 / 褐果 / 伊桑 / 吉星
                 if unit.spec.name in ("波登可", "褐果"):
                     self._pending_sell_gold += 2 if unit.elite else 1
-                elif unit.spec.name == "伊桑":
+                elif unit.spec.name == "伊桑" and not self.external_recruitment:
                     layers_before_ethan = dict(self.layers)
-                    _top_cov, pool = self._ethan_draw_pool()
+                    _top_cov, pool = self._ethan_draw_pool(settle=True)
                     if pool:
-                        drawn = self._weighted_draw_op(pool, fallback_uniform=True)
-                        assert drawn is not None
-                        already_has_elite_drawn = any(
-                            u_d.spec.name == drawn.name and u_d.elite for u_d in self._all_units()
-                        )
-                        merged_e, _ = self._add_operator(drawn, allow_promo=True)
-                        self.total_ethan_flips += 1
-                        if self.focus_faction and self.focus_faction in drawn.core_covenants:
-                            self.total_ethan_focus_hits += 1
-                        if not self.pure_outcome_reward:
-                            if merged_e:
-                                if not (self.stage2_focus_weight > 0.0 and already_has_elite_drawn and drawn.tier <= 2):
-                                    reward += 0.24 + 0.05 * drawn.tier
-                                    if self.focus_faction and self.focus_faction in drawn.core_covenants:
-                                        reward += (
-                                            (0.24 if drawn.tier >= 3 else 0.10)
-                                            if self.stage2_focus_weight > 0.0
-                                            else 0.18
-                                        )
-                            w_e = self._score_layer_deltas(layers_before_ethan)
-                            if w_e > 0:
-                                if self.greedy_stack_mode:
-                                    reward += min(2.50, w_e * 0.045)
-                                elif self.stack_boss_reward:
-                                    if self.smooth_boss_reward:
-                                        reward += min(0.30, w_e * 0.010)
-                                    else:
-                                        reward += min(0.55, w_e * 0.018)
-                                else:
-                                    reward += min(0.14, w_e * 0.012)
-                            reward += self._covenant_breakthrough_reward(
-                                self._active_covenants(self._covenant_counts())
+                        drawn = self._weighted_draw_op(pool, fallback_uniform=False)
+                        if drawn is not None:
+                            already_has_elite_drawn = any(
+                                u_d.spec.name == drawn.name and u_d.elite for u_d in self._all_units()
                             )
+                            merged_e, _ = self._add_operator(drawn, allow_promo=True)
+                            self.total_ethan_flips += 1
+                            if self.focus_faction and self.focus_faction in drawn.core_covenants:
+                                self.total_ethan_focus_hits += 1
+                            if not self.pure_outcome_reward:
+                                if merged_e:
+                                    if not (self.stage2_focus_weight > 0.0 and already_has_elite_drawn and drawn.tier <= 2):
+                                        reward += 0.24 + 0.05 * drawn.tier
+                                        if self.focus_faction and self.focus_faction in drawn.core_covenants:
+                                            reward += (
+                                                (0.24 if drawn.tier >= 3 else 0.10)
+                                                if self.stage2_focus_weight > 0.0
+                                                else 0.18
+                                            )
+                                w_e = self._score_layer_deltas(layers_before_ethan)
+                                if w_e > 0:
+                                    if self.greedy_stack_mode:
+                                        reward += min(2.50, w_e * 0.045)
+                                    elif self.stack_boss_reward:
+                                        if self.smooth_boss_reward:
+                                            reward += min(0.30, w_e * 0.010)
+                                        else:
+                                            reward += min(0.55, w_e * 0.018)
+                                    else:
+                                        reward += min(0.14, w_e * 0.012)
+                                reward += self._covenant_breakthrough_reward(
+                                    self._active_covenants(self._covenant_counts())
+                                )
                 elif unit.spec.name == "吉星":
                     # 官方 V3_1_1（garrison_98_a/b）：售出吉星打开 0 金三选一免费招募（普通 1 阶，精锐 5 阶），选中时正常触发三连晋升！
                     tgt_tier = 5 if unit.elite else 1
@@ -5488,6 +5914,8 @@ class StrongholdRLEnv:
                         self._open_promo_shop(exact_tier=tgt_tier)
                 if not self.pure_outcome_reward and unit.spec.name != "伊桑":
                     reward -= 0.005
+                if (not self.in_promo_shop) and self.pending_recruitment_items:
+                    self.consume_pending_recruitment_items()
 
         elif action == ACT_EQUIP_DPS:
             if self._equip_from_bag(to_tank=False):
@@ -5714,6 +6142,10 @@ class StrongholdRLEnv:
         )
         return self._finalize_round_after_placement(placement)
 
+    def _run_wave_combat(self, placed: tuple[PlacedUnit, ...], **options: Any) -> CombatResult:
+        """One physical battle. Facing training can replay this exact call with one change."""
+        return simulate_wave_combat(self.map_data, placed, self.current_spawns, **options)
+
     def _finalize_round_after_placement(self, placement: PlacementSummary) -> float:
         """拿到最终站位（无论来自 V6 规则摆位器还是 V7 模型逐格选位）后，执行物理战斗仿真与回合推进。"""
         ctx = self._pre_combat_ctx or {}
@@ -5781,10 +6213,10 @@ class StrongholdRLEnv:
                     self.ep_ranged_high += 1
 
         self.last_placement = placement
-        result = simulate_wave_combat(
-            self.map_data,
+        result = self._run_wave_combat(
             placement.placed,
-            self.current_spawns,
+            round_num=self.round_num,
+            target_hp=self.hp,
             team_atk_mult=1.0,
             team_hp_mult=1.0,
             team_aspd_add=0.0,
@@ -6057,7 +6489,7 @@ class StrongholdRLEnv:
                                 self.layers[cov_lm] = self.layers.get(cov_lm, 0) + add_lm
                 elif u_n == "伺夜":
                     # 伺夜官方原文：<战斗中>每击倒一名敌人使已激活的【叙拉古】【精准】层数 +2/+4（每回合至多 8/16 层）
-                    kills_sy = result.unit_kill_witness[pu_idx] if pu_idx < len(result.unit_kill_witness) else 0
+                    kills_sy = result.unit_direct_kills[pu_idx] if pu_idx < len(result.unit_direct_kills) else 0
                     eff_sy_cap = int(round(((16 if pu_c.unit.elite else 8) + viv_add) * cap_mult * m3_mult))
                     add_sy = min(eff_sy_cap, kills_sy * (4 if pu_c.unit.elite else 2))
                     if add_sy > 0:
@@ -6065,18 +6497,11 @@ class StrongholdRLEnv:
                             if cov_sy in active_map:
                                 self.layers[cov_sy] = self.layers.get(cov_sy, 0) + add_sy
                 elif u_n == "荒芜拉普兰德" and "叙拉古" in active_map:
-                    # 官方 V3_1_1 荒芜拉普兰德：普通自身范围击倒 +2（上限 20）；精锐仅统计【叙拉古】干员实际击倒（上限 40）
+                    # garrison_79_a 只认本人击杀。精锐的 garrison_145_a 由叙拉古干员触发。
                     if pu_c.unit.elite:
-                        if result.siracusa_kills > 0 or result.unit_direct_kills:
-                            kills_al = result.siracusa_kills
-                        else:
-                            kills_al = sum(
-                                result.unit_kill_witness[idx_k]
-                                for idx_k, p_k in enumerate(placement.placed)
-                                if idx_k < len(result.unit_kill_witness) and "叙拉古" in p_k.unit.unit_covs
-                            )
+                        kills_al = result.siracusa_kills
                     else:
-                        kills_al = result.unit_kill_witness[pu_idx] if pu_idx < len(result.unit_kill_witness) else 0
+                        kills_al = result.unit_direct_kills[pu_idx] if pu_idx < len(result.unit_direct_kills) else 0
                     eff_al_cap = int(round(((40 if pu_c.unit.elite else 20) + viv_add) * cap_mult * m3_mult))
                     add_al = min(eff_al_cap, kills_al * (4 if pu_c.unit.elite else 2))
                     if add_al > 0:
@@ -6792,6 +7217,8 @@ class StrongholdRLEnv:
         self._closeout_uses_this_round = 0
         self._ops_acquired_this_round = 0
         self._pending_promo_tiers = []
+        self._pending_custom_offers = []
+        self._saved_shop_before_promo = None
 
         # V6.2 全量官方干员 <进入休整期时> 整备与叠层能力（空弦/青枳叠层 + 白铁/铃兰先于开店；酒神/异客/band_smith/歌蕾蒂娅/机械师/耶拉/老鲤置于开店后防晋升商店被覆写）
         counts_enter = self._covenant_counts()
@@ -6816,7 +7243,10 @@ class StrongholdRLEnv:
                         round_reward += min(0.60, w_enter * 0.018)
 
         board_snap = list(self.board)
-        for u in board_snap:
+        placed_by_index = {p.unit.board_index: p for p in placement.placed
+                           if 0 <= p.unit.board_index < len(board_snap)}
+        ally_by_cell = {(p.col, p.row): board_snap[i] for i, p in placed_by_index.items()}
+        for board_idx, u in enumerate(board_snap):
             un = u.spec.name
             if un == "白铁":
                 for eq_u in u.equips:
@@ -6824,16 +7254,15 @@ class StrongholdRLEnv:
                         eq_u.elite = True
             elif un == "铃兰":
                 # 铃兰：<进入休整期时>触发身前 1 格（精锐 2 格）其他干员的 <获得时> 类效果（受投资人倍率乘算！）
-                acq_allies = [
-                    ally for ally in board_snap
-                    if ally is not u and (
-                        any(r[0] == "acquire" for r in (ally.spec.e_stack_rules if ally.elite else ally.spec.n_stack_rules))
-                        or any(x > 0 for x in self._acquire_eco_amounts(ally.spec.name, elite=ally.elite))
-                        or ally.spec.name == "灵知"
-                    )
-                ]
-                acq_allies.sort(key=lambda a: (a.elite, a.spec.tier, a.combat_power), reverse=True)
-                for ally in acq_allies[: (2 if u.elite else 1)]:
+                caster = placed_by_index.get(board_idx)
+                if caster is None:
+                    continue
+                cell = (caster.col, caster.row)
+                for _ in range(2 if u.elite else 1):
+                    cell = front_cell_of(*cell, caster.facing)
+                    ally = ally_by_cell.get(cell)
+                    if ally is None:
+                        continue
                     sz_layers = self._apply_stack_rules("acquire", [ally], active_enter_set, mult_override=inv_mult_enter)
                     self._trigger_acquire_economy(ally.spec, mult=inv_mult_enter, elite=ally.elite)
                     if sz_layers > 0:
@@ -6868,6 +7297,9 @@ class StrongholdRLEnv:
         if self.strategy_id == "band_smith" and self.round_num in (3, 6, 9, 12, 14):
             eq_pool = self.catalog.shop_equip_pool(self.level)
             self._acquire_equipment(self._equipment_rng.choice(eq_pool))
+        # 集结指示在休整期赠送寻呼模块。保留旧模型的开局输入维度和默认策略池。
+        if self.strategy_id == "band_jesica" and self.round_num in (4, 7, 10, 13):
+            self._acquire_equipment(self.catalog.equipments["寻呼模块"])
 
         def _own_row_has_3(op_name: str) -> bool:
             """判定干员自身所在行是否有至少 3 名干员（无上次摆位记录时回退按场上总数 >=3）。"""
@@ -6907,13 +7339,9 @@ class StrongholdRLEnv:
                 # 官方原文：<进入休整期时>若自身所在行有 >=3 名干员（精锐无条件），获得 1 名当前人数最多盟约的随机干员
                 if u.elite or _own_row_has_3("机械师"):
                     top_cov = self._most_common_covenant()
-                    pool = [
-                        o for t in range(1, self.level + 1)
-                        for o in self.allowed_ops_by_tier[t]
-                        if top_cov is None or top_cov in o.all_covenants
-                    ] or self.allowed_ops_by_tier[1]
+                    pool = self._recruitment_pool_for_bond(top_cov) if top_cov else []
                     if pool:
-                        picked_mech = self._weighted_draw_op(pool, fallback_uniform=True)
+                        picked_mech = self._weighted_draw_op(pool, fallback_uniform=False)
                         if picked_mech is not None:
                             self._add_operator(picked_mech, allow_promo=True)
 
@@ -6933,10 +7361,14 @@ class StrongholdRLEnv:
                         self._add_operator(picked_lm, allow_promo=True)
 
         self._auto_select_roster()
+        if (not self.in_promo_shop) and self.pending_recruitment_items:
+            self.consume_pending_recruitment_items()
         round_reward += self._maybe_trigger_closeout()
         self.current_spawns, self.current_preview = self.catalog.waves.sample_wave(
             self.round_num, self._wave_rng, boss_hp_scale=self.boss_hp_scale
         )
+        if self.round_num >= BOSS_ROUND_START:
+            self.map_data = self.map_data.for_wave(self.current_spawns)
         return round_reward
 
     def get_obs(self) -> np.ndarray:
@@ -7449,6 +7881,8 @@ class StrongholdRLEnv:
             "r15_boss_cleared": self.r15_boss_cleared,
             "r14_boss_dmg_ratio": round(self.r14_boss_dmg_ratio, 4),
             "r15_boss_dmg_ratio": round(self.r15_boss_dmg_ratio, 4),
+            "last_boss_kill_sec": self.last_combat.boss_kill_sec,
+            "last_overtime_damage": self.last_combat.overtime_damage,
             "hp_damage_taken": self.total_hp_damage_taken,
             "would_have_died": self.would_have_died,
             "ethan_flips": self.total_ethan_flips,

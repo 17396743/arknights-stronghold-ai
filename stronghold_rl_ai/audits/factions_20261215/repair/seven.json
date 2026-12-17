@@ -1,0 +1,215 @@
+{
+  "models": {
+    "victoria_v7_grid.onnx": "58c72af48512d08d2e4b04a43f1d859d051025d63b4502704a220a6920805694",
+    "siracusa_v7_grid.onnx": "ac2b55eda92b5dc86b1541f0e5003b1be539c715e21784832815640e705c87db"
+  },
+  "versions": {
+    "python": "3.14.0",
+    "ort": "1.31.1",
+    "numpy": "2.3.5",
+    "hashseed": "0",
+    "batch": 10
+  },
+  "baseline_versions": {
+    "python": "3.14.0",
+    "ort": "1.31.1",
+    "numpy": "2.3.5",
+    "hashseed": "0",
+    "batch": 10
+  },
+  "config": {
+    "enable_v8_obs": true,
+    "enable_tile_placement": true,
+    "difficulty_mode": "mode_single_20",
+    "stack_boss_reward": false,
+    "negative_hp_penalty": false,
+    "r14_primary_clear": true,
+    "boss_hp_scale": 1.0,
+    "stage2_focus_weight": 0.6,
+    "smooth_boss_reward": true,
+    "upgrade_elite_gate": true
+  },
+  "pool": "seven",
+  "code": {
+    "env.py": "5a76a76943395803558e04e74028b626cb15b6d07fdb17040a23752296c644db",
+    "combat_sim.py": "bbd4ceaa401527fc62e2d27da6d4ddbefacfa6a338e0e8adf5708d6e8a67d2e5",
+    "data/garrison_spawns.json": "f2cac727d6b1dff62391d5fd9dcc47380d2a9d1c66c4cc12cf57f6df03e0f6b3"
+  },
+  "audit_sha256": "4681af52b1b5d3aacc7895643d246c516419916e10e655a41d63dd76af63e9d0",
+  "verifier_sha256": "fa8d036533c8328bb9528cf8dda89066c83d23db0d384efce134a800d70c303e",
+  "factions": {
+    "victoria": {
+      "n": 300,
+      "old_wins": 246,
+      "wins": 66,
+      "old_reach14": 271,
+      "reach14": 216,
+      "old_only": 182,
+      "new_only": 2,
+      "overtime": 157,
+      "overtime_wins": 9,
+      "deaths_before_14": {
+        "6": 5,
+        "7": 12,
+        "8": 4,
+        "9": 9,
+        "10": 10,
+        "11": 8,
+        "12": 20,
+        "13": 16
+      },
+      "by_sample": {
+        "games": {
+          "n": 200,
+          "old_wins": 163,
+          "wins": 45,
+          "old_reach14": 178,
+          "reach14": 142,
+          "old_only": 119,
+          "new_only": 1,
+          "overtime": 106,
+          "overtime_wins": 9,
+          "deaths_before_14": {
+            "6": 4,
+            "7": 9,
+            "8": 3,
+            "9": 8,
+            "10": 6,
+            "11": 4,
+            "12": 13,
+            "13": 11
+          }
+        },
+        "holdout": {
+          "n": 100,
+          "old_wins": 83,
+          "wins": 21,
+          "old_reach14": 93,
+          "reach14": 74,
+          "old_only": 63,
+          "new_only": 1,
+          "overtime": 51,
+          "overtime_wins": 0,
+          "deaths_before_14": {
+            "6": 1,
+            "7": 3,
+            "8": 1,
+            "9": 1,
+            "10": 4,
+            "11": 4,
+            "12": 7,
+            "13": 5
+          }
+        }
+      },
+      "by_route_new": {
+        "fixed": {
+          "n": 151,
+          "wins": 16
+        },
+        "patrol": {
+          "n": 65,
+          "wins": 50
+        }
+      },
+      "placement_control": {
+        "n": 151,
+        "chosen_wins": 16,
+        "alternative_wins": 136,
+        "chosen_only": 0,
+        "alternative_only": 120,
+        "chosen_reach": 1.662,
+        "alternative_reach": 7.212,
+        "missed_facing": 0
+      }
+    },
+    "siracusa": {
+      "n": 300,
+      "old_wins": 176,
+      "wins": 26,
+      "old_reach14": 278,
+      "reach14": 222,
+      "old_only": 153,
+      "new_only": 3,
+      "overtime": 197,
+      "overtime_wins": 1,
+      "deaths_before_14": {
+        "5": 2,
+        "6": 3,
+        "7": 6,
+        "8": 7,
+        "9": 1,
+        "10": 9,
+        "11": 10,
+        "12": 21,
+        "13": 19
+      },
+      "by_sample": {
+        "games": {
+          "n": 200,
+          "old_wins": 124,
+          "wins": 17,
+          "old_reach14": 182,
+          "reach14": 146,
+          "old_only": 108,
+          "new_only": 1,
+          "overtime": 130,
+          "overtime_wins": 1,
+          "deaths_before_14": {
+            "5": 1,
+            "6": 2,
+            "7": 3,
+            "8": 6,
+            "9": 1,
+            "10": 6,
+            "11": 7,
+            "12": 16,
+            "13": 12
+          }
+        },
+        "holdout": {
+          "n": 100,
+          "old_wins": 52,
+          "wins": 9,
+          "old_reach14": 96,
+          "reach14": 76,
+          "old_only": 45,
+          "new_only": 2,
+          "overtime": 67,
+          "overtime_wins": 0,
+          "deaths_before_14": {
+            "5": 1,
+            "6": 1,
+            "7": 3,
+            "8": 1,
+            "10": 3,
+            "11": 3,
+            "12": 5,
+            "13": 7
+          }
+        }
+      },
+      "by_route_new": {
+        "fixed": {
+          "n": 157,
+          "wins": 2
+        },
+        "patrol": {
+          "n": 65,
+          "wins": 24
+        }
+      },
+      "placement_control": {
+        "n": 157,
+        "chosen_wins": 2,
+        "alternative_wins": 90,
+        "chosen_only": 0,
+        "alternative_only": 88,
+        "chosen_reach": 3.739,
+        "alternative_reach": 7.962,
+        "missed_facing": 0
+      }
+    }
+  },
+  "csv_sha256": "f324ab755a07313e4d1db58aa49d2aedb16156f4b5fe8557e2dd213ccc8eb468"
+}

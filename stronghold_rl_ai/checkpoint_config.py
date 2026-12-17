@@ -17,6 +17,8 @@ def model_kwargs(ckpt: dict[str, Any]) -> dict[str, Any]:
         num_actions=actions,
         hidden_dim=int(ckpt.get("hidden_dim", ckpt.get("d_model", 384))),
         num_blocks=int(ckpt.get("num_blocks", 4)),
+        ffn_dim=ckpt.get("ffn_dim", meta.get("ffn_dim")),
+        fusion_ffn_dim=ckpt.get("fusion_ffn_dim", meta.get("fusion_ffn_dim")),
         use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", meta.get("use_hl_gauss_value", False))),
         hl_num_bins=int(ckpt.get("hl_num_bins", meta.get("hl_num_bins", 51))),
         use_aux_heads=bool(ckpt.get("use_aux_heads", meta.get("use_aux_heads", False))),

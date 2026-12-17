@@ -1183,6 +1183,8 @@ def save_checkpoint(
         "num_actions": model.num_actions,
         "hidden_dim": model.hidden_dim,
         "num_blocks": model.num_blocks,
+        "ffn_dim": model.ffn_dim,
+        "fusion_ffn_dim": model.fusion_ffn_dim,
         "use_hl_gauss_value": bool(getattr(model, "use_hl_gauss_value", False)),
         "hl_num_bins": int(getattr(model, "hl_num_bins", 51)),
         "use_aux_heads": bool(getattr(model, "use_aux_heads", False)),
@@ -1747,6 +1749,8 @@ def main() -> int:
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"], help="训练设备")
     parser.add_argument("--hidden-dim", type=int, default=384, help="Entity Transformer d_model 维度（384 ≈ 11M 参数）")
     parser.add_argument("--num-blocks", type=int, default=4, help="Transformer 自注意力层数")
+    parser.add_argument("--ffn-dim", type=int, help="注意力块前馈内宽，默认 4 倍 hidden-dim")
+    parser.add_argument("--fusion-ffn-dim", type=int, help="融合块前馈内宽，默认 2 倍 hidden-dim")
     parser.add_argument("--bc-episodes", type=int, default=1000, help="Stage 1 模仿学习采集局数")
     parser.add_argument("--bc-epochs", type=int, default=10, help="Stage 1 模仿学习训练轮数")
     parser.add_argument("--bc-workers", type=int, default=4, help="Stage 1 采集进程数")
@@ -1761,6 +1765,7 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=2.2e-4, help="PPO 初始学习率")
     parser.add_argument("--eval-interval", type=int, default=40, help="每隔多少轮 PPO 做一次固定集评测")
     parser.add_argument("--eval-episodes", type=int, default=100, help="每次评测的对局数")
+    parser.add_argument("--eval-seed-base", type=int, default=90000, help="训练期固定评测的首个种子，独立于采样种子")
     parser.add_argument("--resume", default=None, help="从 latest.pt 或 upd_*.pt 恢复训练；旧版权重只能部分恢复")
     parser.add_argument("--init-from", default=None, help="从已有权重 .pt 热启动微调（新环境/新经济规则，轮次与学习率从头开始）")
     parser.add_argument("--focus-faction", "--faction", dest="focus_faction", default=None, help="单阵营绝活专精训练目标（如 乌萨斯/萨尔贡/炎/伊比利亚/维多利亚；锁定永不被Ban）")
@@ -1886,6 +1891,8 @@ def main() -> int:
         parser.error("--seed 必须为无符号 64 位整数")
     if args.eval_interval <= 0 or args.eval_episodes <= 0:
         parser.error("--eval-interval 和 --eval-episodes 必须为正数")
+    if args.eval_seed_base < 0:
+        parser.error("--eval-seed-base 不能为负数")
     if args.r14_primary_clear and args.greedy_stack_mode:
         parser.error("--r14-primary-clear 与 --greedy-stack-mode 不兼容")
     if args.reward_profile:
@@ -1957,6 +1964,8 @@ def main() -> int:
             return raw
 
         changed = [k for k in fixed if _norm_fixed(k, getattr(args, k)) != _norm_fixed(k, resume_state["args"][k])]
+        if args.eval_seed_base != resume_state["args"].get("eval_seed_base", 90000):
+            changed.append("eval_seed_base")
         if changed:
             parser.error(f"续训配置与断点不匹配 {changed}，如需改变环境请用 --init-from")
 
@@ -1995,6 +2004,8 @@ def main() -> int:
         num_actions=num_actions,
         hidden_dim=args.hidden_dim,
         num_blocks=args.num_blocks,
+        ffn_dim=args.ffn_dim,
+        fusion_ffn_dim=args.fusion_ffn_dim,
         use_hl_gauss_value=bool(args.hl_gauss_value),
         hl_num_bins=int(args.hl_num_bins),
         use_aux_heads=bool(args.use_aux_heads),
@@ -2052,6 +2063,7 @@ def main() -> int:
             "use_aux_heads": bool(model.use_aux_heads),
             "use_simba_norm": bool(model.use_simba_norm),
             "seed": args.seed,
+            "eval_seed_base": args.eval_seed_base,
             "gamma_round": float(args.gamma_round),
             "lam_round": float(args.lam_round),
             "round_gae": bool(args.round_gae),
@@ -2126,6 +2138,7 @@ def main() -> int:
     teacher_stats = evaluate_teacher(
         data_dir,
         num_episodes=args.eval_episodes,
+        seed_base=args.eval_seed_base,
         focus_faction=focus_faction,
         exclude_factions=exclude_factions,
         allowed_strategies=allowed_strategies,
@@ -2292,6 +2305,7 @@ def main() -> int:
             device,
             data_dir,
             num_episodes=args.eval_episodes,
+            seed_base=args.eval_seed_base,
             focus_faction=focus_faction,
             exclude_factions=exclude_factions,
             allowed_strategies=allowed_strategies,
@@ -2402,6 +2416,7 @@ def main() -> int:
             device,
             data_dir,
             num_episodes=args.eval_episodes,
+            seed_base=args.eval_seed_base,
             focus_faction=focus_faction,
             exclude_factions=exclude_factions,
             allowed_strategies=allowed_strategies,
@@ -2562,6 +2577,10 @@ def main() -> int:
         recent_clears: list[float] = []
         recent_rounds: list[float] = []
         recent_returns: list[float] = []
+        # Count sampling and learning only. Evaluation and ONNX export are
+        # outside this interval and vary with the number of winning snapshots.
+        training_seconds = 0.0
+        ppo_optim_steps = 0
         train_start = time.perf_counter()
 
         logger.info(
@@ -2589,6 +2608,8 @@ def main() -> int:
                 num_actions=num_actions,
                 hidden_dim=args.hidden_dim,
                 num_blocks=args.num_blocks,
+                ffn_dim=anc_ckpt.get("ffn_dim"),
+                fusion_ffn_dim=anc_ckpt.get("fusion_ffn_dim"),
                 use_hl_gauss_value=bool(anc_ckpt.get("use_hl_gauss_value", False)),
                 hl_num_bins=int(anc_ckpt.get("hl_num_bins", 51)),
                 use_aux_heads=bool(anc_ckpt.get("use_aux_heads", False)),
@@ -2606,6 +2627,8 @@ def main() -> int:
         if resume_state is not None:
             ep_sil_obs, ep_sil_mask, ep_sil_act, ep_sil_rew, ep_sil_re = resume_state["partial_sil"]
             recent_clears, recent_rounds, recent_returns = resume_state["recent"]
+            training_seconds = float(resume_state.get("training_seconds", 0.0))
+            ppo_optim_steps = int(resume_state.get("ppo_optim_steps", 0))
             _restore_rng_state(resume_state["rng"], device, sil_rng)
             resume_state = None
             logger.info("已恢复采样环境、课程、SIL、未结束对局与随机数。")
@@ -2901,6 +2924,7 @@ def main() -> int:
                     if (mb_i + 1) % grad_accum_steps == 0 or (mb_i + 1) == n_mbs:
                         nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                         optimizer.step()
+                        ppo_optim_steps += 1
                         optimizer.zero_grad(set_to_none=True)
 
                     pi_losses.append(0.0 if in_vf_warmup else float(pg_loss.item()))
@@ -2978,7 +3002,9 @@ def main() -> int:
                     tile_head_only=True,
                 )
 
-            sps = batch_total / max(1e-6, time.perf_counter() - upd_t0)
+            update_seconds = time.perf_counter() - upd_t0
+            training_seconds += update_seconds
+            sps = batch_total / max(1e-6, update_seconds)
             if update == 1 or update % 5 == 0 or update == args.ppo_updates:
                 tr_clr = 100.0 * float(np.mean(recent_clears)) if recent_clears else 0.0
                 tr_rnd = float(np.mean(recent_rounds)) if recent_rounds else 0.0
@@ -3001,6 +3027,8 @@ def main() -> int:
                         "update": update,
                         "env_steps": total_env_steps,
                         "sps": round(sps, 1),
+                        "training_seconds": round(training_seconds, 3),
+                        "ppo_optim_steps": ppo_optim_steps,
                         "train_clear_rate": round(tr_clr / 100.0, 4),
                         "train_avg_round": round(tr_rnd, 3),
                         "train_avg_return": round(tr_ret, 3),
@@ -3022,6 +3050,7 @@ def main() -> int:
                     device,
                     data_dir,
                     num_episodes=args.eval_episodes,
+                    seed_base=args.eval_seed_base,
                     focus_faction=focus_faction,
                     exclude_factions=exclude_factions,
                     allowed_strategies=allowed_strategies,
@@ -3060,6 +3089,8 @@ def main() -> int:
                     "sil_buffer": sil_buffer,
                     "partial_sil": (ep_sil_obs, ep_sil_mask, ep_sil_act, ep_sil_rew, ep_sil_re),
                     "recent": (recent_clears, recent_rounds, recent_returns),
+                    "training_seconds": training_seconds,
+                    "ppo_optim_steps": ppo_optim_steps,
                     "rng": _capture_rng_state(device, sil_rng),
                     "best_score": best_score,
                     "best_clear_key": best_clear_key,
@@ -3112,7 +3143,9 @@ def main() -> int:
                 )
                 if args.pure_outcome_reward or focus_faction is None:
                     logger.info(_format_ecology_line(ev))
-                logger.metric({"stage": "ppo_eval", "update": update, "env_steps": total_env_steps, "is_best": is_best, **asdict(ev)})
+                logger.metric({"stage": "ppo_eval", "update": update, "env_steps": total_env_steps,
+                               "training_seconds": round(training_seconds, 3), "ppo_optim_steps": ppo_optim_steps,
+                               "is_best": is_best, **asdict(ev)})
 
         elapsed = time.perf_counter() - train_start
         logger.info(f"✅ 全部训练完成！总耗时 {elapsed / 60:.1f} 分钟 | 最优模型：{ckpt_dir / 'best.pt'}")

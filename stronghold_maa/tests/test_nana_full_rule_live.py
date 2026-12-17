@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from ui_sources import workbench_sources
 
 ROOT = Path(__file__).resolve().parent.parent
 WS = ROOT.parent
@@ -244,11 +245,11 @@ class TestNanaFullRuleDesktopIntegration(unittest.TestCase):
         self.assertTrue(br.uses_nana_placement())
 
         # HTML 校验：#selBrain 含 nana，且无临时 #selPlacement
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel)
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "rule", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana"])
         self.assertNotIn("selPlacement", html)
         self.assertNotIn("fieldPlacementEngine", html)
         self.assertNotIn("\x7e", html)
@@ -274,7 +275,7 @@ class TestNanaFullRuleDesktopIntegration(unittest.TestCase):
             shutil.copy2(ROOT / "run_live.py", root / "run_live.py")
             wctrl = StrongholdWebController(root_dir=root)
             meta = wctrl.get_meta()
-            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "rule", "astra", "nana"])
+            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "astra", "nana"])
             self.assertNotIn("placement_engines", meta)
 
             pred_brain = wctrl._resolve_predict_brain(

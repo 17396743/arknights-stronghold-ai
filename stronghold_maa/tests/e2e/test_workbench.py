@@ -2,6 +2,7 @@
 import json
 import shutil
 import threading
+import time
 
 import pytest
 
@@ -32,11 +33,11 @@ def test_layout_mode_switch_and_keyboard(workbench):
     page.click("[data-for=selBrain] .cselect-trigger")
     page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))")
     page.eval_js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
-    assert page.eval_js("byId('selBrain').value") == "rule"
+    assert page.eval_js("byId('selBrain').value") == "astra"
     page.set_value("#selRuleFocus", "炎")
     page.click("#btnZoneCoop")
     page.click("#btnZoneSolo")
-    assert page.eval_js("[byId('selBrain').value,byId('selRuleFocus').value]") == ["rule", "炎"]
+    assert page.eval_js("[byId('selBrain').value,byId('selRuleFocus').value]") == ["astra", "炎"]
 
 
 @pytest.mark.parametrize("engine,label", [("astra", "gpt6.3Astra规则脚本"), ("nana", "奈奈纯规则脚本")])
@@ -190,6 +191,117 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
         assert all(not p.get("adb_address") for p in received)
 
 
+def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(workbench, monkeypatch):
+    page, ctrl = workbench
+    received = []
+    devices = [
+        {"name": "雷电 9 #0", "detail": "emulator-5554"},
+        {"name": "雷电 9 #1", "detail": "emulator-5556"},
+    ]
+
+    def fake_discover(*, ldplayer9=False, generic=False):
+        return {"ok": True, "adb": devices if ldplayer9 else [], "win32": []}
+
+    def fake_start(payload):
+        received.append(payload)
+        return False, "离线测试，不启动任务"
+
+    monkeypatch.setattr(ctrl, "discover_devices", fake_discover)
+    monkeypatch.setattr(ctrl, "start_task", fake_start)
+    assert page.click("[data-mode=dry]")
+    assert page.click("#openSettings")
+    assert page.click("[data-for=selDevice] .cselect-trigger")
+    assert page.click("[data-for=selDevice] [data-value=ldplayer9]")
+    page.wait_for("document.querySelectorAll('#deviceList .adb-instance').length === 2")
+    assert page.eval_js("byId('genericAdbField').hidden && !byId('ldTouchField').hidden")
+    assert page.eval_js("!document.querySelector('.adb-instance[aria-pressed=true]')")
+    assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert page.click("#btnStart")
+    assert "选择雷电" in page.eval_js("byId('toast').textContent")
+    assert page.eval_js("!pendingTask && !byId('btnStart').disabled")
+    assert page.click("#btnRoiEditor")
+    assert page.click("#btnRoiGrab")
+    page.wait_for("!byId('btnRoiGrab').disabled && byId('toast').textContent.includes('抓帧失败')")
+    page.eval_js("closeRoiEditor()")
+    assert not received
+
+    assert page.click("#openSettings")
+    assert page.click("#deviceList .adb-instance:nth-child(2)")
+    assert page.click("[data-for=selLdTouch] .cselect-trigger")
+    assert page.click("[data-for=selLdTouch] [data-value=maatouch]")
+    assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert page.click("#btnCapture")
+    page.wait_for("!byId('btnCapture').disabled")
+    assert page.click("#btnRoiEditor")
+    assert page.click("#btnRoiGrab")
+    page.wait_for("!byId('btnRoiGrab').disabled")
+    page.eval_js("closeRoiEditor()")
+    assert page.click("#btnStart")
+    page.wait_for("!pendingTask && !byId('btnStart').disabled")
+    assert "离线测试" in page.eval_js("byId('toast').textContent")
+    assert [p["mode"] for p in received] == ["check", "check", "dry"]
+    assert all((p["device"], p["adb_address"], p["ld_touch"]) == ("ldplayer9", "emulator-5556", "maatouch")
+               for p in received)
+
+    # 已选实例下线，即使只剩一台也不替用户切换。重新进入雷电通道时才自动选唯一实例。
+    devices.pop()
+    assert page.click("#openSettings")
+    page.eval_js("scanDevices()")
+    page.wait_for("document.querySelectorAll('#deviceList .adb-instance').length === 1")
+    assert page.eval_js("!document.querySelector('.adb-instance[aria-pressed=true]')")
+    assert "重选" in page.eval_js("byId('deviceDetails').textContent")
+    page.eval_js("captureFrame()")
+    page.wait_for("!byId('btnCapture').disabled && byId('toast').textContent.includes('选择雷电')")
+    assert len(received) == 3
+    assert page.set_value("#selDevice", "adb-generic")
+    assert page.eval_js("byId('ldTouchField').hidden && !byId('genericAdbField').hidden")
+    assert page.eval_js("selectedDevice()") == {"device": "adb-generic", "adb_address": ""}
+    assert page.set_value("#selDevice", "ldplayer9")
+    page.wait_for("!!document.querySelector('.adb-instance[aria-pressed=true]')")
+    assert page.eval_js("selectedDevice()") == {
+        "device": "ldplayer9", "adb_address": "emulator-5554", "ld_touch": "auto",
+    }
+    assert page.set_value("#selLdTouch", "minitouch")
+    assert page.eval_js("selectedDevice().ld_touch") == "minitouch"
+    assert page.set_value("#selDevice", "auto")
+    assert page.eval_js("selectedDevice()") == {"device": "auto"}
+
+
+def test_ldplayer9_late_scan_cannot_replace_new_device_selection(workbench, monkeypatch):
+    page, ctrl = workbench
+    started, release = threading.Event(), threading.Event()
+
+    def fake_discover(*, ldplayer9=False, generic=False):
+        if ldplayer9:
+            started.set()
+            release.wait(5)
+            devices = [{"name": "雷电 9", "detail": "emulator-5554"}]
+        else:
+            devices = [{"name": "其他模拟器", "detail": "127.0.0.1:62001"}]
+        return {"ok": True, "adb": devices, "win32": []}
+
+    monkeypatch.setattr(ctrl, "discover_devices", fake_discover)
+    assert page.click("#openSettings")
+    try:
+        page.eval_js("""(() => {
+            byId('selDevice').value = 'ldplayer9';
+            scanDevices().then(() => {window.ldScanDone = true});
+        })()""")
+        # 用例与 WebEngine 共用 Qt 线程，等待请求送达时仍需派发事件。
+        deadline = time.monotonic() + 2
+        while not started.is_set() and time.monotonic() < deadline:
+            page.pump_events(20)
+        assert started.is_set()
+        assert page.set_value("#selDevice", "adb-generic")
+        page.wait_for("byId('deviceList').textContent.includes('62001')")
+        assert page.click("#deviceList .adb-instance")
+    finally:
+        release.set()
+    page.wait_for("window.ldScanDone")
+    assert page.eval_js("selectedDevice()") == {"device": "adb-generic", "adb_address": "127.0.0.1:62001"}
+    assert page.eval_js("byId('deviceList').textContent.includes('62001') && byId('ldTouchField').hidden")
+
+
 def test_preview_sparse_and_empty_frames(workbench):
     page, ctrl = workbench
     state = {
@@ -241,3 +353,129 @@ def test_unconfirmed_legacy_map_does_not_leak_into_board_or_editor(workbench):
     assert page.eval_js("byId('mapState').textContent === '已锁定' && !!document.querySelector('#twinRouteSvg path')")
     assert page.eval_js("""document.querySelector('#memBoardGrid [data-xy="1,2"]').classList.contains('t-high')
                        && document.querySelector('#memBoardGrid [data-xy="2,2"]').classList.contains('t-obstacle')""")
+
+
+def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
+    page, ctrl = workbench
+    starts = []
+
+    def capture(config):
+        starts.append(config)
+        return False, "离线校验"
+
+    monkeypatch.setattr(ctrl, "start_task", capture)
+    page.eval_js("""(() => {
+        availableModels = [
+          {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
+          {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
+        ];
+        setBrainZone("solo", "models/test.onnx");
+    })()""")
+    get_config = lambda: page.eval_js("selectedBrainConfig()")
+    assert get_config()["decision_mode"] == "model"
+    assert page.eval_js("document.body.classList.contains('decision-model-raw')")
+    assert page.eval_js("document.querySelector('[data-mode=auto] small').textContent") == "异常时暂停"
+    assert page.set_value("#selModel", "pivot_solo")
+    assert page.eval_js("byId('selDecisionMode').disabled")
+    assert get_config()["decision_mode"] == "assisted"
+    assert page.set_value("#selModel", "models/test.onnx")
+    assert get_config()["decision_mode"] == "model"
+    assert page.set_value("#selDecisionMode", "assisted")
+    assert page.click("#btnStart")
+    page.wait_for("!byId('btnStart').disabled")
+    assert starts[-1]["decision_mode"] == "assisted"
+    assert page.set_value("#selBrain", "astra")
+    assert "decision_mode" not in get_config()
+    assert page.set_value("#selBrain", "onnx")
+    assert get_config()["decision_mode"] == "assisted"
+    assert page.set_value("#selDecisionMode", "model")
+    assert page.click("#btnStart")
+    page.wait_for("!byId('btnStart').disabled")
+    assert starts[-1]["decision_mode"] == "model"
+    page.eval_js("""(() => {
+        document.body.classList.add("alphaark-only");
+        setBrainZone("coop","pivot_coop");
+    })()""")
+    config = get_config()
+    assert config["zone"] == "solo" and config["model_path"] == "alphaark"
+    assert "decision_mode" not in config
+    assert page.eval_js("!byId('fieldDecisionMode').offsetWidth && !byId('brainZoneSwitch').offsetWidth")
+
+
+def test_classic_calibration_frozen_frame_pixel_preview_and_cancel(workbench, monkeypatch):
+    import cv2
+    import numpy as np
+
+    page, ctrl = workbench
+    img = np.full((720, 1280, 3), 33, np.uint8)
+    cv2.rectangle(img, (1100, 519), (1274, 713), (153, 174, 31), 2)
+    img = np.pad(img, ((40, 40), (0, 0), (0, 0)))
+    ctrl.debug_img.parent.mkdir(exist_ok=True, parents=True)
+    ctrl.debug_img.write_bytes(cv2.imencode(".png", img)[1].tobytes())
+    assert page.click("#btnRoiEditor")
+    page.wait_for("document.querySelectorAll('#roiCrops canvas').length === 12")
+    assert page.eval_js("[roiState.frameW, roiState.frameH, roiState.activeKey]") == [1280, 800, "classic_cards"]
+    assert page.eval_js("roiState.autoViewport") == [0, 0.05, 1, 0.9]
+    original_token = page.eval_js("roiState.frameId")
+    original_x = page.eval_js("roiState.classic.cards[0].name[0]")
+    def read_draft(raw):
+        assert raw["frame_id"] == original_token and not raw["config"]["rois"]
+        return {"ok": True, "frame_id": original_token, "money": 0, "round_num": 7, "hp": 25,
+                "map_id": "m03", "board": [[0, 2], [2, 3]],
+                "hand": ["occluded"] * 5 + ["none"] * 4 + ["occupied"], "equip": ["none"] * 5,
+                "slots": [{"name": "截云" if n == 5 else "", "price": 0 if n == 5 else None,
+                           "uncertain": n == 3, "selected": n == 4} for n in range(6)]}
+
+    monkeypatch.setattr(ctrl._roi_preview, "read_draft", read_draft)
+    assert page.click("#roiRead")
+    page.wait_for("byId('roiCrops').querySelectorAll('.roi-read-value').length === 6")
+    assert page.eval_js("byId('roiReadSummary').textContent.includes('资金 0')")
+    assert page.eval_js("Array.from(document.querySelectorAll('.roi-read-value'), el => el.textContent)") == [
+        "—", "—", "—", "待核对", "已选中", "截云 · 0 金",
+    ]
+    assert page.click("[data-guide=hand]")
+    assert page.eval_js("byId('roiReadSummary').textContent") == "检出占用 1 格 · 遮挡 5 格"
+    assert page.click("[data-guide=board]")
+    assert page.eval_js("document.querySelectorAll('.roi-cell-sample.is-occupied').length") == 2
+    assert page.click("[data-guide=labels]")
+    page.click("#roiUnitPixel")
+    assert page.click("#roiZoom")
+    assert page.eval_js("byId('roiStageInner').offsetWidth") == 1280
+    ctrl.debug_img.write_bytes(cv2.imencode(".png", img[40:760])[1].tobytes())
+    page.eval_js("""byId('roiStageInner').dispatchEvent(
+        new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))""")
+    page.wait_for(f"roiState.classic.cards[0].name[0] === {original_x + 1}")
+    assert page.eval_js("byId('roiCrops').querySelectorAll('.roi-read-value').length === 0")
+    assert page.eval_js("byId('roiReadSummary').textContent.includes('重新试读')")
+    assert page.eval_js("roiState.frameId") == original_token
+    assert page.eval_js("byId('roiStageImg').naturalHeight") == 800
+    assert not ctrl.roi_file.exists()
+    assert page.click('[data-guide=confirm]')
+    assert page.eval_js("document.querySelectorAll('#roiCrops canvas').length") == 6
+    assert page.click('[data-guide=controls]')
+    assert page.eval_js("document.querySelectorAll('#roiCrops canvas').length") == 2
+    assert page.click("[data-guide=hand]")
+    assert page.eval_js("document.querySelectorAll('#roiCrops canvas').length") == 10
+    assert page.click("[data-guide=equip]")
+    assert page.eval_js("document.querySelectorAll('#roiCrops canvas').length") == 5
+    assert page.click("[data-guide=board]")
+    assert page.eval_js("document.querySelectorAll('.roi-cell-sample').length") == 28
+    assert page.eval_js("document.querySelectorAll('.roi-cell-boundary').length") == 28
+    assert page.eval_js("document.querySelectorAll('.roi-cell-sample.is-occupied').length") == 0
+    assert page.click("#btnRoiCamCol")
+    page.wait_for("byId('roiInX').disabled && byId('btnRoiResetNode').disabled")
+    assert page.eval_js("document.querySelectorAll('.roi-handle').length") == 0
+    assert page.click("#btnRoiCamExp")
+    page.wait_for("!byId('roiInX').disabled")
+    assert page.click("#btnRoiSave")
+    page.wait_for("!byId('roiEditorDialog').open")
+    saved = ctrl.roi_file.read_bytes()
+    assert "classic_cards" in json.loads(saved)["rois"]
+    assert page.click("#btnRoiEditor")
+    page.wait_for("roiState.frameH === 720 && byId('roiStageImg').naturalHeight === 720")
+    assert page.eval_js("roiState.frameId") != original_token
+    page.eval_js("resetAllRoiNodes()")
+    assert page.eval_js("roiState.dirty && !Object.keys(roiDraftConfig().rois).length")
+    page.eval_js("closeRoiEditor()")
+    page.wait_for("!byId('roiEditorDialog').open")
+    assert ctrl.roi_file.read_bytes() == saved

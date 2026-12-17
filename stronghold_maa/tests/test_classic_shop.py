@@ -89,15 +89,20 @@ def test_deploy_count_does_not_borrow_refresh_icon_on_next_row(vision, split):
     assert vision.read_state(object(), frame, controls_only=True).remaining_deploy == 0
 
 
-@pytest.mark.parametrize("word", ["确认购买", "无法购买", "确认出售"])
-def test_classic_purchase_requires_exact_text_in_original_slot(vision, word):
+@pytest.mark.parametrize("word,score", [
+    ("确认购买", 1.0), ("无法购买", 1.0), ("确认出售", 1.0), ("确认升级", 1.0),
+    # #9 Win32 实测漏字。即使置信度为 1，也不能从残字推断可付款。
+    ("矿购买", 0.843), ("硕购买", 0.79), ("确买", 1.0), ("确认购", 0.916),
+    ("购买", 1.0), ("确认", 1.0), ("确认购买", 0.74), ("确认购买", 0.75),
+])
+def test_classic_purchase_requires_exact_text_in_original_slot(vision, word, score):
     frame = _shop()
     frame[667:705, 775:929] = (126, 160, 20)
     frame[675:691, 820:886:4] = 245
     card = ShopSlotReading(4, "镜匠", "operator")
-    vision._custom_ocr_fn = lambda *_: [OcrBox(word, 810, 673, 80, 20)]
+    vision._custom_ocr_fn = lambda *_: [OcrBox(word, 810, 673, 80, 20, score)]
     point = vision.purchase_confirm_point(object(), frame, card)
-    if word == "确认购买":
+    if word == "确认购买" and score >= 0.75:
         assert abs(point.x - 852) <= 2 and abs(point.y - 683) <= 2
     else:
         assert point is None
@@ -214,7 +219,8 @@ def test_classic_upgrade_pending_respects_capacity_floor(vision, lv_boxes, expec
     assert st.level == expected
 
 
-def test_classic_sold_and_upgrade_slots_never_become_buyable_cards(vision):
+@pytest.mark.parametrize("name_y,accepted", [(676, True), (498, False), (635, False)])
+def test_classic_sold_and_upgrade_slots_never_become_buyable_cards(vision, name_y, accepted):
     """经典主题 5 槽商店：升级卡槽 0 与已售 [NO INFO] 槽 3 均不得入账为可买卡，未落框文本按最近有效槽落位。"""
     frame = _shop()
     # 槽 3 改为已售罄 [NO INFO] 空槽
@@ -239,7 +245,7 @@ def test_classic_sold_and_upgrade_slots_never_become_buyable_cards(vision):
                 OcrBox("升级", 184, 675, 40, 20),
                 OcrBox("耶拉", 184, 676, 40, 16, 0.92),  # 落于升级卡槽 0 的误识别噪声
                 OcrBox("地灵", 670, 676, 40, 16, 0.92),  # 落于已售空槽 3 的误识别噪声
-                OcrBox("折桠", 832, 498, 40, 16, 0.92),  # 略高于卡框的未落框文本，靠近槽 4
+                OcrBox("折桠", 832, name_y, 40, 16, 0.92),  # 名字行、卡框外和羁绊行
                 OcrBox("镜匠", 994, 676, 40, 16, 0.95),  # 正常在售槽 5
             ]
         return []
@@ -249,7 +255,10 @@ def test_classic_sold_and_upgrade_slots_never_become_buyable_cards(vision):
     assert st.shop_capacity == 5
     assert 0 not in st.shop_cards and 0 not in st.uncertain_shop_slots
     assert 3 not in st.shop_cards and 3 not in st.uncertain_shop_slots
-    assert st.shop_cards[4].name == "折桠"
+    if accepted:
+        assert st.shop_cards[4].name == "折桠"
+    else:
+        assert 4 not in st.shop_cards
     assert st.shop_cards[5].name == "镜匠"
 
 
@@ -289,3 +298,22 @@ def test_classic_free_prices_block_only_normal_purchases(vision, k, left):
         cv2.ellipse(frame, (x, y), (4, 5), 0, 0, 360, (191, 247, 35), 1)
     assert not vision.purchase_phase_active(object(), frame, round_num=5)
     assert vision.purchase_phase_active(object(), frame, round_num=5, promo=True)
+
+
+def test_classic_is_empty_ignores_top_3px_bright_floor_bleed():
+    tile = np.full((144, 116, 3), 38, dtype=np.uint8)
+    # 模拟居中 [ NO INFO ] 细字（宽 48, 高 8, 4 等分均有亮像素，墨迹像素数落在 32..175）
+    tile[67:75, 35:83] = 38
+    for col in range(35, 83, 4):
+        tile[67:75, col] = 95
+    assert classic_shop.is_empty(tile) is True
+
+    # 顶部 0..2 行透出 m10 等亮地图地板反光（亮度 160）时仍应判为空槽
+    bleed = tile.copy()
+    bleed[:2, 44:72] = 160
+    assert classic_shop.is_empty(bleed) is True
+
+    # 真正价签数字位于 y=3..16，亮像素落在 y=6..14 时必须判为非空槽
+    with_price = tile.copy()
+    with_price[6:14, 52:64] = 180
+    assert classic_shop.is_empty(with_price) is False

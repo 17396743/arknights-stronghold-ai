@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Callable, Iterable
 
 from .geometry import PixelPoint, StrongholdGeometry
@@ -42,9 +43,13 @@ class ActionTimings:
 
 @dataclass(frozen=True)
 class RecordedGesture:
-    kind: str  # "click" | "swipe" | "key" | "wait"
+    kind: str  # "click" | "move" | "swipe" | "key" | "wait"
     detail: str
     coords: tuple[int, ...] = ()
+
+
+class LDPlayerTouchError(RuntimeError):
+    """雷电输入结果不确定，暂停自动操作，避免补发手势或直接就绪。"""
 
 
 class NativeMaaActions:
@@ -84,14 +89,12 @@ class NativeMaaActions:
         if not self.dry_run and ms > 0:
             time.sleep(ms / 1000.0)
 
-    def click(self, pt: PixelPoint, label: str = "") -> None:
+    def click(self, pt: PixelPoint, label: str = "") -> Any:
         self.history.append(RecordedGesture("click", f"点击 {label} ({pt.x}, {pt.y})", (pt.x, pt.y)))
         if self.dry_run or self.ctrl is None:
             return
         self._check_input()
-        job = self.ctrl.post_click(pt.x, pt.y)
-        if job is not None and hasattr(job, "wait"):
-            job.wait()
+        return self._touch("点击", self.ctrl.post_click, pt.x, pt.y)
 
     def swipe(self, p0: PixelPoint, p1: PixelPoint, duration_ms: int = 340, label: str = "") -> None:
         self.history.append(
@@ -104,9 +107,35 @@ class NativeMaaActions:
         if self.dry_run or self.ctrl is None:
             return
         self._check_input()
-        job = self.ctrl.post_swipe(p0.x, p0.y, p1.x, p1.y, duration_ms)
-        if job is not None and hasattr(job, "wait"):
-            job.wait()
+        self._touch("滑动", self.ctrl.post_swipe, p0.x, p0.y, p1.x, p1.y, duration_ms)
+
+    @cached_property
+    def _ldplayer_fine_touch(self) -> bool:
+        """Tasker 会重新包装控制器，按实际连接配置识别雷电的两个单一输入模式。"""
+        try:
+            info = self.ctrl.info
+            if not isinstance(info, dict) or info.get("type") != "adb":
+                return False
+            if info["config"]["extras"]["ld"]["enable"] is not True:
+                return False
+        except (AttributeError, KeyError, TypeError, RuntimeError, ValueError, OSError):
+            return False
+        from maa.controller import MaaAdbInputMethodEnum as Input
+        return info.get("input_methods") in (Input.Maatouch, Input.MinitouchAndAdbKey)
+
+    def _touch(self, stage: str, post: Callable[..., Any], *coords: int) -> Any:
+        if not self._ldplayer_fine_touch:
+            job = post(*coords)
+            return job.wait() if job is not None and hasattr(job, "wait") else None
+        message = f"雷电分段触控{stage}失败，请停止任务后切换触控方式或改用通用 ADB。"
+        try:
+            job = post(*coords).wait()
+            succeeded = job.succeeded
+        except Exception as exc:
+            raise LDPlayerTouchError(message) from exc
+        if succeeded is not True:
+            raise LDPlayerTouchError(message)
+        return job
 
     def drag_with_hold(
         self,
@@ -118,12 +147,13 @@ class NativeMaaActions:
         hold_end_ms: int = 130,
         steps: int = 6,
         label: str = "",
+        via: PixelPoint | None = None,
     ) -> None:
         """
         1:1 复刻原版 ActionCompiler 黄金三段式拖拽手感（按下停顿 → 平滑插值拖动 → 落点吸附停顿 → 松手）：
           - 彻底解决 Unity 引擎中普通 post_swipe 0ms 起手/0ms 松手导致的「抓不起干员」或「未吸附弹回整备区」问题；
           - 默认 steps=6 在保证拖拽丝滑的同时大幅降低 MuMu IPC 同步调用频次，防止模拟器掉帧卡顿；
-          - 若控制器不支持分段触控（如单测 mock），自动无缝回退至 post_swipe。
+          - 雷电精细模式逐步核对触控结果，其他通道不支持分段触控时回退至 post_swipe。
         """
         self.history.append(
             RecordedGesture(
@@ -135,13 +165,14 @@ class NativeMaaActions:
         if self.dry_run or self.ctrl is None:
             return
         self._check_input()
+        strict = self._ldplayer_fine_touch
         has_fine_touch = (
             hasattr(self.ctrl, "post_touch_down")
             and hasattr(self.ctrl, "post_touch_move")
             and hasattr(self.ctrl, "post_touch_up")
         )
         # ADB Shell 也会暴露分段触控接口，只有执行任务后才知道设备是否支持按下。
-        if has_fine_touch:
+        if has_fine_touch and not strict:
             down = self.ctrl.post_touch_down(p0.x, p0.y)
             if down is not None and hasattr(down, "wait"):
                 down.wait()
@@ -149,35 +180,64 @@ class NativeMaaActions:
                 has_fine_touch = False
                 self._check_input()
         if not has_fine_touch:
+            if strict:
+                raise LDPlayerTouchError("雷电分段触控接口不可用，请检查 MaaFramework 版本或改用通用 ADB。")
             job = self.ctrl.post_swipe(p0.x, p0.y, p1.x, p1.y, max(120, move_ms))
             if job is not None and hasattr(job, "wait"):
                 job.wait()
             return
 
-        def _wait(j: Any) -> None:
-            if j is not None and hasattr(j, "wait"):
-                j.wait()
-
+        completed = False
         try:
+            # 雷电按下作业即使未返回成功，设备也可能已收到按下，仍需尝试松手。
+            if strict:
+                self._touch("按下", self.ctrl.post_touch_down, p0.x, p0.y)
             if hold_start_ms > 0:
                 time.sleep(hold_start_ms / 1000.0)
             n_steps = max(3, int(steps))
-            step_sleep = (move_ms / 1000.0) / n_steps if move_ms > 0 else 0.0
-            for i in range(1, n_steps + 1):
-                t = i / n_steps
-                cx = int(round(p0.x + (p1.x - p0.x) * t))
-                cy = int(round(p0.y + (p1.y - p0.y) * t))
-                self._check_input()
-                _wait(self.ctrl.post_touch_move(cx, cy))
-                if step_sleep > 0:
-                    time.sleep(step_sleep)
+            if via is not None:
+                half = max(2, n_steps // 2)
+                tail = max(2, n_steps - half)
+                waypoints = [
+                    (int(round(p0.x + (via.x - p0.x) * (i / half))), int(round(p0.y + (via.y - p0.y) * (i / half))))
+                    for i in range(1, half + 1)
+                ] + [
+                    (int(round(via.x + (p1.x - via.x) * (i / tail))), int(round(via.y + (p1.y - via.y) * (i / tail))))
+                    for i in range(1, tail + 1)
+                ]
+                step_sleep = (move_ms / 1000.0) / len(waypoints) if move_ms > 0 else 0.0
+                for idx_w, (cx, cy) in enumerate(waypoints):
+                    started = time.monotonic() if strict and step_sleep > 0 else None
+                    self._check_input()
+                    self._touch("移动", self.ctrl.post_touch_move, cx, cy)
+                    delay = step_sleep if started is None else step_sleep - (time.monotonic() - started)
+                    if delay > 0:
+                        time.sleep(delay)
+                    if idx_w == half - 1:
+                        time.sleep(0.06)
+            else:
+                step_sleep = (move_ms / 1000.0) / n_steps if move_ms > 0 else 0.0
+                for i in range(1, n_steps + 1):
+                    t = i / n_steps
+                    cx = int(round(p0.x + (p1.x - p0.x) * t))
+                    cy = int(round(p0.y + (p1.y - p0.y) * t))
+                    started = time.monotonic() if strict and step_sleep > 0 else None
+                    self._check_input()
+                    self._touch("移动", self.ctrl.post_touch_move, cx, cy)
+                    # 只扣除本步耗时，慢帧不挤占下一步，也不缩短首尾停顿。
+                    delay = step_sleep if started is None else step_sleep - (time.monotonic() - started)
+                    if delay > 0:
+                        time.sleep(delay)
             if hold_end_ms > 0:
                 time.sleep(hold_end_ms / 1000.0)
+            completed = True
         finally:
             try:
-                _wait(self.ctrl.post_touch_up())
+                self._touch("抬起", self.ctrl.post_touch_up)
             except Exception:
-                pass
+                # 触控中断或人工接管时保留最初的异常。
+                if strict and completed:
+                    raise
 
     def deploy_and_aim_on_tile(
         self,
@@ -299,12 +359,41 @@ class NativeMaaActions:
         shop_expanded: bool,
         card_name: str = "",
         tap_point: tuple[int, int] | None = None,
-    ) -> PixelPoint:
-        """只点一次，实机控制器在确认按钮出现后另行付款。"""
+    ) -> PixelPoint | None:
+        """只点一次。Win32 选卡作业失败时不能确定鼠标已松开，禁止接着移动或付款。"""
         self.ensure_shop_open(shop_expanded)
         pt = PixelPoint(*tap_point) if tap_point is not None else self.geo.shop_card_tap(slot, self.w, self.h, self.k)
-        self.click(pt, f"选中卡位{slot}:{card_name}")
+        job = self.click(pt, f"选中卡位{slot}:{card_name}")
+        if self.win32_seize and getattr(job, "succeeded", None) is not True:
+            return None
         return pt
+
+    @cached_property
+    def win32_seize(self) -> bool:
+        """Tasker 返回通用 Controller，ADB 也有 post_touch_move，必须核对实际通道。"""
+        if self.dry_run or self.ctrl is None:
+            return False
+        try:
+            info = self.ctrl.info
+        except (AttributeError, RuntimeError, ValueError, OSError):
+            return False
+        if not isinstance(info, dict) or info.get("type") != "win32":
+            return False
+        from maa.controller import MaaWin32InputMethodEnum
+        return info.get("mouse_method") == MaaWin32InputMethodEnum.Seize
+
+    def move_cursor_off_shop(self) -> bool:
+        """只移动 Win32 Seize 光标，不点击空白处，也不发送拖动手势。"""
+        if not self.win32_seize:
+            return False
+        pt = self.geo.blank_dismiss_point(self.w, self.h)
+        self._check_input()
+        self.history.append(RecordedGesture("move", "移开选卡光标", (pt.x, pt.y)))
+        try:
+            # Seize 的独立 move 不按键。失败时绝不用点击或滑动代替。
+            return bool(self.ctrl.post_touch_move(pt.x, pt.y).wait().succeeded)
+        except (AttributeError, RuntimeError, ValueError, OSError):
+            return False
 
     def buy_shop_card(
         self,
@@ -316,6 +405,8 @@ class NativeMaaActions:
     ) -> None:
         """无视觉回调的动作序列。实机采购通过 select_shop_card 分两步核实。"""
         pt = self.select_shop_card(slot, shop_expanded=shop_expanded, card_name=card_name, tap_point=tap_point)
+        if pt is None:
+            return
         self._sleep(self.timings.double_click_interval_ms)
         self.click(pt, f"确认购买卡位{slot}:{card_name}")
         self._sleep(self.timings.post_buy_wait_ms)
@@ -579,6 +670,14 @@ class NativeMaaActions:
             is_drag_start=True,
         )
         target = self.geo.deploy_drag_target(to_col, to_row, self.w, self.h, shop_expanded=shop_expanded)
+        via = None
+        dist = ((target.x - origin.x) ** 2 + (target.y - origin.y) ** 2) ** 0.5
+        if shop_expanded and dist < max(36.0, self.h * 0.06):
+            # 展开态 (col, row) 与收起态 (col, row-1) 像素几乎重合（如首领战 (2,1)->(2,0) 仅 2px），
+            # 直接插值达不到 Unity 拖拽阈值、不会收起商店而误触详情栏。先绕行触发拖拽收起商店，再落回目标格心。
+            detour_dy = max(48, int(round(self.h * 0.09)))
+            via_y = origin.y - detour_dy if origin.y - detour_dy >= int(self.h * 0.14) else origin.y + detour_dy
+            via = PixelPoint(origin.x, via_y)
         self.drag_with_hold(
             origin,
             target,
@@ -587,6 +686,7 @@ class NativeMaaActions:
             hold_end_ms=130,
             steps=8,
             label=f"前压移动{unit_name}({from_col},{from_row})->({to_col},{to_row})",
+            via=via,
         )
         self._sleep(260)
 

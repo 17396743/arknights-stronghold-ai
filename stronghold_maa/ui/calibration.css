@@ -1,0 +1,171 @@
+.roi-guides-bar, .roi-units, .roi-detail-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.roi-guides-bar .btn[aria-pressed="true"], .roi-units .btn[aria-pressed="true"] {
+  color: var(--accent-hi);
+  background: rgba(59, 211, 188, .1);
+  border-color: rgba(59, 211, 188, .54);
+}
+.roi-units { margin: 6px 0; }
+.roi-theme-hint {
+  color: var(--accent-hi);
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+#roiStageInner:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 3px; }
+#roiStageInner.roi-focused .roi-box.is-active {
+  background: transparent;
+  border: 1px solid #60e7ca;
+}
+#roiGuides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 11;
+}
+#roiGuides span {
+  position: absolute;
+  box-sizing: border-box;
+  line-height: 1;
+  font: 600 11px/1.2 ui-monospace, monospace;
+  text-shadow: 0 1px 3px black;
+  color: #ecf9fe;
+}
+.roi-guide-card { border: 1px dashed rgba(224, 246, 250, .66); padding: 4px; }
+.roi-guide-price { outline: 1.5px solid #ffc46a; box-shadow: 0 0 0 2px #38261170; }
+.roi-guide-name { outline: 1.5px solid #4cdcc4; box-shadow: 0 0 0 2px #052d2670; }
+#roiDetails {
+  flex: none;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+#roiDetails[hidden] { display: none; }
+.roi-detail-head { justify-content: space-between; color: var(--ink-dim); font-size: 11px; }
+.roi-detail-head strong { font-size: 12px; color: var(--ink); }
+#roiCrops {
+  margin-top: 7px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+#roiCrops[data-layout="controls"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#roiCrops > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  font-size: 11px;
+  padding: 4px 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-dim);
+  background: #0b1016;
+  border-radius: 5px;
+}
+#roiCrops canvas { display: block; max-width: 100%; object-fit: contain; }
+#roiCrops .roi-preview-price { height: 24px; width: auto; border-bottom: 1px solid #ffc46a; }
+#roiCrops .roi-preview-name { width: 100%; height: 30px; border-bottom: 1px solid #4cdcc4; }
+#roiCrops[data-layout="controls"] canvas { height: 40px; width: auto; }
+#roiCrops .roi-preview-number { border-bottom: 1px solid #4cdcc4; }
+@media (max-width: 850px) {
+  #roiCrops { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #roiCrops .roi-preview-name { height: 24px; }
+  .roi-detail-head span { display: none; }
+}
+
+#roiRead:not(:disabled) {
+  background: var(--accent-hi);
+  color: #06261f;
+  border-color: transparent;
+  font-weight: 650;
+}
+#roiReadSummary {
+  margin-top: 5px;
+  color: var(--accent-hi);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#roiCrops .roi-read-value {
+  flex: 1 0 100%;
+  text-align: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+#roiCrops .roi-read-value.is-warning, #roiReadSummary.is-warning { color: #ffc46a; }
+@media (max-width: 900px) {
+  #roiReadSummary, #roiCrops .roi-read-value { font-size: 11px; }
+}
+
+#roiZoom { margin-left: auto; }
+.roi-stage-outer.is-zoomed { overflow: auto; align-items: safe center; justify-content: safe center; }
+.roi-stage-outer.is-zoomed .roi-stage-inner {
+  max-width: none;
+  max-height: none;
+  flex: none;
+  touch-action: pan-x pan-y;
+}
+.roi-stage-outer.is-zoomed .roi-box { touch-action: none; }
+#roiStageInner.roi-focused .roi-box-tag, #roiNodeList .roi-node-key { display: none; }
+#roiStageInner.roi-focused .roi-guide-card {
+  padding-top: 26px;
+  color: white;
+  text-shadow: 0 1px 2px #000, 0 0 5px #000;
+}
+#roiEditorDialog[open] .roi-dlg-side { overflow: hidden; }
+#roiSaveStatus { white-space: nowrap; }
+#roiEditorDialog .roi-stage-bar { gap: 4px; }
+#roiEditorDialog .roi-node-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  max-height: 194px;
+  gap: 3px;
+}
+#roiEditorDialog .roi-node-btn { font-size: 11px; padding: 6px; }
+@media (max-width: 900px) {
+  #roiEditorDialog .roi-dlg-side { flex-basis: 40%; }
+  #roiEditorDialog .roi-dlg-main { padding: 8px; gap: 5px; }
+  #roiEditorDialog .roi-guides-bar { gap: 4px; }
+  #roiEditorDialog .roi-guides-bar .btn { font-size: 10px; padding: 3px 6px; }
+  #roiEditorDialog .roi-theme-hint { font-size: 11px; }
+  #roiEditorDialog .roi-dlg-main .roi-stage-bar { font-size: 10px; }
+  #roiEditorDialog .roi-stage-outer:not(.is-zoomed) .roi-guide-card { font-size: 0; }
+}
+
+.roi-coord-field span { white-space: nowrap; }
+#roiEditorDialog .roi-coord-field input { min-width: 0; flex: 1; }
+/* 视口边框保留拖动手柄，内层小框可直接点选。 */
+#roiBoxesLayer .roi-box.is-viewport.is-active { z-index: 1; }
+#roiBoxesLayer .roi-box:not(.is-viewport):not(.is-active) { z-index: 2; }
+
+#roiGuides svg { width: 100%; height: 100%; display: block; }
+#roiGuides svg text {
+  fill: #fff; stroke: #0a111b; stroke-width: .14em; paint-order: stroke;
+  font-family: ui-monospace, monospace; font-weight: 600;
+}
+.roi-cell-boundary { stroke: #ffffffb0; stroke-width: 1; fill: transparent; }
+#roiGuides .roi-cell-sample.is-occupied { stroke: #ffc46a; stroke-width: 2; fill: #f9bd4e3b; }
+.roi-cell-core, .roi-cell-upper {
+  stroke: #f6bcff;
+  stroke-width: 2;
+  stroke-dasharray: 4 2;
+  fill: #ca59ff2e;
+}
+.roi-cell-sample { stroke: #43f7cf; stroke-width: 1.4; fill: #0bb99e22; }
+.roi-guide-slot { padding: 3px; outline: 1px solid #43f7cf; }
+#roiCrops:empty { display: none; }
+#roiCrops[data-layout="hand"] { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+#roiCrops[data-layout="equip"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#roiCrops .roi-preview-slot { width: 100%; height: 46px; }
+@media (max-width: 850px) {
+  #roiCrops[data-layout="hand"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  #roiCrops .roi-preview-slot { height: 30px; }
+}

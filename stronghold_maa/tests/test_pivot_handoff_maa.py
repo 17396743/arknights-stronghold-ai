@@ -12,7 +12,7 @@
   6. reset_for_new_match() 与回合回退 R1 自动复位回等核状态，并保留 ONNX 会话缓存；
   7. web_ui._resolve_allowed_model_rel / _model_display_label / _resolve_predict_brain /
      start_task 透传，且 MODEL_DISPLAY_CATALOG / COOP_MODEL_DISPLAY_CATALOG 键集合完全不变；
-  8. ui/index.html 集成契约（pivot_coop / pivot_solo、#selBrain 仅含 onnx/rule/astra/nana、零裸波浪号等）。
+  8. ui/index.html 集成契约（pivot_coop / pivot_solo、#selBrain 仅含 onnx/astra/nana、零裸波浪号等）。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from ui_sources import workbench_sources
 from unittest import mock
 
 import numpy as np
@@ -351,6 +352,9 @@ class TestPivotHandoffMaa(unittest.TestCase):
         from web_ui import COOP_MODEL_DISPLAY_CATALOG, MODEL_DISPLAY_CATALOG, StrongholdWebController
 
         expected_solo_keys = {
+            "solo20_tiny3_facing.onnx",
+            "solo20_tiny3_recruit.onnx",
+            "solo20_junge_tiny3.onnx",
             "generalist_v7_2801.onnx",
             "ursus_v7_2801.onnx",
             "sargon_v7_2801.onnx",
@@ -466,18 +470,18 @@ class TestPivotHandoffMaa(unittest.TestCase):
             self.assertEqual(p_brain.pivot_mode, "coop")
 
     def test_index_html_pivot_options_and_redlines(self) -> None:
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertIn("pivot_coop", html)
         self.assertIn("pivot_solo", html)
         self.assertIn("动态转型接力（先规则等核 → 4人叠层AI）", html)
         self.assertIn("动态转型接力（先规则等核 → 单人V7 AI）", html)
         self.assertIn("2 回合防误卖护栏", html)
 
-        # #selBrain 必须严格保持 ["onnx", "rule", "astra", "nana"]
+        # #selBrain 必须严格保持 ["onnx", "astra", "nana"]
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel, "未找到 #selBrain")
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "rule", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana"])
 
         # 红线：零裸半角波浪号、零 transition: all、零 aria-controls=
         for rel in ("agent/onnx_brain.py", "web_ui.py", "ui/index.html", "tests/test_pivot_handoff_maa.py"):

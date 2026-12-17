@@ -4,10 +4,10 @@ StrongholdMAA V7 (2.8.01) 一键直连实机启动器（run_live.py）
 ===============================================================================
 无需手动折腾 MFAAvalonia，直接使用 MaaFramework 原生 Python API 直连游戏：
   - 自动探测本机正在运行的《明日方舟》PC 官服桌面端（Win32 FramePool + Seize）
-    以及 MuMu 12 / 安卓模拟器（ADB EmulatorExtras），一键选择；
-  - 自动加载本地 V7 (1227/56) 逐格选位 ONNX 大脑（兼容 V6 879/28 兜底模型 models/best.onnx，
-    支持十阵营专精及 --model auto 按 Ban 自动路由，零 PyTorch 依赖，适配 2.8.01 数据）；
-  - 完整融合满手牌防呆、详情栏二次确认、D刷店 / X卖牌与触控降级！
+    以及 MuMu 12、雷电 9（增强截图 + 分段触控）和通用 ADB 模拟器；
+  - 支持本地 V7 / V8 逐格选位 ONNX 模型，兼容 V6 阵型模型
+  - 独立 ONNX 默认按模型决策，使用 --decision-mode assisted 可启用规则辅助
+  - 两种模式均保留交易确认、触控校验和人工接管。转型接力固定使用规则辅助。
 
 命令行快速用法：
   python -X utf8 stronghold_maa/run_live.py --mode check     # 画面与识别一键自检（绝不触控）
@@ -31,13 +31,15 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from agent import generic_adb
+from agent import generic_adb, ldplayer9
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
     register_screen_self_check, run_custom_action_safely,
 )
+from agent.decision import DECISION_LABELS, MODEL
 from agent.onnx_brain import (
+    route_decision_mode,
     ASTRA_LABEL,
     DEFAULT_AVOID_COVENANTS,
     NANA_LABEL,
@@ -137,9 +139,25 @@ def _build_controller(target_kind: str, target_obj: Any):
     )
 
 
-def _connect_target(preference: str, windows, devices, adb_address: str = ""):
+def _connect_target(preference: str, windows, devices, adb_address: str = "", ld_touch: str = "auto"):
     """返回 (实际通道, 控制器, 退出码)。重试只改变接入方式，不改变设备。"""
     kind, target = _select_target(preference, windows, devices)
+    if preference == "ldplayer9" or (kind == "adb" and not adb_address and ldplayer9.is_ldplayer(target)):
+        try:
+            matches, error = ldplayer9.scan(devices, adb_address)
+        except ValueError as exc:
+            print(f"❌ {exc}", flush=True)
+            return "", None, 2
+        if not matches:
+            print(f"❌ {error}", flush=True)
+            return "", None, 2
+        if len(matches) != 1:
+            print("❌ 检测到多个雷电 9 实例，请在设备连接中点选实例，或通过 --adb-address 指定以下序列号之一。")
+            for device in matches:
+                print(f"  {device.address} · {device.name}", flush=True)
+            return "", None, 2
+        ctrl = ldplayer9.connect(matches[0], ld_touch)
+        return "ldplayer9", ctrl, 0 if ctrl is not None else 3
     if adb_address and preference == "win32":
         print("❌ PC 窗口模式不接受 ADB 地址。", flush=True)
         return "", None, 2
@@ -347,12 +365,14 @@ def run_task(
     *,
     prefer_device: str = "auto",
     adb_address: str = "",
+    ld_touch: str = "auto",
     prefer_hotkeys: bool = True,
     ui_scale: float = 1.0,
     strategy_id: str | None = None,
     map_id: str | None = None,
     avoid_covenants: list[str] | None = None,
     brain_mode: str = "onnx",
+    decision_mode: str | None = None,
     model_path: str = "models/best.onnx",
     focus_faction: str | None = None,
     auto_next: bool = True,
@@ -367,6 +387,9 @@ def run_task(
     if not _CLEANUP_EXIT_REGISTERED:
         atexit.register(cleanup_debug_cache)
         _CLEANUP_EXIT_REGISTERED = True
+    if (Path(__file__).parent / "alphaark.only").is_file() and (
+            model_path != "alphaark" or brain_mode != "onnx" or focus_faction):
+        raise ValueError("此便携版本只支持 AlphaArk 单人模式")
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
     if brain_mode in ("astra", "nana"):
@@ -375,6 +398,9 @@ def run_task(
             model_path if model_path.lower().startswith(prefix) else "", focus_faction,
         )
         model_path = f"{brain_mode}:{focus_faction or 'auto'}"
+    selected_mode = route_decision_mode(brain_mode, model_path, decision_mode)
+    if selected_mode == MODEL:
+        avoid_list = []
     preview_model_path = model_path
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
@@ -385,7 +411,11 @@ def run_task(
         brain_mode,
         preview_model_path,
         focus_faction=focus_faction,
+        decision_mode=selected_mode,
     )
+    if mode != "check" and selected_mode == MODEL and brain.session is None:
+        print(f"AI 原始决策无法加载 {preview_model_path}，未连接设备。请检查模型或切换规则辅助。", flush=True)
+        return 4
     brain.set_avoid_covenants(avoid_list)
     print("=" * 72, flush=True)
     cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in (*RULE_BRAIN_MODES, "teacher") else model_path
@@ -401,7 +431,7 @@ def run_task(
     print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个")
     for idx, w in enumerate(windows):
         print(f"  [Win32 #{idx}] 标题={getattr(w, 'window_name', '')} | 类名={getattr(w, 'class_name', '')}")
-    target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address)
+    target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
     if error:
         return error
 
@@ -413,6 +443,7 @@ def run_task(
 
     common_param = {
         "brain": brain_mode,
+        "decision_mode": selected_mode,
         "model_path": model_path,
         "focus_faction": focus_faction,
         "prefer_hotkeys": prefer_hotkeys if target_kind == "win32" else False,
@@ -483,21 +514,26 @@ def run_task(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="StrongholdMAA V7 (2.8.01) 一键直连实机启动器")
+    only_alphaark = (Path(__file__).parent / "alphaark.only").is_file()
+    title = "AlphaArk 单人 20 难实机助手" if only_alphaark else "StrongholdMAA V7 (2.8.01) 一键直连实机启动器"
+    parser = argparse.ArgumentParser(description=title)
     parser.add_argument(
         "--mode",
         choices=["menu", "check", "dry", "single", "auto"],
         default="menu",
         help="运行模式：check=画面自检 / dry=演练预览 / single=单回合辅助 / auto=全自动托管",
     )
-    parser.add_argument("--device", choices=["auto", "win32", "adb", "adb-generic"], default="auto", help="设备类型")
-    parser.add_argument("--adb-address", default="", help="通用 ADB 的本机端口、127.0.0.1:端口或 emulator-编号")
+    parser.add_argument("--device", choices=["auto", "win32", "adb", "ldplayer9", "adb-generic"], default="auto", help="设备类型")
+    parser.add_argument("--adb-address", default="", help="雷电 9 的 emulator-序列号，或通用 ADB 的本机端口、地址、序列号")
+    parser.add_argument("--ld-touch", choices=ldplayer9.TOUCH_MODES, default="auto",
+                        help="雷电 9 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
         "--strategy",
-        default=None,
-        help="本局开局策略ID（如 band_amiya / band_ioleta / band_kjerag2 / band_clementia / band_closeout）",
+        default="band_bonus" if only_alphaark else None,
+        help="开局策略（默认二重奏 / 复奏 band_bonus）" if only_alphaark else
+             "本局开局策略ID（如 band_amiya / band_ioleta / band_kjerag2 / band_clementia / band_closeout）",
     )
     parser.add_argument("--map", default=None, help="本局地图ID（如 m01 / m04 / m10 / m12）")
     parser.add_argument(
@@ -506,31 +542,44 @@ def main() -> int:
         help="自动避开的核心阵营（逗号分隔，如「阿戈尔,伊比利亚」；默认不避开，传 none 显式清空）",
     )
     parser.add_argument(
+        "--decision-mode", choices=tuple(DECISION_LABELS),
+        help=argparse.SUPPRESS if only_alphaark else
+             "ONNX 决策模式。model 保留原始模型动作（默认），assisted 使用规则辅助。转型接力仅支持 assisted",
+    )
+    parser.add_argument(
         "--brain",
-        choices=["onnx", *RULE_BRAIN_MODES, "teacher"],
+        choices=["onnx"] if only_alphaark else ["onnx", *RULE_BRAIN_MODES, "teacher"],
         default="onnx",
-        help=f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL}，teacher 为 rule 兼容别名）",
+        help=argparse.SUPPRESS if only_alphaark else
+             f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL}，teacher 为 rule 兼容别名）",
     )
     parser.add_argument(
         "--model",
+        choices=["alphaark"] if only_alphaark else None,
         default="models/best.onnx",
         help="ONNX 模型路径（支持十阵营 V7 如 models/ursus_v7_grid.onnx、models/best.onnx 或 auto 按Ban自动路由）",
     )
     parser.add_argument(
         "--focus-faction",
         default=None,
-        help="纯规则模式专精阵营（留空为通才自动看 Ban 选阵，可选 乌萨斯/萨尔贡/卡西米尔/谢拉格/莱塔尼亚/炎/伊比利亚/维多利亚/叙拉古/阿戈尔）",
+        help=argparse.SUPPRESS if only_alphaark else
+             "纯规则模式专精阵营（留空为通才自动看 Ban 选阵，可选 乌萨斯/萨尔贡/卡西米尔/谢拉格/莱塔尼亚/炎/伊比利亚/维多利亚/叙拉古/阿戈尔）",
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
     args = parser.parse_args()
+    if args.ld_touch != "auto" and args.device != "ldplayer9":
+        parser.error("--ld-touch 请搭配 --device ldplayer9 使用")
     if args.adb_address:
-        if args.device not in ("auto", "adb-generic"):
-            parser.error("--adb-address 请搭配 --device adb-generic 使用")
-        args.device = "adb-generic"
+        if args.device not in ("auto", "adb-generic", "ldplayer9"):
+            parser.error("--adb-address 请搭配 --device adb-generic 或 ldplayer9 使用")
+        if args.device == "auto":
+            args.device = "adb-generic"
         try:
             args.adb_address = generic_adb.local_address(args.adb_address)
         except ValueError as exc:
             parser.error(str(exc))
+        if args.device == "ldplayer9" and not args.adb_address.startswith("emulator-"):
+            parser.error("雷电 9 请使用扫描列表中的 emulator-序列号，端口连接请改用 --device adb-generic")
 
     raw_avoid = (args.avoid_covenants or "").strip()
     if raw_avoid.lower() in ("", "none", "off", "false"):
@@ -540,13 +589,14 @@ def main() -> int:
 
     mode = args.mode
     if mode == "menu":
+        policy = "AlphaArk" if only_alphaark else "V7"
         print("\n============================================================")
-        print("  🐱 《明日方舟·卫戍协议》V7 (2.8.01) 强化学习实机助手")
+        print(f"  🐱 《明日方舟·卫戍协议》{policy} 强化学习实机助手")
         print("============================================================")
         print("  [1] 画面与坐标一键自检（只看画面不点鼠标，首次必试）")
-        print("  [2] 单回合演练预览（只打印 V7 AI 决策，绝不点鼠标）")
+        print(f"  [2] 单回合演练预览（只打印 {policy} 决策，绝不点鼠标）")
         print("  [3] 单回合实机辅助（帮买牌摆阵，摆完等你手动点就绪）")
-        print("  [4] 全自动卫戍托管（V7 全程自主运营 + 逐格摆阵 + 自动开打）")
+        print(f"  [4] 自动托管（{policy} 采购、摆阵和就绪，遇未识别界面请接管）")
         print("============================================================")
         choice = input("请输入数字选择模式 (1-4，默认 1): ").strip() or "1"
         mode = {"1": "check", "2": "dry", "3": "single", "4": "auto"}.get(choice, "check")
@@ -555,12 +605,14 @@ def main() -> int:
         mode,
         prefer_device=args.device,
         adb_address=args.adb_address,
+        ld_touch=args.ld_touch,
         prefer_hotkeys=not args.no_hotkeys,
         ui_scale=args.ui_scale,
         strategy_id=args.strategy,
         map_id=args.map,
         avoid_covenants=avoid_list,
         brain_mode=args.brain,
+        decision_mode=args.decision_mode,
         model_path=args.model,
         focus_faction=args.focus_faction,
         auto_next=not args.no_auto_next,

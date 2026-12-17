@@ -1,0 +1,2659 @@
+{
+  "config": {
+    "enable_v8_obs": true,
+    "enable_tile_placement": true,
+    "difficulty_mode": "mode_single_20",
+    "stack_boss_reward": false,
+    "negative_hp_penalty": false,
+    "r14_primary_clear": true,
+    "boss_hp_scale": 1.0,
+    "stage2_focus_weight": 0.6,
+    "smooth_boss_reward": true,
+    "upgrade_elite_gate": true
+  },
+  "pools": {
+    "victoria": "band_victoria,band_smith,band_amedic,band_pith,band_ioleta,band_weakness,band_amiya",
+    "siracusa": "band_siracusa,band_amedic,band_pith,band_ioleta,band_weakness,band_bonus,band_amiya"
+  },
+  "reference_sha256": "8fbf4911619cd83c21994d445abb7aa9f1696cad31de586479d833c3fbf7c04c",
+  "models": {
+    "victoria_v7_grid.onnx": "58c72af48512d08d2e4b04a43f1d859d051025d63b4502704a220a6920805694",
+    "siracusa_v7_grid.onnx": "ac2b55eda92b5dc86b1541f0e5003b1be539c715e21784832815640e705c87db"
+  },
+  "code": {
+    "env.py": "03478675b573eb87e3be3354e9580f44f178e44924e529841b67f1847a134c36",
+    "combat_sim.py": "f03085b263b319d0812aa36c4778621611e1e4329d92276ba1061839a8398d42"
+  },
+  "factions": {
+    "victoria": {
+      "seven": {
+        "games": 200,
+        "clear": 163,
+        "survived_to_14": 178,
+        "r14": 163,
+        "r15": 118,
+        "six": 187,
+        "strategies": {
+          "band_amiya": {
+            "n": 44,
+            "clear": 36,
+            "reached": 38
+          },
+          "band_ioleta": {
+            "n": 28,
+            "clear": 24,
+            "reached": 26
+          },
+          "band_pith": {
+            "n": 5,
+            "clear": 5,
+            "reached": 5
+          },
+          "band_smith": {
+            "n": 37,
+            "clear": 30,
+            "reached": 30
+          },
+          "band_victoria": {
+            "n": 28,
+            "clear": 23,
+            "reached": 25
+          },
+          "band_weakness": {
+            "n": 58,
+            "clear": 45,
+            "reached": 54
+          }
+        },
+        "wilson_pct": [
+          75.54,
+          86.27
+        ],
+        "clear_by_100": [
+          81,
+          82
+        ],
+        "six_on_14": 174,
+        "mean_on_14": {
+          "hp": 17.2753,
+          "lay": 189.9719,
+          "level": 4.7079,
+          "n": 6.0449,
+          "elites": 4.4888,
+          "mult": 2.7752,
+          "equip": 8.4944,
+          "gold": 3.7865,
+          "true": 0.0,
+          "hammer": 7.0899,
+          "duration": 106.2163,
+          "hp_loss": 0.5843
+        },
+        "roster_on_14": {
+          "水灯心": 177,
+          "Miss.Christine": 165,
+          "涤火杰西卡": 154,
+          "慕斯": 151,
+          "哈洛德": 147,
+          "维娜·维多利亚": 119,
+          "卡达": 118,
+          "凯瑟琳": 117,
+          "薇薇安娜": 32,
+          "云迹": 26,
+          "溯光星源": 25,
+          "隐德来希": 21,
+          "圣聆初雪": 15,
+          "白铁": 15,
+          "棘刺": 15,
+          "魔王": 14,
+          "异客": 8,
+          "角峰": 7,
+          "艾雅法拉": 7,
+          "拜松": 7,
+          "摆渡人": 7,
+          "霍尔海雅": 7,
+          "伊桑": 6,
+          "烛煌": 6,
+          "逻各斯": 5,
+          "傀影": 4,
+          "乌尔比安": 3,
+          "真理": 3,
+          "卡涅利安": 3,
+          "Pith（优等生）": 3,
+          "夕": 2,
+          "寒檀": 2,
+          "荒芜拉普兰德": 2,
+          "风笛": 2,
+          "佩佩": 2,
+          "塞雷娅": 2,
+          "蛇屠箱": 2,
+          "星极": 2,
+          "森蚺": 1,
+          "帕拉斯": 1,
+          "凛御银灰": 1,
+          "温蒂": 1,
+          "深巡": 1,
+          "推进之王": 1,
+          "塔露拉": 1,
+          "陨星": 1,
+          "星源": 1,
+          "黍": 1,
+          "澄闪": 1,
+          "史尔特尔": 1,
+          "阿米娅": 1,
+          "余": 1,
+          "斯卡蒂": 1,
+          "贝洛内": 1,
+          "烈夏": 1,
+          "青枳": 1,
+          "仇白": 1,
+          "车尔尼": 1,
+          "镜匠": 1
+        },
+        "gear_on_14": {
+          "维式重锤": 179,
+          "灼燃维式重锤": 161,
+          "电流维式重锤": 159,
+          "坚固维式重锤": 156,
+          "战栗维式重锤": 150,
+          "加速维式重锤": 149,
+          "雪祀之衣": 76,
+          "不屈弹射器": 48,
+          "坚守盾牌": 43,
+          "源石溶剂": 40,
+          "迅捷作战粮": 36,
+          "虹彩活血饮料": 35,
+          "谢拉格不融冰": 34,
+          "萨尔贡浓茶": 28
+        },
+        "late_wave_wins": 44,
+        "unspawned_matches": 0,
+        "unspawned_units": 0
+      },
+      "matched_repeats": 200,
+      "all": {
+        "games": 200,
+        "clear": 138,
+        "survived_to_14": 169,
+        "r14": 140,
+        "r15": 108,
+        "six": 181,
+        "strategies": {
+          "band_amiya": {
+            "n": 22,
+            "clear": 18,
+            "reached": 21
+          },
+          "band_bonus": {
+            "n": 29,
+            "clear": 17,
+            "reached": 20
+          },
+          "band_cannot": {
+            "n": 12,
+            "clear": 7,
+            "reached": 9
+          },
+          "band_ioleta": {
+            "n": 5,
+            "clear": 4,
+            "reached": 5
+          },
+          "band_kjerag": {
+            "n": 6,
+            "clear": 4,
+            "reached": 4
+          },
+          "band_lmlee": {
+            "n": 9,
+            "clear": 7,
+            "reached": 8
+          },
+          "band_mlynar": {
+            "n": 15,
+            "clear": 12,
+            "reached": 14
+          },
+          "band_pith": {
+            "n": 1,
+            "clear": 1,
+            "reached": 1
+          },
+          "band_sargon": {
+            "n": 28,
+            "clear": 17,
+            "reached": 22
+          },
+          "band_sarkazb": {
+            "n": 11,
+            "clear": 4,
+            "reached": 11
+          },
+          "band_siracusa": {
+            "n": 14,
+            "clear": 12,
+            "reached": 12
+          },
+          "band_smith": {
+            "n": 22,
+            "clear": 12,
+            "reached": 18
+          },
+          "band_victoria": {
+            "n": 11,
+            "clear": 9,
+            "reached": 9
+          },
+          "band_weakness": {
+            "n": 15,
+            "clear": 14,
+            "reached": 15
+          }
+        },
+        "wilson_pct": [
+          62.28,
+          75.0
+        ],
+        "clear_by_100": [
+          67,
+          71
+        ],
+        "six_on_14": 162,
+        "mean_on_14": {
+          "hp": 15.9349,
+          "lay": 192.1598,
+          "level": 4.6982,
+          "n": 5.9882,
+          "elites": 4.5562,
+          "mult": 2.7918,
+          "equip": 8.1716,
+          "gold": 3.929,
+          "true": 0.0,
+          "hammer": 7.2249,
+          "duration": 111.5178,
+          "hp_loss": 0.6982
+        },
+        "roster_on_14": {
+          "水灯心": 168,
+          "Miss.Christine": 157,
+          "涤火杰西卡": 152,
+          "慕斯": 150,
+          "哈洛德": 132,
+          "凯瑟琳": 111,
+          "卡达": 110,
+          "维娜·维多利亚": 96,
+          "溯光星源": 33,
+          "薇薇安娜": 26,
+          "白铁": 24,
+          "云迹": 22,
+          "圣聆初雪": 20,
+          "隐德来希": 18,
+          "棘刺": 17,
+          "摆渡人": 12,
+          "异客": 11,
+          "拜松": 10,
+          "霍尔海雅": 8,
+          "角峰": 7,
+          "魔王": 7,
+          "烛煌": 7,
+          "伊桑": 4,
+          "真理": 4,
+          "乌尔比安": 4,
+          "艾雅法拉": 4,
+          "佩佩": 4,
+          "推进之王": 3,
+          "塞雷娅": 3,
+          "深巡": 2,
+          "傀影": 2,
+          "罗比菈塔": 2,
+          "余": 2,
+          "W": 2,
+          "Mechanist": 1,
+          "逻各斯": 1,
+          "温蒂": 1,
+          "阿米娅": 1,
+          "森蚺": 1,
+          "至简": 1,
+          "霜叶": 1,
+          "风笛": 1,
+          "宴": 1,
+          "Pith（优等生）": 1,
+          "迷迭香": 1,
+          "烈夏": 1,
+          "陨星": 1,
+          "泡泡": 1,
+          "妮芙": 1,
+          "澄闪": 1,
+          "寒檀": 1,
+          "蛇屠箱": 1
+        },
+        "gear_on_14": {
+          "坚固维式重锤": 159,
+          "维式重锤": 156,
+          "战栗维式重锤": 153,
+          "灼燃维式重锤": 150,
+          "加速维式重锤": 146,
+          "电流维式重锤": 142,
+          "雪祀之衣": 79,
+          "不屈弹射器": 52,
+          "萨尔贡浓茶": 50,
+          "迅捷作战粮": 41,
+          "源石溶剂": 38,
+          "虹彩活血饮料": 36,
+          "坚守盾牌": 35,
+          "谢拉格不融冰": 23
+        },
+        "late_wave_wins": 40,
+        "unspawned_matches": 0,
+        "unspawned_units": 0,
+        "vs_seven": {
+          "survive14": {
+            "n": 200,
+            "before": 163,
+            "after": 138,
+            "lost": 40,
+            "gained": 15,
+            "pp": -12.5
+          },
+          "reached14": {
+            "n": 200,
+            "before": 178,
+            "after": 169,
+            "lost": 19,
+            "gained": 10,
+            "pp": -4.5
+          },
+          "both_reached": 159,
+          "same_boss_if_both": 159,
+          "different_strategy": 185,
+          "layers_if_both": [
+            190.5912,
+            192.0818
+          ],
+          "hp_if_both": [
+            17.6981,
+            16.4151
+          ],
+          "layers_reduced_if_both": 80,
+          "layers_increased_if_both": 79
+        }
+      },
+      "time": {
+        "games": 200,
+        "clear": 122,
+        "survived_to_14": 131,
+        "r14": 123,
+        "r15": 101,
+        "six": 156,
+        "strategies": {
+          "band_amiya": {
+            "n": 44,
+            "clear": 23,
+            "reached": 23
+          },
+          "band_ioleta": {
+            "n": 28,
+            "clear": 20,
+            "reached": 22
+          },
+          "band_pith": {
+            "n": 5,
+            "clear": 2,
+            "reached": 3
+          },
+          "band_smith": {
+            "n": 37,
+            "clear": 24,
+            "reached": 25
+          },
+          "band_victoria": {
+            "n": 28,
+            "clear": 18,
+            "reached": 19
+          },
+          "band_weakness": {
+            "n": 58,
+            "clear": 35,
+            "reached": 39
+          }
+        },
+        "wilson_pct": [
+          54.09,
+          67.49
+        ],
+        "clear_by_100": [
+          63,
+          59
+        ],
+        "six_on_14": 127,
+        "mean_on_14": {
+          "hp": 11.6947,
+          "lay": 195.3664,
+          "level": 4.6718,
+          "n": 6.0076,
+          "elites": 4.5802,
+          "mult": 2.8159,
+          "equip": 8.2901,
+          "gold": 4.0687,
+          "true": 0.0,
+          "hammer": 7.2977,
+          "duration": 101.6221,
+          "hp_loss": 0.5191
+        },
+        "roster_on_14": {
+          "水灯心": 130,
+          "Miss.Christine": 123,
+          "涤火杰西卡": 122,
+          "慕斯": 112,
+          "哈洛德": 103,
+          "卡达": 88,
+          "凯瑟琳": 86,
+          "维娜·维多利亚": 82,
+          "隐德来希": 25,
+          "溯光星源": 24,
+          "薇薇安娜": 23,
+          "云迹": 14,
+          "白铁": 14,
+          "圣聆初雪": 12,
+          "棘刺": 11,
+          "伊桑": 9,
+          "异客": 6,
+          "霍尔海雅": 5,
+          "魔王": 5,
+          "摆渡人": 5,
+          "拜松": 5,
+          "塞雷娅": 5,
+          "角峰": 4,
+          "烛煌": 3,
+          "逻各斯": 3,
+          "真理": 2,
+          "寒檀": 2,
+          "凛御银灰": 2,
+          "傀影": 2,
+          "Pith（优等生）": 2,
+          "艾雅法拉": 2,
+          "机械师": 1,
+          "森蚺": 1,
+          "罗比菈塔": 1,
+          "温蒂": 1,
+          "夕": 1,
+          "佩佩": 1,
+          "Mon3tr": 1,
+          "推进之王": 1,
+          "黍": 1,
+          "风笛": 1,
+          "霜叶": 1,
+          "乌尔比安": 1,
+          "卡涅利安": 1,
+          "青枳": 1,
+          "酒神": 1,
+          "仇白": 1,
+          "星极": 1
+        },
+        "gear_on_14": {
+          "维式重锤": 135,
+          "加速维式重锤": 119,
+          "战栗维式重锤": 119,
+          "灼燃维式重锤": 118,
+          "电流维式重锤": 116,
+          "坚固维式重锤": 104,
+          "雪祀之衣": 51,
+          "不屈弹射器": 29,
+          "坚守盾牌": 27,
+          "源石溶剂": 25,
+          "谢拉格不融冰": 22,
+          "萨尔贡浓茶": 21,
+          "迅捷作战粮": 21,
+          "虹彩活血饮料": 21
+        },
+        "late_wave_wins": 34,
+        "unspawned_matches": 82,
+        "unspawned_units": 110,
+        "vs_seven": {
+          "survive14": {
+            "n": 200,
+            "before": 163,
+            "after": 122,
+            "lost": 47,
+            "gained": 6,
+            "pp": -20.5
+          },
+          "reached14": {
+            "n": 200,
+            "before": 178,
+            "after": 131,
+            "lost": 49,
+            "gained": 2,
+            "pp": -23.5
+          },
+          "both_reached": 129,
+          "same_boss_if_both": 129,
+          "different_strategy": 0,
+          "layers_if_both": [
+            192.5116,
+            193.6434
+          ],
+          "hp_if_both": [
+            19.0388,
+            11.7984
+          ],
+          "layers_reduced_if_both": 55,
+          "layers_increased_if_both": 54
+        },
+        "including_ot": {
+          "n": 200,
+          "before": 163,
+          "after": 105,
+          "lost": 64,
+          "gained": 6,
+          "pp": -29.0
+        },
+        "including_ot_ceil": 104
+      },
+      "replay": {
+        "games": 200,
+        "reached": 178,
+        "clear": 163,
+        "effects": {
+          "base": {
+            "n": 200,
+            "before": 163,
+            "after": 163,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 140,
+              "lost": 23,
+              "gained": 0,
+              "pp": -11.5
+            },
+            "including_ot_ceil": 140,
+            "changed_battles": 0,
+            "avg_boss_fraction": 0.9747,
+            "avg_true": 0.0
+          },
+          "immune": {
+            "n": 200,
+            "before": 163,
+            "after": 162,
+            "lost": 1,
+            "gained": 0,
+            "pp": -0.5,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 139,
+              "lost": 24,
+              "gained": 0,
+              "pp": -12.0
+            },
+            "including_ot_ceil": 139,
+            "changed_battles": 28,
+            "avg_boss_fraction": 0.9746,
+            "avg_true": 0.0
+          },
+          "attack_scale": {
+            "n": 200,
+            "before": 163,
+            "after": 134,
+            "lost": 29,
+            "gained": 0,
+            "pp": -14.5,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 107,
+              "lost": 56,
+              "gained": 0,
+              "pp": -28.0
+            },
+            "including_ot_ceil": 107,
+            "changed_battles": 178,
+            "avg_boss_fraction": 0.9341,
+            "avg_true": 0.0
+          },
+          "finer": {
+            "n": 200,
+            "before": 163,
+            "after": 165,
+            "lost": 1,
+            "gained": 3,
+            "pp": 1.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 153,
+              "lost": 11,
+              "gained": 1,
+              "pp": -5.0
+            },
+            "including_ot_ceil": 152,
+            "changed_battles": 178,
+            "avg_boss_fraction": 0.9767,
+            "avg_true": 0.0
+          },
+          "jess_stun": {
+            "n": 200,
+            "before": 163,
+            "after": 161,
+            "lost": 2,
+            "gained": 0,
+            "pp": -1.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 139,
+              "lost": 24,
+              "gained": 0,
+              "pp": -12.0
+            },
+            "including_ot_ceil": 139,
+            "changed_battles": 41,
+            "avg_boss_fraction": 0.9746,
+            "avg_true": 0.0
+          },
+          "add": {
+            "n": 200,
+            "before": 163,
+            "after": 158,
+            "lost": 5,
+            "gained": 0,
+            "pp": -2.5,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 133,
+              "lost": 30,
+              "gained": 0,
+              "pp": -15.0
+            },
+            "including_ot_ceil": 133,
+            "changed_battles": 140,
+            "avg_boss_fraction": 0.9702,
+            "avg_true": 0.0
+          },
+          "jess_delay": {
+            "n": 200,
+            "before": 163,
+            "after": 161,
+            "lost": 2,
+            "gained": 0,
+            "pp": -1.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 137,
+              "lost": 26,
+              "gained": 0,
+              "pp": -13.0
+            },
+            "including_ot_ceil": 137,
+            "changed_battles": 90,
+            "avg_boss_fraction": 0.9743,
+            "avg_true": 0.0
+          },
+          "brigid": {
+            "n": 200,
+            "before": 163,
+            "after": 154,
+            "lost": 9,
+            "gained": 0,
+            "pp": -4.5,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 125,
+              "lost": 38,
+              "gained": 0,
+              "pp": -19.0
+            },
+            "including_ot_ceil": 125,
+            "changed_battles": 174,
+            "avg_boss_fraction": 0.9672,
+            "avg_true": 0.0
+          },
+          "sweep": {
+            "n": 200,
+            "before": 163,
+            "after": 136,
+            "lost": 27,
+            "gained": 0,
+            "pp": -13.5,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 110,
+              "lost": 53,
+              "gained": 0,
+              "pp": -26.5
+            },
+            "including_ot_ceil": 110,
+            "changed_battles": 178,
+            "avg_boss_fraction": 0.9419,
+            "avg_true": 0.0
+          },
+          "share": {
+            "n": 200,
+            "before": 163,
+            "after": 163,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 140,
+              "lost": 23,
+              "gained": 0,
+              "pp": -11.5
+            },
+            "including_ot_ceil": 140,
+            "changed_battles": 19,
+            "avg_boss_fraction": 0.9746,
+            "avg_true": 0.0
+          },
+          "hammer": {
+            "n": 200,
+            "before": 163,
+            "after": 163,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 140,
+              "lost": 23,
+              "gained": 0,
+              "pp": -11.5
+            },
+            "including_ot_ceil": 140,
+            "changed_battles": 16,
+            "avg_boss_fraction": 0.9747,
+            "avg_true": 0.0
+          },
+          "add_immune": {
+            "n": 200,
+            "before": 163,
+            "after": 157,
+            "lost": 6,
+            "gained": 0,
+            "pp": -3.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 134,
+              "lost": 29,
+              "gained": 0,
+              "pp": -14.5
+            },
+            "including_ot_ceil": 134,
+            "changed_battles": 144,
+            "avg_boss_fraction": 0.969,
+            "avg_true": 0.0
+          },
+          "linked": {
+            "n": 200,
+            "before": 163,
+            "after": 155,
+            "lost": 8,
+            "gained": 0,
+            "pp": -4.0,
+            "including_ot": {
+              "n": 200,
+              "before": 163,
+              "after": 130,
+              "lost": 33,
+              "gained": 0,
+              "pp": -16.5
+            },
+            "including_ot_ceil": 130,
+            "changed_battles": 149,
+            "avg_boss_fraction": 0.9673,
+            "avg_true": 0.0
+          }
+        },
+        "max_main_hit": 55531.0,
+        "late_kill_wins": 39,
+        "late_but_survived": 16,
+        "lost_even_without_leaks": 23,
+        "lost_even_with_5s_grace": 16,
+        "exposure_6": {
+          "special": {
+            "n": 25,
+            "before": 23,
+            "after": 23,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "ordinary": {
+            "n": 149,
+            "before": 137,
+            "after": 137,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          }
+        },
+        "ordinary_rounds": {
+          "screened": 995,
+          "loss_increased": 908,
+          "games_affected": 198,
+          "rounds_with_unspawned": 99,
+          "total_added": 2242,
+          "added_excluding_unspawned": 2131,
+          "by_round": {
+            "8": 103,
+            "2": 109,
+            "3": 63,
+            "4": 127,
+            "5": 135,
+            "6": 129,
+            "10": 51,
+            "7": 102,
+            "1": 21,
+            "11": 22,
+            "9": 38,
+            "12": 5,
+            "13": 3
+          },
+          "total": 2570,
+          "past_limit": 975
+        },
+        "bosses": {
+          "enemy_1521_dslily": {
+            "n": 18,
+            "before": 17,
+            "after": 10,
+            "lost": 7,
+            "gained": 0,
+            "pp": -38.889
+          },
+          "enemy_2124_dyjsfg": {
+            "n": 13,
+            "before": 13,
+            "after": 13,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "enemy_9013_acstmk": {
+            "n": 19,
+            "before": 16,
+            "after": 11,
+            "lost": 5,
+            "gained": 0,
+            "pp": -26.316
+          },
+          "enemy_9017_achunt": {
+            "n": 22,
+            "before": 22,
+            "after": 21,
+            "lost": 1,
+            "gained": 0,
+            "pp": -4.545
+          },
+          "enemy_9021_acduml": {
+            "n": 18,
+            "before": 16,
+            "after": 13,
+            "lost": 3,
+            "gained": 0,
+            "pp": -16.667
+          },
+          "enemy_9029_acfnc": {
+            "n": 17,
+            "before": 16,
+            "after": 15,
+            "lost": 1,
+            "gained": 0,
+            "pp": -5.882
+          },
+          "enemy_9032_aclionk": {
+            "n": 15,
+            "before": 14,
+            "after": 12,
+            "lost": 2,
+            "gained": 0,
+            "pp": -13.333
+          },
+          "enemy_9033_acdeer": {
+            "n": 17,
+            "before": 14,
+            "after": 12,
+            "lost": 2,
+            "gained": 0,
+            "pp": -11.765
+          },
+          "enemy_9035_acspider": {
+            "n": 23,
+            "before": 19,
+            "after": 17,
+            "lost": 2,
+            "gained": 0,
+            "pp": -8.696
+          },
+          "enemy_9037_aceel": {
+            "n": 16,
+            "before": 16,
+            "after": 16,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          }
+        }
+      },
+      "strength": {
+        "flat_growth": {
+          "n": 200,
+          "before": 163,
+          "after": 73,
+          "lost": 90,
+          "gained": 0,
+          "pp": -45.0
+        },
+        "no_equipment_atk_or_six": {
+          "n": 200,
+          "before": 163,
+          "after": 130,
+          "lost": 33,
+          "gained": 0,
+          "pp": -16.5
+        }
+      },
+      "cutoff": {
+        "rerun": 82,
+        "reached": 132,
+        "vs_base": {
+          "n": 200,
+          "before": 163,
+          "after": 125,
+          "lost": 44,
+          "gained": 6,
+          "pp": -19.0
+        },
+        "including_ot": {
+          "n": 200,
+          "before": 163,
+          "after": 107,
+          "lost": 61,
+          "gained": 5,
+          "pp": -28.0
+        },
+        "vs_time": {
+          "n": 200,
+          "before": 122,
+          "after": 125,
+          "lost": 2,
+          "gained": 5,
+          "pp": 1.5
+        }
+      },
+      "combined": {
+        "base": {
+          "clear": {
+            "n": 200,
+            "before": 163,
+            "after": 163,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "with_ot": {
+            "n": 200,
+            "before": 163,
+            "after": 140,
+            "lost": 23,
+            "gained": 0,
+            "pp": -11.5
+          },
+          "joint": {
+            "n": 200,
+            "before": 163,
+            "after": 150,
+            "lost": 13,
+            "gained": 0,
+            "pp": -6.5
+          },
+          "joint_ot": {
+            "n": 200,
+            "before": 163,
+            "after": 119,
+            "lost": 44,
+            "gained": 0,
+            "pp": -22.0
+          }
+        }
+      },
+      "holdout": {
+        "base": {
+          "clear": {
+            "n": 100,
+            "before": 83,
+            "after": 83,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "with_ot": {
+            "n": 100,
+            "before": 83,
+            "after": 64,
+            "lost": 19,
+            "gained": 0,
+            "pp": -19.0
+          },
+          "joint": {
+            "n": 100,
+            "before": 83,
+            "after": 73,
+            "lost": 10,
+            "gained": 0,
+            "pp": -10.0
+          },
+          "joint_ot": {
+            "n": 100,
+            "before": 83,
+            "after": 53,
+            "lost": 30,
+            "gained": 0,
+            "pp": -30.0
+          }
+        }
+      }
+    },
+    "siracusa": {
+      "seven": {
+        "games": 200,
+        "clear": 124,
+        "survived_to_14": 182,
+        "r14": 124,
+        "r15": 57,
+        "six": 193,
+        "strategies": {
+          "band_amiya": {
+            "n": 22,
+            "clear": 13,
+            "reached": 21
+          },
+          "band_bonus": {
+            "n": 18,
+            "clear": 10,
+            "reached": 14
+          },
+          "band_ioleta": {
+            "n": 35,
+            "clear": 23,
+            "reached": 30
+          },
+          "band_siracusa": {
+            "n": 95,
+            "clear": 62,
+            "reached": 91
+          },
+          "band_weakness": {
+            "n": 30,
+            "clear": 16,
+            "reached": 26
+          }
+        },
+        "wilson_pct": [
+          55.11,
+          68.44
+        ],
+        "clear_by_100": [
+          62,
+          62
+        ],
+        "six_on_14": 181,
+        "mean_on_14": {
+          "hp": 18.8626,
+          "lay": 228.4725,
+          "level": 4.3187,
+          "n": 6.033,
+          "elites": 4.5659,
+          "mult": 1.0,
+          "equip": 1.4176,
+          "gold": 0.044,
+          "true": 558240.5275,
+          "hammer": 0,
+          "duration": 118.5275,
+          "hp_loss": 1.2143
+        },
+        "roster_on_14": {
+          "拉普兰德": 182,
+          "伺夜": 176,
+          "安洁莉娜": 173,
+          "复奏": 168,
+          "斥罪": 148,
+          "忍冬": 109,
+          "空弦": 102,
+          "霍尔海雅": 81,
+          "贝洛内": 78,
+          "灰喉": 42,
+          "迷迭香": 33,
+          "奥斯塔": 26,
+          "荒芜拉普兰德": 18,
+          "鸿雪": 14,
+          "雪猎": 12,
+          "魔王": 8,
+          "蕾缪安": 7,
+          "铃兰": 7,
+          "溯光星源": 6,
+          "折光": 6,
+          "远牙": 5,
+          "Mon3tr": 5,
+          "帕拉斯": 3,
+          "镜匠": 3,
+          "星源": 3,
+          "弑君者": 2,
+          "摆渡人": 2,
+          "淬羽赫默": 2,
+          "可露希尔": 2,
+          "予愿安洁莉娜": 2,
+          "隐德来希": 2,
+          "初雪": 2,
+          "史尔特尔": 2,
+          "冻河": 2,
+          "风丸": 1,
+          "云迹": 1,
+          "海沫": 1,
+          "机械师": 1,
+          "夏栎": 1,
+          "纯烬艾雅法拉": 1,
+          "截云": 1,
+          "华法琳": 1,
+          "森蚺": 1,
+          "阿米娅": 1,
+          "逻各斯": 1,
+          "夜莺": 1,
+          "耀骑士临光": 1,
+          "薇薇安娜": 1,
+          "圣聆初雪": 1,
+          "领主·Sharp": 1,
+          "赫德雷": 1,
+          "赫拉格": 1,
+          "黍": 1,
+          "深巡": 1,
+          "克莱门莎": 1,
+          "妮芙": 1,
+          "缄默德克萨斯": 1
+        },
+        "gear_on_14": {
+          "源石溶剂": 26,
+          "雪祀之衣": 23,
+          "不屈弹射器": 22,
+          "突袭手雷": 21,
+          "乌萨斯呼吸器": 19,
+          "变形同构体": 19,
+          "坚守盾牌": 15,
+          "伪装服": 12,
+          "护盾无人机": 12,
+          "谢拉格不融冰": 11,
+          "迅捷作战粮": 9,
+          "紧急调度券": 9,
+          "维式重锤": 8,
+          "奥术法阵": 8
+        },
+        "late_wave_wins": 32,
+        "unspawned_matches": 0,
+        "unspawned_units": 0
+      },
+      "matched_repeats": 200,
+      "all": {
+        "games": 200,
+        "clear": 94,
+        "survived_to_14": 187,
+        "r14": 94,
+        "r15": 34,
+        "six": 176,
+        "strategies": {
+          "band_amedic": {
+            "n": 1,
+            "clear": 0,
+            "reached": 1
+          },
+          "band_amiya": {
+            "n": 13,
+            "clear": 7,
+            "reached": 12
+          },
+          "band_bonus": {
+            "n": 7,
+            "clear": 4,
+            "reached": 5
+          },
+          "band_cannot": {
+            "n": 4,
+            "clear": 2,
+            "reached": 3
+          },
+          "band_ioleta": {
+            "n": 17,
+            "clear": 10,
+            "reached": 17
+          },
+          "band_kjerag": {
+            "n": 14,
+            "clear": 5,
+            "reached": 13
+          },
+          "band_lmlee": {
+            "n": 5,
+            "clear": 0,
+            "reached": 3
+          },
+          "band_mlynar": {
+            "n": 25,
+            "clear": 7,
+            "reached": 22
+          },
+          "band_sargon": {
+            "n": 34,
+            "clear": 19,
+            "reached": 33
+          },
+          "band_siracusa": {
+            "n": 31,
+            "clear": 16,
+            "reached": 31
+          },
+          "band_smith": {
+            "n": 20,
+            "clear": 10,
+            "reached": 19
+          },
+          "band_victoria": {
+            "n": 14,
+            "clear": 5,
+            "reached": 14
+          },
+          "band_weakness": {
+            "n": 15,
+            "clear": 9,
+            "reached": 14
+          }
+        },
+        "wilson_pct": [
+          40.2,
+          53.91
+        ],
+        "clear_by_100": [
+          45,
+          49
+        ],
+        "six_on_14": 171,
+        "mean_on_14": {
+          "hp": 16.5401,
+          "lay": 212.8503,
+          "level": 4.0909,
+          "n": 5.877,
+          "elites": 4.492,
+          "mult": 1.0,
+          "equip": 1.6257,
+          "gold": 0.1551,
+          "true": 410206.492,
+          "hammer": 0,
+          "duration": 127.6444,
+          "hp_loss": 1.5882
+        },
+        "roster_on_14": {
+          "拉普兰德": 187,
+          "伺夜": 182,
+          "复奏": 167,
+          "安洁莉娜": 163,
+          "斥罪": 138,
+          "忍冬": 138,
+          "空弦": 110,
+          "霍尔海雅": 67,
+          "奥斯塔": 57,
+          "贝洛内": 54,
+          "灰喉": 51,
+          "迷迭香": 24,
+          "鸿雪": 18,
+          "雪猎": 11,
+          "远牙": 10,
+          "折光": 8,
+          "隐德来希": 8,
+          "夏栎": 8,
+          "星源": 6,
+          "铃兰": 5,
+          "摆渡人": 5,
+          "蕾缪安": 5,
+          "风丸": 4,
+          "镜匠": 4,
+          "罗比菈塔": 4,
+          "云迹": 3,
+          "荒芜拉普兰德": 3,
+          "Mon3tr": 3,
+          "溯光星源": 3,
+          "青枳": 3,
+          "弑君者": 2,
+          "焰尾": 2,
+          "寒檀": 2,
+          "霜叶": 2,
+          "森蚺": 2,
+          "异客": 2,
+          "冻河": 2,
+          "截云": 2,
+          "赫德雷": 2,
+          "可露希尔": 2,
+          "W": 2,
+          "车尔尼": 2,
+          "魔王": 2,
+          "淬羽赫默": 2,
+          "仇白": 1,
+          "史尔特尔": 1,
+          "缄默德克萨斯": 1,
+          "山": 1,
+          "夜莺": 1,
+          "逻各斯": 1,
+          "艾雅法拉": 1,
+          "耶拉": 1,
+          "圣聆初雪": 1,
+          "纯烬艾雅法拉": 1,
+          "陨星": 1,
+          "深巡": 1,
+          "极光": 1,
+          "塞雷娅": 1,
+          "乌尔比安": 1,
+          "棘刺": 1,
+          "瑕光": 1,
+          "卡涅利安": 1
+        },
+        "gear_on_14": {
+          "源石溶剂": 37,
+          "不屈弹射器": 35,
+          "坚守盾牌": 28,
+          "雪祀之衣": 22,
+          "突袭手雷": 21,
+          "莱塔尼亚小鼓": 17,
+          "维式重锤": 15,
+          "乌萨斯呼吸器": 13,
+          "迅捷作战粮": 13,
+          "伪装服": 13,
+          "阿戈尔重刃": 12,
+          "萨尔贡浓茶": 12,
+          "卫戍推荐信": 11,
+          "不退者之盾": 11
+        },
+        "late_wave_wins": 23,
+        "unspawned_matches": 0,
+        "unspawned_units": 0,
+        "vs_seven": {
+          "survive14": {
+            "n": 200,
+            "before": 124,
+            "after": 94,
+            "lost": 44,
+            "gained": 14,
+            "pp": -15.0
+          },
+          "reached14": {
+            "n": 200,
+            "before": 182,
+            "after": 187,
+            "lost": 9,
+            "gained": 14,
+            "pp": 2.5
+          },
+          "both_reached": 173,
+          "same_boss_if_both": 173,
+          "different_strategy": 186,
+          "layers_if_both": [
+            228.7399,
+            212.0983
+          ],
+          "hp_if_both": [
+            19.0925,
+            17.0116
+          ],
+          "layers_reduced_if_both": 98,
+          "layers_increased_if_both": 72
+        }
+      },
+      "time": {
+        "games": 200,
+        "clear": 110,
+        "survived_to_14": 158,
+        "r14": 111,
+        "r15": 56,
+        "six": 179,
+        "strategies": {
+          "band_amiya": {
+            "n": 22,
+            "clear": 10,
+            "reached": 16
+          },
+          "band_bonus": {
+            "n": 18,
+            "clear": 8,
+            "reached": 12
+          },
+          "band_ioleta": {
+            "n": 35,
+            "clear": 21,
+            "reached": 28
+          },
+          "band_siracusa": {
+            "n": 95,
+            "clear": 58,
+            "reached": 79
+          },
+          "band_weakness": {
+            "n": 30,
+            "clear": 13,
+            "reached": 23
+          }
+        },
+        "wilson_pct": [
+          48.08,
+          61.74
+        ],
+        "clear_by_100": [
+          54,
+          56
+        ],
+        "six_on_14": 156,
+        "mean_on_14": {
+          "hp": 13.3291,
+          "lay": 226.2532,
+          "level": 4.2025,
+          "n": 6.0063,
+          "elites": 4.6013,
+          "mult": 1.0,
+          "equip": 1.4684,
+          "gold": 0.0633,
+          "true": 541899.8861,
+          "hammer": 0,
+          "duration": 116.8386,
+          "hp_loss": 1.2152
+        },
+        "roster_on_14": {
+          "拉普兰德": 158,
+          "伺夜": 153,
+          "复奏": 146,
+          "安洁莉娜": 142,
+          "斥罪": 126,
+          "忍冬": 102,
+          "空弦": 91,
+          "霍尔海雅": 69,
+          "贝洛内": 56,
+          "灰喉": 36,
+          "奥斯塔": 35,
+          "迷迭香": 33,
+          "荒芜拉普兰德": 14,
+          "雪猎": 12,
+          "鸿雪": 10,
+          "远牙": 8,
+          "铃兰": 8,
+          "蕾缪安": 5,
+          "星源": 4,
+          "魔王": 4,
+          "溯光星源": 3,
+          "纯烬艾雅法拉": 3,
+          "折光": 3,
+          "缄默德克萨斯": 3,
+          "淬羽赫默": 2,
+          "夏栎": 2,
+          "予愿安洁莉娜": 2,
+          "Mon3tr": 2,
+          "承曦格雷伊": 2,
+          "镜匠": 2,
+          "截云": 2,
+          "隐德来希": 2,
+          "风丸": 1,
+          "森蚺": 1,
+          "机械师": 1,
+          "帕拉斯": 1,
+          "圣聆初雪": 1,
+          "旅骨": 1,
+          "卡涅利安": 1,
+          "史尔特尔": 1,
+          "青枳": 1,
+          "逻各斯": 1,
+          "夕": 1,
+          "冻河": 1,
+          "华法琳": 1,
+          "阿米娅": 1,
+          "白铁": 1,
+          "夜莺": 1,
+          "锏": 1,
+          "初雪": 1,
+          "烈夏": 1,
+          "可露希尔": 1,
+          "霜叶": 1,
+          "奥尔佳": 1,
+          "深巡": 1,
+          "遥": 1
+        },
+        "gear_on_14": {
+          "不屈弹射器": 29,
+          "源石溶剂": 21,
+          "雪祀之衣": 20,
+          "变形同构体": 18,
+          "突袭手雷": 15,
+          "坚守盾牌": 15,
+          "维式重锤": 14,
+          "阿戈尔重刃": 13,
+          "迅捷作战粮": 12,
+          "灵巧涡轮手套": 11,
+          "伪装服": 11,
+          "乌萨斯呼吸器": 10,
+          "护盾无人机": 9,
+          "伊比利亚骨刺刀": 8
+        },
+        "late_wave_wins": 29,
+        "unspawned_matches": 83,
+        "unspawned_units": 111,
+        "vs_seven": {
+          "survive14": {
+            "n": 200,
+            "before": 124,
+            "after": 110,
+            "lost": 30,
+            "gained": 16,
+            "pp": -7.0
+          },
+          "reached14": {
+            "n": 200,
+            "before": 182,
+            "after": 158,
+            "lost": 27,
+            "gained": 3,
+            "pp": -12.0
+          },
+          "both_reached": 155,
+          "same_boss_if_both": 155,
+          "different_strategy": 0,
+          "layers_if_both": [
+            228.1226,
+            226.1032
+          ],
+          "hp_if_both": [
+            20.0258,
+            13.4
+          ],
+          "layers_reduced_if_both": 66,
+          "layers_increased_if_both": 51
+        },
+        "including_ot": {
+          "n": 200,
+          "before": 124,
+          "after": 89,
+          "lost": 44,
+          "gained": 9,
+          "pp": -17.5
+        },
+        "including_ot_ceil": 89
+      },
+      "own": {
+        "games": 200,
+        "clear": 97,
+        "survived_to_14": 180,
+        "r14": 97,
+        "r15": 33,
+        "six": 190,
+        "strategies": {
+          "band_amiya": {
+            "n": 22,
+            "clear": 11,
+            "reached": 21
+          },
+          "band_bonus": {
+            "n": 18,
+            "clear": 9,
+            "reached": 13
+          },
+          "band_ioleta": {
+            "n": 35,
+            "clear": 19,
+            "reached": 31
+          },
+          "band_siracusa": {
+            "n": 95,
+            "clear": 46,
+            "reached": 91
+          },
+          "band_weakness": {
+            "n": 30,
+            "clear": 12,
+            "reached": 24
+          }
+        },
+        "wilson_pct": [
+          41.67,
+          55.39
+        ],
+        "clear_by_100": [
+          49,
+          48
+        ],
+        "six_on_14": 176,
+        "mean_on_14": {
+          "hp": 18.1056,
+          "lay": 205.0056,
+          "level": 4.2944,
+          "n": 6.0333,
+          "elites": 4.5833,
+          "mult": 1.0,
+          "equip": 1.3389,
+          "gold": 0.0667,
+          "true": 542327.3222,
+          "hammer": 0,
+          "duration": 127.4806,
+          "hp_loss": 1.3222
+        },
+        "roster_on_14": {
+          "拉普兰德": 180,
+          "伺夜": 172,
+          "安洁莉娜": 171,
+          "复奏": 163,
+          "斥罪": 145,
+          "忍冬": 110,
+          "空弦": 99,
+          "霍尔海雅": 81,
+          "贝洛内": 75,
+          "灰喉": 44,
+          "奥斯塔": 31,
+          "迷迭香": 28,
+          "荒芜拉普兰德": 17,
+          "雪猎": 12,
+          "魔王": 10,
+          "鸿雪": 9,
+          "铃兰": 8,
+          "Mon3tr": 7,
+          "蕾缪安": 6,
+          "溯光星源": 6,
+          "远牙": 6,
+          "折光": 6,
+          "隐德来希": 4,
+          "星源": 4,
+          "摆渡人": 3,
+          "可露希尔": 3,
+          "镜匠": 3,
+          "淬羽赫默": 2,
+          "机械师": 2,
+          "帕拉斯": 2,
+          "予愿安洁莉娜": 2,
+          "史尔特尔": 2,
+          "冻河": 2,
+          "纯烬艾雅法拉": 2,
+          "风丸": 1,
+          "云迹": 1,
+          "海沫": 1,
+          "渡桥": 1,
+          "夏栎": 1,
+          "初雪": 1,
+          "截云": 1,
+          "逻各斯": 1,
+          "夕": 1,
+          "森蚺": 1,
+          "阿米娅": 1,
+          "弑君者": 1,
+          "夜莺": 1,
+          "耀骑士临光": 1,
+          "圣聆初雪": 1,
+          "领主·Sharp": 1,
+          "赫德雷": 1,
+          "赫拉格": 1,
+          "棘刺": 1,
+          "深巡": 1,
+          "克莱门莎": 1,
+          "遥": 1,
+          "缄默德克萨斯": 1
+        },
+        "gear_on_14": {
+          "源石溶剂": 26,
+          "不屈弹射器": 25,
+          "突袭手雷": 17,
+          "乌萨斯呼吸器": 16,
+          "变形同构体": 16,
+          "雪祀之衣": 15,
+          "伪装服": 12,
+          "坚守盾牌": 12,
+          "不退者之盾": 10,
+          "谢拉格不融冰": 10,
+          "迅捷作战粮": 9,
+          "阿戈尔重刃": 9,
+          "聚合急救箱": 7,
+          "萨尔贡浓茶": 7
+        },
+        "late_wave_wins": 30,
+        "unspawned_matches": 0,
+        "unspawned_units": 0,
+        "vs_seven": {
+          "survive14": {
+            "n": 200,
+            "before": 124,
+            "after": 97,
+            "lost": 32,
+            "gained": 5,
+            "pp": -13.5
+          },
+          "reached14": {
+            "n": 200,
+            "before": 182,
+            "after": 180,
+            "lost": 5,
+            "gained": 3,
+            "pp": -1.0
+          },
+          "both_reached": 177,
+          "same_boss_if_both": 177,
+          "different_strategy": 0,
+          "layers_if_both": [
+            227.9774,
+            204.7458
+          ],
+          "hp_if_both": [
+            19.3107,
+            18.3446
+          ],
+          "layers_reduced_if_both": 167,
+          "layers_increased_if_both": 5
+        },
+        "including_ot": {
+          "n": 200,
+          "before": 124,
+          "after": 85,
+          "lost": 43,
+          "gained": 4,
+          "pp": -19.5
+        },
+        "including_ot_ceil": 85
+      },
+      "front": {
+        "games": 200,
+        "clear": 125,
+        "survived_to_14": 182,
+        "r14": 125,
+        "r15": 51,
+        "six": 192,
+        "strategies": {
+          "band_amiya": {
+            "n": 22,
+            "clear": 13,
+            "reached": 21
+          },
+          "band_bonus": {
+            "n": 18,
+            "clear": 10,
+            "reached": 14
+          },
+          "band_ioleta": {
+            "n": 35,
+            "clear": 23,
+            "reached": 30
+          },
+          "band_siracusa": {
+            "n": 95,
+            "clear": 63,
+            "reached": 91
+          },
+          "band_weakness": {
+            "n": 30,
+            "clear": 16,
+            "reached": 26
+          }
+        },
+        "wilson_pct": [
+          55.61,
+          68.91
+        ],
+        "clear_by_100": [
+          61,
+          64
+        ],
+        "six_on_14": 180,
+        "mean_on_14": {
+          "hp": 18.7802,
+          "lay": 222.9341,
+          "level": 4.3187,
+          "n": 6.022,
+          "elites": 4.533,
+          "mult": 1.0,
+          "equip": 1.3626,
+          "gold": 0.0495,
+          "true": 549986.3077,
+          "hammer": 0,
+          "duration": 119.8132,
+          "hp_loss": 1.2143
+        },
+        "roster_on_14": {
+          "拉普兰德": 182,
+          "伺夜": 174,
+          "安洁莉娜": 173,
+          "复奏": 166,
+          "斥罪": 148,
+          "忍冬": 111,
+          "空弦": 103,
+          "贝洛内": 80,
+          "霍尔海雅": 80,
+          "灰喉": 42,
+          "迷迭香": 33,
+          "奥斯塔": 26,
+          "荒芜拉普兰德": 19,
+          "鸿雪": 14,
+          "雪猎": 12,
+          "魔王": 8,
+          "折光": 7,
+          "蕾缪安": 7,
+          "溯光星源": 5,
+          "远牙": 5,
+          "Mon3tr": 5,
+          "镜匠": 4,
+          "铃兰": 4,
+          "星源": 3,
+          "弑君者": 2,
+          "摆渡人": 2,
+          "云迹": 2,
+          "淬羽赫默": 2,
+          "帕拉斯": 2,
+          "可露希尔": 2,
+          "予愿安洁莉娜": 2,
+          "隐德来希": 2,
+          "初雪": 2,
+          "史尔特尔": 2,
+          "逻各斯": 2,
+          "冻河": 2,
+          "风丸": 1,
+          "海沫": 1,
+          "机械师": 1,
+          "夏栎": 1,
+          "纯烬艾雅法拉": 1,
+          "截云": 1,
+          "夕": 1,
+          "森蚺": 1,
+          "阿米娅": 1,
+          "夜莺": 1,
+          "薇薇安娜": 1,
+          "圣聆初雪": 1,
+          "领主·Sharp": 1,
+          "赫德雷": 1,
+          "赫拉格": 1,
+          "黍": 1,
+          "深巡": 1,
+          "克莱门莎": 1,
+          "妮芙": 1,
+          "缄默德克萨斯": 1,
+          "霜叶": 1
+        },
+        "gear_on_14": {
+          "源石溶剂": 25,
+          "雪祀之衣": 24,
+          "不屈弹射器": 22,
+          "变形同构体": 20,
+          "突袭手雷": 17,
+          "乌萨斯呼吸器": 16,
+          "伪装服": 12,
+          "坚守盾牌": 12,
+          "谢拉格不融冰": 11,
+          "护盾无人机": 9,
+          "奥术法阵": 9,
+          "阿戈尔重刃": 9,
+          "莱塔尼亚小鼓": 8,
+          "维式重锤": 8
+        },
+        "late_wave_wins": 36,
+        "unspawned_matches": 0,
+        "unspawned_units": 0,
+        "vs_seven": {
+          "survive14": {
+            "n": 200,
+            "before": 124,
+            "after": 125,
+            "lost": 1,
+            "gained": 2,
+            "pp": 0.5
+          },
+          "reached14": {
+            "n": 200,
+            "before": 182,
+            "after": 182,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "both_reached": 182,
+          "same_boss_if_both": 182,
+          "different_strategy": 0,
+          "layers_if_both": [
+            228.4725,
+            222.9341
+          ],
+          "hp_if_both": [
+            18.8626,
+            18.7802
+          ],
+          "layers_reduced_if_both": 44,
+          "layers_increased_if_both": 4
+        },
+        "including_ot": {
+          "n": 200,
+          "before": 124,
+          "after": 105,
+          "lost": 19,
+          "gained": 0,
+          "pp": -9.5
+        },
+        "including_ot_ceil": 105
+      },
+      "replay": {
+        "games": 200,
+        "reached": 182,
+        "clear": 124,
+        "effects": {
+          "base": {
+            "n": 200,
+            "before": 124,
+            "after": 124,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 107,
+              "lost": 17,
+              "gained": 0,
+              "pp": -8.5
+            },
+            "including_ot_ceil": 107,
+            "changed_battles": 0,
+            "avg_boss_fraction": 0.8999,
+            "avg_true": 558240.5275
+          },
+          "immune": {
+            "n": 200,
+            "before": 124,
+            "after": 118,
+            "lost": 6,
+            "gained": 0,
+            "pp": -3.0,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 109,
+              "lost": 15,
+              "gained": 0,
+              "pp": -7.5
+            },
+            "including_ot_ceil": 109,
+            "changed_battles": 84,
+            "avg_boss_fraction": 0.8871,
+            "avg_true": 551600.1978
+          },
+          "attack_scale": {
+            "n": 200,
+            "before": 124,
+            "after": 85,
+            "lost": 39,
+            "gained": 0,
+            "pp": -19.5,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 71,
+              "lost": 53,
+              "gained": 0,
+              "pp": -26.5
+            },
+            "including_ot_ceil": 70,
+            "changed_battles": 182,
+            "avg_boss_fraction": 0.8169,
+            "avg_true": 649113.0549
+          },
+          "finer": {
+            "n": 200,
+            "before": 124,
+            "after": 128,
+            "lost": 3,
+            "gained": 7,
+            "pp": 2.0,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 117,
+              "lost": 11,
+              "gained": 4,
+              "pp": -3.5
+            },
+            "including_ot_ceil": 116,
+            "changed_battles": 182,
+            "avg_boss_fraction": 0.9147,
+            "avg_true": 578065.0055
+          },
+          "fear": {
+            "n": 200,
+            "before": 124,
+            "after": 118,
+            "lost": 6,
+            "gained": 0,
+            "pp": -3.0,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 108,
+              "lost": 16,
+              "gained": 0,
+              "pp": -8.0
+            },
+            "including_ot_ceil": 108,
+            "changed_battles": 72,
+            "avg_boss_fraction": 0.8883,
+            "avg_true": 553389.7033
+          },
+          "prd": {
+            "n": 200,
+            "before": 124,
+            "after": 124,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 108,
+              "lost": 16,
+              "gained": 0,
+              "pp": -8.0
+            },
+            "including_ot_ceil": 107,
+            "changed_battles": 89,
+            "avg_boss_fraction": 0.8996,
+            "avg_true": 549666.9011
+          },
+          "types": {
+            "n": 200,
+            "before": 124,
+            "after": 113,
+            "lost": 11,
+            "gained": 0,
+            "pp": -5.5,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 100,
+              "lost": 24,
+              "gained": 0,
+              "pp": -12.0
+            },
+            "including_ot_ceil": 100,
+            "changed_battles": 91,
+            "avg_boss_fraction": 0.8772,
+            "avg_true": 362019.6264
+          },
+          "stop": {
+            "n": 200,
+            "before": 124,
+            "after": 121,
+            "lost": 4,
+            "gained": 1,
+            "pp": -1.5,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 108,
+              "lost": 17,
+              "gained": 1,
+              "pp": -8.0
+            },
+            "including_ot_ceil": 108,
+            "changed_battles": 145,
+            "avg_boss_fraction": 0.8924,
+            "avg_true": 538286.011
+          },
+          "lap_stun": {
+            "n": 200,
+            "before": 124,
+            "after": 122,
+            "lost": 2,
+            "gained": 0,
+            "pp": -1.0,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 108,
+              "lost": 16,
+              "gained": 0,
+              "pp": -8.0
+            },
+            "including_ot_ceil": 108,
+            "changed_battles": 15,
+            "avg_boss_fraction": 0.8988,
+            "avg_true": 556994.1868
+          },
+          "stop_immune": {
+            "n": 200,
+            "before": 124,
+            "after": 115,
+            "lost": 10,
+            "gained": 1,
+            "pp": -4.5,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 106,
+              "lost": 19,
+              "gained": 1,
+              "pp": -9.0
+            },
+            "including_ot_ceil": 106,
+            "changed_battles": 161,
+            "avg_boss_fraction": 0.8802,
+            "avg_true": 532563.022
+          },
+          "linked": {
+            "n": 200,
+            "before": 124,
+            "after": 105,
+            "lost": 19,
+            "gained": 0,
+            "pp": -9.5,
+            "including_ot": {
+              "n": 200,
+              "before": 124,
+              "after": 97,
+              "lost": 27,
+              "gained": 0,
+              "pp": -13.5
+            },
+            "including_ot_ceil": 97,
+            "changed_battles": 182,
+            "avg_boss_fraction": 0.8564,
+            "avg_true": 333519.3626
+          }
+        },
+        "max_main_hit": 46530.4,
+        "late_kill_wins": 29,
+        "late_but_survived": 12,
+        "lost_even_without_leaks": 16,
+        "lost_even_with_5s_grace": 14,
+        "exposure_6": {
+          "special": {
+            "n": 91,
+            "before": 62,
+            "after": 62,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "ordinary": {
+            "n": 90,
+            "before": 62,
+            "after": 62,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          }
+        },
+        "ordinary_rounds": {
+          "screened": 896,
+          "loss_increased": 798,
+          "games_affected": 196,
+          "rounds_with_unspawned": 99,
+          "total_added": 1878,
+          "added_excluding_unspawned": 1768,
+          "by_round": {
+            "2": 104,
+            "5": 130,
+            "1": 19,
+            "3": 54,
+            "4": 113,
+            "6": 123,
+            "8": 85,
+            "7": 92,
+            "9": 27,
+            "10": 39,
+            "13": 5,
+            "11": 6,
+            "12": 1
+          },
+          "total": 2571,
+          "past_limit": 871
+        },
+        "bosses": {
+          "enemy_1521_dslily": {
+            "n": 18,
+            "before": 7,
+            "after": 6,
+            "lost": 1,
+            "gained": 0,
+            "pp": -5.556
+          },
+          "enemy_2124_dyjsfg": {
+            "n": 13,
+            "before": 11,
+            "after": 10,
+            "lost": 1,
+            "gained": 0,
+            "pp": -7.692
+          },
+          "enemy_9013_acstmk": {
+            "n": 19,
+            "before": 12,
+            "after": 7,
+            "lost": 5,
+            "gained": 0,
+            "pp": -26.316
+          },
+          "enemy_9017_achunt": {
+            "n": 23,
+            "before": 20,
+            "after": 17,
+            "lost": 3,
+            "gained": 0,
+            "pp": -13.043
+          },
+          "enemy_9021_acduml": {
+            "n": 19,
+            "before": 10,
+            "after": 7,
+            "lost": 3,
+            "gained": 0,
+            "pp": -15.789
+          },
+          "enemy_9029_acfnc": {
+            "n": 17,
+            "before": 17,
+            "after": 17,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "enemy_9032_aclionk": {
+            "n": 14,
+            "before": 9,
+            "after": 8,
+            "lost": 1,
+            "gained": 0,
+            "pp": -7.143
+          },
+          "enemy_9033_acdeer": {
+            "n": 18,
+            "before": 7,
+            "after": 5,
+            "lost": 2,
+            "gained": 0,
+            "pp": -11.111
+          },
+          "enemy_9035_acspider": {
+            "n": 23,
+            "before": 14,
+            "after": 13,
+            "lost": 1,
+            "gained": 0,
+            "pp": -4.348
+          },
+          "enemy_9037_aceel": {
+            "n": 18,
+            "before": 17,
+            "after": 17,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          }
+        },
+        "awards": {
+          "伺夜": {
+            "active_rounds": 1313,
+            "affected_games": 190,
+            "witness_layers": 14389,
+            "own_layers": 10404,
+            "changed_rounds": 698
+          },
+          "荒芜拉普兰德": {
+            "active_rounds": 43,
+            "affected_games": 17,
+            "witness_layers": 736,
+            "own_layers": 312,
+            "changed_rounds": 35
+          }
+        },
+        "claims": {
+          "matches": 194,
+          "unit_rounds": 1284,
+          "witness_over_own": 1284,
+          "own_over_witness": 0,
+          "by_name": {
+            "伺夜": 1244,
+            "荒芜拉普兰德": 40
+          }
+        },
+        "fox": {
+          "with_targets": 125,
+          "not_in_front": 118,
+          "matches": 50
+        },
+        "band": {
+          "variant": {
+            "n": 91,
+            "before": 62,
+            "after": 51,
+            "lost": 11,
+            "gained": 0,
+            "pp": -12.088
+          },
+          "base_true": 776533.8022,
+          "distinct_true": 384092.0
+        },
+        "ordinary": {
+          "fear": {
+            "n": 90,
+            "before": 62,
+            "after": 56,
+            "lost": 6,
+            "gained": 0,
+            "pp": -6.667
+          },
+          "prd": {
+            "n": 90,
+            "before": 62,
+            "after": 62,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "base_true": 343724.4444,
+          "prd_true": 326386.6667
+        }
+      },
+      "strength": {
+        "flat_growth": {
+          "n": 200,
+          "before": 124,
+          "after": 49,
+          "lost": 75,
+          "gained": 0,
+          "pp": -37.5
+        },
+        "no_equipment_atk_or_six": {
+          "n": 200,
+          "before": 124,
+          "after": 101,
+          "lost": 23,
+          "gained": 0,
+          "pp": -11.5
+        }
+      },
+      "status_streams": [
+        {
+          "stream": 0,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 384092.0
+        },
+        {
+          "stream": 1,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 388339.033
+        },
+        {
+          "stream": 2,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 390597.2747
+        },
+        {
+          "stream": 3,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 386910.6374
+        },
+        {
+          "stream": 4,
+          "n": 91,
+          "base": 62,
+          "clear": 52,
+          "mean_true": 387060.0
+        },
+        {
+          "stream": 5,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 382948.9231
+        },
+        {
+          "stream": 6,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 385827.4725
+        },
+        {
+          "stream": 7,
+          "n": 91,
+          "base": 62,
+          "clear": 51,
+          "mean_true": 386872.3077
+        }
+      ],
+      "cutoff": {
+        "rerun": 83,
+        "reached": 160,
+        "vs_base": {
+          "n": 200,
+          "before": 124,
+          "after": 111,
+          "lost": 30,
+          "gained": 17,
+          "pp": -6.5
+        },
+        "including_ot": {
+          "n": 200,
+          "before": 124,
+          "after": 89,
+          "lost": 43,
+          "gained": 8,
+          "pp": -17.5
+        },
+        "vs_time": {
+          "n": 200,
+          "before": 110,
+          "after": 111,
+          "lost": 4,
+          "gained": 5,
+          "pp": 0.5
+        }
+      },
+      "combined": {
+        "base": {
+          "clear": {
+            "n": 200,
+            "before": 124,
+            "after": 124,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "with_ot": {
+            "n": 200,
+            "before": 124,
+            "after": 107,
+            "lost": 17,
+            "gained": 0,
+            "pp": -8.5
+          },
+          "joint": {
+            "n": 200,
+            "before": 124,
+            "after": 107,
+            "lost": 17,
+            "gained": 0,
+            "pp": -8.5
+          },
+          "joint_ot": {
+            "n": 200,
+            "before": 124,
+            "after": 101,
+            "lost": 23,
+            "gained": 0,
+            "pp": -11.5
+          }
+        },
+        "own": {
+          "clear": {
+            "n": 200,
+            "before": 124,
+            "after": 97,
+            "lost": 32,
+            "gained": 5,
+            "pp": -13.5
+          },
+          "with_ot": {
+            "n": 200,
+            "before": 124,
+            "after": 85,
+            "lost": 43,
+            "gained": 4,
+            "pp": -19.5
+          },
+          "joint": {
+            "n": 200,
+            "before": 124,
+            "after": 89,
+            "lost": 39,
+            "gained": 4,
+            "pp": -17.5
+          },
+          "joint_ot": {
+            "n": 200,
+            "before": 124,
+            "after": 69,
+            "lost": 57,
+            "gained": 2,
+            "pp": -27.5
+          }
+        }
+      },
+      "holdout": {
+        "base": {
+          "clear": {
+            "n": 100,
+            "before": 52,
+            "after": 52,
+            "lost": 0,
+            "gained": 0,
+            "pp": 0.0
+          },
+          "with_ot": {
+            "n": 100,
+            "before": 52,
+            "after": 47,
+            "lost": 5,
+            "gained": 0,
+            "pp": -5.0
+          },
+          "joint": {
+            "n": 100,
+            "before": 52,
+            "after": 48,
+            "lost": 5,
+            "gained": 1,
+            "pp": -4.0
+          },
+          "joint_ot": {
+            "n": 100,
+            "before": 52,
+            "after": 42,
+            "lost": 10,
+            "gained": 0,
+            "pp": -10.0
+          }
+        },
+        "own": {
+          "clear": {
+            "n": 100,
+            "before": 52,
+            "after": 47,
+            "lost": 7,
+            "gained": 2,
+            "pp": -5.0
+          },
+          "with_ot": {
+            "n": 100,
+            "before": 52,
+            "after": 41,
+            "lost": 11,
+            "gained": 0,
+            "pp": -11.0
+          },
+          "joint": {
+            "n": 100,
+            "before": 52,
+            "after": 46,
+            "lost": 8,
+            "gained": 2,
+            "pp": -6.0
+          },
+          "joint_ot": {
+            "n": 100,
+            "before": 52,
+            "after": 38,
+            "lost": 14,
+            "gained": 0,
+            "pp": -14.0
+          }
+        }
+      }
+    }
+  },
+  "versions": {
+    "python": "3.14.0",
+    "ort": "1.31.1",
+    "numpy": "2.3.5",
+    "hashseed": "0",
+    "batch": 10
+  },
+  "local_inputs": {
+    "covenant_bar_digits.json": "86ee70ad22c603253fa2c02ce7333fce69cb0e443c1fdb577010e7d02bc1a343",
+    "covenant_effects.json": "aeff03acf3e39823c0e615510b80cbfef5f1ae1d28f0b45bab007d531b3cc85b",
+    "covenants.json": "e54f7d0de4015580fb1cf5d22890d7cd3c3c06802e21211f761ab51f41986b42",
+    "equipment.json": "bd2bf930df93d136c503d8181d14e7b656cbfa38460e65f7deb25ce23ccc1c73",
+    "equipment_effects.json": "2481cc34dd437b7a80818bb7b523df3a81d85aa28d752a5999291d1f6f8c84c6",
+    "garrison_board_refs.json": "3c97123281122b781c4f070ff1cd511bd3afd99a2a387f015836bea62ea13f04",
+    "garrison_maps.json": "654639d1f8c28f23f9b869b5977bd12800ebddbc680ace3652a485cb9eba70df",
+    "garrison_spawns.json": "68e64b76b6df4089c987189dd279dc3ec802aed1ab65b87318016f951b9b2ff2",
+    "operator_profiles.json": "6095c9470adcac199cb9c975dc2eda0cecc52d96c0af1f96f2f31e6b6911cbd8",
+    "operators.json": "a70873a9bcba0871590a54a2960466230caa46ea37655567fff228264595b401",
+    "round_income.json": "42d3502fe5173e12b22587de7fd70064289ed6d7f3b6a5312b41aa780def1fd2",
+    "strategies.json": "6d0244f9cb9fa79eabca78b03a5d9da1633b4f0bc99c39279c1fbdb889c6e7fe",
+    "summons.json": "9185f2c76d0c98dcd5836ab95466d817e0420ba16a3f3f2328abad2a8036d55c"
+  },
+  "exports": {
+    "games.csv": "7f28ebb0c9d48e772108e6f9eac2a9861b5af5830a202bb8ef8db40a0d7f4efe",
+    "battles.csv": "ab4acdbd091919fb192c9a7f3a68f6a38b49e88c771c1271856ac9cf1f6e2d89",
+    "actions.jsonl": "b42538f75146d4aa813be281b332691d3fcf716aa9e4e9c28fc9bec06e808268",
+    "credits.csv": "f13787d8e81a5f0f736975dbd1e62d822463ff61b089020162b20cdaa8b63f74",
+    "strength.csv": "d6f17440cfb907c0bf74abead929e0780f4da925a04950cdb9c691df27964bbb",
+    "status.csv": "2a23497abba9234ec5cad79c1fb17af0f86a23b4cbe20da2f2ad2f1c077acb55",
+    "cutoff.csv": "eb9542568db2a5cade913914f010ffc262213268e97df2453bcf2a1a16ff41e9",
+    "combined.csv": "9f97d0e75cd5115b24c53b21c3c878412fbce1535abf68723228fd663e4b2ef8",
+    "holdout.csv": "736d0d3b3e5e851e93be2197ccc55f966eab535b5ab78ff462fd6228d8dc4071",
+    "ordinary.csv": "30fb86b090957df1ec483e8b114cb92c74247a212d94c14a51b01f6e1bf0ca33"
+  },
+  "scripts": {
+    "checks.py": "415fb0a12e31363eaf2424d29544874f300853712476587a998d2163acf62ebf",
+    "combined.py": "7cb597a7f237b3f62af7ac9c7fa18a4939c17c075bc6171b67bb8547677c02ca",
+    "cutoff.py": "cd9f39927e17866eed6995a540264fdc4bd8aba0c8fd21495e8594b75fabfdae",
+    "evaluate.py": "e77b8b0e0916de7522d77adeff89db8b4eebda9761aa37edf7bd5ce1b169f52a",
+    "holdout.py": "4e761257ae880f0188b22f745883c4cc314fa96a7b28ed344e264cb0151a277b",
+    "reference.py": "7c81b3eb825b4ccafda1f76bd2cccb3d709509cab51c7c26da91be3d096ac0cc",
+    "replay.py": "229f63119405185ede85689c4dc880f7530ebd066682b99af28dfb8699fc5705",
+    "status_trials.py": "db4a61b55701353d5f6070885cc9b7a68bdc30b1b259ac554be87b99a285a946",
+    "strength.py": "61878728bc6885c6388a8563db7a8e8af3de9a87d5a8cab837618646075e9921",
+    "summarize.py": "44d16bba6cf94fd47069aaab926aab03ad59356a02a1f52827e461f274f6a513",
+    "variants.py": "51ac3bf0ab61edf00d3e565d4f1b3fe31908dd58e07f629f0f231dc8842e5761",
+    "verify.py": "c70b42319279a2e2300768cac01848a5fa291d032eca4d185e4c45fee5469037"
+  }
+}

@@ -10,6 +10,7 @@ import pytest
 from agent.actions import NativeMaaActions
 from agent.main import _BoardDeployment, _CardChangedBeforeTouch, _ShopPurchase
 from agent.onnx_brain import ACT_BUY_START, ACT_END_TURTLE, ACT_REFRESH
+from agent.vision import OcrBox
 from test_live_guards import CFG, ShopSlotReading, _r3_purchase, game, screen
 
 
@@ -64,7 +65,8 @@ def test_unknown_round_rereads_shop_before_any_gesture(game, recovers):
         assert "人工接管" in result["reason"]
 
 
-def test_win32_unpaid_changed_card_does_not_ready_or_acknowledge_dialog(game):
+@pytest.mark.parametrize("label", ["", "购买"])
+def test_win32_unpaid_changed_card_does_not_ready_or_acknowledge_dialog(game, label):
     ctrl, brain, device = game
     p, _, selected, _ = _r3_purchase(game, name="摆渡人", slot=4)
     p.state.round_num = ctrl._last_turn_round = 2
@@ -72,12 +74,15 @@ def test_win32_unpaid_changed_card_does_not_ready_or_acknowledge_dialog(game):
     selected[540:700, 774:894] = (180, 200, 0)
     device.on_click = lambda sim, xy: setattr(sim, "image", selected)
     ctrl.vision.has_detail_panel = Mock(return_value=False)
-    ctrl.vision.purchase_confirm_point = Mock(return_value=None)
+    # #9 保留实际确认判定，空结果与高分残字都应走只读核对、阻止空场就绪。
+    del ctrl.vision.purchase_confirm_point
+    ctrl.vision._custom_ocr_fn = Mock(return_value=[OcrBox(label, 841, 673, 38, 20)] if label else [])
     brain.predict_action = Mock(return_value=(ACT_BUY_START + 4, 1.0))
     brain.apply_shadow_action = Mock()
     result = ctrl.execute_rest_turn(p.context, device, AUTO)
     assert "阻止自动就绪" in result["reason"] and ctrl.read_manual_control()["paused"]
     assert device.clicks == [(834, 636)] and not device.swipes
+    assert ctrl.vision._custom_ocr_fn.called
     assert ctrl.vision.read_money.call_count == 3
     for call in ctrl.vision.read_state.call_args_list[-2:]:
         assert call.kwargs["read_shop"] and not call.kwargs.get("controls_only")

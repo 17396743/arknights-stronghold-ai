@@ -145,6 +145,36 @@ def test_duplicate_name_can_split_next_to_icon(vision, second, allowed):
     assert vision.same_highlighted_operator(None, before, after, card) is allowed
 
 
+@pytest.mark.parametrize("change", ["glow", "wrong_name", "price", "portrait", "same_blue", "unknown", "other_panel"])
+def test_classic_gold_sweep_compares_tag_edges_and_local_name(vision, monkeypatch, change):
+    from agent import classic_shop
+
+    before = np.full((720, 1280, 3), 40, dtype=np.uint8)
+    card = ShopSlotReading(4, "承曦格雷伊", "operator", price=3, uncertain=change == "unknown",
+                           norm_rect=[774/1280, 523/720, 154/1280, 187/720])
+    rng = np.random.default_rng(6)
+    before[523:710, 774:928] = rng.integers(0, 172, (187, 154, 3), dtype=np.uint8)
+    after = before.copy()
+    tile = after[523:710, 774:928]
+    tile[24:] += np.uint8([0, 43, 75])
+    tile[:19, :55] += np.uint8([0, 24, 41])
+    if change == "price":
+        tile[3:16, 70:83] = 0
+    if change == "portrait":
+        tile[36:117, 42:100] = 100
+    if change == "same_blue":
+        tile[36:117, 42:100, 1:] = 100
+    monkeypatch.setattr(classic_shop, "panel_scale",
+                        lambda frame, geo: None if change == "other_panel" and frame is after else 1.0)
+
+    def read(img, roi):
+        assert roi == classic_shop.name_rect(PixelRect(774, 523, 154, 187))
+        return [OcrBox("承曦格雷伊" if change != "wrong_name" else "格雷伊", roi.x+3, roi.y, 93, 20)]
+
+    vision._custom_ocr_fn = read
+    assert vision.same_highlighted_operator(None, before, after, card) is (change == "glow")
+
+
 def test_purchase_card_vacated_requires_transition_to_blue_placeholder(vision):
     before, after = _shop(), _shop()
     tile = after[391:535, 702:818]

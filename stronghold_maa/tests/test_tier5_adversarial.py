@@ -487,7 +487,16 @@ class TestTier5Adversarial(unittest.TestCase):
                 meta_elapsed = time.perf_counter() - t0
             self.assertLess(meta_elapsed, 15.0, f"冷态 get_meta 耗时过长: {meta_elapsed:.3f}s")
 
-            models_by_name = {m["name"]: m for m in meta["models"]}
+            virtual = [m["id"] for m in meta["models"] if m.get("virtual")]
+            expected_virtual: list[str] = []
+            if wctrl.get_alphaark_damaztic_status().get("available"):
+                expected_virtual.append("alphaark_damaztic")
+            if wctrl.get_alphaark_bloodwolf_status().get("available"):
+                expected_virtual.append("alphaark_bloodwolf")
+            if meta.get("alphaark", {}).get("available"):
+                expected_virtual.append("alphaark")
+            self.assertEqual(virtual, expected_virtual)
+            models_by_name = {m["name"]: m for m in meta["models"] if not m.get("virtual")}
             self.assertEqual(len(models_by_name), len(real_models))
             v7_items = [m for nm, m in models_by_name.items() if nm.endswith("_v7_grid.onnx")]
             self.assertEqual(len(v7_items), 10)
@@ -616,7 +625,7 @@ class TestTier5Adversarial(unittest.TestCase):
     def test_t5e_onnx_runtime_error_falls_back_to_rule_teacher(self) -> None:
         v7_model = MAA_ROOT / "models" / "kjerag_v7_grid.onnx"
         self.assertTrue(v7_model.is_file(), f"缺少模型文件: {v7_model}")
-        brain = OnnxStrongholdBrain(brain_mode="onnx", model_path=v7_model, data_dir=RL_DATA_DIR)
+        brain = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=v7_model, data_dir=RL_DATA_DIR)
         self.assertIsNotNone(brain.session)
         self.assertTrue(brain.is_v7_tile_model)
 
@@ -643,7 +652,7 @@ class TestTier5Adversarial(unittest.TestCase):
                 raise RuntimeError("ORT runtime error: simulated op failure")
 
         # 1) 开局选策回退规则老师
-        b1 = OnnxStrongholdBrain(brain_mode="onnx", model_path=v7_model, data_dir=RL_DATA_DIR)
+        b1 = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=v7_model, data_dir=RL_DATA_DIR)
         self.assertIsNotNone(b1.session)
         b1.session = _FailingSession()
         cands = ["band_amiya", "band_bonus", "band_weakness"]
@@ -654,7 +663,7 @@ class TestTier5Adversarial(unittest.TestCase):
         self.assertFalse(b1.is_v7_tile_model)
 
         # 2) V7 逐格摆位回退 TacticalPlacer
-        b2 = OnnxStrongholdBrain(brain_mode="onnx", model_path=v7_model, data_dir=RL_DATA_DIR)
+        b2 = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=v7_model, data_dir=RL_DATA_DIR)
         b2.apply_memory_override(
             {
                 "round": 4,

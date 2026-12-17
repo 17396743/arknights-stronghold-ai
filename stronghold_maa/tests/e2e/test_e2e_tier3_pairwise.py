@@ -142,7 +142,7 @@ def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root
 
 
 def test_t3_02_f2_x_f4_dedup_brain_modes_with_2801_strategies(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T3-02 (F2×F4): 去重后脑模式 (onnx/rule/astra/nana)、专精阵营置顶星标与 2.8.01 新策略经 UI 点击启动透传及 teacher 兼容别名校验。"""
+    """T3-02 (F2×F4): 去重后脑模式 (onnx/astra/nana)、专精阵营置顶星标与 2.8.01 新策略经 UI 点击启动透传及 teacher 兼容别名校验。"""
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for(
         "document.querySelectorAll('#selStrategy option').length > 16 "
@@ -150,11 +150,11 @@ def test_t3_02_f2_x_f4_dedup_brain_modes_with_2801_strategies(live_server: dict[
     )
     brains = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
     strats = qt_browser.eval_js("[...document.querySelectorAll('#selStrategy option')].map(o => o.value)")
-    assert brains == ["onnx", "rule", "astra", "nana"]
+    assert brains == ["onnx", "astra", "nana"]
     assert "band_kjerag2" in strats and "band_clementia" in strats
 
     assert qt_browser.click("#modeGrid .mode-opt[data-mode='dry']")
-    assert qt_browser.set_value("#selBrain", "rule")
+    assert qt_browser.set_value("#selBrain", "astra")
     assert qt_browser.eval_js("getComputedStyle(document.getElementById('fieldRuleFocus')).display !== 'none'") is True
     assert qt_browser.set_value("#selRuleFocus", "谢拉格")
     kjerag2_opt = qt_browser.eval_js(
@@ -174,12 +174,12 @@ def test_t3_02_f2_x_f4_dedup_brain_modes_with_2801_strategies(live_server: dict[
     cfg: dict[str, Any] = {}
     while time.monotonic() < deadline:
         cfg = cli.get("/api/status").json().get("config") or {}
-        if cfg.get("strategy_id") == "band_kjerag2" and cfg.get("brain") == "rule":
+        if cfg.get("strategy_id") == "band_kjerag2" and cfg.get("brain") == "astra":
             break
         qt_browser.pump_events(80)
-    assert cfg.get("brain") == "rule"
+    assert cfg.get("brain") == "astra"
     assert cfg.get("focus_faction") == "谢拉格"
-    assert cfg.get("model_path") == "rule:谢拉格"
+    assert cfg.get("model_path") == "astra:谢拉格"
     assert cfg.get("strategy_id") == "band_kjerag2"
 
     cli.post("/api/stop")
@@ -613,7 +613,7 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
     assert any(s.get("slot") == 0 and s.get("name") == "烈夏" for s in disk_ovr.get("shop") or [])
 
     assert qt_browser.click("#modeGrid .mode-opt[data-mode='dry']")
-    assert qt_browser.set_value("#selBrain", "rule")
+    assert qt_browser.set_value("#selBrain", "nana")
     assert qt_browser.set_value("#chkAutoNext", False)
     # 保留手工覆盖由独立的重置开关控制，与自动连开无关。
     assert qt_browser.set_value("#chkResetMemoryOnStart", False)
@@ -625,12 +625,12 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
     while time.monotonic() < deadline:
         st = cli.get("/api/status").json()
         cfg = st.get("config") or {}
-        if cfg.get("auto_next") is False and cfg.get("brain") == "rule":
+        if cfg.get("auto_next") is False and cfg.get("brain") == "nana":
             break
         qt_browser.pump_events(80)
     assert st["config"]["auto_next"] is False
     assert st["config"]["reset_memory"] is False
-    assert st["config"]["brain"] == "rule"
+    assert st["config"]["brain"] == "nana"
     assert st["ai_memory"]["ocr"]["round"] == 6
     assert st["ai_memory"]["ocr"]["money"] == 15
     assert any(c.get("name") == "镜匠" for c in st["ai_memory"]["board"]["cells"])

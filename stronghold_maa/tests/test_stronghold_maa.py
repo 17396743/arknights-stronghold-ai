@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from ui_sources import workbench_sources
 
 import numpy as np
 
@@ -563,7 +564,7 @@ class StrongholdMaaTests(unittest.TestCase):
         # 5) 校验 ONNX 大脑在 0 元白嫖升本场景下必优先触发升级（不浪费免费升本）
         onnx_path = ROOT / "models" / "best.onnx"
         if onnx_path.is_file():
-            onnx_brain = OnnxStrongholdBrain(brain_mode="onnx", model_path=onnx_path, data_dir=self.data_dir)
+            onnx_brain = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=onnx_path, data_dir=self.data_dir)
             st_free_up = LiveScreenState(
                 width=1280,
                 height=720,
@@ -622,7 +623,7 @@ class StrongholdMaaTests(unittest.TestCase):
 
         # 2) 本地 Web 前端控制器与页面完整性自测（零网络依赖，离线也可稳定运行）
         ctrl = StrongholdWebController()
-        html = (ctrl.ui_dir / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ctrl.ui_dir)
         self.assertIn("卫戍协议强化学习实机助手", html)
         self.assertIn("阿戈尔", html)
         self.assertIn("/api/start", html)
@@ -653,6 +654,9 @@ class StrongholdMaaTests(unittest.TestCase):
             v[0] for v in EXTRA_ACTIVE_STRATEGIES.values()
         }
         expected_curated_models = {
+            "solo20_tiny3_facing.onnx": "单人 20 · 3M 自主朝向（实验）",
+            "solo20_junge_tiny3.onnx": "单人 20 · 3M 血狼军哥特化版（自主朝向）",
+            "solo20_tiny3_recruit.onnx": "单人 20 · 3M 自主朝向＋检索采购（实验）",
             "generalist_v7_2801.onnx": "全阵营自主择阵·V8(2.8.01)",
             "ursus_v7_2801.onnx": "大乌萨斯·V7(2.8.01)",
             "sargon_v7_2801.onnx": "大萨尔贡·V7(2.8.01)",
@@ -693,7 +697,10 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertTrue(disp_nm, f"{m_fn} 缺少显示名")
             self.assertNotIn("~", disp_nm)
             self.assertNotIn("~", desc_txt)
-            self.assertGreaterEqual(len(pref_strats), 4, f"{m_fn} 推荐策略数过少")
+            if m_fn in ("solo20_tiny3_facing.onnx", "solo20_junge_tiny3.onnx", "solo20_tiny3_recruit.onnx"):
+                self.assertEqual(pref_strats, (), "自主朝向实验保留自由开局，不注入预设偏好")
+            else:
+                self.assertGreaterEqual(len(pref_strats), 4, f"{m_fn} 推荐策略数过少")
             for st_cn in pref_strats:
                 self.assertIn(st_cn, valid_strat_names, f"{m_fn} 含有非法策略名: {st_cn}")
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
@@ -704,6 +711,19 @@ class StrongholdMaaTests(unittest.TestCase):
 
         # 实盘 V7 专精自动路由、全 Ban 回退 best.onnx 与 1227/56 逐格摆位闭环核验
         real_models_dir = ROOT / "models"
+        # 内置目录固定，单人模型扫描还应展示本地训练的权重，不能混入 coop/ 子目录。
+        expected_names = {
+            path.name: expected_curated_models.get(path.name, path.stem)
+            for path in real_models_dir.glob("*.onnx") if path.is_file()
+        }
+        if meta.get("alphaark", {}).get("available"):
+            expected_names["alphaark"] = "AlphaArk · 单人 20（实验）"
+        if ctrl.get_alphaark_bloodwolf_status().get("available"):
+            expected_names["alphaark_bloodwolf"] = "AlphaArk · 血狼破军无复奏多策略版（单人 20）"
+        if ctrl.get_alphaark_damaztic_status().get("available"):
+            expected_names["alphaark_damaztic"] = "AlphaArk · 血狼变形者集群专精版（单人 20）"
+        self.assertEqual(model_names, expected_names)
+        self.assertEqual(len(meta["models"]), len(expected_names))
         v7_specialists = (
             "ursus_v7_grid.onnx",
             "sargon_v7_grid.onnx",
@@ -712,7 +732,6 @@ class StrongholdMaaTests(unittest.TestCase):
             "leithanien_v7_grid.onnx",
         )
         if all((real_models_dir / fn).is_file() for fn in v7_specialists):
-            self.assertTrue(set(model_names.keys()).issubset(set(expected_curated_models.keys())))
             for fn in v7_specialists:
                 self.assertIn(fn, model_names)
 
@@ -1341,7 +1360,7 @@ class StrongholdMaaTests(unittest.TestCase):
                 self.assertTrue(0 <= act6 < 28)
 
     def test_pure_rule_engine_live_and_web_ui_integration(self) -> None:
-        """校验纯规则专家引擎（brain_mode='rule'）免 ONNX 模型在实机大脑、专精降级、控制器与 Web 界面中的完整闭环。"""
+        """校验纯规则专家引擎（brain_mode='rule'）仍支持旧配置和无模型回退，界面不再展示旧入口。"""
         from agent.onnx_brain import ACT_BUY_START, ShopCard
         from web_ui import StrongholdWebController
 
@@ -1410,15 +1429,15 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertGreater(res["gestures"], 0)
             self.assertEqual(core._infer_model_focus_faction("rule:炎"), "炎")
 
-        # 4) 校验 Web 前端页面与 interface.json 均已开放纯规则专家引擎入口
+        # 4) 校验 Web 和 MFA 不再提供旧入口，保留 Astra 和奈奈共用的阵营选择
         wctrl = StrongholdWebController()
-        html = (wctrl.ui_dir / "index.html").read_text(encoding="utf-8")
-        self.assertIn('value="rule"', html)
+        html = workbench_sources(wctrl.ui_dir)
+        self.assertNotIn('value="rule"', html)
         self.assertIn("selRuleFocus", html)
-        self.assertIn("纯规则专家引擎", html)
+        self.assertNotIn("纯规则专家引擎", html)
         iface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         brain_cases = [c["name"] for c in iface["option"]["决策大脑"]["cases"]]
-        self.assertTrue(any("纯规则专家引擎" in name for name in brain_cases))
+        self.assertFalse(any("纯规则专家引擎" in name for name in brain_cases))
 
     def test_live_bugfix_upgrade_equip_swap_guards(self) -> None:
         """校验实机 4 类保护修复：升本费纠偏与封锁、非晋升 0 金兜底、影子删卡、护奶同定位换人、装备区干员误判过滤。"""
@@ -1946,7 +1965,7 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertEqual(snap_chk["phase"], "画面自检")
 
             # 校验前端页面关键可视化节点与防删除线规范（无裸半角波浪号）
-            html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+            html = workbench_sources(ROOT / "ui")
             self.assertIn("shotOverlay", html)
             self.assertIn("memBoardGrid", html)
             self.assertIn("memShadowBox", html)
@@ -2194,7 +2213,7 @@ class StrongholdMaaTests(unittest.TestCase):
             res_yan_auto = core_pick.execute_pick_strategy(
                 None,
                 ctrl_pick,
-                {"brain": "onnx", "model_path": "models/yan.onnx", "strategy_id": "", "dry_run": False},
+                {"brain": "onnx", "decision_mode": "assisted", "model_path": "models/yan.onnx", "strategy_id": "", "dry_run": False},
             )
             self.assertEqual(res_yan_auto["picked"], "band_closeout")
             self.assertEqual(core_pick.match_strategy_id, "band_closeout")
@@ -3113,7 +3132,7 @@ class StrongholdMaaTests(unittest.TestCase):
         v7_path = ROOT / "models" / "kjerag_v7_grid.onnx"
         if not v7_path.is_file():
             self.skipTest("缺少 models/kjerag_v7_grid.onnx")
-        brain = OnnxStrongholdBrain(brain_mode="onnx", model_path=v7_path, data_dir=self.data_dir)
+        brain = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=v7_path, data_dir=self.data_dir)
         brain.env.action_mask = lambda: np.zeros(V7_NUM_ACTIONS, dtype=np.bool_)  # type: ignore[method-assign]
         act, _val = brain.predict_action()
         self.assertEqual(act, ACT_END_BALANCED)
@@ -3403,7 +3422,7 @@ class StrongholdMaaTests(unittest.TestCase):
             wctrl = StrongholdWebController(root_dir=root)
             meta = wctrl.get_meta()
             self.assertEqual(meta["default_avoid"], [])
-            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "rule", "astra", "nana"])
+            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "astra", "nana"])
             strat_ids = {s["id"] for s in meta["strategies"]}
             self.assertTrue({"band_closeout", "band_kjerag2", "band_clementia"}.issubset(strat_ids))
 
@@ -3518,6 +3537,23 @@ class StrongholdMaaTests(unittest.TestCase):
                 srv.server_close()
                 th.join(timeout=2.0)
 
+    def test_m4_desktop_busy_default_port_falls_back_without_taking_over(self) -> None:
+        """模拟其他本地服务占用默认端口，桌面端仍能在独立端口完成首页和 API 自检。"""
+        import socket
+        from unittest.mock import patch
+        import desktop_app
+        import web_ui
+
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen(1)
+            busy = holder.getsockname()[1]
+            with patch.object(desktop_app, "_DEFAULT_PORT", busy), \
+                    patch.object(web_ui, "create_server", wraps=web_ui.create_server) as bind:
+                self.assertEqual(desktop_app.main(["--headless"]), 0)
+                self.assertEqual([call.args[1] for call in bind.call_args_list], [busy, 0])
+            self.assertEqual(holder.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN), 1)
+
     def test_m4_desktop_app_headless_and_cli_validation(self) -> None:
         """M4: 校验 desktop_app.py --headless --port 0 启动自检、非法/占用端口报错无 Traceback 及 .bat 启动器。"""
         import socket
@@ -3576,7 +3612,7 @@ class StrongholdMaaTests(unittest.TestCase):
 
     def test_m4_ui_html_v7_overlay_and_memory_editor_contracts(self) -> None:
         """M4: 校验 ui/index.html 清理旧文案、含 auto_next、.ar-rect 与 .ar-tag 分离及静态记忆编辑器。"""
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertNotIn("~", html)
         for banned in ("PRTS // V6", "48-Token", "V5 强化学习", "V5 规则老师", 'value="teacher"', "默认自动避开阿戈尔"):
             self.assertNotIn(banned, html)
@@ -3758,7 +3794,7 @@ class StrongholdMaaTests(unittest.TestCase):
 
     def test_m4_ui_html_partial_edit_null_coord_and_score_formatting(self) -> None:
         """M4-r2: 校验 ui/index.html 修复局部修改回写旧棋盘、null 坐标防护及 ONNX 评分格式化。"""
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertNotIn("~", html)
         self.assertNotIn("edBoardTouched || edBoardItems.length", html)
         self.assertIn("if (edBoardTouched)", html)
@@ -5006,7 +5042,7 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertFalse(mc1["auto_pick_strategy"])
             self.assertFalse(ctrl.get_manual_control()["auto_pick_strategy"])
 
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertNotIn("btnSyncModel", html)
         self.assertNotIn("syncModel(", html)
         self.assertNotIn("从 5090 同步最新模型", html)
@@ -5044,7 +5080,7 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertGreaterEqual(stats["freed_mb"], 3.9)
             self.assertLessEqual(stats["remaining_mb"], 0.05)
 
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertIn("enhanceAllSelects()", html)
         self.assertIn("cselect-menu", html)
         self.assertIn("color-scheme: dark", html)
@@ -5176,7 +5212,7 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertEqual(wctrl._current_cfg.get("map_id"), "m09")
             self.assertTrue(wctrl.override_file.is_file())
 
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertIn('id="selMap" onchange="onSelMapChange()"', html)
         self.assertIn("async function onSelMapChange()", html)
 
@@ -5212,7 +5248,7 @@ class StrongholdMaaTests(unittest.TestCase):
                 logits[0, self.pref_action] = 9.0
                 return logits, np.array([1.25], dtype=np.float32)
 
-        br = OnnxStrongholdBrain(brain_mode="onnx", model_path=None, data_dir=self.data_dir)
+        br = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=None, data_dir=self.data_dir)
         br.model_obs_dim = 1227
         br.model_num_actions = 56
         br.session = _StubSession(ACT_REFRESH)
@@ -5429,7 +5465,7 @@ class StrongholdMaaTests(unittest.TestCase):
                 self.assertIsNone(wctrl._resolve_allowed_model_rel(bad), f"应拒绝非法路径: {bad!r}")
 
         # 前端双分页（常规托管 + 预设阵容）、双分区决策大脑（单人兜底 / 4人叠层）与右侧候补拖放校验
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertIn('role="tablist" focusgroup="tablist nomemory"', html)
         self.assertIn('id="tabMain" role="tab" aria-selected="true" focusgroupstart', html)
         self.assertIn('id="tabPreset" role="tab" aria-selected="false"', html)
@@ -5474,7 +5510,7 @@ class StrongholdMaaTests(unittest.TestCase):
         )
         from web_ui import StrongholdWebController, create_server
 
-        br = OnnxStrongholdBrain(brain_mode="onnx", model_path=None, data_dir=self.data_dir)
+        br = OnnxStrongholdBrain(brain_mode="onnx", decision_mode="assisted", model_path=None, data_dir=self.data_dir)
         cat = br.env.catalog
         yan_melee = next(o for o in cat.operators.values() if (not o.is_diy) and o.is_melee and "炎" in o.core_covenants)
         yan_ranged = next(o for o in cat.operators.values() if (not o.is_diy) and (not o.is_melee) and "炎" in o.core_covenants)
@@ -5764,7 +5800,7 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertTrue(ok_d and resp_d["summary"]["total_presets"] == 0)
 
         # 前端预设阵容与纯代码沙盘关键结构检查
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         self.assertIn('id="tabPreset" role="tab"', html)
         self.assertIn('id="panelPreset" class="tab-panel-shell" role="tabpanel"', html)
         self.assertIn('id="presetBoardGrid"', html)
@@ -5883,7 +5919,7 @@ class StrongholdMaaTests(unittest.TestCase):
                 srv.server_close()
 
         # 前端启动重置开关与可视化记忆纠错控件检查
-        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        html = workbench_sources(ROOT / "ui")
         for token in (
             'id="chkResetMemoryOnStart" checked',
             'id="btnResetMemoryNow"',

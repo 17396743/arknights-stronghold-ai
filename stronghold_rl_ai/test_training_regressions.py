@@ -123,6 +123,7 @@ class TrainingTests(unittest.TestCase):
                 "--num-envs", "2", "--env-workers", "1", "--steps-per-env", "4",
                 "--minibatch-size", "8", "--ppo-epochs", "1", "--ppo-updates", "2",
                 "--snapshot-interval", "1", "--snapshot-full-state", "--eval-episodes", "1", "--eval-interval", "2",
+                "--eval-seed-base", "9631000", "--ffn-dim", "96", "--fusion-ffn-dim", "48",
                 "--crn-group-size", "2", "--sil-buffer-size", "2", "--v8-recipe",
             ]
             with patch.object(sys, "argv", args):
@@ -136,6 +137,10 @@ class TrainingTests(unittest.TestCase):
             first = torch.load(ckpts / "latest.pt", map_location="cpu", weights_only=False)
             second = torch.load(resumed / "checkpoints/latest.pt", map_location="cpu", weights_only=False)
             self.assertEqual(second["meta"]["env_steps"], 16)
+            self.assertEqual(second["meta"]["eval_seed_base"], 9631000)
+            self.assertEqual((second["ffn_dim"], second["fusion_ffn_dim"]), (96, 48))
+            self.assertEqual(second["training_state"]["ppo_optim_steps"], 2)
+            self.assertGreater(second["training_state"]["training_seconds"], 0)
             for name, param in first["model_state"].items():
                 torch.testing.assert_close(param, second["model_state"][name], rtol=0, atol=0)
             for x, y in zip(first["training_state"]["obs_mask"], second["training_state"]["obs_mask"]):

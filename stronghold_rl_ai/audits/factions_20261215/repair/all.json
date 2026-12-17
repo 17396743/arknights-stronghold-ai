@@ -1,0 +1,171 @@
+{
+  "models": {
+    "victoria_v7_grid.onnx": "58c72af48512d08d2e4b04a43f1d859d051025d63b4502704a220a6920805694",
+    "siracusa_v7_grid.onnx": "ac2b55eda92b5dc86b1541f0e5003b1be539c715e21784832815640e705c87db"
+  },
+  "versions": {
+    "python": "3.14.0",
+    "ort": "1.31.1",
+    "numpy": "2.3.5",
+    "hashseed": "0",
+    "batch": 10
+  },
+  "baseline_versions": {
+    "python": "3.14.0",
+    "ort": "1.31.1",
+    "numpy": "2.3.5",
+    "hashseed": "0",
+    "batch": 10
+  },
+  "config": {
+    "enable_v8_obs": true,
+    "enable_tile_placement": true,
+    "difficulty_mode": "mode_single_20",
+    "stack_boss_reward": false,
+    "negative_hp_penalty": false,
+    "r14_primary_clear": true,
+    "boss_hp_scale": 1.0,
+    "stage2_focus_weight": 0.6,
+    "smooth_boss_reward": true,
+    "upgrade_elite_gate": true
+  },
+  "pool": "all",
+  "code": {
+    "env.py": "5a76a76943395803558e04e74028b626cb15b6d07fdb17040a23752296c644db",
+    "combat_sim.py": "bbd4ceaa401527fc62e2d27da6d4ddbefacfa6a338e0e8adf5708d6e8a67d2e5",
+    "data/garrison_spawns.json": "f2cac727d6b1dff62391d5fd9dcc47380d2a9d1c66c4cc12cf57f6df03e0f6b3"
+  },
+  "audit_sha256": "4681af52b1b5d3aacc7895643d246c516419916e10e655a41d63dd76af63e9d0",
+  "verifier_sha256": "fa8d036533c8328bb9528cf8dda89066c83d23db0d384efce134a800d70c303e",
+  "factions": {
+    "victoria": {
+      "n": 200,
+      "old_wins": 138,
+      "wins": 35,
+      "old_reach14": 169,
+      "reach14": 127,
+      "old_only": 107,
+      "new_only": 4,
+      "overtime": 93,
+      "overtime_wins": 2,
+      "deaths_before_14": {
+        "5": 5,
+        "6": 4,
+        "7": 10,
+        "8": 5,
+        "9": 5,
+        "10": 9,
+        "11": 8,
+        "12": 19,
+        "13": 8
+      },
+      "by_sample": {
+        "games": {
+          "n": 200,
+          "old_wins": 138,
+          "wins": 35,
+          "old_reach14": 169,
+          "reach14": 127,
+          "old_only": 107,
+          "new_only": 4,
+          "overtime": 93,
+          "overtime_wins": 2,
+          "deaths_before_14": {
+            "5": 5,
+            "6": 4,
+            "7": 10,
+            "8": 5,
+            "9": 5,
+            "10": 9,
+            "11": 8,
+            "12": 19,
+            "13": 8
+          }
+        }
+      },
+      "by_route_new": {
+        "fixed": {
+          "n": 94,
+          "wins": 10
+        },
+        "patrol": {
+          "n": 33,
+          "wins": 25
+        }
+      },
+      "placement_control": {
+        "n": 94,
+        "chosen_wins": 10,
+        "alternative_wins": 80,
+        "chosen_only": 0,
+        "alternative_only": 70,
+        "chosen_reach": 1.862,
+        "alternative_reach": 7.149,
+        "missed_facing": 0
+      }
+    },
+    "siracusa": {
+      "n": 200,
+      "old_wins": 94,
+      "wins": 17,
+      "old_reach14": 187,
+      "reach14": 121,
+      "old_only": 81,
+      "new_only": 4,
+      "overtime": 105,
+      "overtime_wins": 2,
+      "deaths_before_14": {
+        "7": 2,
+        "8": 5,
+        "9": 5,
+        "10": 9,
+        "11": 13,
+        "12": 31,
+        "13": 14
+      },
+      "by_sample": {
+        "games": {
+          "n": 200,
+          "old_wins": 94,
+          "wins": 17,
+          "old_reach14": 187,
+          "reach14": 121,
+          "old_only": 81,
+          "new_only": 4,
+          "overtime": 105,
+          "overtime_wins": 2,
+          "deaths_before_14": {
+            "7": 2,
+            "8": 5,
+            "9": 5,
+            "10": 9,
+            "11": 13,
+            "12": 31,
+            "13": 14
+          }
+        }
+      },
+      "by_route_new": {
+        "fixed": {
+          "n": 88,
+          "wins": 3
+        },
+        "patrol": {
+          "n": 33,
+          "wins": 14
+        }
+      },
+      "placement_control": {
+        "n": 88,
+        "chosen_wins": 3,
+        "alternative_wins": 46,
+        "chosen_only": 0,
+        "alternative_only": 43,
+        "chosen_reach": 3.761,
+        "alternative_reach": 7.943,
+        "missed_facing": 0
+      }
+    }
+  },
+  "csv_sha256": "7def884e9226a5360bba352eac595d26a9432b427f4567776ad8a14e718c3b03"
+}

@@ -7,8 +7,7 @@ from .harness import MAA_ROOT
 
 def test_console_badge_and_self_check_readings(tmp_path, live_server_factory, qt_browser, monkeypatch):
     ui = tmp_path / "ui"
-    ui.mkdir()
-    shutil.copy2(MAA_ROOT / "ui" / "index.html", ui)
+    shutil.copytree(MAA_ROOT / "ui", ui)
     server = live_server_factory(tmp_path)
     ctrl = server["controller"]
     monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})

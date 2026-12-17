@@ -24,6 +24,9 @@ RULE_PREFERENCES = {
 }
 
 MODEL_PREFERENCES = {
+    "solo20_tiny3_facing.onnx": (),
+    "solo20_tiny3_recruit.onnx": (),
+    "solo20_junge_tiny3.onnx": (),
     "generalist_v7_2801.onnx": ("band_bonus", "band_cannot", "band_ioleta", "band_amiya", "band_amedic"),
     "ursus_v7_2801.onnx": ("band_amedic", "band_weakness", "band_amiya", "band_ioleta", "band_pith"),
     "sargon_v7_2801.onnx": ("band_sargon", "band_amiya", "band_weakness", "band_ioleta", "band_siracusa"),

@@ -1,0 +1,5 @@
+# The archived digests cover the original file bytes, including line endings.
+*.py text eol=lf
+*.jsonl text eol=lf
+*.csv text eol=crlf
+*.json text eol=crlf

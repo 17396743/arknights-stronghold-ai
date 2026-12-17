@@ -1336,7 +1336,7 @@ class TestControllerSync(unittest.TestCase):
             ctrl.apply_memory_override({"round": 4, "money": 30, "avoid_covenants": ["维多利亚"]})
             b_rule = ctrl._get_brain("rule", "rule:auto")
             self.assertEqual(b_rule.env.money, 30)
-            b_onnx = ctrl._get_brain("onnx", str(MAA_ROOT / "models" / "kjerag_v7_grid.onnx"))
+            b_onnx = ctrl._get_brain("onnx", str(MAA_ROOT / "models" / "kjerag_v7_grid.onnx"), decision_mode="assisted")
             self.assertEqual(b_onnx.env.money, 30)
             self.assertIn("money", b_onnx._override_locked_fields)
             self.assertEqual(b_onnx.avoid_covenants, {"维多利亚"})

@@ -6,13 +6,15 @@
   - 使用 onnxruntime 在普通 CPU 上 <1ms 推理 5090 训练好的 V7 (1227/56) / V6 (879/28) ONNX 模型；
   - 维护与实机同步的影子环境（StrongholdRLEnv），将实时 OCR 读到的回合、资金、等级、
     升级费、冻结状态、商店 6 张真实卡面及记忆手动覆盖实时注入，输出严格带合法动作掩码的最优决策；
-  - 若尚未放入模型或用户选择了「纯规则专家引擎」，无缝回退至 2.8.01 TeacherPolicy / RulePolicy；
+  - 原始决策只接受合法模型输出。规则辅助与纯规则引擎保留原有决策流程；
   - 同时复用 TacticalPlacer（严格遵守地面禁上高台 H / 高台任意放 / 封锁地面 / 4 种官方特殊地形 / 对空），
     将 V7 逐格选位或阵型策略翻译为精确的棋盘 (col, row, facing) 实机落位指令！
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from contextlib import contextmanager
 import copy
 import math
 import sys
@@ -22,6 +24,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .decision import (
+    ASSISTED, DECISION_LABELS, MODEL, DecisionUnavailable, decision_mode as resolve_decision_mode, infer_legal,
+)
 from .preset_store import PRIORITY_WEIGHT, VALID_FACINGS
 if TYPE_CHECKING:
     from .vision import LiveScreenState
@@ -59,12 +64,14 @@ from env import (  # noqa: E402
     BENCH_CAPACITY,
     BOARD_COLS,
     BOARD_TILE_COUNT,
+    BOSS_ROUND_START,
     EQ_PRICE_BY_TIER,
     EQUIP_BAG_CAPACITY,
     MAX_EQUIPS_PER_UNIT,
     NUM_ACTIONS,
     OBS_DIM,
     OP_PRICE_BY_TIER,
+    RECRUITMENT_ITEMS,
     SHOP_SLOTS,
     SPECIAL_ONE_GOLD_OPS,
     STRAT_META,
@@ -113,8 +120,68 @@ except ImportError:
     apply_transition_sell_guard = None  # type: ignore[assignment]
     _HAS_PIVOT_POLICY = False
 
+try:
+    from facing_policy import FacingPolicy  # noqa: E402
+except ImportError:
+    FacingPolicy = None  # type: ignore[assignment,misc]
+
+try:
+    from item_head import ItemHead  # noqa: E402
+except ImportError:
+    ItemHead = None  # type: ignore[assignment,misc]
+
+try:
+    from item_policy import opportunity as item_policy_opportunity  # noqa: E402
+except ImportError:
+    item_policy_opportunity = None  # type: ignore[assignment]
+
 # 动态转型接力虚拟模型标识（非真实 .onnx 文件，按局内核心锚点自动热切对应阵营专精模型）
 VIRTUAL_PIVOT_MODEL_KEYS: tuple[str, str] = ("pivot_coop", "pivot_solo")
+
+
+def _load_facing_policy_cls() -> Any:
+    """解析自主朝向策略类 FacingPolicy（优先使用模块属性以便单测替换，未导入时动态从 stronghold_rl_ai 导入）。"""
+    if FacingPolicy is not None:
+        return FacingPolicy
+    if _RL_DIR.is_dir() and str(_RL_DIR) not in sys.path:
+        sys.path.insert(0, str(_RL_DIR))
+    import importlib
+
+    mod = importlib.import_module("facing_policy")
+    cls = getattr(mod, "FacingPolicy", None)
+    if cls is None:
+        raise ImportError("facing_policy 模块缺少 FacingPolicy")
+    return cls
+
+
+def _load_item_head_cls() -> Any:
+    """解析检索采购辅助头类 ItemHead（优先使用模块属性以便单测替换，未导入时动态从 stronghold_rl_ai 导入）。"""
+    if ItemHead is not None:
+        return ItemHead
+    if _RL_DIR.is_dir() and str(_RL_DIR) not in sys.path:
+        sys.path.insert(0, str(_RL_DIR))
+    import importlib
+
+    mod = importlib.import_module("item_head")
+    cls = getattr(mod, "ItemHead", None)
+    if cls is None:
+        raise ImportError("item_head 模块缺少 ItemHead")
+    return cls
+
+
+def _load_item_opportunity_fn() -> Any:
+    """解析检索采购机会检测函数 item_policy.opportunity（支持单测替换与动态导入）。"""
+    if item_policy_opportunity is not None:
+        return item_policy_opportunity
+    if _RL_DIR.is_dir() and str(_RL_DIR) not in sys.path:
+        sys.path.insert(0, str(_RL_DIR))
+    import importlib
+
+    mod = importlib.import_module("item_policy")
+    fn = getattr(mod, "opportunity", None)
+    if not callable(fn):
+        raise ImportError("item_policy 模块缺少可调用的 opportunity")
+    return fn
 
 
 def _ensure_pivot_policy_imported() -> bool:
@@ -153,6 +220,13 @@ def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
     if last == "pivot_solo":
         return "solo"
     return None
+
+
+def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
+    """Only ordinary ONNX models have a selectable decision mode."""
+    if brain != "onnx" or model_path in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic"):
+        return ASSISTED
+    return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)
 
 
 def _resolve_pivot_models_dir(raw: str | Path | None) -> Path:
@@ -267,6 +341,7 @@ class OnnxStrongholdBrain:
         avoid_covenants: Any = None,
         focus_faction: str | None = None,
         difficulty_mode: str | None = None,
+        decision_mode: str | None = None,
     ):
         self.data_dir = data_dir or resolve_data_dir()
         # 单人和联机均可能使用 V8，维数无法区分模式。沿用控制台的模型分区。
@@ -274,11 +349,17 @@ class OnnxStrongholdBrain:
             # 模型下拉框可能保留上次选择，不能让它影响 Astra 或奈奈纯规则的难度与阵营。
             model_path = None
         pool = parse_pivot_model_mode(model_path)
+        self.decision_mode = (
+            resolve_decision_mode(decision_mode, pivot=pool is not None)
+            if brain_mode == "onnx" and not getattr(self, "is_alphaark", False) else ASSISTED
+        )
+        self.model_only = self.decision_mode == MODEL
         parts = str(model_path or "").lower().replace(chr(92), "/").split("/")
         coop = pool == "coop" or (pool is None and ("coop" in parts or "staging_v8_w22" in parts
                 or parts[-1].endswith(("_v7_sb.onnx", "_v8_w22.onnx"))))
         mode = difficulty_mode or ("mode_multi_abyss" if coop else "mode_single_20")
         self.env = StrongholdRLEnv(data_dir=self.data_dir, seed=2026, difficulty_mode=mode)
+        self.env.external_recruitment = True
         self._reset_shadow_env()
         if brain_mode == "astra" and mode == "mode_single_20":
             self.teacher: Any = AstraRulePolicy()
@@ -292,7 +373,19 @@ class OnnxStrongholdBrain:
         self.model_num_actions: int = NUM_ACTIONS
         self.is_v7_tile_model: bool = False
         self.is_v8_model: bool = False
-        self.enable_lookahead_placement: bool = True
+        self._facing_policy: Any = None
+        self._facing_policy_path: Path | None = None
+        self.facing_policy_error: str = ""
+        self.last_facing_note: str = ""
+        self._item_head: Any = None
+        self._item_head_path: Path | None = None
+        self.item_head_error: str = ""
+        self.last_item_action_note: str = ""
+        self.last_item_score_error: str = ""
+        self._live_item_head_enabled: bool | None = None
+        self._live_item_head_units: list[UnitInst] | None = None
+        self._live_item_head_blocked_slots: frozenset[int] = frozenset()
+        self.enable_lookahead_placement: bool = not self.model_only
         self.lookahead_trials: int = ASTRA_TRIALS if isinstance(self.teacher, AstraRulePolicy) else 16
         self.last_lookahead_note: str = ""
         self._astra_plan_cache = None
@@ -309,7 +402,7 @@ class OnnxStrongholdBrain:
         self._match_banned_add: set[str] = set()
         self.focus_faction: str | None = None
         self._model_focus_hint: str | None = None
-        self.auto_flip_ethan: bool = True
+        self.auto_flip_ethan: bool = not self.model_only
         self._ethan_flip_round: int = 0
         self._ethan_flips_this_round: int = 0
         self._pending_ethan_flip_cov: str | None = None
@@ -362,7 +455,7 @@ class OnnxStrongholdBrain:
 
     def set_custom_preset(self, preset: dict[str, Any] | None) -> None:
         """热加载或清空自定义预设阵容（None 表示关闭预设指导，恢复纯 AI/规则自主决策）。"""
-        if isinstance(preset, dict) and ((preset.get("units") or ()) or (preset.get("reserve_ops") or ())):
+        if not self.model_only and isinstance(preset, dict) and ((preset.get("units") or ()) or (preset.get("reserve_ops") or ())):
             self.custom_preset = dict(preset)
         else:
             self.custom_preset = None
@@ -663,6 +756,21 @@ class OnnxStrongholdBrain:
             out.append((int(u.get("col", 0)), int(u.get("row", 0)), f))
         return out
 
+    def _clear_item_head(self) -> None:
+        """清空当前绑定的检索采购辅助头状态，防止切模型、转型、纯规则或丢 session 时残留污染。"""
+        self._item_head = None
+        self._item_head_path = None
+        self.item_head_error = ""
+        self.last_item_action_note = ""
+        self.last_item_score_error = ""
+
+    def _clear_facing_policy(self) -> None:
+        """清空当前绑定的自主朝向策略与配套检索采购头状态，防止切模型、转型、纯规则或丢 session 时残留污染。"""
+        self._facing_policy = None
+        self._facing_policy_path = None
+        self.facing_policy_error = ""
+        self._clear_item_head()
+
     def _sync_env_v7_mode(self) -> None:
         self.is_v8_model = (
             self.session is not None
@@ -674,6 +782,15 @@ class OnnxStrongholdBrain:
             and self.model_obs_dim in (V7_OBS_DIM, V8_OBS_DIM)
             and self.model_num_actions == V7_NUM_ACTIONS
         )
+        if (
+            self.brain_mode != "onnx"
+            or self.pivot_mode is not None
+            or self.session is None
+            or not self.is_v7_tile_model
+        ):
+            self._clear_facing_policy()
+        elif not self.is_v8_model or self._facing_policy is None:
+            self._clear_item_head()
         self.env.enable_v8_obs = self.is_v8_model
         self.env.enable_tile_placement = self.is_v7_tile_model
         if self.is_v8_model:
@@ -686,9 +803,94 @@ class OnnxStrongholdBrain:
             self.env.obs_dim = OBS_DIM
             self.env.num_actions = NUM_ACTIONS
 
+    def _try_load_facing_sidecar(self, base_model_path: Path) -> None:
+        """仅在单一 V7/V8 逐格主模型加载成功且同名 .facing.npz 存在时尝试加载自主朝向策略。"""
+        self._clear_facing_policy()
+        if (
+            self.brain_mode != "onnx"
+            or self.pivot_mode is not None
+            or self.session is None
+            or not self.is_v7_tile_model
+        ):
+            return
+        sidecar_path = base_model_path.with_suffix(".facing.npz")
+        if sidecar_path == base_model_path or not sidecar_path.is_file():
+            return
+        try:
+            policy_cls = _load_facing_policy_cls()
+            policy = policy_cls.load(sidecar_path, base_path=base_model_path)
+            if policy is None or not callable(getattr(policy, "orient", None)):
+                raise TypeError(f"FacingPolicy.load 返回了无效策略对象: {type(policy).__name__}")
+            self._facing_policy = policy
+            self._facing_policy_path = sidecar_path
+            self.facing_policy_error = ""
+        except Exception as exc:
+            self._clear_facing_policy()
+            self.facing_policy_error = f"{type(exc).__name__}: {exc}"
+            print(
+                f"[StrongholdMAA 警告] 加载自主朝向模型失败（已保持默认朝向）：{sidecar_path} | {exc}",
+                flush=True,
+            )
+
+    def _try_load_item_sidecar(self, base_model_path: Path) -> None:
+        """仅在独立 V8 ONNX 且已成功加载匹配的朝向网络、且同名 .item.npz 存在时加载检索采购头；失败只回退原采购，不丢朝向。"""
+        self._clear_item_head()
+        if (
+            self.brain_mode != "onnx"
+            or self.pivot_mode is not None
+            or self.session is None
+            or not self.is_v8_model
+        ):
+            return
+        sidecar_path = base_model_path.with_suffix(".item.npz")
+        if sidecar_path == base_model_path or not sidecar_path.is_file():
+            return
+        if not self.uses_model_facing() or self._facing_policy_path is None:
+            self.item_head_error = "未加载匹配的自主朝向模型，已跳过检索采购模型"
+            print(
+                f"[StrongholdMAA 警告] 跳过加载检索采购模型（需先成功加载匹配的自主朝向模型）：{sidecar_path}",
+                flush=True,
+            )
+            return
+        try:
+            head_cls = _load_item_head_cls()
+            head = head_cls.load(
+                sidecar_path,
+                base_path=base_model_path,
+                facing_path=self._facing_policy_path,
+            )
+            if head is None or not callable(getattr(head, "score", None)):
+                raise TypeError(f"ItemHead.load 返回了无效对象: {type(head).__name__}")
+            self._item_head = head
+            self._item_head_path = sidecar_path
+            self.item_head_error = ""
+        except Exception as exc:
+            self._clear_item_head()
+            self.item_head_error = f"{type(exc).__name__}: {exc}"
+            print(
+                f"[StrongholdMAA 警告] 加载检索采购模型失败（已保持原采购逻辑，自主朝向保留）：{sidecar_path} | {exc}",
+                flush=True,
+            )
+
+    def _reset_onnx_model_state(self) -> None:
+        """复位主 ONNX 会话及相关维度与自主朝向策略状态。"""
+        self.session = None
+        self.model_loaded_path = None
+        self._model_focus_hint = None
+        self.model_obs_dim = OBS_DIM
+        self.model_num_actions = NUM_ACTIONS
+        self.is_v7_tile_model = False
+        self._clear_facing_policy()
+        self._sync_env_v7_mode()
+
     def _try_load_onnx(self, path: Path) -> None:
         resolved = path if path.is_absolute() else (_ROOT / path)
+        if resolved.suffix.lower() == ".npz":
+            print(f"[StrongholdMAA 警告] 拒绝将 .npz 附属权重当作 ONNX 主模型加载：{resolved}", flush=True)
+            self._reset_onnx_model_state()
+            return
         if not resolved.is_file():
+            self._reset_onnx_model_state()
             return
         try:
             import onnxruntime as ort
@@ -698,25 +900,27 @@ class OnnxStrongholdBrain:
             except Exception:
                 # 兼容 Windows 中文目录路径下 onnxruntime C++ 无法直接按路径打开文件的问题
                 sess = ort.InferenceSession(resolved.read_bytes(), providers=["CPUExecutionProvider"])
+            obs_dim = OBS_DIM
+            num_actions = NUM_ACTIONS
             inp_shape = sess.get_inputs()[0].shape
             if len(inp_shape) >= 2 and isinstance(inp_shape[1], int):
-                self.model_obs_dim = int(inp_shape[1])
+                obs_dim = int(inp_shape[1])
             mask_shape = sess.get_inputs()[1].shape if len(sess.get_inputs()) > 1 else []
             if len(mask_shape) >= 2 and isinstance(mask_shape[1], int):
-                self.model_num_actions = int(mask_shape[1])
+                num_actions = int(mask_shape[1])
+            self.model_obs_dim = obs_dim
+            self.model_num_actions = num_actions
             self.session = sess
             self.model_loaded_path = resolved
             self._model_focus_hint = _infer_model_focus_hint(resolved)
+            self._clear_facing_policy()
             self._sync_env_v7_mode()
+            self._try_load_facing_sidecar(resolved)
+            self._try_load_item_sidecar(resolved)
         except Exception as exc:
-            print(f"[StrongholdMAA 警告] 加载 ONNX 模型失败（将回退规则老师）：{resolved} | {exc}", flush=True)
-            self.session = None
-            self.model_loaded_path = None
-            self._model_focus_hint = None
-            self.model_obs_dim = OBS_DIM
-            self.model_num_actions = NUM_ACTIONS
-            self.is_v7_tile_model = False
-            self._sync_env_v7_mode()
+            outcome = "已阻止推理" if self.model_only else "将回退规则老师"
+            print(f"[StrongholdMAA 警告] 加载 ONNX 模型失败（{outcome}）：{resolved} | {exc}", flush=True)
+            self._reset_onnx_model_state()
 
     def _init_pivot_mode(self, mode: str, raw_model_path: str | Path | None = None) -> None:
         """初始化动态转型接力模式（不把 pivot_coop/pivot_solo 当作磁盘 .onnx 文件加载）。"""
@@ -908,6 +1112,24 @@ class OnnxStrongholdBrain:
             and plan_nana_wave_full is not None
         )
 
+    def uses_model_facing(self) -> bool:
+        """当前是否启用了单一 V7/V8 逐格主模型配套的自主朝向策略。"""
+        return bool(
+            self.brain_mode == "onnx"
+            and self.pivot_mode is None
+            and self.session is not None
+            and self.is_v7_tile_model
+            and self._facing_policy is not None
+        )
+
+    def uses_model_items(self) -> bool:
+        """当前是否启用了独立 V8 主模型配套的定向检索采购辅助头（须同时已启用匹配的自主朝向）。"""
+        return bool(
+            not self.model_only and self.uses_model_facing()
+            and self.is_v8_model
+            and self._item_head is not None
+        )
+
     @property
     def active_engine_name(self) -> str:
         if self.pivot_mode is not None:
@@ -920,7 +1142,14 @@ class OnnxStrongholdBrain:
             return f"PivotHandoff({pool_lbl}·规则等核中)"
         if self.session is not None:
             v7_tag = ", V7逐格选位" if self.is_v7_tile_model else ""
-            return f"ONNX({self.model_loaded_path.name}, obs={self.model_obs_dim}, act={self.model_num_actions}{v7_tag})"
+            if self.uses_model_facing():
+                v7_tag = f", {'V8' if self.is_v8_model else 'V7'}逐格选位, 自主朝向"
+                if self.uses_model_items():
+                    v7_tag += ", 检索采购"
+            name = self.model_loaded_path.name if self.model_loaded_path else "ONNX"
+            return f"ONNX({name}, obs={self.model_obs_dim}, act={self.model_num_actions}{v7_tag}) · {DECISION_LABELS[self.decision_mode]}"
+        if self.model_only:
+            return "ONNX 未加载 · AI 原始决策"
         fac_tag = f"专精·{self.focus_faction}" if self.focus_faction else "通才全阵营"
         if self.brain_mode == "astra" and isinstance(self.teacher, AstraRulePolicy):
             return ASTRA_LABEL
@@ -985,6 +1214,23 @@ class OnnxStrongholdBrain:
           - 若同时传入 preferred_ids（如小乌萨斯专精策略池），在分数接近或无建模策略时兜底偏好；
           - 若场上全是未建模主动策略，安全挑出最稳健的高血/强过渡策略，绝不卡死在选策页！
         """
+        if self.model_only:
+            # The model encodes three candidate slots. Preserve screen order and
+            # never force a faction favourite or an unrepresented strategy.
+            candidates = list(dict.fromkeys(s for s in candidate_ids if s in STRAT_META))[:3]
+            if not candidates:
+                raise DecisionUnavailable("未识别到模型支持的开局策略，请手动选择")
+            previous = self.env.in_strategy_pick, self.env.strategy_candidates
+            try:
+                self.env.in_strategy_pick = True
+                self.env.strategy_candidates = candidates
+                action, value = self._model_action(stage="开局选策")
+                index = action - ACT_PICK_STRAT_START
+                if not 0 <= index < len(candidates):
+                    raise DecisionUnavailable("模型选策槽位与候选不符，请手动选择")
+                return candidates[index], value
+            finally:
+                self.env.in_strategy_pick, self.env.strategy_candidates = previous
         if not candidate_ids:
             return "", 0.0
         if len(candidate_ids) == 1:
@@ -1140,7 +1386,7 @@ class OnnxStrongholdBrain:
             valid = {str(c).strip() for c in covenants if str(c).strip() in core_set}
         else:
             return
-        self.avoid_covenants = valid
+        self.avoid_covenants = set() if self.model_only else valid
         self._sync_effective_bans()
         self._sync_pivot_teacher_avoid()
 
@@ -2082,8 +2328,32 @@ class OnnxStrongholdBrain:
             self.env.last_placement = TacticalPlacer.summarize_placements(self.env.map_data, placed_units)
         return True
 
+    @contextmanager
+    def live_item_head_context(
+        self,
+        *,
+        enabled: bool,
+        units: list[UnitInst] | None = None,
+        blocked_slots: set[int] | frozenset[int] | None = None,
+    ):
+        """单步临时注入实盘检索采购开关、已确认在场接收者名单与不可买卡位，退出时无条件还原防残留。"""
+        prev_enabled = self._live_item_head_enabled
+        prev_units = self._live_item_head_units
+        prev_blocked = self._live_item_head_blocked_slots
+        self._live_item_head_enabled = bool(enabled)
+        self._live_item_head_units = list(units) if units is not None else None
+        self._live_item_head_blocked_slots = frozenset(int(s) for s in (blocked_slots or ()))
+        try:
+            yield
+        finally:
+            self._live_item_head_enabled = prev_enabled
+            self._live_item_head_units = prev_units
+            self._live_item_head_blocked_slots = prev_blocked
+
     def predict_live_action(self, blocked: set[int]) -> tuple[int, float]:
         """实机本步不可用动作，规则老师、转型和 ONNX 都从同一掩码读。"""
+        if self.model_only:
+            return self.predict_action(blocked=blocked)
         if not blocked:
             return self.predict_action()
         env = self.env
@@ -2115,8 +2385,25 @@ class OnnxStrongholdBrain:
             else:
                 env.action_mask = previous
 
-    def predict_action(self) -> tuple[int, float]:
-        """记录实际输出的动作及原因。禁止升本时临时提高价格，结束后还原。"""
+    def _model_action(self, *, blocked=(), stage: str = "采购") -> tuple[int, float]:
+        return infer_legal(self.session, self._build_model_obs(), self.env.action_mask(),
+                           self.model_num_actions, blocked=blocked, stage=stage)
+
+    def predict_action(self, *, blocked=()) -> tuple[int, float]:
+        """Record the actual decision. Only assisted mode may run the teacher."""
+        if self.model_only:
+            excluded = set(blocked)
+            if self.upgrade_blocked_round == self.env.round_num:
+                excluded.add(ACT_UPGRADE)
+            self.last_decision = {}
+            action, value = self._model_action(blocked=excluded)
+            label = self._action_label(action)
+            self.last_decision = {
+                "round": int(self.env.round_num), "action": action, "label": label,
+                "decision_mode": MODEL, "model_action": action, "blocked": sorted(excluded),
+                "reason": "AI 原始决策 · 选择模型评分最高的合法动作",
+            }
+            return action, value
         env = self.env
         prev_cost = env.upgrade_cost
         self.teacher.last_reason = ""
@@ -2126,17 +2413,29 @@ class OnnxStrongholdBrain:
             action, value = self._predict_action_impl()
         finally:
             env.upgrade_cost = prev_cost
+        label = self._action_label(action)
+        fallback_reason = (
+            f"ONNX 模型决策（检索采购评分异常已回退：{self.last_item_score_error}）"
+            if (self.session is not None and self.last_item_score_error)
+            else ("ONNX 模型决策" if self.session is not None else "规则决策")
+        )
+        self.last_decision = {
+            "round": int(env.round_num), "action": int(action), "label": label,
+            "decision_mode": self.decision_mode if self.brain_mode == "onnx" else self.brain_mode,
+            "reason": (self.last_preset_action_note or self.last_ethan_action_note
+                       or self.last_item_action_note
+                       or self.last_pivot_action_note or self.teacher.last_reason or fallback_reason),
+        }
+        return action, value
+
+    def _action_label(self, action: int) -> str:
+        env = self.env
         label = self.action_name(action)
         if ACT_BUY_START <= action < ACT_BUY_START + len(env.shop):
             label += " " + env.shop[action - ACT_BUY_START].name
         elif ACT_SELL_START <= action < ACT_SELL_START + len(env.bench):
             label += " " + env.bench[action - ACT_SELL_START].spec.name
-        self.last_decision = {
-            "round": int(env.round_num), "action": int(action), "label": label,
-            "reason": (self.last_preset_action_note or self.last_ethan_action_note
-                       or self.last_pivot_action_note or self.teacher.last_reason or ("ONNX 模型决策" if self.session is not None else "规则决策")),
-        }
-        return action, value
+        return label
 
     def _select_rule_action(self, mask: np.ndarray, *, pivot: bool = False) -> int:
         """统一规则和转型规则的可用动作。在计算卖牌预算之前排除受保护的整备位。"""
@@ -2416,8 +2715,12 @@ class OnnxStrongholdBrain:
 
     def _predict_action_impl(self) -> tuple[int, float]:
         """返回 (最优合法动作 ID, 策略置信度/价值参考)。"""
+        if self.model_only:
+            return self._model_action()
         self.last_ethan_action_note = ""
         self.last_preset_action_note = ""
+        self.last_item_action_note = ""
+        self.last_item_score_error = ""
         self.last_pivot_action_note = ""
         self.last_pivot_action_tag = ""
         if self.avoid_covenants:
@@ -2704,7 +3007,81 @@ class OnnxStrongholdBrain:
             rescued = self._rescue_end_of_round_waste(mask)
             if rescued is not None:
                 return rescued, val
+        act = self._maybe_select_model_item(act, mask)
         return act, val
+
+    def _maybe_select_model_item(self, act: int, mask: np.ndarray) -> int:
+        """在模型准备刷新或结束时，用配套 ItemHead 对合法定向检索道具单次评分；仅分数严格 >0 时改买该卡位。"""
+        if not self.uses_model_items():
+            return act
+        if act not in (ACT_REFRESH, ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE):
+            return act
+        if self._live_item_head_enabled is False:
+            return act
+        if "equip_bag" in self._override_locked_fields or "shop" in self._override_locked_fields:
+            return act
+        if self.last_preset_action_note or self.last_ethan_action_note:
+            return act
+        if self.custom_preset is not None and str(self.custom_preset.get("mode") or "assist") == "strict":
+            return act
+        units = self._live_item_head_units if self._live_item_head_units is not None else self.env.board
+        if not units:
+            return act
+        eval_mask = mask.copy()
+        for slot_idx in self._live_item_head_blocked_slots:
+            a_blk = ACT_BUY_START + int(slot_idx)
+            if 0 <= a_blk < eval_mask.shape[0]:
+                eval_mask[a_blk] = False
+        try:
+            opp_fn = _load_item_opportunity_fn()
+            choice = opp_fn(self.env, act, eval_mask, units=units)
+        except Exception as exc:
+            self.last_item_score_error = f"{type(exc).__name__}: {exc}"
+            print(
+                f"[StrongholdMAA 警告] 检索采购机会判定异常（已保持原动作 {self.action_name(act)}）：{self.last_item_score_error}",
+                flush=True,
+            )
+            return act
+        if choice is None:
+            return act
+        try:
+            if not isinstance(choice, (tuple, list)) or len(choice) != 2:
+                raise TypeError(f"opportunity 返回格式无效: {choice!r}")
+            slot_raw, event = choice
+            if isinstance(slot_raw, bool) or not isinstance(slot_raw, (int, np.integer)):
+                raise TypeError(f"opportunity 返回非法槽位动作: {slot_raw!r}")
+            slot_act = int(slot_raw)
+            if (
+                not (ACT_BUY_START <= slot_act < ACT_BUY_START + SHOP_SLOTS)
+                or slot_act >= eval_mask.shape[0]
+                or not bool(eval_mask[slot_act])
+            ):
+                raise ValueError(f"opportunity 返回不可买动作: {slot_act}")
+            if not isinstance(event, Mapping):
+                raise TypeError(f"opportunity 返回非法事件对象: {type(event).__name__}")
+            raw_score = self._item_head.score(event)
+            if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float, np.number)):
+                raise TypeError(f"ItemHead.score 返回非法类型: {type(raw_score).__name__}")
+            score = float(raw_score)
+            if not math.isfinite(score):
+                raise ValueError(f"ItemHead.score 返回非有限分数: {raw_score!r}")
+        except Exception as exc:
+            self.last_item_score_error = f"{type(exc).__name__}: {exc}"
+            print(
+                f"[StrongholdMAA 警告] 检索采购评分异常（已保持原动作 {self.action_name(act)}）：{self.last_item_score_error}",
+                flush=True,
+            )
+            return act
+        if score > 0.0:
+            orig_label = self.action_name(act)
+            item_name = str(event.get("item") or "")
+            slot_idx = slot_act - ACT_BUY_START
+            self.last_item_action_note = (
+                f"[检索采购] 买入卡位#{slot_idx}「{item_name}」(score={score:.3f}, 原动作={orig_label})"
+            )
+            print(self.last_item_action_note, flush=True)
+            return slot_act
+        return act
 
     def _rescue_end_of_round_waste(self, mask: np.ndarray) -> int | None:
         """
@@ -2732,6 +3109,7 @@ class OnnxStrongholdBrain:
         if self.env.money <= 0:
             return None
 
+        use_model_items = self.uses_model_items()
         positive_ev_consumables = {
             "人事部文档",
             "盟约之币",
@@ -2740,6 +3118,8 @@ class OnnxStrongholdBrain:
             "寻呼模块",
             "简易通讯机",
         }
+        if use_model_items:
+            positive_ev_consumables.difference_update(RECRUITMENT_ITEMS)
         if self.env.round_num < 15:
             positive_ev_consumables.add("见钱眼开玩偶")
 
@@ -2798,6 +3178,8 @@ class OnnxStrongholdBrain:
                     continue
                 card = self.env.shop[s]
                 if card.kind == "equipment" and card.eq_spec is not None and card.tier > best_eq_tier:
+                    if use_model_items and card.name in RECRUITMENT_ITEMS:
+                        continue
                     best_eq_tier = card.tier
                     best_eq_act = a_id
             if best_eq_act >= 0:
@@ -2806,10 +3188,14 @@ class OnnxStrongholdBrain:
         return None
 
     def fork_for_preview(self) -> OnnxStrongholdBrain:
-        """独立复制推演状态。只共享只读目录和不可复制的 ONNX 推理会话。"""
-        shared = [self.env.catalog, self.session]
+        """独立复制推演状态。只共享只读目录、不可复制的 ONNX 推理会话、只读朝向策略与只读检索采购头。"""
+        shared = [self.env.catalog, self.session, self._facing_policy, self._item_head]
         shared.extend(item.get("session") for item in self._pivot_sess_cache.values())
-        return copy.deepcopy(self, {id(obj): obj for obj in shared if obj is not None})
+        forked = copy.deepcopy(self, {id(obj): obj for obj in shared if obj is not None})
+        forked._live_item_head_enabled = None
+        forked._live_item_head_units = None
+        forked._live_item_head_blocked_slots = frozenset()
+        return forked
 
     def apply_shadow_action(self, action: int) -> None:
         """在影子环境中同步推进非终结动作，确保多步连买/升本/穿装状态一致（拦截拜松单步误触发全店扫货；锁定阵容时不触发自动重排）。"""
@@ -2866,7 +3252,7 @@ class OnnxStrongholdBrain:
         enable_lookahead: bool | None,
         lookahead_trials: int | None,
     ) -> tuple[PlacedUnit, ...]:
-        """在 Boss 波或 R12–R15 关键高压波，用 Combat-Sim 局部爬山前瞻优化站位（<0.3s，严守锁格与地形合法性，异常无痕回退）。"""
+        """在关键波次试摆，仅接纳保留出战名单及锁格且优于原阵型的方案。"""
         self.last_lookahead_note = ""
         use_la = self.enable_lookahead_placement if enable_lookahead is None else bool(enable_lookahead)
         trials = int(self.lookahead_trials if lookahead_trials is None else lookahead_trials)
@@ -2891,6 +3277,7 @@ class OnnxStrongholdBrain:
             # 若所有格均已锁定，没有可调整自由度则跳过
             if locked_cells and len(locked_cells) >= len(base_placed):
                 return base_placed
+            started = time.perf_counter()
             best_pl, meta = search_lookahead_placement(
                 self.env.map_data,
                 [p.unit for p in base_placed],
@@ -2903,15 +3290,34 @@ class OnnxStrongholdBrain:
                 combat_rng_seed=9100 + int(self.env.round_num) * 19,
                 locked_cells=locked_cells,
             )
-            if meta.get("improved_over_seed", False) and len(best_pl.placed) == len(base_placed):
-                self.last_lookahead_note = (
-                    f"[前瞻摆位优化] R{self.env.round_num} 评估{meta['evals_used']}次({meta['elapsed_ms']:.0f}ms) | "
-                    f"通关={'是' if meta['cleared'] else '否'} 削血={100.0 * meta['dmg_ratio']:.1f}% 掉血={meta['hp_damage']}"
-                )
-                return best_pl.placed
-        except Exception:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            if not meta.get("improved", meta.get("improved_over_seed", False)):
+                return base_placed
+            proposed = best_pl.placed
+            # 搜索只重排传入的干员。按实例核对，以区分同名但装备不同的卡。
+            if sorted(id(p.unit) for p in proposed) != sorted(id(p.unit) for p in base_placed):
+                return base_placed
+            cells = {(p.col, p.row): p for p in proposed}
+            if len(cells) != len(proposed):
+                return base_placed
+            if locked_board:
+                original = {(p.col, p.row): p for p in base_placed}
+                if any(cells.get(cell) != original.get(cell) for cell in locked_board):
+                    return base_placed
+        except Exception as exc:
+            self.last_lookahead_note = f"[前瞻摆位回退] R{self.env.round_num} {type(exc).__name__}"
             return base_placed
-        return base_placed
+
+        # 搜索器不提供计时字段。诊断信息缺失时也应保留已验证的改进。
+        self.last_lookahead_note = (
+            f"[前瞻摆位优化] R{self.env.round_num} 评估{meta.get('evals_used', '?')}次({elapsed_ms:.0f}ms)"
+        )
+        if isinstance(meta.get("dmg_ratio"), (int, float)):
+            self.last_lookahead_note += (
+                f" | 通关={'是' if meta.get('cleared') else '否'} 削血={100.0 * meta['dmg_ratio']:.1f}%"
+                f" 掉血={meta.get('hp_damage', '?')}"
+            )
+        return proposed
 
     def _match_live_locks(
         self, specs: list[CombatUnitSpec],
@@ -3168,6 +3574,259 @@ class OnnxStrongholdBrain:
         self._nana_plan_cache = (cache_key, merged, note)
         return merged
 
+    @staticmethod
+    def _with_facing(placed: PlacedUnit, facing: str) -> PlacedUnit:
+        """返回仅更新朝向与对应攻距覆盖格的新 PlacedUnit，不改动格位或单位属性。"""
+        unit = placed.unit
+        atk_cells = compute_attack_cells(placed.col, placed.row, unit.range_offsets, facing)
+        sk_cells = (
+            compute_attack_cells(placed.col, placed.row, unit.skill_range_offsets, facing)
+            if unit.skill_range_offsets
+            else atk_cells
+        )
+        return PlacedUnit(
+            unit=unit,
+            col=placed.col,
+            row=placed.row,
+            facing=facing,
+            is_high=placed.is_high,
+            attack_cells=atk_cells,
+            is_sealed_ground=placed.is_sealed_ground,
+            special_terrain=placed.special_terrain,
+            skill_attack_cells=sk_cells,
+        )
+
+    @staticmethod
+    def _make_locked_unknown_sentinel(tile: Any, col: int, row: int) -> tuple[CombatUnitSpec, PlacedUnit]:
+        """构造未知实机占位哨兵，防止规划器将新干员重叠落到已被未识别友方/召唤物占据的格位。"""
+        sentinel_spec = CombatUnitSpec(
+            name="__LOCKED_UNKNOWN__",
+            tier=1,
+            elite=False,
+            is_melee=not tile.is_high,
+            is_healer=False,
+            is_arts=False,
+            atk=1.0,
+            hp=1.0,
+            defense=0.0,
+            res=0.0,
+            interval=1.0,
+            aspd=100.0,
+            block=0,
+            skill_factor=1.0,
+            regen_flat=0.0,
+            no_heal=False,
+            range_id="0-1",
+            range_offsets=((0, 0),),
+            priority_score=0.0,
+        )
+        sentinel_placed = PlacedUnit(
+            unit=sentinel_spec,
+            col=col,
+            row=row,
+            facing="right",
+            is_high=tile.is_high,
+            attack_cells=frozenset(),
+            is_sealed_ground=tile.is_sealed_ground,
+            special_terrain=tile.special_terrain,
+        )
+        return sentinel_spec, sentinel_placed
+
+    @classmethod
+    def _validate_oriented_placement(
+        cls,
+        base_placed: tuple[PlacedUnit, ...],
+        raw_oriented: Any,
+        *,
+        locked_cells: frozenset[tuple[int, int]],
+    ) -> tuple[PlacedUnit, ...]:
+        """校验 orient 返回结果严格保持格位、干员、顺序与锁格朝向不变，并确保攻距覆盖与朝向一致。"""
+        if not isinstance(raw_oriented, (tuple, list)):
+            raise TypeError(f"orient 返回类型无效: {type(raw_oriented).__name__}")
+        if len(raw_oriented) != len(base_placed):
+            raise ValueError(f"orient 返回人数不匹配: {len(raw_oriented)} != {len(base_placed)}")
+        validated: list[PlacedUnit] = []
+        for idx, (old_p, new_p) in enumerate(zip(base_placed, raw_oriented)):
+            if not isinstance(new_p, PlacedUnit):
+                raise TypeError(f"orient 第 {idx} 项不是 PlacedUnit: {type(new_p).__name__}")
+            if (new_p.col, new_p.row) != (old_p.col, old_p.row):
+                raise ValueError(
+                    f"orient 擅自改动第 {idx} 项格位: ({old_p.col},{old_p.row}) -> ({new_p.col},{new_p.row})"
+                )
+            if new_p.unit != old_p.unit:
+                raise ValueError(
+                    f"orient 擅自改动第 {idx} 项干员: {old_p.unit.name} -> {new_p.unit.name}"
+                )
+            if (
+                new_p.is_high != old_p.is_high
+                or new_p.is_sealed_ground != old_p.is_sealed_ground
+                or new_p.special_terrain != old_p.special_terrain
+            ):
+                raise ValueError(f"orient 擅自改动第 {idx} 项地形属性")
+            if not isinstance(new_p.facing, str) or new_p.facing not in FACINGS:
+                raise ValueError(f"orient 返回非法朝向: {new_p.facing!r}")
+            cell = (old_p.col, old_p.row)
+            if cell in locked_cells:
+                if new_p.facing != old_p.facing:
+                    raise ValueError(
+                        f"orient 擅自改动锁格 {cell} 朝向: {old_p.facing} -> {new_p.facing}"
+                    )
+                validated.append(old_p)
+                continue
+            expected_atk = compute_attack_cells(old_p.col, old_p.row, old_p.unit.range_offsets, new_p.facing)
+            expected_sk = (
+                compute_attack_cells(old_p.col, old_p.row, old_p.unit.skill_range_offsets, new_p.facing)
+                if old_p.unit.skill_range_offsets
+                else expected_atk
+            )
+            if (
+                new_p.facing == old_p.facing
+                and new_p.attack_cells == old_p.attack_cells
+                and new_p.skill_attack_cells == old_p.skill_attack_cells
+            ):
+                validated.append(old_p)
+            elif new_p.attack_cells == expected_atk and (
+                new_p.skill_attack_cells == expected_sk
+                or (not old_p.unit.skill_range_offsets and new_p.skill_attack_cells == frozenset())
+            ):
+                validated.append(new_p)
+            else:
+                validated.append(cls._with_facing(old_p, new_p.facing))
+        return tuple(validated)
+
+    def _apply_model_facing(
+        self,
+        placed: tuple[PlacedUnit, ...],
+        *,
+        locked_cells: frozenset[tuple[int, int]],
+    ) -> tuple[PlacedUnit, ...]:
+        """在合法落格和前瞻完成后，对最终布阵批量调用一次自主朝向策略，异常或非法输出时安全回退。"""
+        if not placed or not self.uses_model_facing():
+            return placed
+        policy = self._facing_policy
+        rnd = int(self.env.round_num)
+        if self._preview_round == rnd and self.env.current_preview is not None:
+            has_flying = bool(self.env.current_preview.has_flying)
+        else:
+            _, pub_pv = self.env.catalog.waves.forecast_wave(max(1, min(15, rnd)), None)
+            has_flying = bool(pub_pv.has_flying)
+        try:
+            raw_oriented = policy.orient(
+                self.env.map_data,
+                placed,
+                round_num=rnd,
+                has_flying=has_flying,
+                locked_cells=locked_cells,
+            )
+            validated = self._validate_oriented_placement(placed, raw_oriented, locked_cells=locked_cells)
+        except Exception as exc:
+            if self.model_only:
+                raise DecisionUnavailable(f"模型朝向推理失败，未替换朝向。{exc}") from exc
+            self.last_facing_note = f"[模型自主朝向回退] R{rnd} {type(exc).__name__}: {exc}"
+            self.last_lookahead_note = (
+                f"{self.last_lookahead_note} | {self.last_facing_note}"
+                if self.last_lookahead_note
+                else self.last_facing_note
+            )
+            print(f"[StrongholdMAA 警告] {self.last_facing_note}", flush=True)
+            return placed
+        changed = sum(1 for old_p, new_p in zip(placed, validated) if new_p.facing != old_p.facing)
+        self.last_facing_note = (
+            f"[模型自主朝向] R{rnd} 覆盖 {len(validated)} 人（调整 {changed}，锁格 {len(locked_cells)}）"
+        )
+        self.last_lookahead_note = (
+            f"{self.last_lookahead_note} | {self.last_facing_note}"
+            if self.last_lookahead_note
+            else self.last_facing_note
+        )
+        return validated
+
+    def _plan_boss_push_with_locks(
+        self,
+        specs: list[CombatUnitSpec],
+        *,
+        pinned_placed: list[PlacedUnit],
+        locked_board: dict[tuple[int, int], str] | None,
+        matched_live: dict[tuple[int, int], tuple[CombatUnitSpec, str | None]],
+    ) -> tuple[PlacedUnit, ...]:
+        """启用自主朝向策略时的 boss_push 落格：严守预设锁格、已有真实格与未知占位，其余干员按 boss_push 落位。"""
+        has_flying = bool(self.env.current_preview.has_flying) if self.env.current_preview is not None else False
+        if not pinned_placed and not locked_board:
+            return TacticalPlacer.place(
+                self.env.map_data,
+                specs,
+                posture="boss_push",
+                has_flying=has_flying,
+            ).placed
+        fixed: list[PlacedUnit] = list(pinned_placed)
+        used: set[tuple[int, int]] = {(p.col, p.row) for p in fixed}
+        assigned_ids: set[int] = {id(p.unit) for p in fixed}
+        for (lc, lr), (unit, known_facing) in matched_live.items():
+            if (lc, lr) in used or id(unit) in assigned_ids:
+                continue
+            pu_lock = TacticalPlacer.place_unit_at_cell(
+                self.env.map_data,
+                unit,
+                lc,
+                lr,
+                fixed,
+                has_flying=has_flying,
+            )
+            if pu_lock is not None:
+                if known_facing in FACINGS:
+                    pu_lock = self._with_facing(pu_lock, known_facing)
+                fixed.append(pu_lock)
+                used.add((lc, lr))
+                assigned_ids.add(id(unit))
+        sentinels: list[PlacedUnit] = []
+        if locked_board:
+            for lc, lr in locked_board.keys():
+                if (lc, lr) in used:
+                    continue
+                tile = self.env.map_data.tiles.get((lc, lr))
+                if tile is None:
+                    continue
+                _, sentinel_pu = self._make_locked_unknown_sentinel(tile, lc, lr)
+                sentinels.append(sentinel_pu)
+                used.add((lc, lr))
+        free_specs = [u for u in specs if id(u) not in assigned_ids]
+        if free_specs:
+            base_summary = TacticalPlacer.place(
+                self.env.map_data,
+                free_specs,
+                posture="boss_push",
+                has_flying=has_flying,
+            )
+            placed_with_sentinels = list(fixed) + sentinels
+            for pu in base_summary.placed:
+                if (pu.col, pu.row) not in used:
+                    fixed.append(pu)
+                    placed_with_sentinels.append(pu)
+                    used.add((pu.col, pu.row))
+                else:
+                    alt = TacticalPlacer.sanitize_and_place_unit(
+                        self.env.map_data,
+                        pu.unit,
+                        pu.col,
+                        pu.row,
+                        placed_with_sentinels,
+                        posture="boss_push",
+                        has_flying=has_flying,
+                    )
+                    if alt is None:
+                        alt = TacticalPlacer.recommend_cell_for_unit(
+                            self.env.map_data,
+                            pu.unit,
+                            placed_with_sentinels,
+                            posture="boss_push",
+                            has_flying=has_flying,
+                        )
+                    if alt is not None and (alt.col, alt.row) not in used:
+                        fixed.append(alt)
+                        placed_with_sentinels.append(alt)
+                        used.add((alt.col, alt.row))
+        return tuple(fixed)
+
     def plan_board_deployment(
         self,
         posture: str = "blue_turtle",
@@ -3179,14 +3838,26 @@ class OnnxStrongholdBrain:
         live_meta: dict[tuple[int, int], dict[str, Any]] | None = None,
     ) -> tuple[PlacedUnit, ...]:
         """预览排阵不能改变待执行的卖牌索引，也不能提前把待部署的单位记为上场。"""
-        board, bench = self.env.board, self.env.bench
+        self.last_lookahead_note = ""
+        self.last_facing_note = ""
+        board, bench, original_map = self.env.board, self.env.bench, self.env.map_data
         try:
+            # V7/V8 只输出格子，朝向由摆位器或配套自主朝向策略决定。用本回合公开预览补齐
+            # 驻场首领受击格；未识别敌人时只按回合预测，不读抽样波次。
+            rnd = self.env.round_num
+            if self.session is not None and self.is_v7_tile_model and rnd >= BOSS_ROUND_START:
+                if self._preview_round == rnd and self._enemy_preview_known:
+                    spawns = self.env.current_spawns
+                else:
+                    spawns, _ = self.env.catalog.waves.forecast_wave(rnd, None)
+                self.env.map_data = original_map.for_wave(spawns)
             return self._plan_board_deployment(
                 posture, locked_board, live_meta=live_meta, confirmed_roster=confirmed_roster,
                 enable_lookahead=enable_lookahead, lookahead_trials=lookahead_trials,
             )
         finally:
             self.env.board, self.env.bench = board, bench
+            self.env.map_data = original_map
 
     def _plan_board_deployment(
         self,
@@ -3204,12 +3875,15 @@ class OnnxStrongholdBrain:
           - Astra 与奈奈按已确认的在场及待拖动名单试摆，保留已锁定干员、已知朝向与未知占位；
           - 其他模式的 boss_push 使用 TacticalPlacer(..., posture="boss_push")；
           - V7 / V8 模型 (obs=1227/2119, act=56)：先锁入已在场干员真实占位（若合法），再由 ONNX 逐格选位并经护栏校验；
-          - Boss 波或 R12–R15 关键高压波自动启用轻量 Combat-Sim 前瞻优化（严守已锁格，失败无痕回退）。
+          - Boss 波或 R12–R15 关键高压波自动启用轻量 Combat-Sim 前瞻优化（严守已锁格，失败无痕回退）；
+          - 若当前单一 V7/V8 主模型加载了配套自主朝向策略，在合法落格和前瞻完成后对最终布阵调用一次 orient。
         """
         use_astra = self.uses_astra_placement()
         use_nana = self.uses_nana_placement()
+        use_model_facing = self.uses_model_facing()
         respect_live_locks = use_astra or use_nana
-        if respect_live_locks and confirmed_roster is not None:
+        honor_live_locks = respect_live_locks or use_model_facing or self.model_only
+        if honor_live_locks and confirmed_roster is not None:
             self.env.board, self.env.bench = self._confirmed_live_roster(confirmed_roster)
         elif "board" not in self._override_locked_fields and "bench" not in self._override_locked_fields:
             self.env._auto_select_roster()
@@ -3223,12 +3897,12 @@ class OnnxStrongholdBrain:
         rem_specs = list(specs)
         norm_locked = (
             {(int(lc), int(lr)): str(lname or "") for (lc, lr), lname in locked_board.items()}
-            if (use_nana and locked_board)
+            if ((use_nana or use_model_facing or self.model_only) and locked_board)
             else locked_board
         )
         matched = (
             self._match_live_locks(specs, norm_locked or {}, live_meta or {})
-            if respect_live_locks
+            if honor_live_locks
             else {}
         )
         claimed = {id(unit) for unit, _ in matched.values()}
@@ -3251,7 +3925,7 @@ class OnnxStrongholdBrain:
                 tile = map_data.tiles.get(cell)
                 if tile is None:
                     continue
-                if respect_live_locks and norm_locked and cell in norm_locked:
+                if honor_live_locks and norm_locked and cell in norm_locked:
                     if cell not in matched or matched[cell][0].name != nm:
                         continue
                     match_idx = next((i for i, sp in enumerate(rem_specs) if sp is matched[cell][0]), None)
@@ -3295,6 +3969,64 @@ class OnnxStrongholdBrain:
             nana_placed = self._plan_nana_tiles(rem_specs, pinned_placed, norm_locked, matched)
             if nana_placed is not None:
                 return nana_placed
+
+        if self.model_only:
+            if self.session is None:
+                raise DecisionUnavailable("未加载模型，未执行规则摆位")
+            if not self.is_v7_tile_model:
+                # V6 emits a formation, not per-cell actions.
+                return TacticalPlacer.place(
+                    self.env.map_data, specs, posture=posture,
+                    has_flying=self.env.current_preview.has_flying,
+                ).placed
+            placed = self._plan_v7_model_tiles(
+                fallback_posture=posture, locked_board=norm_locked, specs=specs,
+                matched_live=matched, preserve_known_facing=True,
+            )
+            if use_model_facing and placed:
+                locked_cells = frozenset((p.col, p.row) for p in placed if (p.col, p.row) in matched)
+                return self._apply_model_facing(placed, locked_cells=locked_cells)
+            return placed
+
+        if use_model_facing:
+            if posture == "boss_push":
+                placed = self._plan_boss_push_with_locks(
+                    specs,
+                    pinned_placed=pinned_placed,
+                    locked_board=norm_locked,
+                    matched_live=matched,
+                )
+            elif rem_specs:
+                placed = self._plan_v7_model_tiles(
+                    fallback_posture=posture,
+                    locked_board=norm_locked,
+                    specs=specs,
+                    pinned_placed=pinned_placed,
+                    matched_live=matched,
+                    preserve_known_facing=True,
+                )
+            else:
+                placed = tuple(pinned_placed)
+
+            effective_lock_board: dict[tuple[int, int], str] | None = None
+            if norm_locked or pinned_placed:
+                effective_lock_board = dict(norm_locked or {})
+                for p in pinned_placed:
+                    effective_lock_board[(p.col, p.row)] = p.unit.name
+            placed = self._maybe_refine_with_lookahead(
+                placed,
+                posture=posture,
+                locked_board=effective_lock_board,
+                enable_lookahead=enable_lookahead,
+                lookahead_trials=lookahead_trials,
+            )
+            if not self.uses_model_facing() or not placed:
+                return placed
+            placed_cells = {(p.col, p.row) for p in placed}
+            locked_cells = frozenset(
+                (pinned_cells | set(norm_locked.keys() if norm_locked else ())) & placed_cells
+            )
+            return self._apply_model_facing(placed, locked_cells=locked_cells)
 
         if pinned_placed:
             if not rem_specs:
@@ -3369,65 +4101,79 @@ class OnnxStrongholdBrain:
         *,
         fallback_posture: str = "blue_turtle",
         locked_board: dict[tuple[int, int], str] | None = None,
+        specs: list[CombatUnitSpec] | None = None,
+        pinned_placed: list[PlacedUnit] | None = None,
+        matched_live: dict[tuple[int, int], tuple[CombatUnitSpec, str | None]] | None = None,
+        preserve_known_facing: bool = False,
     ) -> tuple[PlacedUnit, ...]:
         """在影子环境内无副作用运行 V7 逐格选位推理（感知实机已占格 + 规则护栏纠偏 + 自动定朝向）。"""
         prev_in_place = self.env.in_placement_phase
         prev_pending = list(self.env._pending_place_units)
         prev_placed = list(self.env._placed_this_wave)
         try:
-            ordered_units = TacticalPlacer.sort_units_for_placement(self.env._build_buffed_combat_units())
+            raw_units = list(specs) if specs is not None else self.env._build_buffed_combat_units()
+            ordered_units = TacticalPlacer.sort_units_for_placement(raw_units)
             if not ordered_units:
                 return ()
             has_healer = any(u.is_healer for u in ordered_units)
-            has_flying = self.env.current_preview.has_flying
+            has_flying = bool(self.env.current_preview.has_flying) if self.env.current_preview is not None else False
 
             locked_specs: list[Any] = []
             locked_placed: list[PlacedUnit] = []
             unplaced_specs = list(ordered_units)
+            pinned_cells: set[tuple[int, int]] = set()
+            if pinned_placed:
+                pinned_ids = {id(p.unit) for p in pinned_placed}
+                locked_specs.extend(p.unit for p in pinned_placed)
+                locked_placed.extend(pinned_placed)
+                pinned_cells = {(p.col, p.row) for p in pinned_placed}
+                unplaced_specs = [u for u in unplaced_specs if id(u) not in pinned_ids]
 
             if locked_board:
-                occupied_lock = set(locked_board.keys())
+                occupied_lock = set(locked_board.keys()) | pinned_cells
                 for (lc, lr), lname in locked_board.items():
+                    if (lc, lr) in pinned_cells:
+                        continue
                     tile = self.env.map_data.tiles.get((lc, lr))
                     if tile is None:
+                        continue
+                    if preserve_known_facing:
+                        live_entry = (matched_live or {}).get((lc, lr))
+                        if live_entry is None:
+                            sentinel_spec, sentinel_pu = self._make_locked_unknown_sentinel(tile, lc, lr)
+                            locked_specs.append(sentinel_spec)
+                            locked_placed.append(sentinel_pu)
+                            continue
+                        u, known_facing = live_entry
+                        match_idx = next((idx for idx, cand in enumerate(unplaced_specs) if id(cand) == id(u)), None)
+                        if match_idx is None:
+                            sentinel_spec, sentinel_pu = self._make_locked_unknown_sentinel(tile, lc, lr)
+                            locked_specs.append(sentinel_spec)
+                            locked_placed.append(sentinel_pu)
+                            continue
+                        pu_lock = TacticalPlacer.place_unit_at_cell(
+                            self.env.map_data,
+                            u,
+                            lc,
+                            lr,
+                            locked_placed,
+                            has_flying=has_flying,
+                        )
+                        if pu_lock is None and self.model_only:
+                            raise DecisionUnavailable(f"在场干员 {u.name} 的位置 ({lc},{lr}) 无法核实，未重新分配该格")
+                        if pu_lock is not None:
+                            if known_facing in FACINGS:
+                                pu_lock = self._with_facing(pu_lock, known_facing)
+                            locked_specs.append(u)
+                            locked_placed.append(pu_lock)
+                            unplaced_specs.pop(match_idx)
                         continue
                     match_idx = next((idx for idx, u in enumerate(unplaced_specs) if u.name == lname), None)
                     if match_idx is None:
                         # 实机该格已被未记名/不在影子账本中的友方单位占据：用占位哨兵锁格，防止 V7 把新干员重叠摆上去！
-                        sentinel_spec = CombatUnitSpec(
-                            name="__LOCKED_UNKNOWN__",
-                            tier=1,
-                            elite=False,
-                            is_melee=not tile.is_high,
-                            is_healer=False,
-                            is_arts=False,
-                            atk=1.0,
-                            hp=1.0,
-                            defense=0.0,
-                            res=0.0,
-                            interval=1.0,
-                            aspd=100.0,
-                            block=0,
-                            skill_factor=1.0,
-                            regen_flat=0.0,
-                            no_heal=False,
-                            range_id="0-1",
-                            range_offsets=((0, 0),),
-                            priority_score=0.0,
-                        )
+                        sentinel_spec, sentinel_pu = self._make_locked_unknown_sentinel(tile, lc, lr)
                         locked_specs.append(sentinel_spec)
-                        locked_placed.append(
-                            PlacedUnit(
-                                unit=sentinel_spec,
-                                col=lc,
-                                row=lr,
-                                facing="right",
-                                is_high=tile.is_high,
-                                attack_cells=frozenset(),
-                                is_sealed_ground=tile.is_sealed_ground,
-                                special_terrain=tile.special_terrain,
-                            )
-                        )
+                        locked_placed.append(sentinel_pu)
                         continue
                     u = unplaced_specs[match_idx]
                     if not can_place_unit_on_tile(u, tile):
@@ -3484,6 +4230,17 @@ class OnnxStrongholdBrain:
                 if not tile_slice.any():
                     # 当前干员无合法空格时弹出待摆队列项，防止后续干员特征与掩码错位 1 格！
                     self.env._pending_place_units.pop(cur_idx)
+                    continue
+                if self.model_only:
+                    # Choose once. A legal tile must survive unchanged, even on a boss wave.
+                    act, _ = self._model_action(stage="逐格摆位")
+                    row, col = divmod(act - ACT_PLACE_START, BOARD_COLS)
+                    pu = TacticalPlacer.place_unit_at_cell(
+                        self.env.map_data, cur_u, col, row, self.env._placed_this_wave, has_flying=has_flying,
+                    )
+                    if pu is None or (pu.col, pu.row) != (col, row):
+                        raise DecisionUnavailable(f"{cur_u.name} 模型落点 ({col},{row}) 无法确认，未改放其他格")
+                    self.env._placed_this_wave.append(pu)
                     continue
                 obs = self._build_model_obs()
                 if mask.shape[0] > self.model_num_actions:

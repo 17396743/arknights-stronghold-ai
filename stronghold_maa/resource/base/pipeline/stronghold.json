@@ -12,6 +12,12 @@
       "Stronghold_ExecuteRestTurn",
       "Stronghold_FlowReturnHome",
       "Stronghold_FlowReconnect",
+      "Stronghold_FlowDataSync",
+      "Stronghold_FlowDailySupply",
+      "Stronghold_FlowDailyCheckIn",
+      "Stronghold_FlowArkNotice",
+      "Stronghold_FlowArknightsTerminal",
+      "Stronghold_FlowEnterStrongholdEvent",
       "Stronghold_FlowEnterSoloSim",
       "Stronghold_FlowStartSimulation",
       "Stronghold_PickStrategy",
@@ -127,7 +133,7 @@
     "doc": "若弹出『确认准备』二次弹窗，优先 OCR 点击右侧『确认/确定』，无文字（如可露希尔皮肤✓图标）时由弹窗二次校验后点击右侧确认按钮，弹窗消失则 3 秒后安全返回主循环",
     "recognition": "OCR",
     "expected": "确认准备",
-    "roi": [380, 220, 520, 180],
+    "roi": [140, 220, 1000, 180],
     "action": "DoNothing",
     "timeout": 3000,
     "next": [
@@ -152,7 +158,7 @@
     "doc": "针对右侧为纯对勾图标无文字的确认准备弹窗，先复核『确认准备』仍在屏再点击右侧确认区（720p 坐标系，对齐 MAA-AutoPick [860,420,160,120]）",
     "recognition": "OCR",
     "expected": "确认准备",
-    "roi": [380, 220, 520, 180],
+    "roi": [140, 220, 1000, 180],
     "action": "Click",
     "target": [880, 450, 120, 60],
     "post_delay": 1200,
@@ -244,6 +250,102 @@
       "label": "断线重连"
     },
     "post_delay": 4000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowDataSync": {
+    "doc": "跨凌晨4点或热更弹出『数据已更新，即将进行同步』系统弹窗时点击中间确认按钮，避免无限等待",
+    "recognition": "OCR",
+    "expected": "数据已更新|即将进行同步",
+    "roi": [320, 260, 640, 140],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "data_sync",
+      "label": "数据同步确认"
+    },
+    "post_delay": 3000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowDailySupply": {
+    "doc": "跨凌晨4点同步后弹出『今日配给』领取界面时点击底部对勾确认按钮",
+    "recognition": "OCR",
+    "expected": "^今日配给$",
+    "roi": [460, 100, 360, 110],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "daily_supply",
+      "label": "今日配给确认"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowDailyCheckIn": {
+    "doc": "跨凌晨4点弹出每日签到页（如『十二月签到』）时点击右上角关闭按钮",
+    "recognition": "OCR",
+    "expected": "月签到|一日之计在于晨",
+    "roi": [120, 70, 560, 70],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "daily_checkin",
+      "label": "关闭每日签到"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowArkNotice": {
+    "doc": "跨凌晨4点弹出『活动公告 / 系统公告』窗口时点击右上角关闭按钮",
+    "recognition": "OCR",
+    "expected": "活动公告|系统公告",
+    "roi": [300, 75, 580, 90],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "ark_notice",
+      "label": "关闭活动公告"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowArknightsTerminal": {
+    "doc": "跨凌晨4点退回明日方舟主界面时，经二次核对主界面按钮后点击『终端』准备返回卫戍协议",
+    "recognition": "OCR",
+    "expected": "^终端$",
+    "roi": [820, 120, 300, 180],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "ark_terminal",
+      "label": "返回终端"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowEnterStrongholdEvent": {
+    "doc": "处于明日方舟『终端』界面时，经右侧终端特征二次校验后点击 TO-DO LIST 中的『卫戍协议』入口卡片",
+    "recognition": "OCR",
+    "expected": "卫戍协议",
+    "roi": [940, 80, 340, 460],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "ark_enter_stronghold",
+      "label": "进入卫戍协议"
+    },
+    "post_delay": 3000,
     "next": [
       "Stronghold_AutoPlay"
     ]

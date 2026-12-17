@@ -77,7 +77,10 @@ def _ortho_init(layer: nn.Linear, gain: float = 2.0 ** 0.5) -> nn.Linear:
 class TransformerBlock(nn.Module):
     """Pre-LN Multi-Head Self-Attention + SiLU FFN（训练期走 SDPA 加速，导出 ONNX opset 17 自动切换显式 matmul）。"""
 
-    def __init__(self, d_model: int, nhead: int = 8, ffn_mult: int = 4, use_sdpa: bool = True):
+    def __init__(
+        self, d_model: int, nhead: int = 8, ffn_mult: int = 4, use_sdpa: bool = True,
+        *, ffn_dim: int | None = None,
+    ):
         super().__init__()
         self.d_model = d_model
         self.nhead = nhead
@@ -90,7 +93,8 @@ class TransformerBlock(nn.Module):
         self.proj = _ortho_init(nn.Linear(d_model, d_model), gain=0.8)
 
         self.norm2 = nn.LayerNorm(d_model)
-        ffn_dim = d_model * ffn_mult
+        if ffn_dim is None:
+            ffn_dim = d_model * ffn_mult
         self.fc1 = _ortho_init(nn.Linear(d_model, ffn_dim))
         self.fc2 = _ortho_init(nn.Linear(ffn_dim, d_model), gain=0.8)
 
@@ -120,12 +124,14 @@ class TransformerBlock(nn.Module):
 class ResidualFusionBlock(nn.Module):
     """残差融合块；当 use_simba_norm=True 时附加 SimBa 风格可学习残差缩放门，兼顾 V7 无损热迁移。"""
 
-    def __init__(self, dim: int, use_simba_norm: bool = False):
+    def __init__(self, dim: int, use_simba_norm: bool = False, *, ffn_dim: int | None = None):
         super().__init__()
         self.use_simba_norm = bool(use_simba_norm)
         self.norm = nn.LayerNorm(dim)
-        self.fc1 = _ortho_init(nn.Linear(dim, dim))
-        self.fc2 = _ortho_init(nn.Linear(dim, dim), gain=0.8)
+        if ffn_dim is None:
+            ffn_dim = dim
+        self.fc1 = _ortho_init(nn.Linear(dim, ffn_dim))
+        self.fc2 = _ortho_init(nn.Linear(ffn_dim, dim), gain=0.8)
         if self.use_simba_norm:
             self.res_scale = nn.Parameter(torch.ones(dim) * 0.5)
 
@@ -156,12 +162,19 @@ class StrongholdActorCritic(nn.Module):
         use_aux_heads: bool = False,
         use_simba_norm: bool = False,
         use_sdpa: bool = True,
+        ffn_dim: int | None = None,
+        fusion_ffn_dim: int | None = None,
     ):
         super().__init__()
         self.obs_dim = int(obs_dim)
         self.num_actions = int(num_actions)
         self.hidden_dim = int(hidden_dim)
         self.num_blocks = int(num_blocks)
+        # 旧权重沿用 4d / 2d。仅改变两个前馈子层的内宽，不改变注意力、残差和指针头。
+        self.ffn_dim = 4 * self.hidden_dim if ffn_dim is None else int(ffn_dim)
+        self.fusion_ffn_dim = 2 * self.hidden_dim if fusion_ffn_dim is None else int(fusion_ffn_dim)
+        if self.ffn_dim <= 0 or self.fusion_ffn_dim <= 0:
+            raise ValueError("ffn_dim 和 fusion_ffn_dim 必须为正整数")
         self.is_v8 = (self.obs_dim == V8_OBS_DIM and self.num_actions == V8_NUM_ACTIONS)
         self.has_tile_head = (self.obs_dim in (V7_OBS_DIM, V8_OBS_DIM) and self.num_actions == V7_NUM_ACTIONS)
         self.use_hl_gauss_value = bool(use_hl_gauss_value)
@@ -262,7 +275,7 @@ class StrongholdActorCritic(nn.Module):
 
         # ── 2. 4 层 Multi-Head Self-Attention Transformer 主干 ──────────────────
         self.layers = nn.ModuleList(
-            [TransformerBlock(d, nhead=nhead, ffn_mult=4, use_sdpa=self.use_sdpa) for _ in range(num_blocks)]
+            [TransformerBlock(d, nhead=nhead, use_sdpa=self.use_sdpa, ffn_dim=self.ffn_dim) for _ in range(num_blocks)]
         )
         self.out_norm = nn.LayerNorm(d)
 
@@ -273,7 +286,10 @@ class StrongholdActorCritic(nn.Module):
             _ortho_init(nn.Linear(d * 3, fusion_dim)),
             nn.SiLU(),
         )
-        self.fusion_blocks = nn.ModuleList([ResidualFusionBlock(fusion_dim, use_simba_norm=self.use_simba_norm) for _ in range(2)])
+        self.fusion_blocks = nn.ModuleList([
+            ResidualFusionBlock(fusion_dim, use_simba_norm=self.use_simba_norm, ffn_dim=self.fusion_ffn_dim)
+            for _ in range(2)
+        ])
         self.fusion_norm = nn.LayerNorm(fusion_dim)
 
         self.policy_global = _ortho_init(nn.Linear(fusion_dim, num_actions), gain=0.01)

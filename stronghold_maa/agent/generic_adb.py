@@ -84,7 +84,7 @@ def _adb_command(binary: str, *args: str) -> str:
         return ""
 
 
-def _statuses(binary: str) -> dict[str, tuple[str, str]]:
+def statuses(binary: str) -> dict[str, tuple[str, str]]:
     found = {}
     for line in _adb_command(binary, "devices").splitlines():
         fields = line.split()
@@ -117,10 +117,10 @@ def scan(devices: list[Any], requested: str = "") -> tuple[list[AdbTarget], str]
             continue
         names[key] = getattr(device, "name", "")
 
-    states = _statuses(binary)
+    states = statuses(binary)
     if address.startswith("127.0.0.1:") and states.get(address, ("", ""))[1] not in ("device", "unauthorized"):
         _adb_command(binary, "connect", address)
-        states = _statuses(binary)
+        states = statuses(binary)
     candidates = {
         key: AdbTarget(names.get(key) or "安卓模拟器", binary, serial)
         for key, (serial, state) in states.items() if state == "device"
@@ -138,7 +138,7 @@ def scan(devices: list[Any], requested: str = "") -> tuple[list[AdbTarget], str]
     return list(candidates.values()), ""
 
 
-def has_frame(controller: Any) -> bool:
+def read_frame(controller: Any):
     """只检查本次截图，避免失败时误用旧帧。短暂黑屏允许重抓。"""
     for attempt in range(3):
         if attempt:
@@ -148,10 +148,19 @@ def has_frame(controller: Any) -> bool:
             if job.succeeded:
                 image = job.get()
                 if image is not None and image.size and image.max() > 0:
-                    return True
+                    return image
         except Exception:
             continue
-    return False
+    return None
+
+
+def has_frame(controller: Any) -> bool:
+    return read_frame(controller) is not None
+
+
+def instance_config() -> dict[str, Any]:
+    """重连只检查选中实例，避免 Maa 默认重启整台机器的 ADB 服务。"""
+    return {"command": {"KillServer": ["{ADB}", "-s", "{ADB_SERIAL}", "get-state"]}}
 
 
 def connect(device: AdbTarget):
@@ -172,8 +181,7 @@ def connect(device: AdbTarget):
             controller = AdbController(
                 adb_path=device.adb_path, address=device.address,
                 screencap_methods=shots, input_methods=inputs,
-                # Maa 重连时默认重启整台机器的 ADB 服务。多开时只检查选中实例再重连。
-                config={"command": {"KillServer": ["{ADB}", "-s", "{ADB_SERIAL}", "get-state"]}},
+                config=instance_config(),
             )
             if not controller.post_connection().wait().succeeded:
                 print("[通用 ADB] 连接失败，请确认模拟器已开启本地 ADB 调试。", flush=True)

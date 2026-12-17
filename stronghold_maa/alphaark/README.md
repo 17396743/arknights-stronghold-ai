@@ -1,0 +1,36 @@
+# AlphaArk 单人 20 难实机适配
+
+此版本供个人免费学习和交流。请保留原作者署名、模型许可、源码和两份 NOTICE。包含原模型权重的版本不得出售、搭售、付费分发或用于收费服务。此适配由社区制作，未经原作者或游戏官方背书。
+
+## 来源与变更
+
+- [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459) 提供游戏引擎、候选生成、经济网络、站位生成及评分算法。[v0.3.0 发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 提供原始推理权重。作者的测试基于同人复刻环境，无法据此推断本适配在实机的胜率。
+- 上游规则与数据来自 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)，使用 AlphaArk 固定的 V3_1_1 数据补丁。作品与鹰角网络、Yostar 及关联方无关。游戏名称、角色、立绘、文本、素材和游戏数据的权利归原权利人所有。
+- 2026-12-16 的实机适配增加 Windows CPU 进程、逐帧观测转换、目标格定位、动作回执和工作台入口。Rust 运行路径改为本地相对目录，禁用 Unix 推理套接字，增加通过标准输入和输出通信的 alphaark_cpu。原发布版的推理权重保持不变。
+- AlphaArk 与 Stronghold-Protocol 的代码分别按 GPL-3.0-or-later 提供。适配后的 Rust 代码和离线依赖在同目录 AlphaArk-source.zip，编译方法见包内 BUILD.txt。工作台适配层以 Python 源码随包提供。查看 [LICENSE](LICENSE)、[NOTICE](NOTICE.md)、[上游许可证](upstream-LICENSE) 和 [上游声明](upstream-NOTICE.md)。
+- AlphaArk 的模型权重和评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)。游戏数据及衍生内容不在这些许可范围内。各依赖保留各自许可证。
+
+## 运行方式
+
+开局前在游戏里核对「单人 20 难」和「二重奏（复奏）」。作者的训练只覆盖复奏，五阶自选候选为莫菲丝和赤刃明霄陈。请按自己的解锁情况设置自编与禁用组。两个候选都支持识别和摆位，模型会根据局面决定是否上场。技能和模组沿用作者表内的固定配置，本程序不会更改客户端配置。
+
+原版经济网络对可执行的买卖、升级、刷新、冻结、上下场、装备、关联和选牌动作排序。模型为每个目标分别打分。普通回合用站位生成器采样 16 次，结合原版候选去重并评分。首领回合按原版配置贪心摆位。每次执行前由工作台核对画面和人工控制开关，失败时停止，绝不自动换成其他模型或套用阵容脚本。
+
+程序通过识别屏幕获取信息，无法读取隐藏敌人、未来波次或游戏内部状态。局中接管时，资金、阵营层数、已穿装备或干员身份可能缺失。未支持的自选干员不会进入模型，身份不明的占用格会保留。确认页信息不足、切换场景、地图不符、重复交易风险或无法复核时请人工接管。召唤物会预留位置，特殊主动技能与未映射弹窗可能需要手动操作。轮换位置缺少合法空格时会保留原位。原版并未提供直接操作客户端的接口，本包通过工作台现有的截图、点按、拖动与验证功能执行。
+
+## 工作台组件与数据
+
+- 截图、识别及触控使用 [MaaFramework v5.16.1](https://github.com/MaaXYZ/MaaFramework/releases/tag/v5.16.1) 的动态库。对应的引擎源码压缩包在 licenses/MaaFramework-5.16.1-source.zip。运行环境里的 MaaAgentBinary 1.0.1 文件与 [MaaXYZ 公开版本](https://github.com/MaaXYZ/MaaAgentBinary/tree/bd83c0fdd8c33040a7845f2bf6801e532842ee39) 对应。其中 MaaTouch 的源码在 licenses/MaaTouch-1.1.0-source.zip，其他上游地址见 runtime/python/Lib/site-packages/MaaAgentBinary/README.md。
+- Python 及第三方依赖的许可证保留于 runtime/python 和各库目录。识别使用 PP-OCRv4。PaddleOCR 与 FlatBuffers 采用 Apache License 2.0，协议全文可见 licenses/StrongholdAssistant/LICENSE。
+- 工作台内的干员、装备、地图及识别参考数据来自 StrongholdAssistant、ASP Assistant、ArknightsGameData 等项目。保留上游的 [声明](licenses/StrongholdAssistant/NOTICE) 和许可证。角色图片与游戏数据受原权利人权利约束。
+
+## 原始文件 SHA-256
+
+| 文件 | SHA-256 |
+| --- | --- |
+| econ-v0.3.0 | ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131 |
+| econ-v0.3.0.json | b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6 |
+| placement-v0.1.0.genrs | 5f449997f31c390c1328ca00ab5b4b262f62efa0a02b05f505e9ab26c34a1c7b |
+| placement-scorer-v0.1.0.bin | 34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4 |
+
+SHA256SUMS 是作者的完整发布清单。实机推理无需其中的 PyTorch 训练文件。manifest.json 记录本包实际加载的组件。

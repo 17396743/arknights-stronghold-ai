@@ -12,6 +12,7 @@ StrongholdMAA V7 独立 Windows 桌面应用外壳（desktop_app.py）
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 import threading
@@ -43,6 +44,7 @@ else:
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", _default_chromium_flags)
 
 _ROOT = Path(__file__).resolve().parent
+_DEFAULT_PORT = 8765
 _WORKSPACE = _ROOT.parent
 _RL_DIR = _WORKSPACE / "stronghold_rl_ai"
 for _p in (str(_ROOT), str(_RL_DIR)):
@@ -53,7 +55,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="StrongholdMAA V7 独立桌面控制台")
     parser.add_argument("--host", default="127.0.0.1", help="本地内嵌服务监听地址（默认 127.0.0.1）")
-    parser.add_argument("--port", type=int, default=8765, help="本地内嵌服务监听端口（0 表示自动分配空闲端口）")
+    parser.add_argument("--port", type=int, help=f"指定监听端口，0 自动分配。省略时优先使用 {_DEFAULT_PORT}，占用时自动换端口")
     parser.add_argument("--headless", action="store_true", help="无头自检模式：启动并验证服务与组件后立即安全退出")
     parser.add_argument("--no-auto-open", action="store_true", help="不弹出外部系统浏览器（桌面窗口仍内嵌加载控制台）")
     parser.add_argument("--software-gpu", action="store_true", help="强制禁用 QtWebEngine GPU 合成（纯软件渲染，核显占用彻底归零）")
@@ -133,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
 
-    if args.port < 0 or args.port > 65535:
+    if args.port is not None and not 0 <= args.port <= 65535:
         print(f"参数错误：端口号必须在 0 到 65535 之间，当前传入为 {args.port}", file=sys.stderr, flush=True)
         return 2
 
@@ -141,10 +143,20 @@ def main(argv: list[str] | None = None) -> int:
 
     # 重开窗口或端口被占用时保留用户纠正，重置只由启动任务时的勾选项触发。
     ctrl = StrongholdWebController(root_dir=_ROOT)
+    port = _DEFAULT_PORT if args.port is None else args.port
     try:
-        server = create_server(args.host, args.port, controller=ctrl)
+        try:
+            server = create_server(args.host, port, controller=ctrl)
+        except OSError as exc:
+            # 显式指定端口时不改变调用约定。默认端口冲突时由系统直接分配，避免探测后被抢占。
+            if args.port is not None or exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise
+            server = create_server(args.host, 0, controller=ctrl)
+            ctrl.append_log("system", f"默认端口 {port} 不可用，桌面端已改用端口 {server.server_address[1]}。")
     except OSError as exc:
-        print(f"端口 {args.port} 已被占用或无法绑定监听地址 {args.host}：{exc}", file=sys.stderr, flush=True)
+        message = f"端口 {port} 已被占用或无法绑定监听地址 {args.host}：{exc}"
+        ctrl.append_log("error", message)
+        print(message, file=sys.stderr, flush=True)
         return 1
 
     server.daemon_threads = True
