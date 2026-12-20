@@ -198,9 +198,9 @@ def test_rebuild_checks_remembered_units_before_high_texture_empty_tiles(game):
     ctrl.board_unit_records[cells[-1]] = names[0]
     ctrl.occupied_board_cells.add(cells[-1])
     ctrl.inspect_point_via_detail = Mock(side_effect=[
-        DetailPanelReading(names[0], "operator", 1.0, panel_opened=True),
+        DetailPanelReading(names[0], "operator", 1.0, elite=0, panel_opened=True),
         DetailPanelReading(None, None, panel_opened=False),
-        *(DetailPanelReading(n, "operator", 1.0, panel_opened=True) for n in names[1:8]),
+        *(DetailPanelReading(n, "operator", 1.0, elite=0, panel_opened=True) for n in names[1:8]),
     ])
     ctrl.execute_rest_turn(object(), fake, {**CFG, "map_id": "", "auto_ready": False})
     points = [c.args[3] for c in ctrl.inspect_point_via_detail.call_args_list]
@@ -285,7 +285,7 @@ def test_resume_rejects_partial_roster_without_buying_or_ready(game, fault):
             ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": True})
         if fault == "battle":
             ctrl.vision.read_state = lambda *a, **kw: screen(round_num=6, is_rest_phase=False, is_battle=True)
-        return DetailPanelReading(names[i - 1], "operator", 1.0, panel_opened=True)
+        return DetailPanelReading(names[i - 1], "operator", 1.0, elite=0, panel_opened=True)
 
     ctrl.inspect_point_via_detail = Mock(side_effect=inspect)
     result = ctrl.execute_rest_turn(object(), fake, CFG)
@@ -297,6 +297,23 @@ def test_resume_rejects_partial_roster_without_buying_or_ready(game, fault):
     assert not brain._override_locked_fields and not ctrl.live_bench_slots
     expected = {"unknown": 2, "empty_twice": 2, "battle": 1, "paused": 1, "count": 8, "bag": 9}
     assert ctrl.inspect_point_via_detail.call_count == expected.get(fault, 0)
+
+
+def test_resume_retries_operator_when_elite_missing(game):
+    """确认续局/断线重扫时若首次详情未读到精二/等级（elite=None），必须保留复核保护并采纳复核结果。"""
+    ctrl, brain, fake = game
+    cells, names, _ = _resume_session(game)
+    details = [
+        DetailPanelReading(names[0], "operator", 1.0, elite=None, panel_opened=True),
+        DetailPanelReading(names[0], "operator", 1.0, elite=1, panel_opened=True),
+        *(DetailPanelReading(n, "operator", 1.0, elite=0, panel_opened=True) for n in names[1:8]),
+    ]
+    ctrl.inspect_point_via_detail = Mock(side_effect=details)
+    result = ctrl.execute_rest_turn(object(), fake, {**CFG, "map_id": "", "auto_ready": False})
+    assert not result.get("reason") and not ctrl.read_manual_control()["paused"]
+    assert ctrl.inspect_point_via_detail.call_count == 9
+    assert brain.env.board[0].elite == 1
+    assert ctrl.board_unit_meta[cells[0]]["elite"] is True
 
 
 def test_rank_board_candidates_ignores_smooth_tiles(game):
@@ -2265,3 +2282,362 @@ def test_tall_move_allows_hidden_boss_question_round_without_numeric_round(game)
     actual, _, _ = session.place(None, "迷迭香", (4, 1), "down", source=(0, 3))
     assert actual == (4, 1)
     assert not ctrl.read_manual_control()["paused"]
+
+
+def test_alphaark_max_actions_raises_28_to_96_and_preserves_explicit_limit(game, monkeypatch):
+    """#7 P0-3：AlphaArk 在 max_actions_per_round 缺失或为 28 时抬升至 96，显式传小值如 5 保持生效。"""
+    from agent.alphaark_live import AlphaArkTurn, Step
+
+    ctrl, _, fake = game
+    fake_alpha_br = Mock(
+        active_engine_name="AlphaArk",
+        is_alphaark=True,
+        model_only=False,
+        avoid_covenants=set(),
+        _override_locked_fields=set(),
+        _override_round=None,
+        _override_ocr_round=None,
+    )
+    fake_alpha_br.env = Mock(
+        round_num=14,
+        deploy_cap=6,
+        hp=25,
+        max_hp=25,
+        layers={},
+        strategy_id="band_bonus",
+        catalog=Mock(maps={"m06": Mock(tiles={})}, cov_index={}),
+    )
+    ctrl._get_brain = Mock(return_value=fake_alpha_br)
+    ctrl.vision.read_state = Mock(return_value=screen(round_num=14, money=10, remaining_deploy=0))
+    ctrl._verify_turn_money = Mock(return_value=10)
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    # 1) 传入 legacy 值 28 -> 抬升至 96，跑 32 步正常结束不中断
+    calls_28 = {"n": 0}
+
+    def step_32(self, *a, **kw):
+        calls_28["n"] += 1
+        if calls_28["n"] >= 32:
+            self.ended = True
+        return Step(money=10)
+
+    monkeypatch.setattr(AlphaArkTurn, "step", step_32)
+    ctrl.execute_rest_turn(
+        None,
+        fake,
+        {"brain": "onnx", "model_path": "alphaark", "map_id": "m06", "auto_ready": False, "max_actions_per_round": 28},
+    )
+    assert calls_28["n"] == 32
+    assert not ctrl.read_manual_control()["paused"]
+
+    # 2) 显式传入小值 5 -> 严格在第 5 步停止并触发安全暂停
+    calls_5 = {"n": 0}
+
+    def step_never_end(self, *a, **kw):
+        calls_5["n"] += 1
+        return Step(money=10)
+
+    monkeypatch.setattr(AlphaArkTurn, "step", step_never_end)
+    res_5 = ctrl.execute_rest_turn(
+        None,
+        fake,
+        {"brain": "onnx", "model_path": "alphaark", "map_id": "m06", "auto_ready": False, "max_actions_per_round": 5},
+    )
+    assert calls_5["n"] == 5
+    assert ctrl.read_manual_control()["paused"]
+    assert "尚未给出结束指令" in res_5.get("reason", "")
+
+
+def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, monkeypatch):
+    """#7 P1-1：ONNX model_only 同名同阶无差异副本确定性卖最左槽，混入 None/装备不等仍拒卖；干员 receipt.full 同步 st.hand_full。"""
+    from agent.decision import MODEL
+    from agent.main import _PurchaseReceipt, _ShopPurchase
+    from agent.onnx_brain import ACT_END_BALANCED
+    from env import UnitInst
+
+    ctrl, _, fake = game
+    # 构造带真实 env 的 model_only 伪大脑
+    real_brain = ctrl._get_brain("rule", "rule:auto")
+    real_brain.brain_mode = "onnx"
+    real_brain.model_only = True
+    real_brain.session = object()
+    real_brain.begin_rest_turn(7)
+    real_brain.env.bench = [UnitInst(real_brain.env.catalog.operators["慕斯"], elite=False)]
+    ctrl._get_brain = Mock(return_value=real_brain)
+    ctrl._verify_turn_money = Mock(return_value=4)
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    # 1) 两张相同普通慕斯（slot 9 与 slot 7，elite=False，装备均为空）-> 确定性售出最左槽 #7
+    ctrl.live_bench_slots = [(9, "慕斯"), (7, "慕斯")]
+    ctrl.live_bench_meta = {
+        9: {"name": "慕斯", "elite": False, "equips": []},
+        7: {"name": "慕斯", "elite": False, "equips": []},
+    }
+    ctrl.vision.detect_occupied_bench_slots.return_value = [7, 9]
+    ctrl.vision.read_state = Mock(return_value=screen(round_num=7, money=4, remaining_deploy=0, shop_cards={}))
+    actions_seq = iter([(ACT_SELL_START, 0.5), (ACT_END_BALANCED, 0.2)])
+    real_brain.predict_live_action = Mock(side_effect=lambda blocked=None: next(actions_seq, (ACT_END_BALANCED, 0.2)))
+    real_brain.apply_shadow_action = Mock()
+    sold_slots: list[int] = []
+    monkeypatch.setattr(NativeMaaActions, "sell_bench_unit", lambda self, s, **kw: sold_slots.append(s))
+
+    ctrl.execute_rest_turn(
+        None,
+        fake,
+        {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL, "auto_ready": False, "max_actions_per_round": 4},
+    )
+    assert sold_slots == [7]
+    assert not ctrl.read_manual_control()["paused"]
+
+    # 2) 两张慕斯装备不等（一个带装备、一个空装备）或均为 elite=None -> 拒绝猜测卖牌
+    for bad_meta in (
+        {
+            9: {"name": "慕斯", "elite": False, "equips": ["不屈弹射器"]},
+            7: {"name": "慕斯", "elite": False, "equips": []},
+        },
+        {
+            9: {"name": "慕斯", "elite": None, "equips": []},
+            7: {"name": "慕斯", "elite": None, "equips": []},
+        },
+    ):
+        ctrl.live_bench_slots = [(9, "慕斯"), (7, "慕斯")]
+        ctrl.live_bench_meta = bad_meta
+        sold_slots.clear()
+        seen_blocked: list[set[int]] = []
+
+        def _pred_bad(blocked=None):
+            seen_blocked.append(set(blocked or ()))
+            if ACT_SELL_START in (blocked or ()):
+                return ACT_END_BALANCED, 0.1
+            return ACT_SELL_START, 0.5
+
+        real_brain.predict_live_action = Mock(side_effect=_pred_bad)
+        ctrl.execute_rest_turn(
+            None,
+            fake,
+            {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL, "auto_ready": False, "max_actions_per_round": 4},
+        )
+        assert sold_slots == []
+        assert any(ACT_SELL_START in b for b in seen_blocked)
+
+    # 3) model_only 买干员遇到 receipt.full -> 必须同步置 st.hand_full = True
+    st_buy = screen(
+        round_num=8,
+        money=6,
+        hand_full=False,
+        shop_cards={0: ShopSlotReading(slot=0, name="截云", kind="operator", price=2)},
+    )
+    ctrl.vision.read_state = Mock(return_value=st_buy)
+    seq_buy = iter([(ACT_BUY_START, 0.9), (ACT_END_BALANCED, 0.1)])
+    real_brain.predict_live_action = Mock(side_effect=lambda blocked=None: next(seq_buy, (ACT_END_BALANCED, 0.1)))
+    monkeypatch.setattr(_ShopPurchase, "run", lambda self: _PurchaseReceipt(False, False, None, set(), True, full=True))
+    ctrl.execute_rest_turn(
+        None,
+        fake,
+        {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL, "auto_ready": False, "max_actions_per_round": 4},
+    )
+    assert st_buy.hand_full is True
+
+
+def test_equip_replace_dismissed_none_observed_skips_after_stable_check_and_logs_confirmed_only(game, monkeypatch, capsys):
+    """#7 P1-3 & P2-2：满装关窗后 _checked_equip_drag 返回 None 时补验稳定帧未消耗即按满装跳过不硬停；[实机穿装] 仅记确认成功项。"""
+    from agent.decision import MODEL
+    from agent.onnx_brain import ACT_END_BALANCED
+    from env import EquipInst, UnitInst
+
+    ctrl, _, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "auto_equip": True})
+    brain = ctrl._get_brain("rule", "rule:auto")
+    brain.brain_mode = "onnx"
+    brain.model_only = True
+    brain.session = object()
+    brain.begin_rest_turn(11)
+    specs = [s for s in brain.env.catalog.operators.values() if not s.is_healer and s.n_atk > 0]
+    specs.sort(key=lambda s: (s.n_atk / s.n_interval, s.n_atk), reverse=True)
+    top_dps, second_dps = specs[0], specs[1]
+
+    ctrl.board_unit_records = {(2, 1): top_dps.name, (1, 2): second_dps.name}
+    ctrl.occupied_board_cells = {(2, 1), (1, 2)}
+    ctrl.board_unit_meta = {
+        (2, 1): {"name": top_dps.name, "elite": False, "equips": ["电流维式重锤"]},
+        (1, 2): {"name": second_dps.name, "elite": False, "equips": []},
+    }
+    ctrl._inspected_equip_cache = {0: DetailPanelReading("不屈弹射器", "equipment", 1.0, panel_opened=True)}
+    ctrl._equip_inspect_status = {0: "confirmed"}
+    brain.env.board = [UnitInst(top_dps, elite=False), UnitInst(second_dps, elite=False)]
+    brain.env.equip_bag = [EquipInst(spec=brain.env.catalog.equipments["不屈弹射器"], elite=False)]
+    ctrl._get_brain = Mock(return_value=brain)
+    ctrl.vision.read_state = Mock(return_value=screen(round_num=11, money=0, remaining_deploy=0, shop_cards={}))
+    ctrl.vision.read_equip_replace_cancel = Mock(return_value=None)
+    ctrl._verify_turn_money = Mock(return_value=0)
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    seq_act = iter([(ACT_EQUIP_DPS, 0.8), (ACT_EQUIP_DPS, 0.7), (ACT_END_BALANCED, 0.1)])
+    brain.predict_live_action = Mock(side_effect=lambda blocked=None: next(seq_act, (ACT_END_BALANCED, 0.1)))
+    brain.apply_shadow_action = Mock()
+
+    drag_targets: list[tuple[int, int]] = []
+
+    def fake_drag(context, controller, actor, slot, target, slots, **kw):
+        drag_targets.append(target)
+        if target == (2, 1):
+            ctrl._last_equip_replace_dismissed = True
+            return None  # 模拟 R11 关窗后帧抖动返回 None
+        ctrl._last_equip_replace_dismissed = False
+        return fake.image, []
+
+    monkeypatch.setattr(ctrl, "_checked_equip_drag", fake_drag)
+    monkeypatch.setattr(ctrl, "_scan_equip_slots_safe", lambda *a, **kw: [0] if len(drag_targets) < 2 else [])
+
+    ctrl.execute_rest_turn(
+        object(),
+        fake,
+        {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL, "auto_ready": False, "max_actions_per_round": 6},
+    )
+    out = capsys.readouterr().out
+    assert drag_targets == [(2, 1), (1, 2)]
+    assert (2, 1) in ctrl._confirmed_full_equip_cells
+    assert not ctrl.read_manual_control()["paused"]
+    # 尝试穿装共 2 次，但 [实机穿装] 仅记录真正确认消耗的第 2 次 (1, 2)，不虚计满装拒收的 (2, 1)
+    assert out.count("[尝试穿装]") == 2
+    assert out.count("[实机穿装]") == 1
+    assert f"[实机穿装] 不屈弹射器 -> 棋盘(1, 2) ({second_dps.name})" in out
+
+
+def test_low_contrast_ice_source_reposition_and_bounce_diagnostic_log(game, capsys):
+    """#7 P1-4：低对比/冰面源格支持详情复核换位；换位弹回返回 None 前打印分差与 overlay/exp 诊断日志。"""
+    from agent.main import _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m11"
+    brain.set_map("m11")
+    ctrl.board_unit_records = {(3, 3): "摆渡人", (3, 1): "承曦格雷伊"}
+    ctrl.occupied_board_cells = {(3, 3), (3, 1)}
+    ctrl.board_unit_meta = {
+        (3, 3): {"name": "摆渡人", "elite": False},
+        (3, 1): {"name": "承曦格雷伊", "elite": False},
+    }
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, screen(round_num=8, remaining_deploy=0), 1.0, set(), lambda st: st.is_rest_phase)
+    ctrl.vision.detect_occupied_bench_slots.return_value = [9]
+    ctrl.vision.read_state = lambda ctx, frame, **kw: screen(round_num=8, remaining_deploy=0, raw_ready="准备就绪")
+
+    # 1) 冰面源格 (3,3) 不在 before.scores（低对比未检出），但在 patches 且在 board_unit_records -> 详情确认后允许换位至 (2,3)
+    prior_ice = _board_image(ctrl, (3, 1))
+    moved_ice = _board_image(ctrl, (3, 1), (2, 3))
+    fake.image = prior_ice
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading("摆渡人", "operator", 1.0, elite=0, panel_opened=True))
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved_ice))
+
+    actual, _, _ = session.place(None, "摆渡人", (2, 3), "right", source=(3, 3))
+    assert actual == (2, 3)
+    assert ctrl.inspect_point_via_detail.call_count == 1
+    assert "[低对比源格确认]" in capsys.readouterr().out
+
+    # 2) 换位弹回（源格仍在且 arrivals 为空）-> 返回 None 并打印 [换位未确认诊断]
+    prior_bounce = _board_image(ctrl, (3, 1))
+    fake.image = prior_bounce
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: None)
+    landed_b, _, _ = session.place(None, "承曦格雷伊", (2, 1), "right", source=(3, 1))
+    out_b = capsys.readouterr().out
+    assert landed_b is None
+    assert "[换位未确认诊断]" in out_b
+    assert "src_score=" in out_b and "dst_score=" in out_b and "overlay=" in out_b and "exp=" in out_b
+
+
+def test_alphaark_same_exc_auto_reconcile_stops_after_two_heals_even_across_force_continue(game, monkeypatch):
+    """#7 P1-4：同回合内连续 2 次对账后仍触发完全相同的 str(exc) 立即止损，跨 force_continue 重入也不再空跑 3+3=6 次。"""
+    from agent.alphaark_live import AlphaArkTurn
+    from agent.alphaark_runtime import AlphaArkError
+
+    ctrl, _, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True, "force_continue": True})
+    fake_alpha_br = Mock(
+        active_engine_name="AlphaArk",
+        is_alphaark=True,
+        model_only=False,
+        avoid_covenants=set(),
+        _override_locked_fields=set(),
+        _override_round=None,
+        _override_ocr_round=None,
+    )
+    fake_alpha_br.env = Mock(
+        round_num=9,
+        deploy_cap=6,
+        hp=25,
+        max_hp=25,
+        layers={},
+        strategy_id="band_bonus",
+        catalog=Mock(maps={"m11": Mock(tiles={})}, cov_index={}),
+    )
+    ctrl._get_brain = Mock(return_value=fake_alpha_br)
+    ctrl.vision.read_state = Mock(return_value=screen(round_num=9, money=5, remaining_deploy=0))
+    ctrl._verify_turn_money = Mock(return_value=5)
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    ctrl._self_heal_alphaark_state = Mock(return_value=True)
+    ctrl._clear_screen_overlays_for_force_continue = Mock(return_value=[])
+    ctrl._force_submit_ready_continue = Mock(return_value={"clicked": True, "force_continued": True})
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+    monkeypatch.setattr(AlphaArkTurn, "step", Mock(side_effect=AlphaArkError("场上 [3, 3] 无法确认占用")))
+
+    # 第 1 次进入 R9：同错最多自动对账 2 次即止损，触发 force_continue 第 1 次清遮罩重试
+    res1 = ctrl.execute_rest_turn(
+        None,
+        fake,
+        {"brain": "onnx", "model_path": "alphaark", "map_id": "m11", "auto_ready": False},
+    )
+    assert res1.get("force_continued") is True
+    assert ctrl._self_heal_alphaark_state.call_count == 2
+
+    # 第 2 次重入同一 R9 仍遇完全相同异常 -> 0 次额外对账（总计仍为 2 次，而非 3+3=6 次），直接进强推就绪
+    res2 = ctrl.execute_rest_turn(
+        None,
+        fake,
+        {"brain": "onnx", "model_path": "alphaark", "map_id": "m11", "auto_ready": False},
+    )
+    assert res2.get("clicked") is True
+    assert ctrl._self_heal_alphaark_state.call_count == 2
+    ctrl._force_submit_ready_continue.assert_called_once()
+
+
+def test_question_round_log_eliminates_rnone_and_pending_merge_skips_early_merge(game, monkeypatch, capsys):
+    """#7 P2-1 & P2-3：单问号 `?` 终局日志不打印 RNone 且推进 _last_turn_round=15；三连待核期抽到同名卡跳过提前合并。"""
+    ctrl, brain, fake = game
+    ctrl._last_turn_round = 14
+    brain.predict_action = Mock(return_value=(ACT_END_TURTLE, 1.0))
+    st_q = screen(round_num=None, is_question_round=True, money=3, remaining_deploy=0, shop_cards={})
+    ctrl.vision.read_state = Mock(return_value=st_q)
+    ctrl._verify_turn_money = Mock(return_value=3)
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    ctrl.execute_rest_turn(None, fake, {**CFG, "auto_ready": False, "max_actions_per_round": 2})
+    out_q = capsys.readouterr().out
+    assert ctrl._last_turn_round == 15
+    assert "RNone" not in out_q
+    assert "R?" in out_q
+
+    # P2-3：三连待核期晋升选卡再次抽到同名干员 -> 跳过提前合并（不抛副本数量冲突），仍可正常以 keeper=survivor 回核
+    ctrl.board_unit_records = {(1, 1): "折桠", (2, 1): "折桠"}
+    ctrl.occupied_board_cells = {(1, 1), (2, 1)}
+    ctrl.board_unit_meta = {
+        (1, 1): {"name": "折桠", "elite": False, "equips": []},
+        (2, 1): {"name": "折桠", "elite": False, "equips": []},
+    }
+    assert ctrl._reconcile_operator_merge_on_buy("折桠", defer_board=True) is True
+    assert "折桠" in ctrl._pending_board_merges
+    # 待核期再次买入同名干员：返回 False 且不触发暂停
+    assert ctrl._reconcile_operator_merge_on_buy("折桠", defer_board=True) is False
+    assert not ctrl.read_manual_control()["paused"]
+    # 新副本先登记在整备槽 #9，随后普通商店以 keeper=(1,1) 回核应仅合并场上两格并保留整备 #9
+    ctrl.live_bench_slots = [(9, "折桠")]
+    ctrl.live_bench_meta = {9: {"name": "折桠", "elite": False, "equips": []}}
+    assert ctrl._reconcile_operator_merge_on_buy("折桠", keeper=(1, 1)) is True
+    assert ctrl.board_unit_records == {(1, 1): "折桠"}
+    assert ctrl.board_unit_meta[(1, 1)]["elite"] is True
+    assert ctrl.live_bench_slots == [(9, "折桠")]
+

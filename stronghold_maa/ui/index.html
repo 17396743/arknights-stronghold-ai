@@ -63,22 +63,22 @@
             <button class="link" onclick="openSettingsPanel('avoidPanel')">避开阵营 <span id="avoidBadge"></span><i data-icon="right"></i></button>
           </div>
 
-          <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="组队模式">
-            <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人兜底 <small id="soloCountBadge">0</small></button>
-            <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">4人叠层 <small id="coopCountBadge">0</small></button>
+          <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
+            <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人模式 <small id="soloCountBadge">0</small></button>
+            <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机模式 <small id="coopCountBadge">0</small></button>
           </div>
 
           <div class="field" id="fieldBrainEngine">
             <label for="selBrain">推理引擎</label>
             <select id="selBrain" onchange="onBrainChange()">
-              <option value="onnx">ONNX 强化学习</option>
+              <option value="onnx">通用 AI 模型（AlphaArk / 3M）</option>
               <option value="astra">gpt6.3Astra规则脚本</option>
               <option value="nana">奈奈纯规则脚本</option>
             </select>
           </div>
 
           <div class="field" id="fieldModel">
-            <label id="lblModelSelect" for="selModel">单人兜底模型</label>
+            <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
             <select id="selModel" onchange="onModelChange()">
               <option value="">正在读取本地 AI 列表…</option>
             </select>
@@ -105,28 +105,35 @@
 
           <div id="coopInlineCard" class="coop-inline-card" style="display:none">
             <div class="coop-inline-head">
-              <span id="coopInlineBadge">终极模拟 +20 锁血叠层</span>
-              <span class="tnum">需队友兜底</span>
+              <span id="coopInlineBadge">联机模式 · 通用 AI 模型</span>
+              <span class="tnum">低延时防超时</span>
             </div>
             <div class="coop-inline-grid tnum" id="coopInlineStats"></div>
             <div id="coopInlineDesc" class="coop-inline-desc" style="display:none"></div>
+            <div id="coopFallbackBox" class="coop-fallback-box" style="margin-top:6px">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px">
+                <span id="coopFallbackTitle">联机备选策略顺位（按顺位自动选择）</span>
+                <button type="button" class="coop-link-btn" onclick="resetCoopFallbacks()">恢复默认</button>
+              </div>
+              <div id="coopFallbackChips" class="chips" style="display:flex;flex-wrap:wrap;gap:4px"></div>
+            </div>
             <div class="coop-inline-foot">
-              <span id="coopInlineFootNote">AI 原始决策 · 纯模型输出</span>
-              <button type="button" class="coop-link-btn" onclick="openCoopCompareDock()">对比 10 阵营指标 ↗</button>
+              <span id="coopInlineFootNote">禁自动进单人 · 6选项动态识别 · 置灰保护</span>
+              <button type="button" class="coop-link-btn" onclick="openCoopCompareDock()">查看通用模型 ↗</button>
             </div>
           </div>
 
           <div id="alphaArkInlineCard" class="alphaark-inline-card" style="display:none">
             <div class="alphaark-inline-head">
-              <span id="alphaArkInlineTitle">AlphaArk · 单人 20（实验）</span>
-              <span id="alphaArkInlineState" class="alphaark-inline-state tnum">单人 20</span>
+              <span id="alphaArkInlineTitle">AlphaArk · 原版（单人/联机通用）</span>
+              <span id="alphaArkInlineState" class="alphaark-inline-state tnum">单人/联机就绪</span>
             </div>
             <details>
               <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">经济 v0.3.0 · 摆位与评分 v0.1.0</summary>
               <ul class="alphaark-inline-list">
                 <li>AlphaArk 决定买卖、阵容、装备、站位和朝向。工作台识别画面、执行并复核。</li>
-                <li>开局请确认禁用组和自编，解锁二重奏(复奏)。建议先画面自检、演练预览。</li>
-                <li>复刻环境的成绩是模拟结果，非实机胜率。实验版不承诺支持全部动作。</li>
+                <li>原版与血狼电表倒转版均已解除复奏锁定：默认优先复奏，可自由指定或锁定任意策略，抢不到时直接顺延运行，互不串台。</li>
+                <li>联机独立缩短轮询延时并禁用单人入口，同时完整保留买卖回执校验与防重买防误卖保护。</li>
                 <li>若提示人工接管，请核对后再继续。当前引擎不使用预设或阵营脚本。</li>
               </ul>
             </details>
@@ -136,7 +143,7 @@
           <div class="row-2 rail-row-2">
             <div class="field">
               <label for="selStrategy">开局策略</label>
-              <select id="selStrategy">
+              <select id="selStrategy" onchange="onStrategyChange()">
                 <option value="">自动识图选策</option>
               </select>
             </div>
@@ -147,6 +154,10 @@
               </select>
             </div>
           </div>
+          <label id="lockStrategyWrap" style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px">
+            <input type="checkbox" id="chkLockStrategy" onchange="onLockStrategyChange()" />
+            <span id="lockStrategyLabel">锁定人工策略刷（优先级高于 AI，未刷到/被抢则暂停）</span>
+          </label>
         </div>
 
         <div class="rail-section rail-bottom">
@@ -158,7 +169,10 @@
             </div>
             <button id="btnRailPresetToggle" class="btn btn-xs" onclick="toggleQuickPresetFromRail()">配置</button>
           </div>
-          <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
+          <div class="remember-row">
+            <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
+            <label class="remember" title="跳过正常两帧确认格的回合初重复点查，仅核对高危/异常格；人口不符自动升级全量"><input type="checkbox" id="chkBoardVerifyHighRisk" onchange="updateManualSetting({board_verify_mode: this.checked ? 'high_risk' : 'full'})" />仅高危格回核·提速</label>
+          </div>
           <div class="action-bar">
             <button id="btnStart" data-endpoint="/api/start" class="btn btn-primary" onclick="startTask()" disabled><i data-icon="play"></i><span id="startLabel">开始自检</span></button>
             <button id="btnStop" class="btn btn-danger" onclick="stopTask()" disabled><i data-icon="stop"></i>停止</button>
@@ -492,18 +506,12 @@
               <div class="dock-coop-sec" id="coopCompareSection">
                 <div class="dock-coop-bar">
                   <div class="dock-coop-title">
-                    <b>4人叠层 · Wave 18 全十阵营指标对比</b>
-                    <span>R1–R14 锁血 + 敌强 +20 · 均过 Boss <span class="tnum">59.2%</span>（均原死率 <span class="tnum">89.9%</span>）</span>
-                  </div>
-                  <div class="coop-filter-group" id="coopTierFilters" aria-label="按推荐梯队筛选">
-                    <button type="button" class="coop-filter-btn active" data-tier="all" onclick="setCoopTierFilter('all')">全部 (10)</button>
-                    <button type="button" class="coop-filter-btn" data-tier="1" onclick="setCoopTierFilter('1')">优先推荐</button>
-                    <button type="button" class="coop-filter-btn" data-tier="2" onclick="setCoopTierFilter('2')">车队强推</button>
-                    <button type="button" class="coop-filter-btn" data-tier="3" onclick="setCoopTierFilter('3')">备选</button>
+                    <b>单人 / 联机通用最新 AI 模型</b>
+                    <span>原版 AlphaArk、血狼多策略与三款最新通用 3M（旧十阵营与专精已移出展示表，磁盘权重保留）</span>
                   </div>
                 </div>
                 <div id="coopModelGrid" class="coop-grid">
-                  <div class="coop-empty">正在读取 <code translate="no">models/coop/</code> 4人叠层专精模型列表…</div>
+                  <div class="coop-empty">正在读取最新通用 AI 模型列表…</div>
                 </div>
               </div>
             </div>

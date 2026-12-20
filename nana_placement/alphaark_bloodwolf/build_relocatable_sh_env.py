@@ -526,6 +526,14 @@ fn disabled_server(_: &str) -> std::io::Result<UnixStream> {
     )
 
 
+def build_workdir(prefix: str) -> tempfile.TemporaryDirectory:
+    """每次编译独占新目录。MinGW 链接器在部分 Windows 环境下无法写入中文路径。"""
+    parent = tempfile.gettempdir()
+    if os.name == "nt" and not parent.isascii():
+        parent = WS.anchor
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+
+
 def build_bins(work: Path) -> tuple[Path, Path]:
     gcc = Path(shutil.which("gcc.exe") or "")
     if not gcc.is_file():
@@ -560,7 +568,8 @@ def build_bins(work: Path) -> tuple[Path, Path]:
         TMP=str(work),
         CC=str(gcc),
         AR=str(gcc.with_name("ar.exe")),
-        RUSTFLAGS=f"-C link-self-contained=yes --remap-path-prefix={work}=.",
+        # 临时目录可能包含空格，按 Cargo 的参数分隔符传递完整路径。
+        CARGO_ENCODED_RUSTFLAGS="\x1f".join(("-C", "link-self-contained=yes", f"--remap-path-prefix={work}=.")),
     )
     t0 = time.perf_counter()
     print(f"[build_bins] 开始离线编译 sh_env.exe + alphaark_cpu.exe (work={work})...", flush=True)
@@ -723,9 +732,8 @@ def smoke_test_binary(sh_env: Path, src: Path) -> None:
 
 
 def main() -> int:
-    work = Path(r"E:\aa_bw_build")
-    work.mkdir(parents=True, exist_ok=True)
-    try:
+    with build_workdir("aa_bw_build_") as tmp:
+        work = Path(tmp)
         prepare(SRC, work)
         built_env, built_cpu = build_bins(work)
         OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -737,8 +745,6 @@ def main() -> int:
             flush=True,
         )
         smoke_test_binary(OUT_BIN, SRC)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
     return 0
 
 

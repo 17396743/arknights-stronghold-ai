@@ -639,89 +639,40 @@ class StrongholdMaaTests(unittest.TestCase):
         self.assertEqual(len(meta["core_covenants"]), 10)
         self.assertEqual(meta["default_avoid"], [])
         model_names = {m["name"]: m["display_name"] for m in meta.get("models", [])}
-        if (ROOT / "models" / "ursus_v7_grid.onnx").is_file():
-            self.assertEqual(model_names.get("ursus_v7_grid.onnx"), "大乌萨斯·V8单人20难")
-        if (ROOT / "models" / "best.onnx").is_file():
-            self.assertEqual(model_names.get("best.onnx"), "全阵营通用兜底")
 
-        # 校验十阵营 V7 + V6 兜底模型目录完整挂载且策略名合法、无裸半角波浪号
-        from agent.main import EXTENDED_SPECIALIST_MODEL_CANDIDATES, SPECIALIST_MODEL_CANDIDATES
-        from agent.onnx_brain import EXTRA_ACTIVE_STRATEGIES
-        from env import V5_PASSIVE_STRATEGIES
-        from web_ui import MODEL_DISPLAY_CATALOG
+        # 校验通用最新 AI 模型目录完整挂载、旧十阵营与专精已移出展示表、无裸半角波浪号
+        from web_ui import (
+            ALPHAARK_BLOODWOLF_DISPLAY_NAME,
+            ALPHAARK_DISPLAY_NAME,
+            MODEL_DISPLAY_CATALOG,
+        )
 
-        valid_strat_names = {cn for _sid, cn, *_rest in V5_PASSIVE_STRATEGIES} | {
-            v[0] for v in EXTRA_ACTIVE_STRATEGIES.values()
-        }
         expected_curated_models = {
-            "solo20_tiny3_facing.onnx": "单人 20 · 3M 自主朝向（实验）",
-            "solo20_junge_tiny3.onnx": "单人 20 · 3M 血狼军哥特化版（自主朝向）",
-            "solo20_tiny3_recruit.onnx": "单人 20 · 3M 自主朝向＋检索采购（实验）",
-            "generalist_v7_2801.onnx": "全阵营自主择阵·V8(2.8.01)",
-            "ursus_v7_2801.onnx": "大乌萨斯·V7(2.8.01)",
-            "sargon_v7_2801.onnx": "大萨尔贡·V7(2.8.01)",
-            "kazimierz_v7_2801.onnx": "大卡西米尔·V7(2.8.01)",
-            "kjerag_v7_2801.onnx": "大谢拉格·V7(2.8.01)",
-            "leithanien_v7_2801.onnx": "大莱塔尼亚·V7(2.8.01)",
-            "yan_v7_2801.onnx": "大炎·V7(2.8.01)",
-            "iberia_v7_2801.onnx": "大伊比利亚·V7(2.8.01)",
-            "aegir_v7_2801.onnx": "大阿戈尔·V7(2.8.01)",
-            "victoria_v7_2801.onnx": "大维多利亚·V7(2.8.01)",
-            "siracusa_v7_2801.onnx": "大叙拉古·V7(2.8.01)",
-            "ursus_v7_grid.onnx": "大乌萨斯·V8单人20难",
-            "sargon_v7_grid.onnx": "大萨尔贡·V8单人20难",
-            "kazimierz_v7_grid.onnx": "大卡西米尔·V7逐格",
-            "kjerag_v7_grid.onnx": "大谢拉格·V8单人20难",
-            "leithanien_v7_grid.onnx": "大莱塔尼亚·V8单人20难",
-            "yan_v7_grid.onnx": "大炎·V8单人20难",
-            "iberia_v7_grid.onnx": "大伊比利亚·V8单人20难",
-            "aegir_v7_grid.onnx": "大阿戈尔·V8单人20难",
-            "victoria_v7_grid.onnx": "大维多利亚·V8单人20难",
-            "siracusa_v7_grid.onnx": "大叙拉古·V8单人20难",
-            "ursus_dream6.onnx": "大乌萨斯·V6巅峰",
-            "best.onnx": "全阵营通用兜底",
+            "solo20_junge_tiny3.onnx": "通用 3M · 血狼军哥特化版（自主朝向）",
+            "solo20_tiny3_recruit.onnx": "通用 3M · 自主朝向＋检索采购",
+            "solo20_tiny3_facing.onnx": "通用 3M · 自主朝向",
         }
         self.assertEqual(set(MODEL_DISPLAY_CATALOG.keys()), set(expected_curated_models.keys()))
-        legacy_order = MODEL_DISPLAY_CATALOG["best.onnx"][2]
-        for _faction, filenames in SPECIALIST_MODEL_CANDIDATES:
-            primary_fn = filenames[0]
-            self.assertIn(primary_fn, MODEL_DISPLAY_CATALOG)
-            self.assertEqual(MODEL_DISPLAY_CATALOG[primary_fn][0], expected_curated_models[primary_fn])
-            self.assertLess(MODEL_DISPLAY_CATALOG[primary_fn][2], legacy_order)
-        for _faction, filenames in EXTENDED_SPECIALIST_MODEL_CANDIDATES:
-            for cand_fn in filenames[:2]:
-                self.assertIn(cand_fn, MODEL_DISPLAY_CATALOG)
-                self.assertEqual(MODEL_DISPLAY_CATALOG[cand_fn][0], expected_curated_models[cand_fn])
-                self.assertLess(MODEL_DISPLAY_CATALOG[cand_fn][2], legacy_order)
         for m_fn, (disp_nm, desc_txt, _ord, pref_strats) in MODEL_DISPLAY_CATALOG.items():
             self.assertTrue(disp_nm, f"{m_fn} 缺少显示名")
             self.assertNotIn("~", disp_nm)
             self.assertNotIn("~", desc_txt)
-            if m_fn in ("solo20_tiny3_facing.onnx", "solo20_junge_tiny3.onnx", "solo20_tiny3_recruit.onnx"):
-                self.assertEqual(pref_strats, (), "自主朝向实验保留自由开局，不注入预设偏好")
-            else:
-                self.assertGreaterEqual(len(pref_strats), 4, f"{m_fn} 推荐策略数过少")
-            for st_cn in pref_strats:
-                self.assertIn(st_cn, valid_strat_names, f"{m_fn} 含有非法策略名: {st_cn}")
+            self.assertEqual(pref_strats, (), "通用最新 3M 模型保留自由开局，不注入旧阵营预设偏好")
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
         for cur_fn, cur_disp in expected_curated_models.items():
             self.assertEqual(MODEL_DISPLAY_CATALOG[cur_fn][0], cur_disp)
             if (ROOT / "models" / cur_fn).is_file():
                 self.assertEqual(model_names.get(cur_fn), cur_disp)
 
-        # 实盘 V7 专精自动路由、全 Ban 回退 best.onnx 与 1227/56 逐格摆位闭环核验
+        # 通用目录仅展示原版 AlphaArk、血狼多策略及三款最新 tiny3，旧权重保留在磁盘但不进入展示表
         real_models_dir = ROOT / "models"
-        # 内置目录固定，单人模型扫描还应展示本地训练的权重，不能混入 coop/ 子目录。
         expected_names = {
-            path.name: expected_curated_models.get(path.name, path.stem)
-            for path in real_models_dir.glob("*.onnx") if path.is_file()
+            fn: disp for fn, disp in expected_curated_models.items() if (real_models_dir / fn).is_file()
         }
         if meta.get("alphaark", {}).get("available"):
-            expected_names["alphaark"] = "AlphaArk · 单人 20（实验）"
+            expected_names["alphaark"] = ALPHAARK_DISPLAY_NAME
         if ctrl.get_alphaark_bloodwolf_status().get("available"):
-            expected_names["alphaark_bloodwolf"] = "AlphaArk · 血狼破军无复奏多策略版（单人 20）"
-        if ctrl.get_alphaark_damaztic_status().get("available"):
-            expected_names["alphaark_damaztic"] = "AlphaArk · 血狼变形者集群专精版（单人 20）"
+            expected_names["alphaark_bloodwolf"] = ALPHAARK_BLOODWOLF_DISPLAY_NAME
         self.assertEqual(model_names, expected_names)
         self.assertEqual(len(meta["models"]), len(expected_names))
         v7_specialists = (
@@ -733,7 +684,7 @@ class StrongholdMaaTests(unittest.TestCase):
         )
         if all((real_models_dir / fn).is_file() for fn in v7_specialists):
             for fn in v7_specialists:
-                self.assertIn(fn, model_names)
+                self.assertNotIn(fn, model_names)
 
             route_core = StrongholdAgentController(data_dir=self.data_dir)
             route_core.match_banned_core = {"阿戈尔"}
@@ -771,10 +722,7 @@ class StrongholdMaaTests(unittest.TestCase):
 
         gen_path = real_models_dir / "generalist_v7_2801.onnx"
         if gen_path.is_file():
-            self.assertEqual(meta["models"][0]["name"], "generalist_v7_2801.onnx")
-            self.assertEqual(meta["models"][0]["display_name"], "全阵营自主择阵·V8(2.8.01)")
-            self.assertIn(meta["models"][0]["obs_dim"], (1227, 2119))
-            self.assertEqual(meta["models"][0]["num_actions"], 56)
+            self.assertNotIn("generalist_v7_2801.onnx", model_names)
             gen_br = OnnxStrongholdBrain(brain_mode="onnx", model_path=gen_path, data_dir=self.data_dir)
             self.assertTrue(gen_br.is_v7_tile_model)
             self.assertIn(gen_br.model_obs_dim, (1227, 2119))
@@ -2377,13 +2325,9 @@ class StrongholdMaaTests(unittest.TestCase):
         for eq_nm, cov_nm in expected_transforms.items():
             self.assertEqual(TRANSFORM_EQUIP_TO_COVENANT.get(eq_nm), cov_nm)
 
-        # WebUI 中 kjerag_v7_grid.onnx 挂载 Wave 14 大谢拉格无废金 600 局 Top 5，严禁包含会吞巨人的『雪域礼赠(休露丝)』
-        expected_kjerag_top5 = ("众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "二重奏(复奏)", "外勤医疗(Touch)")
-        self.assertEqual(MODEL_DISPLAY_CATALOG["kjerag_v7_grid.onnx"][0], "大谢拉格·V8单人20难")
-        kjerag_prefs = MODEL_DISPLAY_CATALOG["kjerag_v7_grid.onnx"][3]
-        self.assertEqual(kjerag_prefs, expected_kjerag_top5)
-        self.assertNotIn("雪域礼赠(休露丝)", kjerag_prefs)
+        # 谢拉格专精开局防吞巨人守卫仍严禁包含会吞巨人的『雪域礼赠(休露丝)』
         self.assertNotIn("band_kjerag", KJERAG_SNOW_GIANT_STRATEGIES)
+        self.assertNotIn("kjerag_v7_grid.onnx", MODEL_DISPLAY_CATALOG)
 
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -5396,25 +5340,17 @@ class StrongholdMaaTests(unittest.TestCase):
         import tempfile
         from web_ui import COOP_MODEL_DISPLAY_CATALOG, MODEL_DISPLAY_CATALOG, StrongholdWebController
 
-        expected_coop_files = {
-            "yan_v7_sb.onnx",
-            "siracusa_v7_sb.onnx",
-            "kazimierz_v7_sb.onnx",
-            "ursus_v7_sb.onnx",
-            "sargon_v7_sb.onnx",
-            "leithanien_v7_sb.onnx",
-            "kjerag_v7_sb.onnx",
-            "aegir_v7_sb.onnx",
-            "victoria_v7_sb.onnx",
-            "iberia_v7_sb.onnx",
-        }
-        self.assertEqual(set(COOP_MODEL_DISPLAY_CATALOG.keys()), expected_coop_files)
-        self.assertTrue(expected_coop_files.isdisjoint(set(MODEL_DISPLAY_CATALOG.keys())))
+        self.assertEqual(COOP_MODEL_DISPLAY_CATALOG, {})
+        self.assertEqual(
+            set(MODEL_DISPLAY_CATALOG.keys()),
+            {"solo20_junge_tiny3.onnx", "solo20_tiny3_recruit.onnx", "solo20_tiny3_facing.onnx"},
+        )
 
         with tempfile.TemporaryDirectory() as td:
             root_p = Path(td)
             (root_p / "models" / "coop").mkdir(parents=True)
             (root_p / "models" / "sub").mkdir(parents=True)
+            (root_p / "models" / "solo20_junge_tiny3.onnx").write_bytes(b"stub")
             (root_p / "models" / "best.onnx").write_bytes(b"stub")
             (root_p / "models" / "sub" / "evil.onnx").write_bytes(b"stub")
             (root_p / "models" / "coop" / "ursus_v7_sb.onnx").write_bytes(b"stub")
@@ -5424,27 +5360,13 @@ class StrongholdMaaTests(unittest.TestCase):
 
             wctrl = StrongholdWebController(root_dir=root_p)
             meta = wctrl.get_meta()
-            valid_strat_names = {s["name"] for s in meta["strategies"]}
-            for fn, entry in COOP_MODEL_DISPLAY_CATALOG.items():
-                self.assertNotIn("~", entry["display_name"])
-                self.assertNotIn("~", entry["desc"])
-                self.assertIn(entry["tier_rank"], (1, 2, 3))
-                self.assertGreaterEqual(len(entry["preferred_strategies"]), 4, fn)
-                for st_nm in entry["preferred_strategies"]:
-                    self.assertIn(st_nm, valid_strat_names, f"{fn} 非法策略名: {st_nm}")
 
-            # 单人 models 列表与联机 coop_models 列表完全隔离且按 order 排序
-            self.assertEqual([m["id"] for m in meta["models"]], ["models/best.onnx"])
-            self.assertEqual(
-                [m["id"] for m in meta["coop_models"]],
-                ["models/coop/yan_v7_sb.onnx", "models/coop/ursus_v7_sb.onnx"],
-            )
-            self.assertEqual(meta["coop_models"][0]["category"], "coop")
-            self.assertEqual(meta["coop_models"][0]["metrics"]["best_upd"], "w22-u300")
-            self.assertEqual(meta["coop_models"][0]["metrics"]["r15_dmg"], "37.5%")
-            self.assertEqual(wctrl._model_display_label("models/coop/yan_v7_sb.onnx"), "大炎·联机叠层Boss")
+            # 单人 models 与联机 coop_models 共享最新通用模型列表（旧 best.onnx 与 models/coop/*_v7_sb.onnx 不再展示）
+            self.assertEqual([m["id"] for m in meta["models"]], ["models/solo20_junge_tiny3.onnx"])
+            self.assertEqual([m["id"] for m in meta["coop_models"]], ["models/solo20_junge_tiny3.onnx"])
+            self.assertEqual(meta["coop_models"][0]["category"], "universal")
 
-            # 严格白名单与目录穿越防护
+            # 严格白名单与目录穿越防护仍保留对显式磁盘权重的兼容校验
             self.assertEqual(wctrl._resolve_allowed_model_rel("best.onnx"), "models/best.onnx")
             self.assertEqual(wctrl._resolve_allowed_model_rel("models/best.onnx"), "models/best.onnx")
             self.assertEqual(wctrl._resolve_allowed_model_rel("models/coop/yan_v7_sb.onnx"), "models/coop/yan_v7_sb.onnx")

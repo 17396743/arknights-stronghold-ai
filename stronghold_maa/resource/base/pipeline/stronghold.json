@@ -177,8 +177,7 @@
       "model_path": "models/best.onnx",
       "dry_run": false,
       "auto_ready": true,
-      "auto_recover": true,
-      "max_actions_per_round": 28
+      "auto_recover": true
     },
     "post_delay": 1000,
     "next": [
@@ -469,8 +468,7 @@
       "brain": "onnx",
       "model_path": "models/best.onnx",
       "dry_run": false,
-      "auto_ready": false,
-      "max_actions_per_round": 28
+      "auto_ready": false
     }
   },
   "Stronghold_ScreenSelfCheck": {

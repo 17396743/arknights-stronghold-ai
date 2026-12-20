@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .coop_support import BLOODWOLF_SUPPORTED_SET
 from .decision import (
     ASSISTED, DECISION_LABELS, MODEL, DecisionUnavailable, decision_mode as resolve_decision_mode, infer_legal,
 )
@@ -328,6 +329,10 @@ EXTRA_ACTIVE_STRATEGIES: dict[str, tuple[str, int, str | None, bool, bool]] = {
     "band_clementia": ("崇高牺牲(克莱门莎)", 26, "阿戈尔", False, True),
 }
 
+VALID_STRATEGY_IDS: frozenset[str] = (
+    frozenset(STRAT_META) | frozenset(EXTRA_ACTIVE_STRATEGIES) | BLOODWOLF_SUPPORTED_SET
+)
+
 
 class OnnxStrongholdBrain:
     """将实时画面状态映射为 879/335/1227 维观测，并用 ONNX 模型或纯规则专家引擎给出每步动作与摆位方案。"""
@@ -429,6 +434,7 @@ class OnnxStrongholdBrain:
         self._override_round: int | None = None
         self._override_ocr_round: int | None = None
         self._last_live_ocr_round: int = 0
+        self._last_live_hand_full: bool = False
 
         inferred_focus = focus_faction
         if inferred_focus is None and model_path is not None and str(model_path).lower().startswith(RULE_MODEL_PREFIXES):
@@ -1160,8 +1166,8 @@ class OnnxStrongholdBrain:
         return f"RuleTeacher(纯规则引擎·{fac_tag})"
 
     def set_strategy(self, strategy_id: str) -> None:
-        """将实机已选的开局策略同步进影子环境（支持 15 大被动策略及 2.8.01 扩展策略 band_closeout / band_kjerag2 / band_clementia）。"""
-        if strategy_id in STRAT_META or strategy_id in EXTRA_ACTIVE_STRATEGIES:
+        """将实机已选的开局策略同步进影子环境（支持 15 大被动策略、2.8.01 扩展主动策略及血狼多策略扩展）。"""
+        if strategy_id in VALID_STRATEGY_IDS:
             self.env.strategy_id = strategy_id
             self.env.in_strategy_pick = False
 
@@ -1424,6 +1430,7 @@ class OnnxStrongholdBrain:
                 self.env.refreshes_this_round = 0
                 self.env.in_strategy_pick = False
                 self.upgrade_blocked_round = None
+                self._last_live_hand_full = False
                 if hasattr(self.env, "paid_refreshes_this_round"):
                     self.env.paid_refreshes_this_round = 0
                 if hasattr(self.env, "freeze_toggles_this_shop"):
@@ -1447,6 +1454,7 @@ class OnnxStrongholdBrain:
             self.set_avoid_covenants(prev_avoid)
             self._upg_cache = None
             self.upgrade_blocked_round = None
+            self._last_live_hand_full = False
             self._preview_round = 0
             if self.pivot_mode is not None:
                 self._reset_pivot_state()
@@ -1499,6 +1507,7 @@ class OnnxStrongholdBrain:
         self.set_banned_covenants(set(), set())
         self._upg_cache = None
         self.upgrade_blocked_round = None
+        self._last_live_hand_full = False
         self._last_synced_round = 1
         self._preview_round = 0
         self._refresh_wave_preview(1)
@@ -1645,7 +1654,7 @@ class OnnxStrongholdBrain:
                 self.env.strategy_id = ""
                 self.env.in_strategy_pick = False
                 self._override_locked_fields.add("strategy_id")
-            elif sid in STRAT_META or sid in EXTRA_ACTIVE_STRATEGIES:
+            elif sid in VALID_STRATEGY_IDS:
                 self.set_strategy(sid)
                 self._override_locked_fields.add("strategy_id")
 
@@ -2034,6 +2043,7 @@ class OnnxStrongholdBrain:
             self.env.free_refreshes = max(0, state.free_refreshes)
         if state.frozen is not None and "frozen" not in self._override_locked_fields:
             self.env.frozen = state.frozen
+        self._last_live_hand_full = bool(getattr(state, "hand_full", False))
 
         # 同步商店 6 卡位（支持晋升 0 元 3 选 1 弹窗与 OCR 真实卡面标价；非晋升弹窗下 0 金误读统一回退官方默认价）
         if (state.shop_expanded or state.in_promo_pick) and "shop" not in self._override_locked_fields:
@@ -2386,7 +2396,24 @@ class OnnxStrongholdBrain:
                 env.action_mask = previous
 
     def _model_action(self, *, blocked=(), stage: str = "采购") -> tuple[int, float]:
-        return infer_legal(self.session, self._build_model_obs(), self.env.action_mask(),
+        raw_mask = self.env.action_mask()
+        if (
+            stage == "采购"
+            and self.env.in_promo_shop
+            and self._last_live_hand_full
+            and not any(
+                raw_mask[a] and a not in blocked
+                for a in range(ACT_BUY_START, min(ACT_BUY_START + SHOP_SLOTS, len(raw_mask)))
+            )
+        ):
+            # 实机手牌已满但影子环境仍有空位时，对齐 env.action_mask 的晋升满手牌语义，
+            # 开放待部署区售出动作交由模型自行挑人腾位，不代选也不报无合法动作。
+            raw_mask = raw_mask.copy()
+            for i in range(len(self.env.bench)):
+                act_sell = ACT_SELL_START + i
+                if act_sell < len(raw_mask):
+                    raw_mask[act_sell] = True
+        return infer_legal(self.session, self._build_model_obs(), raw_mask,
                            self.model_num_actions, blocked=blocked, stage=stage)
 
     def predict_action(self, *, blocked=()) -> tuple[int, float]:
@@ -3217,6 +3244,26 @@ class OnnxStrongholdBrain:
         roster_locked = ("board" in self._override_locked_fields) or ("bench" in self._override_locked_fields)
         had_instance_auto_select = "_auto_select_roster" in self.env.__dict__
         prev_instance_auto_select = self.env.__dict__.get("_auto_select_roster")
+        promo_sell_override = False
+        if (
+            bool(getattr(self.env, "in_promo_shop", False))
+            and ACT_SELL_START <= action < ACT_SELL_START + len(self.env.bench)
+        ):
+            cur_mask = self.env.action_mask()
+            if 0 <= action < len(cur_mask) and not bool(cur_mask[action]):
+                promo_sell_override = True
+        had_instance_action_mask = "action_mask" in self.env.__dict__
+        prev_instance_action_mask = self.env.__dict__.get("action_mask")
+        if promo_sell_override:
+            base_action_mask = self.env.action_mask
+
+            def _promo_sell_action_mask():
+                m = base_action_mask().copy()
+                if 0 <= action < len(m):
+                    m[action] = True
+                return m
+
+            self.env.action_mask = _promo_sell_action_mask  # type: ignore[method-assign]
         if roster_locked:
             self.env._auto_select_roster = lambda: None  # type: ignore[method-assign]
         try:
@@ -3230,6 +3277,11 @@ class OnnxStrongholdBrain:
             else:
                 self.env.step(action)
         finally:
+            if promo_sell_override:
+                if had_instance_action_mask:
+                    self.env.action_mask = prev_instance_action_mask  # type: ignore[method-assign]
+                else:
+                    self.env.__dict__.pop("action_mask", None)
             if roster_locked:
                 if had_instance_auto_select:
                     self.env._auto_select_roster = prev_instance_auto_select  # type: ignore[method-assign]

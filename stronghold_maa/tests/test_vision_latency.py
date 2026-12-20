@@ -6,7 +6,7 @@ import pytest
 
 from test_live_guards import CFG, game, screen
 from agent.onnx_brain import ACT_REFRESH
-from agent.vision import OcrBox, StrongholdVision
+from agent.vision import OcrBox, PixelRect, StrongholdVision
 
 
 def _vision(game, *, banner="回合3 休整", ready="准备就绪"):
@@ -204,3 +204,52 @@ def test_shop_obscured_after_reward_never_blind_refreshes(game, second):
         assert ctrl.vision.read_state.call_count == 2
         if second == "unknown":
             assert "未刷新" in result["reason"] and not ctrl.read_manual_control()["paused"]
+
+
+def test_empty_cell_board_roman_lv_not_mistaken_for_detail_panel(game):
+    """还原 M06 实机空格点查：无蓝血条且仅有棋盘帧差 + 兜底 mid_roi 把 IV 误读成裸 LV 时，绝不误判 panel_opened=True；
+    但真实未识别蓝血条干员或 diff_roi 内含中文详情标签/带数字等级的弹窗，仍须保持 panel_opened=True 安全暂停。"""
+    v, frame, *_ = _vision(game)
+    frame[200:280, 400:460] = 199
+    board_diff = PixelRect(440, 190, 660, 290)
+    v._detect_detail_diff_roi = Mock(return_value=board_diff)
+    v.has_detail_panel = Mock(return_value=False)
+
+    # 1) diff_roi 仅含棋盘阶数牌/冻结，mid_roi 兜底扫描把 4 阶 IV 误读成裸 "LV" -> panel_opened 必须为 False
+    def ocr_board_lv(_img, rect):
+        if rect == board_diff:
+            return [OcrBox("IV", 552, 381, 31, 29), OcrBox("冻结", 1045, 446, 47, 27)]
+        if rect.x == int(1280 * 0.22):
+            return [OcrBox("LV", 558, 199, 29, 27, score=0.58), OcrBox("V", 630, 258, 29, 29)]
+        return []
+
+    v._custom_ocr_fn.side_effect = ocr_board_lv
+    rd_empty = v.read_detail_panel(object(), frame, expected_kind="operator")
+    assert rd_empty.name is None and rd_empty.panel_opened is False
+
+    # 2) 即使 diff_roi 内部也混入裸 "LV" / "Lv"（无数字、无中文详情词）-> 仍判定 False
+    v._custom_ocr_fn.side_effect = lambda _img, rect: (
+        [OcrBox("LV", 558, 199, 29, 27), OcrBox("Lv", 625, 141, 33, 30)] if rect == board_diff else []
+    )
+    rd_bare_lv = v.read_detail_panel(object(), frame, expected_kind="operator")
+    assert rd_bare_lv.name is None and rd_bare_lv.panel_opened is False
+
+    # 3) 反例：diff_roi 内出现真实中文详情词（如装备弹窗"装备时"）或带数字等级 "LV 55" -> 必须保持 panel_opened=True
+    v._custom_ocr_fn.side_effect = lambda _img, rect: (
+        [OcrBox("装备时攻击力提升", 780, 210, 140, 22)] if rect == board_diff else []
+    )
+    rd_unknown_equip = v.read_detail_panel(object(), frame, expected_kind="equipment")
+    assert rd_unknown_equip.name is None and rd_unknown_equip.panel_opened is True
+
+    v._custom_ocr_fn.side_effect = lambda _img, rect: (
+        [OcrBox("LV 55", 90, 210, 56, 22)] if rect == board_diff else []
+    )
+    rd_lv_num = v.read_detail_panel(object(), frame, expected_kind="operator")
+    assert rd_lv_num.name is None and rd_lv_num.panel_opened is True
+
+    # 4) 反例：左侧真实蓝血条存在（has_detail_panel=True）但未匹配出任何官方干员名 -> 必须保持 panel_opened=True
+    v.has_detail_panel = Mock(return_value=True)
+    v._custom_ocr_fn.side_effect = lambda *_a: []
+    rd_unknown_op = v.read_detail_panel(object(), frame, expected_kind="operator")
+    assert rd_unknown_op.name is None and rd_unknown_op.panel_opened is True
+

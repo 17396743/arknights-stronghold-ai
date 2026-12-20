@@ -355,48 +355,15 @@ class TestPivotHandoffMaa(unittest.TestCase):
             "solo20_tiny3_facing.onnx",
             "solo20_tiny3_recruit.onnx",
             "solo20_junge_tiny3.onnx",
-            "generalist_v7_2801.onnx",
-            "ursus_v7_2801.onnx",
-            "sargon_v7_2801.onnx",
-            "kazimierz_v7_2801.onnx",
-            "kjerag_v7_2801.onnx",
-            "leithanien_v7_2801.onnx",
-            "yan_v7_2801.onnx",
-            "iberia_v7_2801.onnx",
-            "aegir_v7_2801.onnx",
-            "victoria_v7_2801.onnx",
-            "siracusa_v7_2801.onnx",
-            "ursus_v7_grid.onnx",
-            "sargon_v7_grid.onnx",
-            "kazimierz_v7_grid.onnx",
-            "kjerag_v7_grid.onnx",
-            "leithanien_v7_grid.onnx",
-            "yan_v7_grid.onnx",
-            "iberia_v7_grid.onnx",
-            "aegir_v7_grid.onnx",
-            "victoria_v7_grid.onnx",
-            "siracusa_v7_grid.onnx",
-            "ursus_dream6.onnx",
-            "best.onnx",
         }
-        expected_coop_keys = {
-            "yan_v7_sb.onnx",
-            "siracusa_v7_sb.onnx",
-            "kazimierz_v7_sb.onnx",
-            "ursus_v7_sb.onnx",
-            "sargon_v7_sb.onnx",
-            "leithanien_v7_sb.onnx",
-            "kjerag_v7_sb.onnx",
-            "aegir_v7_sb.onnx",
-            "victoria_v7_sb.onnx",
-            "iberia_v7_sb.onnx",
-        }
+        expected_coop_keys: set[str] = set()
         self.assertEqual(set(MODEL_DISPLAY_CATALOG.keys()), expected_solo_keys)
         self.assertEqual(set(COOP_MODEL_DISPLAY_CATALOG.keys()), expected_coop_keys)
 
         with tempfile.TemporaryDirectory() as td:
             root_p = Path(td)
             (root_p / "models" / "coop").mkdir(parents=True)
+            (root_p / "models" / "solo20_junge_tiny3.onnx").write_bytes(b"stub")
             (root_p / "models" / "best.onnx").write_bytes(b"stub")
             wctrl = StrongholdWebController(root_dir=root_p)
 
@@ -427,10 +394,10 @@ class TestPivotHandoffMaa(unittest.TestCase):
             self.assertIn("4人叠层", wctrl._model_display_label("pivot_coop"))
             self.assertIn("单人V7", wctrl._model_display_label("pivot_solo"))
 
-            # get_meta 的 models / coop_models 列表仍保持纯磁盘 .onnx 扫描，不被虚拟键污染
+            # get_meta 的 models / coop_models 仅展示最新通用模型，不被旧 best.onnx 或虚拟键污染
             meta = wctrl.get_meta()
-            self.assertEqual([m["id"] for m in meta["models"]], ["models/best.onnx"])
-            self.assertEqual(meta["coop_models"], [])
+            self.assertEqual([m["id"] for m in meta["models"]], ["models/solo20_junge_tiny3.onnx"])
+            self.assertEqual([m["id"] for m in meta["coop_models"]], ["models/solo20_junge_tiny3.onnx"])
 
             # start_task 透传 --model pivot_coop 与 --model pivot_solo
             captured_cmds: list[list[str]] = []

@@ -67,6 +67,7 @@ def _prepare_temp_root(td: str, *, with_onnx: bool = True, portable_default: boo
     (root / "debug").mkdir(parents=True, exist_ok=True)
     (root / "presets").mkdir(parents=True, exist_ok=True)
     if with_onnx:
+        (root / "models" / "solo20_junge_tiny3.onnx").write_bytes(b"stub-junge")
         (root / "models" / "generalist_v7_2801.onnx").write_bytes(b"stub-gen")
         (root / "models" / "best.onnx").write_bytes(b"stub-best")
     if portable_default:
@@ -115,7 +116,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertTrue(bool(st["error"]))
                 models = wctrl.list_available_models()
                 self.assertNotIn(ALPHAARK_MODEL_ID, [m["id"] for m in models])
-                self.assertIn("models/generalist_v7_2801.onnx", [m["id"] for m in models])
+                self.assertIn("models/solo20_junge_tiny3.onnx", [m["id"] for m in models])
+                self.assertNotIn("models/generalist_v7_2801.onnx", [m["id"] for m in models])
                 self.assertIsNone(wctrl._resolve_allowed_model_rel(ALPHAARK_MODEL_ID))
 
             # 2) alphaark_status() 返回 available=False 时：不出现在模型列表中
@@ -144,16 +146,17 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         stub_ok = _stub_runtime_module(lambda: {"available": True, "error": ""})
         stub_off = _stub_runtime_module(lambda: {"available": False, "error": "未安装权重"})
 
-        # A) 本机无 portable.default：列出 alphaark，但不改变默认模型（仍为 generalist）
+        # A) 本机无 portable.default：单人/联机共享通用最新模型表（含 alphaark 与最新 tiny3，不含旧 generalist）
         with tempfile.TemporaryDirectory() as td:
             root = _prepare_temp_root(td, with_onnx=True, portable_default=False)
             wctrl = StrongholdWebController(root_dir=root)
             with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": stub_ok}):
                 meta = wctrl.get_meta()
                 ids = [m["id"] for m in meta["models"]]
-                self.assertEqual(ids[0], "models/generalist_v7_2801.onnx")
-                self.assertIn(ALPHAARK_MODEL_ID, ids)
-                self.assertEqual(meta["coop_models"], [])
+                self.assertEqual(ids[0], ALPHAARK_MODEL_ID)
+                self.assertIn("models/solo20_junge_tiny3.onnx", ids)
+                self.assertNotIn("models/generalist_v7_2801.onnx", ids)
+                self.assertEqual([m["id"] for m in meta["coop_models"]], ids)
                 self.assertTrue(meta["alphaark"]["available"])
                 self.assertFalse(meta["alphaark"]["portable_default"])
                 self.assertEqual(meta["default_model_id"], "")
@@ -255,10 +258,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 ({"mode": "dry", "brain": "onnx", "model_path": "models/alphaark"}, "models/"),
                 ({"mode": "dry", "brain": "onnx", "model_path": "alphaark.onnx"}, ".onnx"),
                 ({"mode": "dry", "brain": "onnx", "model_path": "models/alphaark.onnx"}, ".onnx"),
-                ({"mode": "dry", "brain": "onnx", "model_path": "models/coop/alphaark"}, "联机"),
-                ({"mode": "dry", "brain": "onnx", "model_path": "alphaark", "zone": "coop"}, "联机"),
-                ({"mode": "dry", "brain": "onnx", "model_path": "alphaark", "coop": True}, "联机"),
-                ({"mode": "dry", "brain": "onnx", "model_path": "alphaark", "game_mode": "mode_coop_20"}, "mode_single_20"),
+                ({"mode": "dry", "brain": "onnx", "model_path": "models/coop/alphaark"}, "models/coop/"),
+                ({"mode": "dry", "brain": "onnx", "model_path": "alphaark", "game_mode": "mode_coop_20"}, "未知对局模式"),
                 ({"mode": "dry", "brain": "alphaark", "model_path": "alphaark"}, "onnx"),
                 ({"mode": "dry", "brain": "nana", "model_path": "alphaark"}, "onnx"),
                 ({"mode": "dry", "brain": "astra", "model_path": "alphaark"}, "onnx"),
@@ -345,10 +346,10 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                     self.assertEqual(meta["default_model_id"], "alphaark")
                     self.assertIn("alphaark", [m["id"] for m in meta["models"]])
 
-                    # 非法联机请求返回 409 且明确说明原因
+                    # 非法拼接 models/coop/alphaark 返回 409 且明确说明原因
                     req_bad = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/start",
-                        data=json.dumps({"mode": "dry", "brain": "onnx", "model_path": "alphaark", "zone": "coop"}).encode("utf-8"),
+                        data=json.dumps({"mode": "dry", "brain": "onnx", "model_path": "models/coop/alphaark", "zone": "coop"}).encode("utf-8"),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
@@ -358,7 +359,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                         self.assertEqual(http_err.exception.code, 409)
                         err_body = json.loads(http_err.exception.read().decode("utf-8"))
                         self.assertFalse(err_body["ok"])
-                        self.assertIn("联机", err_body["message"])
+                        self.assertIn("models/coop/", err_body["message"])
                         popen_mock.assert_not_called()
 
                     # 合法 dry 预览返回 200（Popen 已 stub）
@@ -407,15 +408,14 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
 
         # 1) 前端文案与交互契约
         for token in (
-            "AlphaArk · 单人 20（实验）",
+            "AlphaArk · 原版（单人/联机通用）",
             "v0.3.0",
             "v0.1.0",
-            "非实机胜率",
-            "不承诺支持全部动作",
             "band_bonus",
             "二重奏(复奏)",
-            "禁用组",
-            "自编",
+            "血狼电表倒转",
+            "chkLockStrategy",
+            "--lock-strategy",
             "人工接管",
             "画面自检",
             "演练预览",
@@ -424,6 +424,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             "portable_default",
         ):
             self.assertIn(token, html, f"ui/index.html 缺少必需内容: {token}")
+        for forbidden in ("chkCoopModelHandoff", "--no-model-handoff", "严格锁定复奏"):
+            self.assertNotIn(forbidden, html, f"ui/index.html 不应再包含已移除文案或控件: {forbidden}")
 
         # #selBrain 保持 ["onnx", "astra", "nana"]，不新增独立 brain 项
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
@@ -437,7 +439,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         self.assertNotIn("transition: all", html)
         self.assertNotIn("aria-controls=", html)
 
-        # 3) build_portable_release.py 对 web_ui.py、主页和单人模式开关的关键锚点仍精确命中 1 次
+        # 3) 关键路由与前端锚点校验
         web_anchors = (
             '    _VIRTUAL_PIVOT_LABELS: dict[str, str] = {\n'
             '        "pivot_coop": "动态转型接力（先规则等核 → 4人叠层AI）",\n'
@@ -446,29 +448,502 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             '        elif len(parts) == 3 and parts[0] == "models" and parts[1] == "coop":\n'
             '            sub_dir = "models/coop"\n'
             '            fname = parts[2]',
-            '    def list_coop_models(self) -> list[dict[str, Any]]:\n'
-            '        """扫描 models/coop/ 目录的多人联机叠层 Boss 专精 ONNX 模型（不影响单人 models 列表）。"""\n'
-            '        coop_dir = self.root_dir / "models" / "coop"',
+            '    def list_coop_models(self) -> list[dict[str, Any]]:',
             'self.model_path = self.root_dir / "models" / "best.onnx"',
             '                        model_sel = "models/best.onnx"',
             '                    model_sel = resolved_rel or "models/best.onnx"',
         )
         for anchor in web_anchors:
-            self.assertEqual(web_py.count(anchor), 1, f"web_ui.py 打包锚点未精确命中 1 次:\n{anchor}")
+            self.assertEqual(web_py.count(anchor), 1, f"web_ui.py 锚点未精确命中 1 次:\n{anchor}")
 
         html_anchors = (
-            '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="组队模式">',
-            '<label id="lblModelSelect" for="selModel">单人兜底模型</label>',
+            '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">',
+            '<label id="lblModelSelect" for="selModel">通用 AI 模型</label>',
             '<div class="dock-coop-sec" id="coopCompareSection">',
             "<body>",
             'const soloPackage = document.body.dataset.soloPackage === "true";',
             'const next = !soloPackage && zone === "coop" ? "coop" : "solo";',
             'function hasSpecialistOptions() {',
-            'pivotSoloOpt.value = "pivot_solo";',
-            'autoOpt.value = "auto";',
         )
         for anchor in html_anchors:
-            self.assertEqual(html.count(anchor), 1, f"ui/index.html 打包锚点未精确命中 1 次:\n{anchor}")
+            self.assertEqual(html.count(anchor), 1, f"ui/index.html 锚点未精确命中 1 次:\n{anchor}")
+
+    def test_bloodwolf_extension_strategies_in_meta_and_ai_memory_whitelist(self) -> None:
+        """血狼 4 扩展策略必须完整暴露于 /api/meta 并通过 /api/ai-memory 与磁盘水合校验，未知策略仍返 400。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td)
+            wctrl = StrongholdWebController(root_dir=root)
+            meta = wctrl.get_meta()
+            strat_map = {s["id"]: s for s in meta["strategies"]}
+            expected = {
+                "band_harold": "人才盲盒(哈洛德)",
+                "band_damaztic": "变形同构(变形者集群)",
+                "band_bond": "精诚合作(贾维)",
+                "band_pepe": "流沙掘金(佩佩)",
+            }
+            for sid, label in expected.items():
+                self.assertIn(sid, strat_map, f"meta.strategies 缺失血狼扩展策略: {sid}")
+                self.assertEqual(strat_map[sid]["name"], label)
+                ok, code, resp = wctrl.apply_ai_memory_patch({"match": {"strategy_id": sid}, "trigger_predict": False})
+                self.assertTrue(ok, f"/api/ai-memory 应接受 {sid}: {resp}")
+                self.assertEqual(code, 200)
+
+            # 未知策略 ID 仍必须被拒绝为 400
+            ok_bad, code_bad, resp_bad = wctrl.apply_ai_memory_patch(
+                {"match": {"strategy_id": "band_not_real"}, "trigger_predict": False}
+            )
+            self.assertFalse(ok_bad)
+            self.assertEqual(code_bad, 400)
+            self.assertIn("未知策略 ID", resp_bad["error"])
+
+            # 磁盘快照水合同样认可血狼 4 扩展策略、play_mode 与热切状态
+            wctrl.ai_state_file.write_text(
+                json.dumps(
+                    {
+                        "match": {
+                            "strategy_id": "band_harold",
+                            "play_mode": "coop",
+                            "alphaark_handoff_model": "alphaark_bloodwolf",
+                            "alphaark_handoff_reason": "联机复奏被抢切血狼",
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            wctrl._shadow_last_written_mtime_ns = 0
+            wctrl._shadow_last_written_size = -1
+            shadow_ctrl = wctrl._get_or_create_shadow_controller()
+            wctrl._hydrate_shadow_from_disk_if_newer(shadow_ctrl, effective_locked=set())
+            self.assertEqual(shadow_ctrl.match_strategy_id, "band_harold")
+            self.assertEqual(shadow_ctrl._play_mode, "coop")
+            self.assertEqual(shadow_ctrl._match_alphaark_handoff_model, "alphaark_bloodwolf")
+
+    def test_coop_predict_brain_routing_solo_cli_gating_and_check_play_mode(self) -> None:
+        """校验联机预测难度/热切感知、单人不拼联机 CLI 开关，以及画面自检 play_mode 透传。"""
+        import run_live
+
+        def _make_stub_mod(orig_ok: bool = True, bw_ok: bool = True):
+            mod = types.ModuleType("agent.alphaark_runtime")
+            mod.alphaark_status = lambda: {"available": orig_ok, "error": "" if orig_ok else "orig off"}
+            mod.bloodwolf_status = lambda: {"available": bw_ok, "error": "" if bw_ok else "bw off"}
+            return mod
+
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td, with_onnx=True)
+            (root / "models" / "alphaark_bloodwolf").mkdir(parents=True, exist_ok=True)
+            (root / "models" / "alphaark_bloodwolf" / "manifest.json").write_text("{}", encoding="utf-8")
+            wctrl = StrongholdWebController(root_dir=root)
+
+            # 1) 联机下 solo20_* 模型必须向 _get_brain 传 difficulty_mode="mode_multi_abyss"；单人不传
+            fake_agent = mock.MagicMock()
+            fake_brain = mock.MagicMock(session=object())
+            fake_agent._get_brain.return_value = fake_brain
+            wctrl._resolve_predict_brain(
+                fake_agent,
+                {"brain": "onnx", "model_path": "models/solo20_junge_tiny3.onnx", "play_mode": "coop"},
+            )
+            _, coop_kw = fake_agent._get_brain.call_args
+            self.assertEqual(coop_kw.get("difficulty_mode"), "mode_multi_abyss")
+
+            fake_agent._get_brain.reset_mock()
+            wctrl._resolve_predict_brain(
+                fake_agent,
+                {"brain": "onnx", "model_path": "models/solo20_junge_tiny3.onnx", "play_mode": "solo"},
+            )
+            _, solo_kw = fake_agent._get_brain.call_args
+            self.assertNotIn("difficulty_mode", solo_kw)
+
+            # 2) 原版 AlphaArk 已解除复奏锁定：联机即使处于 band_amiya 或血狼不可用，预测重算也始终直走原版 alphaark + mode_multi_abyss
+            wctrl.ai_state_file.write_text(
+                json.dumps(
+                    {
+                        "match": {
+                            "play_mode": "coop",
+                            "strategy_id": "band_amiya",
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            wctrl._ai_state_cache = None
+            wctrl._ai_state_mtime_ns = 0
+
+            fake_agent._get_brain.reset_mock()
+            with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": _make_stub_mod(True, False)}):
+                wctrl._resolve_predict_brain(
+                    fake_agent,
+                    {"brain": "onnx", "model_path": "alphaark", "play_mode": "coop"},
+                )
+                fake_agent._get_brain.assert_called_once_with(
+                    "onnx", "alphaark", difficulty_mode="mode_multi_abyss"
+                )
+
+            # 3) start_task: 单人不拼联机参数；即使传入旧字段 allow_model_handoff=False 也不再拼 --no-model-handoff；
+            #    人工 lock_strategy=True 在单人与联机均准确透传 --strategy 与 --lock-strategy
+            captured: list[list[str]] = []
+            with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": _make_stub_mod(True, True)}), \
+                    mock.patch("web_ui.subprocess.Popen", side_effect=lambda cmd, **kw: (captured.append(list(cmd)), _DummyProc())[1]):
+                ok_solo, msg_solo = wctrl.start_task(
+                    {
+                        "mode": "dry",
+                        "brain": "onnx",
+                        "model_path": "alphaark",
+                        "play_mode": "solo",
+                        "strategy_id": "band_amiya",
+                        "lock_strategy": True,
+                        "strategy_fallbacks": ["band_bonus", "band_amiya"],
+                        "allow_model_handoff": False,
+                    }
+                )
+                self.assertTrue(ok_solo, msg_solo)
+                solo_cmd = captured[-1]
+                self.assertNotIn("--play-mode", solo_cmd)
+                self.assertNotIn("--strategy-fallbacks", solo_cmd)
+                self.assertNotIn("--no-model-handoff", solo_cmd)
+                self.assertEqual(solo_cmd[solo_cmd.index("--strategy") + 1], "band_amiya")
+                self.assertIn("--lock-strategy", solo_cmd)
+
+                ok_coop, msg_coop = wctrl.start_task(
+                    {
+                        "mode": "dry",
+                        "brain": "onnx",
+                        "model_path": "alphaark",
+                        "play_mode": "coop",
+                        "strategy_id": "band_damaztic",
+                        "lock_strategy": True,
+                        "strategy_fallbacks": ["band_bonus", "band_amiya"],
+                        "allow_model_handoff": False,
+                    }
+                )
+                self.assertTrue(ok_coop, msg_coop)
+                coop_cmd = captured[-1]
+                self.assertEqual(coop_cmd[coop_cmd.index("--play-mode") + 1], "coop")
+                self.assertEqual(coop_cmd[coop_cmd.index("--strategy-fallbacks") + 1], "band_bonus,band_amiya")
+                self.assertEqual(coop_cmd[coop_cmd.index("--strategy") + 1], "band_damaztic")
+                self.assertIn("--lock-strategy", coop_cmd)
+                self.assertNotIn("--no-model-handoff", coop_cmd)
+
+                # capture_frame 透传 play_mode=coop 给 check 任务
+                ok_cap, msg_cap = wctrl.capture_frame("auto", "", "auto", play_mode="coop")
+                self.assertTrue(ok_cap, msg_cap)
+                cap_cmd = captured[-1]
+                self.assertEqual(cap_cmd[cap_cmd.index("--mode") + 1], "check")
+                self.assertEqual(cap_cmd[cap_cmd.index("--play-mode") + 1], "coop")
+
+            # 4) run_live._build_check_override 透传 play_mode，且 web_ui 自检日志解析保留 play_mode
+            chk_coop = run_live._build_check_override(0.9, "band_amiya", play_mode="coop")
+            self.assertEqual(
+                chk_coop["Stronghold_ScreenSelfCheck"]["custom_action_param"],
+                {"ui_scale": 0.9, "strategy_id": "band_amiya", "play_mode": "coop"},
+            )
+            chk_solo = run_live._build_check_override(1.0, None)
+            self.assertEqual(chk_solo["Stronghold_ScreenSelfCheck"]["custom_action_param"]["play_mode"], "solo")
+
+            wctrl._current_cfg = {"play_mode": "coop"}
+            wctrl._parse_metrics_from_line('[StrongholdMAA 自检报告] {"resolution":"1280x720","round":1,"money":5,"level":1}')
+            self.assertEqual(wctrl._live_metrics["self_check"]["play_mode"], "coop")
+            self.assertIn("联机", wctrl._live_metrics["last_action"])
+
+    def test_frontend_coop_ui_persistence_handoff_and_full_chip_wiring(self) -> None:
+        """校验前端联机持久化、状态回填、全量顺位渲染、热切显隐联动、防矛盾配置与旧文案清理。"""
+        models_js = (ROOT / "ui" / "models.js").read_text(encoding="utf-8")
+        console_js = (ROOT / "ui" / "console.js").read_text(encoding="utf-8")
+        state_js = (ROOT / "ui" / "state.js").read_text(encoding="utf-8")
+        index_html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        run_live_py = (ROOT / "run_live.py").read_text(encoding="utf-8")
+
+        # 1) localStorage 持久化与 /api/status d.config 状态回填
+        self.assertIn("COOP_UI_STORAGE_KEY", state_js)
+        self.assertIn("localStorage.setItem(COOP_UI_STORAGE_KEY", models_js)
+        self.assertIn("localStorage.getItem(COOP_UI_STORAGE_KEY)", models_js)
+        self.assertIn("loadCoopUiPrefs()", console_js)
+        self.assertIn("syncCoopConfigFromStatus(", console_js)
+        self.assertIn("fallbackBucketKey(", models_js)
+
+        # 2) renderCoopFallbackChips 全量展示（不再 slice(0, 8) 截断）
+        self.assertNotIn("base.slice(0, 8)", models_js)
+
+        # 3) 已移除 chkCoopModelHandoff 与 --no-model-handoff，新增 #chkLockStrategy 人工锁定策略刷联动
+        self.assertNotIn("chkCoopModelHandoff", index_html)
+        self.assertNotIn("chkCoopModelHandoff", models_js)
+        self.assertNotIn("--no-model-handoff", models_js)
+        self.assertNotIn("coopAllowModelHandoff", state_js)
+        self.assertNotIn("selStrat.dataset.alphaArk", models_js)
+        self.assertIn('id="chkLockStrategy"', index_html)
+        self.assertIn('onchange="onLockStrategyChange()"', index_html)
+        self.assertIn("function onLockStrategyChange()", models_js)
+        self.assertIn("lock_strategy: isStrategyLockActive()", console_js)
+        self.assertIn("--lock-strategy", models_js)
+
+        # 4) 清理 onBrainChange 旧文案与 alphaark.only 强锁 solo
+        self.assertNotIn("单人稳血", models_js)
+        self.assertNotIn("单人兜底模型", models_js)
+        m_sbz = re.search(r"function setBrainZone\([^)]*\)\s*\{(.*?)const next =", models_js, flags=re.S)
+        self.assertIsNotNone(m_sbz)
+        self.assertNotIn('zone = "solo"', m_sbz.group(1))
+        self.assertNotIn("此便携版本只支持 AlphaArk 单人模式", run_live_py)
+
+    def test_manual_tap_origin_validation_coords_and_device_states(self) -> None:
+        """校验 POST /api/manual/tap 的本机 Origin 防护、坐标校验、错误码以及 idle/running/paused 点击契约。"""
+        import numpy as np
+
+        class _FakeJob:
+            def __init__(self, succeeded: bool = True, value: object = None) -> None:
+                self.succeeded = succeeded
+                self._value = value
+
+            def wait(self):
+                return self
+
+            def get(self):
+                return self._value
+
+        class _FakeMaaController:
+            def __init__(self, width: int = 1280, height: int = 720, *, click_ok: bool = True, shot_ok: bool = True, click_exc: Exception | None = None) -> None:
+                self.width = width
+                self.height = height
+                self.click_ok = click_ok
+                self.shot_ok = shot_ok
+                self.click_exc = click_exc
+                self.connected = True
+                self.clicks: list[tuple[int, int]] = []
+                self.shots = 0
+
+            def post_screencap(self):
+                self.shots += 1
+                if not self.shot_ok:
+                    return _FakeJob(False, None)
+                return _FakeJob(True, np.zeros((self.height, self.width, 3), dtype=np.uint8))
+
+            def post_click(self, x: int, y: int):
+                self.clicks.append((int(x), int(y)))
+                if self.click_exc is not None:
+                    raise self.click_exc
+                return _FakeJob(self.click_ok, None)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td, with_onnx=False)
+            wctrl = StrongholdWebController(root_dir=root)
+            server = create_server("127.0.0.1", 0, controller=wctrl)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _post_tap(body_bytes: bytes, headers: dict[str, str] | None = None, path: str = "/api/manual/tap") -> tuple[int, dict]:
+                hdrs = {"Content-Type": "application/json"}
+                if headers:
+                    hdrs.update(headers)
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=body_bytes,
+                    headers=hdrs,
+                    method="POST",
+                )
+                try:
+                    with opener.open(req, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as err:
+                    return err.code, json.loads(err.read().decode("utf-8"))
+
+            try:
+                fake_ctrl = _FakeMaaController(1280, 720)
+                connect_calls = 0
+
+                def _fake_connect(device: str, adb_address: str, ld_touch: str):
+                    nonlocal connect_calls
+                    connect_calls += 1
+                    return "adb", fake_ctrl, ""
+
+                # 1) 非法 Origin / Referer / Sec-Fetch-Site 必须返回 403 且绝不触发设备连接或点击
+                with mock.patch.object(wctrl, "_connect_tap_controller", side_effect=_fake_connect) as m_conn:
+                    for bad_hdrs in (
+                        {"Origin": "https://evil.example"},
+                        {"Origin": f"http://127.0.0.1:{port + 1}"},
+                        {"Origin": "null"},
+                        {"Sec-Fetch-Site": "cross-site"},
+                        {"Referer": "https://evil.example/page"},
+                    ):
+                        code, body = _post_tap(json.dumps({"x": 100, "y": 100}).encode("utf-8"), headers=bad_hdrs)
+                        self.assertEqual(code, 403, f"非法来源 {bad_hdrs!r} 应返回 403，实际 {code}: {body}")
+                        self.assertFalse(body.get("ok"))
+                    # /api/manual/command 复用同等 Origin 安全校验
+                    code_cmd, body_cmd = _post_tap(
+                        json.dumps({"cmd": "dismiss_detail"}).encode("utf-8"),
+                        headers={"Origin": "https://evil.example"},
+                        path="/api/manual/command",
+                    )
+                    self.assertEqual(code_cmd, 403)
+                    self.assertFalse(body_cmd.get("ok"))
+                    m_conn.assert_not_called()
+                    self.assertEqual(fake_ctrl.clicks, [])
+
+                # 2) 缺失/非法/越界坐标必须返回 400 且绝不触发 post_click
+                valid_origin = {"Origin": f"http://127.0.0.1:{port}"}
+                with mock.patch.object(wctrl, "_connect_tap_controller", side_effect=_fake_connect):
+                    for bad_raw in (
+                        b"",
+                        b"{not-json",
+                        b"[]",
+                        json.dumps({}).encode("utf-8"),
+                        json.dumps({"x": 100}).encode("utf-8"),
+                        json.dumps({"nx": 0.5}).encode("utf-8"),
+                        json.dumps({"x": 100, "y": 100, "nx": 0.5, "ny": 0.5}).encode("utf-8"),
+                        json.dumps({"x": -1, "y": 10}).encode("utf-8"),
+                        json.dumps({"x": True, "y": 10}).encode("utf-8"),
+                        json.dumps({"x": 12.5, "y": 10}).encode("utf-8"),
+                        json.dumps({"nx": -0.01, "ny": 0.5}).encode("utf-8"),
+                        json.dumps({"nx": 1.01, "ny": 0.5}).encode("utf-8"),
+                        json.dumps({"nx": "nan", "ny": 0.5}).encode("utf-8"),
+                        json.dumps({"nx": True, "ny": 0.5}).encode("utf-8"),
+                        json.dumps({"x": 100, "y": 100, "reason": 123}).encode("utf-8"),
+                        json.dumps({"x": 1280, "y": 100}).encode("utf-8"),
+                        json.dumps({"x": 100, "y": 720}).encode("utf-8"),
+                    ):
+                        code, body = _post_tap(bad_raw, headers=valid_origin)
+                        self.assertEqual(code, 400, f"非法负载 {bad_raw!r} 应返回 400，实际 {code}: {body}")
+                        self.assertFalse(body.get("ok"))
+                    self.assertEqual(fake_ctrl.clicks, [])
+
+                # 3) idle / running / paused 状态下像素与归一化点击均返回 200，且记录日志不调用外部 adb.exe
+                with mock.patch.object(wctrl, "_connect_tap_controller", side_effect=_fake_connect), \
+                        mock.patch("subprocess.run") as m_subrun, \
+                        mock.patch("subprocess.Popen") as m_subpopen:
+                    # 3a) idle 状态像素点击（复用同端口 localhost Origin）
+                    code_idle, body_idle = _post_tap(
+                        json.dumps({"x": 320, "y": 180, "reason": "点选联机大厅"}).encode("utf-8"),
+                        headers={"Origin": f"http://localhost:{port}"},
+                    )
+                    self.assertEqual(code_idle, 200, body_idle)
+                    self.assertEqual(
+                        body_idle,
+                        {"ok": True, "x": 320, "y": 180, "width": 1280, "height": 720, "reason": "点选联机大厅"},
+                    )
+                    self.assertEqual(fake_ctrl.clicks[-1], (320, 180))
+
+                    # 3b) running 状态归一化坐标点击（1920x1080 画面映射 + 边界 0.0/1.0）
+                    fake_ctrl.width = 1920
+                    fake_ctrl.height = 1080
+                    running_proc = mock.MagicMock()
+                    running_proc.poll.return_value = None
+                    wctrl._proc = running_proc
+                    wctrl._status = "running"
+                    code_run, body_run = _post_tap(
+                        json.dumps({"nx": 0.5, "ny": 0.25, "reason": "联机发送左下角表情"}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                    self.assertEqual(code_run, 200, body_run)
+                    self.assertEqual(
+                        body_run,
+                        {"ok": True, "x": 960, "y": 270, "width": 1920, "height": 1080, "reason": "联机发送左下角表情"},
+                    )
+                    self.assertEqual(fake_ctrl.clicks[-1], (960, 270))
+
+                    # 边界 nx=0.0, ny=1.0 夹紧到 (0, 1079)
+                    code_edge, body_edge = _post_tap(
+                        json.dumps({"nx": 0.0, "ny": 1.0}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                    self.assertEqual(code_edge, 200, body_edge)
+                    self.assertEqual((body_edge["x"], body_edge["y"]), (0, 1079))
+
+                    # 3c) paused 状态下仍可立即安全点击，且缓存控制器未重复重连
+                    wctrl.update_manual_control({"paused": True})
+                    prev_conn = connect_calls
+                    code_pause, body_pause = _post_tap(
+                        json.dumps({"x": 64, "y": 660, "reason": "暂停态应急接管"}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                    self.assertEqual(code_pause, 200, body_pause)
+                    self.assertEqual(connect_calls, prev_conn, "健康缓存控制器不应重复建连")
+
+                    # 缓存控制器断连后自动重连恢复
+                    fake_ctrl.connected = False
+                    fake_ctrl2 = _FakeMaaController(1280, 720)
+                    with mock.patch.object(wctrl, "_connect_tap_controller", return_value=("adb", fake_ctrl2, "")):
+                        code_rec, body_rec = _post_tap(
+                            json.dumps({"x": 100, "y": 200, "reason": "断线自动重连"}).encode("utf-8"),
+                            headers=valid_origin,
+                        )
+                    self.assertEqual(code_rec, 200, body_rec)
+                    self.assertEqual(fake_ctrl2.clicks, [(100, 200)])
+
+                    m_subrun.assert_not_called()
+                    m_subpopen.assert_not_called()
+                    wctrl._proc = None
+                    wctrl._status = "idle"
+
+                logs_text = "\n".join(x["text"] for x in wctrl.get_status()["logs"])
+                self.assertIn("点选联机大厅", logs_text)
+                self.assertIn("[idle]", logs_text)
+                self.assertIn("[running]", logs_text)
+                self.assertIn("[paused]", logs_text)
+
+                # 4) 设备未连接、截屏失败、点击失败或异常均必须返回 503
+                wctrl._tap_controller = None
+                wctrl._tap_controller_sig = None
+                with mock.patch.dict("os.environ", {"STRONGHOLD_TEST_NO_DEVICES": "1"}):
+                    code_nodev, body_nodev = _post_tap(
+                        json.dumps({"x": 100, "y": 100}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                self.assertEqual(code_nodev, 503, body_nodev)
+                self.assertFalse(body_nodev.get("ok"))
+
+                bad_shot_ctrl = _FakeMaaController(1280, 720, shot_ok=False)
+                with mock.patch.object(wctrl, "_connect_tap_controller", return_value=("adb", bad_shot_ctrl, "")):
+                    code_shot, body_shot = _post_tap(
+                        json.dumps({"nx": 0.5, "ny": 0.5}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                self.assertEqual(code_shot, 503, body_shot)
+
+                bad_click_ctrl = _FakeMaaController(1280, 720, click_ok=False)
+                with mock.patch.object(wctrl, "_connect_tap_controller", return_value=("adb", bad_click_ctrl, "")):
+                    code_cfail, body_cfail = _post_tap(
+                        json.dumps({"x": 50, "y": 50}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                self.assertEqual(code_cfail, 503, body_cfail)
+                self.assertIsNone(wctrl._tap_controller)
+
+                boom_click_ctrl = _FakeMaaController(1280, 720, click_exc=RuntimeError("ipc broken"))
+                with mock.patch.object(wctrl, "_connect_tap_controller", return_value=("adb", boom_click_ctrl, "")):
+                    code_cexc, body_cexc = _post_tap(
+                        json.dumps({"x": 50, "y": 50}).encode("utf-8"),
+                        headers=valid_origin,
+                    )
+                self.assertEqual(code_cexc, 503, body_cexc)
+                self.assertIn("ipc broken", body_cexc.get("error", ""))
+                self.assertIsNone(wctrl._tap_controller)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_board_verify_mode_control_and_ui_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td)
+            ctrl = StrongholdWebController(root_dir=root)
+            self.assertEqual(ctrl.get_manual_control()["board_verify_mode"], "full")
+            ok, _msg, st = ctrl.update_manual_control({"board_verify_mode": "high_risk"})
+            self.assertTrue(ok)
+            self.assertEqual(st["board_verify_mode"], "high_risk")
+            self.assertEqual(ctrl.get_manual_control()["board_verify_mode"], "high_risk")
+            # 非法值回落到保守全量模式
+            ok2, _msg2, st2 = ctrl.update_manual_control({"board_verify_mode": "invalid_xyz"})
+            self.assertTrue(ok2)
+            self.assertEqual(st2["board_verify_mode"], "full")
+        html = (Path(__file__).resolve().parents[1] / "ui" / "index.html").read_text(encoding="utf-8")
+        js = (Path(__file__).resolve().parents[1] / "ui" / "console.js").read_text(encoding="utf-8")
+        self.assertIn('id="chkBoardVerifyHighRisk"', html)
+        self.assertIn("board_verify_mode", html)
+        self.assertIn('setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");', js)
+        for txt in (html, js):
+            self.assertNotIn("\x7e", txt)
+            self.assertNotIn("transition: all", txt)
+            self.assertNotIn("aria-controls=", txt)
 
 
 if __name__ == "__main__":

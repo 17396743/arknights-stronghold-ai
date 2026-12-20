@@ -829,6 +829,12 @@ class StrongholdGeometry:
         s = self.base_scale(vw, vh)
         return self._clamp_rect(vx + int(round(145.0 * s)), vy + int(round(305.0 * s)), vx + int(round(260.0 * s)), vy + int(round(380.0 * s)), w, h)
 
+    def roi_detail_level_digits(self, w: int, h: int) -> PixelRect:
+        """详情栏左栏干员等级纯数字子区 ROI：避开左侧小字 LV 与上方长干员名底部笔画，防 160/M1/7 粘连误读。"""
+        vx, vy, vw, vh = self.resolve_viewport(w, h)
+        s = self.base_scale(vw, vh)
+        return self._clamp_rect(vx + int(round(168.0 * s)), vy + int(round(316.0 * s)), vx + int(round(260.0 * s)), vy + int(round(374.0 * s)), w, h)
+
     def roi_detail_trait(self, w: int, h: int) -> PixelRect:
         """详情栏左栏特质/天赋/特性标签固定 ROI（对齐 StrongholdProtocol@ShopTraitOcr/DragTraitOcr）。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)

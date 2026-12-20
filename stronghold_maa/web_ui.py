@@ -398,28 +398,44 @@ from agent.onnx_brain import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
-from agent.strategy_preferences import FIRST_CHOICE, LABELS, RULE_PREFERENCES, model_labels
+from agent.coop_support import (
+    BLOODWOLF_SUPPORTED_SET,
+    COOP_ALPHAARK_DEFAULT_FALLBACKS,
+    COOP_BLOODWOLF_DEFAULT_FALLBACKS,
+    COOP_ONNX_DEFAULT_FALLBACKS,
+    PLAY_MODE_COOP,
+    UNIVERSAL_ONNX_FILENAMES,
+    normalize_play_mode,
+    parse_strategy_fallbacks,
+)
+from agent.strategy_preferences import (
+    FIRST_CHOICE,
+    LABELS,
+    RULE_PREFERENCES,
+    model_labels,
+    strategy_labels,
+)
 
 
 ALPHAARK_MODEL_ID = "alphaark"
 ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
 ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
-ALPHAARK_DISPLAY_NAME = "AlphaArk · 单人 20（实验）"
-ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼破军无复奏多策略版（单人 20）"
+ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
+ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
 ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 v0.3.0 / 摆位 + 评分 v0.1.0"
-ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼无复奏多策略版 · 14策略经济 PPO 微调 / 原版摆位 + 评分 v0.1.0"
+ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DESC = (
-    "复用单人 20 难（mode_single_20）路由接入原版经济决策（v0.3.0）与摆位 + 评分（v0.1.0）。"
-    "当前为实验版本，无实机胜率数据，不承诺支持全部动作；默认开局选策优先「二重奏(复奏)」(band_bonus)，"
-    "未识别到复奏时等待人工选择；遇到未支持界面请人工接管。"
+    "原版 AlphaArk 经济决策（v0.3.0）与摆位 + 评分（v0.1.0），支持单人 20 难与联机通用。"
+    "已解除复奏锁定，默认优先「二重奏(复奏)」(band_bonus)，也可自由指定或锁定任意策略，"
+    "未出现或被抢时由原版权重直接按顺位顺延运行。"
 )
 ALPHAARK_BLOODWOLF_DESC = (
-    "基于 AlphaArk v0.3.0 经济网络扩展 13 列策略嵌入并全程禁用复奏（0 局 band_bonus）训练的 14 策略血狼破军版："
-    "504 局（14 个非复奏策略 × 36 局）桌面端配对盲测 R14 93.06% / 隐藏解锁 92.06% / R15 84.13%，"
-    "升 6 本率从原版 0.2% 飙至 88.7%，双电表+ 从 39.9% 飙至 63.3%，"
-    "支持哈洛德、变形者集群、阿米娅、歌利亚、伊奥莱塔、杰西卡、陈、贾维、休露丝、玛恩纳、奥达、老鲤、佩佩、坎诺特，与原版完全隔离并存。"
+    "已升级为 P2 速杀超叠电表倒转版（p2_speedstack net_007，配套 P2 引擎 SH_LAYERS_CAP999=1 + ECON_NO_LINK=1）："
+    "512 局配对盲测双表均层 209.7L（远见 87.1L / 奇迹 122.6L / 单局峰值 525L），"
+    "R14 92.2% / R15 85.4% / 升 6 本率 92.8% / 死亡率 5.3%；"
+    "已放开复奏并支持全策略直跑（单人/联机通用），与原版完全隔离并存。"
 )
 ALPHAARK_DAMAZTIC_DESC = (
     "专为「变形者集群」(band_damaztic) 打造的血狼远见奇迹双电表 + 同构体广度专精版：七阶段累计 140,480 局专精迭代，"
@@ -445,469 +461,45 @@ from agent.roi_store import (  # noqa: E402
 )
 from env import STRAT_META, V5_PASSIVE_STRATEGIES, GameCatalog  # noqa: E402
 
+# 血狼多策略权重额外支持的 4 个官方策略（与 strategy_preferences.LABELS / alphaark_policy.BLOODWOLF_BANDS 对齐）
+BLOODWOLF_EXTRA_STRATEGIES: dict[str, tuple[str, int, str, bool, bool]] = {
+    "band_harold": (LABELS.get("band_harold", "人才盲盒(哈洛德)"), 23, "维多利亚", True, False),
+    "band_damaztic": (LABELS.get("band_damaztic", "变形同构(变形者集群)"), 22, "", True, True),
+    "band_bond": (LABELS.get("band_bond", "精诚合作(贾维)"), 24, "叙拉古", True, False),
+    "band_pepe": (LABELS.get("band_pepe", "流沙掘金(佩佩)"), 23, "萨尔贡", True, False),
+}
+VALID_STRATEGY_IDS: frozenset[str] = frozenset(
+    set(STRAT_META)
+    | set(EXTRA_ACTIVE_STRATEGIES)
+    | set(BLOODWOLF_SUPPORTED_SET)
+    | set(BLOODWOLF_EXTRA_STRATEGIES)
+)
 
-# 本地 models/ 目录下全能自主择阵 + 全十阵营 V7 (1227/56) 与兜底模型显示名、说明、排序及推荐开局策略
+
+# 单人/联机通用最新 ONNX 模型目录（旧十阵营联机策略、旧 generalist_v7 与单人阵营专精已移出展示表，磁盘权重保留）
 MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
+    "solo20_junge_tiny3.onnx": (
+        "通用 3M · 血狼军哥特化版（自主朝向）",
+        "单人/联机通用 V8 3M 血狼破军高贪欲风格强化微调，配套自主朝向头，支持自由选策与逐格摆位。",
+        10,
+        (),
+    ),
     "solo20_tiny3_recruit.onnx": (
-        "单人 20 · 3M 自主朝向＋检索采购（实验）",
-        "保留自由选策和自主朝向。在刷新或结束前估计购买简易通讯机、寻呼模块的收益。人事部记录仍由原模型决定购买。",
-        14,
+        "通用 3M · 自主朝向＋检索采购",
+        "单人/联机通用 V8 3M 模型，保留自由选策与自主朝向，并在刷新或结束前评估简易通讯机、寻呼模块收益。",
+        11,
         (),
     ),
     "solo20_tiny3_facing.onnx": (
-        "单人 20 · 3M 自主朝向（实验）",
-        "自由选策、逐格摆位。配套朝向模型在落格后比较上下左右，保留已锁定的朝向。",
-        15,
-        (),
-    ),
-    "solo20_junge_tiny3.onnx": (
-        "单人 20 · 3M 血狼军哥特化版（自主朝向）",
-        "基于单人 20 难 3M 模型针对血狼破军高贪欲风格强化微调，配套自主朝向头，支持自由选策与逐格摆位。",
-        16,
-        (),
-    ),
-    "generalist_v7_2801.onnx": (
-        "全阵营自主择阵·V8(2.8.01)",
-        "V8 96-Token 单人20难精调@0800（2119维/56动作 · 负血重罚+R14主通关 · 200局真单人20难R14通关35.0% · 样本外81%进R14/29%通关反超十专精接力 · R15隐秘11.5% · 废金0.47）",
-        -1,
-        model_labels("generalist_v7_2801.onnx"),
-    ),
-    "ursus_v7_2801.onnx": (
-        "大乌萨斯·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 乌萨斯六核）",
-        0,
-        model_labels("ursus_v7_2801.onnx"),
-    ),
-    "sargon_v7_2801.onnx": (
-        "大萨尔贡·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 萨尔贡六核）",
-        1,
-        model_labels("sargon_v7_2801.onnx"),
-    ),
-    "kazimierz_v7_2801.onnx": (
-        "大卡西米尔·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 卡西米尔六核）",
-        2,
-        model_labels("kazimierz_v7_2801.onnx"),
-    ),
-    "kjerag_v7_2801.onnx": (
-        "大谢拉格·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 不融信念谢拉格）",
-        3,
-        model_labels("kjerag_v7_2801.onnx"),
-    ),
-    "leithanien_v7_2801.onnx": (
-        "大莱塔尼亚·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 莱塔尼亚六核）",
-        4,
-        model_labels("leithanien_v7_2801.onnx"),
-    ),
-    "yan_v7_2801.onnx": (
-        "大炎·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 打包速递炎六核）",
-        5,
-        model_labels("yan_v7_2801.onnx"),
-    ),
-    "iberia_v7_2801.onnx": (
-        "大伊比利亚·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 伊比利亚六核）",
-        6,
-        model_labels("iberia_v7_2801.onnx"),
-    ),
-    "aegir_v7_2801.onnx": (
-        "大阿戈尔·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 崇高牺牲阿戈尔）",
-        7,
-        model_labels("aegir_v7_2801.onnx"),
-    ),
-    "victoria_v7_2801.onnx": (
-        "大维多利亚·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 维多利亚六核）",
-        8,
-        model_labels("victoria_v7_2801.onnx"),
-    ),
-    "siracusa_v7_2801.onnx": (
-        "大叙拉古·V7(2.8.01)",
-        "V7 2.8.01 逐格精修（1227维/56动作 · 叙拉古六核）",
-        9,
-        model_labels("siracusa_v7_2801.onnx"),
-    ),
-    "victoria_v7_grid.onnx": (
-        "大维多利亚·V8单人20难",
-        "V8 96-Token 无锁血精修（单人20难200局 79.0% R14通关 · 盲测 78.0% · R15隐秘 58.0% · 92%六核）",
-        10,
-        model_labels("victoria_v7_grid.onnx"),
-    ),
-    "siracusa_v7_grid.onnx": (
-        "大叙拉古·V8单人20难",
-        "V8 96-Token 无锁血精修（单人20难200局 63.5% R14通关 · 盲测 61.0% · R15隐秘 28.0% · 98%六核）",
-        11,
-        model_labels("siracusa_v7_grid.onnx"),
-    ),
-    "yan_v7_grid.onnx": (
-        "大炎·V8单人20难",
-        "V8 96-Token 无锁血精修（单人20难200局 50.5% R14通关 · 盲测 52.0% · R15隐秘 17.0% · 97%六核）",
+        "通用 3M · 自主朝向",
+        "单人/联机通用 V8 3M 模型，自由选策、逐格摆位；配套朝向模型在落格后比较上下左右并保留已锁定朝向。",
         12,
-        model_labels("yan_v7_grid.onnx"),
-    ),
-    "sargon_v7_grid.onnx": (
-        "大萨尔贡·V8单人20难",
-        "V8 96-Token 2.8.01（单人20难200局 48.5% R14通关 · 盲测 55.0% · R15隐秘 14.5% · 97%六核）",
-        13,
-        model_labels("sargon_v7_grid.onnx"),
-    ),
-    "kjerag_v7_grid.onnx": (
-        "大谢拉格·V8单人20难",
-        "V8 96-Token 无锁血精修（单人20难200局 47.0% R14通关 · 盲测 53.0% · R15隐秘 16.5% · 97%六核）",
-        14,
-        model_labels("kjerag_v7_grid.onnx"),
-    ),
-    "ursus_v7_grid.onnx": (
-        "大乌萨斯·V8单人20难",
-        "V8 96-Token 无锁血精修（单人20难200局 42.5% R14通关 · 盲测 41.0% · 97%真六核 · 稳血高容错）",
-        15,
-        model_labels("ursus_v7_grid.onnx"),
-    ),
-    "iberia_v7_grid.onnx": (
-        "大伊比利亚·V8单人20难",
-        "V8 96-Token 2.8.01（单人20难200局 36.5% R14通关 · 盲测 37.0% · 92%六核）",
-        16,
-        model_labels("iberia_v7_grid.onnx"),
-    ),
-    "leithanien_v7_grid.onnx": (
-        "大莱塔尼亚·V8单人20难",
-        "V8 96-Token 2.8.01（单人20难200局 33.0% R14通关 · 盲测 35.0% · R15隐秘 10.0% · 95%六核）",
-        17,
-        model_labels("leithanien_v7_grid.onnx"),
-    ),
-    "aegir_v7_grid.onnx": (
-        "大阿戈尔·V8单人20难",
-        "V8 96-Token 2.8.01（单人20难200局 19.0% R14通关 · 盲测 22.0% · 92%六核）",
-        18,
-        model_labels("aegir_v7_grid.onnx"),
-    ),
-    "kazimierz_v7_grid.onnx": (
-        "大卡西米尔·V7逐格",
-        "Wave 16 2.8.01 精修（V7 1227维旧代保留 · 78%六核 · 147.2卡层）",
-        19,
-        model_labels("kazimierz_v7_grid.onnx"),
-    ),
-    "ursus_dream6.onnx": (
-        "大乌萨斯·V6巅峰",
-        "V6.5 历史峰值标杆（79%通关 · 95%六乌萨斯 · 5.69本 · 真115层）",
-        30,
-        model_labels("ursus_dream6.onnx"),
-    ),
-    "best.onnx": (
-        "全阵营通用兜底",
-        "V7/V6 全阵营稳态保底模型（十阵营专精全被 Ban 时自动接管）",
-        40,
-        model_labels("best.onnx"),
+        (),
     ),
 }
 
-# 多人联机终极模拟 (+20) 专用目录（models/coop/*_v7_sb.onnx，全线升级 Wave 22 V8 96-Token 2119/56）
+# 旧联机十阵营叠层模型展示表已清空（磁盘 models/coop/ 权重保留，联机改用最新通用 AI 模型池）
 COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
-    "victoria_v7_sb.onnx": {
-        "display_name": "大维多利亚·联机叠层Boss",
-        "faction": "维多利亚",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · 同规则通关 24.0%（旧V7 2.0%），R14 44.0%，R15削血 58.3%，均装 10.43，均漏 27.7",
-        "order": 1,
-        "tier_rank": 1,
-        "tier_label": "优先推荐",
-        "badge": "W22 V8 · 2.8.01主力",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "24.0%",
-            "r15_replay": "24.0%",
-            "old_init": "2.0%",
-            "vs_old": "+22.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "44.0%",
-            "r15_dmg": "58.3%",
-            "six_core": "-",
-            "focus_layers": "229.8",
-            "total_core_layers": "229.8",
-            "leaks": "27.7",
-            "would_die": "-",
-            "elites": "4.75",
-            "equips": "10.43",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "b3b8080c",
-        },
-        "preferred_strategies": model_labels("victoria_v7_sb.onnx"),
-    },
-    "kazimierz_v7_sb.onnx": {
-        "display_name": "大卡西米尔·联机叠层Boss",
-        "faction": "卡西米尔",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · 同规则通关 4.0%（旧V7 0.0%），R14 21.0%，R15削血 41.4%，均层 286.5，漏怪降 62%",
-        "order": 2,
-        "tier_rank": 1,
-        "tier_label": "优先推荐",
-        "badge": "W22 V8 · 爆发主力",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "4.0%",
-            "r15_replay": "4.0%",
-            "old_init": "0.0%",
-            "vs_old": "+4.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "21.0%",
-            "r15_dmg": "41.4%",
-            "six_core": "-",
-            "focus_layers": "286.5",
-            "total_core_layers": "286.5",
-            "leaks": "40.8",
-            "would_die": "-",
-            "elites": "4.06",
-            "equips": "1.50",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "aec1df47",
-        },
-        "preferred_strategies": model_labels("kazimierz_v7_sb.onnx"),
-    },
-    "siracusa_v7_sb.onnx": {
-        "display_name": "大叙拉古·联机叠层Boss",
-        "faction": "叙拉古",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · 全阵营最低漏怪 (20.4) 与最高精锐 (5.27)，R14 23.0%，R15削血 42.5%",
-        "order": 3,
-        "tier_rank": 1,
-        "tier_label": "优先推荐",
-        "badge": "W22 V8 · 最低漏怪",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "2.0%",
-            "r15_replay": "2.0%",
-            "old_init": "0.0%",
-            "vs_old": "+2.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "23.0%",
-            "r15_dmg": "42.5%",
-            "six_core": "-",
-            "focus_layers": "238.2",
-            "total_core_layers": "238.2",
-            "leaks": "20.4",
-            "would_die": "-",
-            "elites": "5.27",
-            "equips": "3.09",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "4b66e802",
-        },
-        "preferred_strategies": model_labels("siracusa_v7_sb.onnx"),
-    },
-    "leithanien_v7_sb.onnx": {
-        "display_name": "大莱塔尼亚·联机叠层Boss",
-        "faction": "莱塔尼亚",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · 全场最高均层 (291.3) 与 4.43 均装，R14 17.0%（旧V7 1.0%），均漏暴降至 28.1",
-        "order": 4,
-        "tier_rank": 1,
-        "tier_label": "优先推荐",
-        "badge": "W22 V8 · 厚层强装",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "2.0%",
-            "r15_replay": "2.0%",
-            "old_init": "0.0%",
-            "vs_old": "+2.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "17.0%",
-            "r15_dmg": "30.8%",
-            "six_core": "-",
-            "focus_layers": "291.3",
-            "total_core_layers": "291.3",
-            "leaks": "28.1",
-            "would_die": "-",
-            "elites": "4.17",
-            "equips": "4.43",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "71f0e2ab",
-        },
-        "preferred_strategies": model_labels("leithanien_v7_sb.onnx"),
-    },
-    "kjerag_v7_sb.onnx": {
-        "display_name": "大谢拉格·联机叠层Boss",
-        "faction": "谢拉格",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · R14 19.0%（旧V7 4.0%），R15削血 40.3%，均装 3.42，均漏暴降至 27.3",
-        "order": 5,
-        "tier_rank": 1,
-        "tier_label": "优先推荐",
-        "badge": "W22 V8 · 高伤稳健",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "1.0%",
-            "r15_replay": "1.0%",
-            "old_init": "1.0%",
-            "vs_old": "+0.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "19.0%",
-            "r15_dmg": "40.3%",
-            "six_core": "-",
-            "focus_layers": "215.4",
-            "total_core_layers": "215.4",
-            "leaks": "27.3",
-            "would_die": "-",
-            "elites": "4.24",
-            "equips": "3.42",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "029082c8",
-        },
-        "preferred_strategies": model_labels("kjerag_v7_sb.onnx"),
-    },
-    "iberia_v7_sb.onnx": {
-        "display_name": "大伊比利亚·联机叠层Boss",
-        "faction": "伊比利亚",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · R14 12.0%（旧V7 2.0%），R15削血 31.1%，均漏从 103.3 压至 25.9",
-        "order": 6,
-        "tier_rank": 2,
-        "tier_label": "车队强推",
-        "badge": "W22 V8 · 低漏稳态",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "1.0%",
-            "r15_replay": "1.0%",
-            "old_init": "0.0%",
-            "vs_old": "+1.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "12.0%",
-            "r15_dmg": "31.1%",
-            "six_core": "-",
-            "focus_layers": "214.9",
-            "total_core_layers": "214.9",
-            "leaks": "25.9",
-            "would_die": "-",
-            "elites": "4.54",
-            "equips": "1.72",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "f271b9bf",
-        },
-        "preferred_strategies": model_labels("iberia_v7_sb.onnx"),
-    },
-    "yan_v7_sb.onnx": {
-        "display_name": "大炎·联机叠层Boss",
-        "faction": "炎",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · R14 17.0%（旧V7 5.0%），R15削血 37.5%，均精锐 5.17，均层 211.4",
-        "order": 7,
-        "tier_rank": 2,
-        "tier_label": "车队强推",
-        "badge": "W22 V8 · 高精锐输出",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "0.0%",
-            "r15_replay": "0.0%",
-            "old_init": "0.0%",
-            "vs_old": "+0.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "17.0%",
-            "r15_dmg": "37.5%",
-            "six_core": "-",
-            "focus_layers": "211.4",
-            "total_core_layers": "211.4",
-            "leaks": "32.8",
-            "would_die": "-",
-            "elites": "5.17",
-            "equips": "0.52",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "2cc0bcdb",
-        },
-        "preferred_strategies": model_labels("yan_v7_sb.onnx"),
-    },
-    "ursus_v7_sb.onnx": {
-        "display_name": "大乌萨斯·联机叠层Boss",
-        "faction": "乌萨斯",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · R14 11.0%（旧V7 3.0%），R15削血 33.2%，均装 3.66，均漏降至 27.2",
-        "order": 8,
-        "tier_rank": 2,
-        "tier_label": "车队强推",
-        "badge": "W22 V8 · 强装低漏",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "0.0%",
-            "r15_replay": "0.0%",
-            "old_init": "0.0%",
-            "vs_old": "+0.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "11.0%",
-            "r15_dmg": "33.2%",
-            "six_core": "-",
-            "focus_layers": "248.8",
-            "total_core_layers": "248.8",
-            "leaks": "27.2",
-            "would_die": "-",
-            "elites": "4.72",
-            "equips": "3.66",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "4f62e3da",
-        },
-        "preferred_strategies": model_labels("ursus_v7_sb.onnx"),
-    },
-    "sargon_v7_sb.onnx": {
-        "display_name": "大萨尔贡·联机叠层Boss",
-        "faction": "萨尔贡",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · R14 8.0%（旧V7 3.0%），R15削血 28.2%，均装 3.64，均精锐 4.89，均漏 26.4",
-        "order": 9,
-        "tier_rank": 2,
-        "tier_label": "车队强推",
-        "badge": "W22 V8 · 高精锐低漏",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "0.0%",
-            "r15_replay": "0.0%",
-            "old_init": "0.0%",
-            "vs_old": "+0.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "8.0%",
-            "r15_dmg": "28.2%",
-            "six_core": "-",
-            "focus_layers": "250.1",
-            "total_core_layers": "250.1",
-            "leaks": "26.4",
-            "would_die": "-",
-            "elites": "4.89",
-            "equips": "3.64",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "da52bb73",
-        },
-        "preferred_strategies": model_labels("sargon_v7_sb.onnx"),
-    },
-    "aegir_v7_sb.onnx": {
-        "display_name": "大阿戈尔·联机叠层Boss",
-        "faction": "阿戈尔",
-        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · 均层 276.8 与 4.89 精锐，R14 7.0%（旧V7 1.0%），均漏从 91.7 压至 30.6",
-        "order": 10,
-        "tier_rank": 3,
-        "tier_label": "备选",
-        "badge": "W22 V8 · 厚层精锐",
-        "metrics": {
-            "best_upd": "w22-u300",
-            "r15_eval": "0.0%",
-            "r15_replay": "0.0%",
-            "old_init": "0.0%",
-            "vs_old": "+0.0pp",
-            "vs_teacher": "-",
-            "r14_clear": "7.0%",
-            "r15_dmg": "19.7%",
-            "six_core": "-",
-            "focus_layers": "276.8",
-            "total_core_layers": "276.8",
-            "leaks": "30.6",
-            "would_die": "-",
-            "elites": "4.89",
-            "equips": "0.87",
-            "waste": "-",
-            "ethan": "-",
-            "sha8": "ec1ce964",
-        },
-        "preferred_strategies": model_labels("aegir_v7_sb.onnx"),
-    },
 }
 
 
@@ -928,6 +520,9 @@ class StrongholdWebController:
         self.model_path = self.root_dir / "models" / "best.onnx"
 
         self._lock = threading.RLock()
+        self._tap_lock = threading.Lock()
+        self._tap_controller: Any = None
+        self._tap_controller_sig: tuple[str, str, str] | None = None
         self._catalog = GameCatalog.load(self.data_dir)
         self._preset_store = PresetStoreReader(self.presets_file)
         self._roi_store = RoiConfigReader(self.roi_file)
@@ -990,6 +585,7 @@ class StrongholdWebController:
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
             "click_inspect_uncertain": True,
+            "board_verify_mode": "full",
             "equip_priority_ops": [],
             "pending_commands": [],
         }
@@ -1012,6 +608,8 @@ class StrongholdWebController:
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
+                    bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
+                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
                         state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]
@@ -1041,6 +639,9 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if "board_verify_mode" in patch:
+                bv_raw = str(patch.get("board_verify_mode") or "").strip().lower()
+                st["board_verify_mode"] = "high_risk" if bv_raw == "high_risk" else "full"
             if patch.get("paused"):
                 # 新的暂停优先于队列里更早的确认开打，保留其他人工纠正指令。
                 st["pending_commands"] = [
@@ -1070,6 +671,13 @@ class StrongholdWebController:
             self.append_log("info", f"🃏 2/3 开局自动识图选策略：{'已开启' if st['auto_pick_strategy'] else '已关闭（改为手选）'}")
         elif "click_inspect_uncertain" in patch:
             self.append_log("info", f"🔍 识别不清时点击详情栏查名：{'已开启' if st['click_inspect_uncertain'] else '已关闭'}")
+        elif "board_verify_mode" in patch:
+            self.append_log(
+                "info",
+                "⚡ 摆阵回核模式：仅高危格回核（提速 · 跳过干净确认格，人口异常仍升级全量）"
+                if st["board_verify_mode"] == "high_risk"
+                else "🛡️ 摆阵回核模式：保守全量回核（逐格点击确认）",
+            )
         elif "equip_priority_ops" in patch:
             self.append_log("info", f"🎯 已更新装备优先干员：{st['equip_priority_ops'] or '自动按战力排序'}")
         return True, "手动纠正配置已实时生效", st
@@ -1133,6 +741,221 @@ class StrongholdWebController:
         self.append_log("ok", msg)
         return True, msg, st
 
+    @staticmethod
+    def _parse_unit_coord(val: Any) -> float | None:
+        """严格校验归一化坐标：仅接受 [0.0, 1.0] 范围内的有限数值（拒绝 bool/NaN/Inf）。"""
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            fv = float(val)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(fv) or fv < 0.0 or fv > 1.0:
+            return None
+        return fv
+
+    def _connect_tap_controller(
+        self,
+        device: str,
+        adb_address: str,
+        ld_touch: str,
+    ) -> tuple[str, Any, str]:
+        """复用 run_live 的 MaaFramework 控制器探测与连接（绝不直接调用外部 adb.exe，也不调用 Toolkit.init_option）。"""
+        try:
+            from run_live import _connect_target, _discover_targets
+
+            wins, adbs = _discover_targets(init_toolkit=False)
+            target_kind, maa_ctrl, err_code = _connect_target(
+                device, wins, adbs, adb_address, ld_touch,
+            )
+        except Exception as exc:
+            return "", None, f"连接设备控制器失败：{exc}"
+        if err_code or maa_ctrl is None:
+            return "", None, "未检测到可用游戏设备或模拟器未连接"
+        return str(target_kind or device), maa_ctrl, ""
+
+    @staticmethod
+    def _grab_tap_frame_dims(maa_ctrl: Any) -> tuple[int, int] | None:
+        """通过 MaaFramework 控制器抓取当前帧并读取实际分辨率 (width, height)。"""
+        try:
+            job = maa_ctrl.post_screencap().wait()
+            if not getattr(job, "succeeded", False):
+                return None
+            img = job.get()
+            if img is None:
+                return None
+            shape = getattr(img, "shape", None)
+            if shape is not None and len(shape) >= 2 and getattr(img, "size", 0) > 0:
+                h, w = int(shape[0]), int(shape[1])
+                if w > 0 and h > 0:
+                    return w, h
+        except Exception:
+            return None
+        return None
+
+    def manual_tap(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        """
+        本机安全坐标点击（POST /api/manual/tap）：
+          - 支持像素坐标 {"x": int, "y": int} 或归一化坐标 {"nx": float, "ny": float}（0.0 到 1.0）；
+          - 可选 "reason": str 写入运行日志留痕；
+          - 在 idle / running / paused 状态下均独立复用 MaaFramework 控制器，不抢占 self._lock 或 run_live.lock；
+          - 非法参数返回 400，设备未连接或点击失败返回 503，成功返回 200。
+        """
+        if not isinstance(raw_payload, dict):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "请求体必须为 JSON 对象"}
+
+        raw_reason = raw_payload.get("reason", "")
+        if raw_reason is None:
+            reason = ""
+        elif isinstance(raw_reason, str):
+            reason = raw_reason.strip()[:160]
+        else:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "reason 必须为字符串"}
+
+        has_px = ("x" in raw_payload and raw_payload["x"] is not None) or (
+            "y" in raw_payload and raw_payload["y"] is not None
+        )
+        has_norm = ("nx" in raw_payload and raw_payload["nx"] is not None) or (
+            "ny" in raw_payload and raw_payload["ny"] is not None
+        )
+        if not has_px and not has_norm:
+            return False, int(HTTPStatus.BAD_REQUEST), {
+                "ok": False,
+                "error": "缺少点击坐标，请提供像素坐标 x/y 或归一化坐标 nx/ny",
+            }
+        if has_px and has_norm:
+            return False, int(HTTPStatus.BAD_REQUEST), {
+                "ok": False,
+                "error": "不能同时提供像素坐标 x/y 与归一化坐标 nx/ny",
+            }
+
+        px_in: int | None = None
+        py_in: int | None = None
+        nx_in: float | None = None
+        ny_in: float | None = None
+        if has_px:
+            px_in = self._strict_int(raw_payload.get("x"))
+            py_in = self._strict_int(raw_payload.get("y"))
+            if px_in is None or py_in is None:
+                return False, int(HTTPStatus.BAD_REQUEST), {
+                    "ok": False,
+                    "error": "像素坐标 x、y 必须同时提供且为整数",
+                }
+            if px_in < 0 or py_in < 0:
+                return False, int(HTTPStatus.BAD_REQUEST), {
+                    "ok": False,
+                    "error": f"像素坐标越界（不能为负数）：({px_in}, {py_in})",
+                }
+        else:
+            nx_in = self._parse_unit_coord(raw_payload.get("nx"))
+            ny_in = self._parse_unit_coord(raw_payload.get("ny"))
+            if nx_in is None or ny_in is None:
+                return False, int(HTTPStatus.BAD_REQUEST), {
+                    "ok": False,
+                    "error": "归一化坐标 nx、ny 必须同时提供且在 0.0 到 1.0 范围内",
+                }
+
+        with self._lock:
+            cur_cfg = dict(self._current_cfg)
+        device = str(raw_payload.get("device") or cur_cfg.get("device") or "auto").strip()
+        if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"未知设备通道：{device}"}
+        raw_adb = str(raw_payload.get("adb_address") if "adb_address" in raw_payload else (cur_cfg.get("adb_address") or ""))
+        try:
+            adb_address = generic_adb.local_address(raw_adb)
+        except ValueError as exc:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
+        ld_touch = str(raw_payload.get("ld_touch") if "ld_touch" in raw_payload else (cur_cfg.get("ld_touch") or "auto")).strip()
+        if ld_touch not in ld.TOUCH_MODES:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"无效的雷电触控方式：{ld_touch}"}
+        if device == "ldplayer9" and adb_address and not adb_address.startswith("emulator-"):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "雷电 9 实例地址必须以 emulator- 开头"}
+
+        sig = (device, adb_address, ld_touch)
+        with self._tap_lock:
+            maa_ctrl = self._tap_controller if self._tap_controller_sig == sig else None
+            if maa_ctrl is not None and getattr(maa_ctrl, "connected", True) is False:
+                maa_ctrl = None
+                self._tap_controller = None
+                self._tap_controller_sig = None
+
+            dims: tuple[int, int] | None = None
+            if maa_ctrl is not None:
+                dims = self._grab_tap_frame_dims(maa_ctrl)
+                if dims is None:
+                    maa_ctrl = None
+                    self._tap_controller = None
+                    self._tap_controller_sig = None
+
+            if maa_ctrl is None:
+                _kind, maa_ctrl, conn_err = self._connect_tap_controller(device, adb_address, ld_touch)
+                if maa_ctrl is None:
+                    return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
+                        "ok": False,
+                        "error": conn_err or "设备未连接，无法执行坐标点击",
+                    }
+                dims = self._grab_tap_frame_dims(maa_ctrl)
+                if dims is None:
+                    return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
+                        "ok": False,
+                        "error": "设备已连接但无法获取当前画面尺寸，未执行点击",
+                    }
+                self._tap_controller = maa_ctrl
+                self._tap_controller_sig = sig
+
+            w, h = dims
+            if px_in is not None and py_in is not None:
+                if px_in >= w or py_in >= h:
+                    return False, int(HTTPStatus.BAD_REQUEST), {
+                        "ok": False,
+                        "error": f"像素坐标 ({px_in}, {py_in}) 超出当前画面范围 ({w}x{h})",
+                    }
+                px, py = px_in, py_in
+            else:
+                assert nx_in is not None and ny_in is not None
+                px = max(0, min(w - 1, int(round(nx_in * w))))
+                py = max(0, min(h - 1, int(round(ny_in * h))))
+
+            try:
+                click_job = maa_ctrl.post_click(px, py).wait()
+                ok_click = bool(getattr(click_job, "succeeded", False))
+            except Exception as exc:
+                self._tap_controller = None
+                self._tap_controller_sig = None
+                self.append_log("error", f"❌ [本机安全点击失败] ({px}, {py}) / {w}x{h}：{exc}")
+                return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
+                    "ok": False,
+                    "error": f"设备点击执行异常：{exc}",
+                }
+            if not ok_click:
+                self._tap_controller = None
+                self._tap_controller_sig = None
+                self.append_log("error", f"❌ [本机安全点击失败] ({px}, {py}) / {w}x{h}：控制器返回失败")
+                return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
+                    "ok": False,
+                    "error": "设备点击执行失败，请检查设备连接状态",
+                }
+
+        with self._lock:
+            alive = self._proc is not None and self._proc.poll() is None
+            cur_status = self._status if alive else "idle"
+        is_paused = False
+        try:
+            is_paused = bool(self.get_manual_control().get("paused", False))
+        except Exception:
+            is_paused = False
+        state_tag = "paused" if is_paused else cur_status
+        reason_txt = f" · {reason}" if reason else ""
+        self.append_log("ok", f"👆 [本机安全点击] ({px}, {py}) / {w}x{h} [{state_tag}]{reason_txt}")
+        return True, int(HTTPStatus.OK), {
+            "ok": True,
+            "x": px,
+            "y": py,
+            "width": w,
+            "height": h,
+            "reason": reason,
+        }
+
     def _load_static_meta(self) -> dict[str, Any]:
         # 1. 15 大官方被动策略 + 2.8.01 专属主动策略（拜松/耶拉/克莱门莎）
         strategies = [
@@ -1157,6 +980,32 @@ class StrongholdWebController:
                         "linked_cov": cov or "",
                         "is_eco": is_eco,
                         "is_cbt": is_cbt,
+                    }
+                )
+                existing_ids.add(sid)
+        for sid, (cn, hp, cov, is_eco, is_cbt) in BLOODWOLF_EXTRA_STRATEGIES.items():
+            if sid not in existing_ids:
+                strategies.append(
+                    {
+                        "id": sid,
+                        "name": cn,
+                        "hp": hp,
+                        "linked_cov": cov or "",
+                        "is_eco": is_eco,
+                        "is_cbt": is_cbt,
+                    }
+                )
+                existing_ids.add(sid)
+        for sid in sorted(BLOODWOLF_SUPPORTED_SET):
+            if sid not in existing_ids:
+                strategies.append(
+                    {
+                        "id": sid,
+                        "name": LABELS.get(sid, sid),
+                        "hp": 25,
+                        "linked_cov": "",
+                        "is_eco": False,
+                        "is_cbt": False,
                     }
                 )
                 existing_ids.add(sid)
@@ -1624,25 +1473,22 @@ class StrongholdWebController:
         }
 
     def _build_alphaark_bloodwolf_model_entry(self) -> dict[str, Any]:
-        top_labels = [
-            LABELS.get("band_harold", "人才盲盒(哈洛德)"),
-            LABELS.get("band_damaztic", "变形同构(变形者集群)"),
-            LABELS.get("band_amiya", "众志合一(阿米娅)"),
-            LABELS.get("band_sarkazb", "坚不可摧(歌利亚)"),
-            LABELS.get("band_cannot", "利滚利(坎诺特)"),
-            LABELS.get("band_lmlee", "得闲饮茶(老鲤)"),
-        ]
+        top_labels = list(strategy_labels(COOP_BLOODWOLF_DEFAULT_FALLBACKS[:6]))
         first_label = top_labels[0]
         return {
             "exists": True,
             "virtual": True,
             "kind": ALPHAARK_MODEL_ID,
+            "category": "universal",
+            "supports_solo": True,
+            "supports_coop": True,
             "model_facing": False,
             "model_items": False,
             "id": ALPHAARK_BLOODWOLF_ID,
             "display_name": ALPHAARK_BLOODWOLF_DISPLAY_NAME,
             "desc": ALPHAARK_BLOODWOLF_DESC,
             "preferred_strategies": top_labels,
+            "coop_fallback_ids": list(COOP_BLOODWOLF_DEFAULT_FALLBACKS),
             "first_choice": first_label,
             "name": ALPHAARK_BLOODWOLF_ID,
             "size_mb": 4.37,
@@ -1654,9 +1500,9 @@ class StrongholdWebController:
                 "available": True,
                 "error": "",
                 "variant": "bloodwolf",
-                "economy_version": "v0.3.0-bloodwolf-multiband",
+                "economy_version": "v0.3.0-bloodwolf-p2-speedstack",
                 "placement_version": "v0.1.0",
-                "preferred_strategy_id": "band_harold",
+                "preferred_strategy_id": COOP_BLOODWOLF_DEFAULT_FALLBACKS[0],
                 "preferred_strategy_label": first_label,
                 "portable_default": False,
             },
@@ -1668,12 +1514,16 @@ class StrongholdWebController:
             "exists": True,
             "virtual": True,
             "kind": ALPHAARK_MODEL_ID,
+            "category": "universal",
+            "supports_solo": True,
+            "supports_coop": True,
             "model_facing": False,
             "model_items": False,
             "id": ALPHAARK_MODEL_ID,
             "display_name": ALPHAARK_DISPLAY_NAME,
             "desc": ALPHAARK_DESC,
             "preferred_strategies": [bonus_label],
+            "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
             "first_choice": bonus_label,
             "name": ALPHAARK_MODEL_ID,
             "size_mb": 0.0,
@@ -1701,19 +1551,35 @@ class StrongholdWebController:
         zone: str = "",
         game_mode: str = "",
         coop_flag: bool = False,
+        play_mode: str = "",
     ) -> str | None:
-        """严格校验 AlphaArk 单人路由与冲突约束；不合法时返回明确中文错误，绝不静默回退。"""
+        """严格校验 AlphaArk 路由与冲突约束（支持原版与血狼多策略的单人/联机通用路由，绝不静默回退）。"""
         if raw_brain.lower() == ALPHAARK_MODEL_ID:
-            return "AlphaArk 须复用单人 onnx 路由（--brain onnx --model alphaark），不支持独立 brain 路由。"
+            return "AlphaArk 须复用 onnx 路由（--brain onnx --model alphaark），不支持独立 brain 路由。"
         if raw_brain and raw_brain.lower() != "onnx":
-            return f"AlphaArk 仅支持单人 onnx 路由，禁止与阵营或规则脚本（{raw_brain}）混用。"
+            return f"AlphaArk 仅支持 onnx 路由，禁止与阵营或规则脚本（{raw_brain}）混用。"
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
-        if "coop" in norm_parts or (zone and zone != "solo") or coop_flag:
-            return "AlphaArk 仅支持单人 20 难（mode_single_20），禁止联机/coop 路由。"
-        if game_mode and game_mode != "mode_single_20":
-            return f"AlphaArk 仅支持单人 20 难（mode_single_20），不支持对局模式：{game_mode}。"
-        if raw_model not in (ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID):
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_bloodwolf 或 alphaark_damaztic，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+        if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in (
+            ALPHAARK_MODEL_ID,
+            ALPHAARK_BLOODWOLF_ID,
+            ALPHAARK_DAMAZTIC_ID,
+        ):
+            if "coop" in norm_parts:
+                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark 或 alphaark_bloodwolf。"
+            return "AlphaArk 模型标识必须为精确小写 alphaark 或 alphaark_bloodwolf，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+        eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
+        if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
+            return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
+        valid_game_modes = {
+            "",
+            "mode_single_20",
+            "mode_multi_abyss",
+            "mode_multi_hard",
+            "mode_multi_normal",
+            "mode_multi_funny",
+        }
+        if game_mode and game_mode not in valid_game_modes:
+            return f"AlphaArk 不支持未知对局模式：{game_mode}。"
         if raw_focus:
             return "AlphaArk 不支持指定目标阵营脚本参数（focus_faction），请清空后再启动。"
         preset_state = self._ensure_preset_store().load_state()
@@ -1809,55 +1675,32 @@ class StrongholdWebController:
         return Path(model_rel).stem
 
     def list_available_models(self) -> list[dict[str, Any]]:
-        """扫描 models/ 目录全部 ONNX 模型；若 AlphaArk 引擎可用则附加单人虚拟入口。"""
+        """返回单人/联机通用的最新 AI 模型表（原版 AlphaArk、血狼多策略、三款最新通用 tiny3；旧专精与旧通才不展示但保留磁盘权重）。"""
+        only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        if models_dir.is_dir():
-            for fp in sorted(models_dir.glob("*.onnx")):
-                info = self.inspect_model(fp)
-                order = MODEL_DISPLAY_CATALOG.get(fp.name, (fp.stem, "", 50, ()))[2]
-                items.append((order, info))
-        if (not (self.root_dir / "alphaark.only").is_file()) and self.get_alphaark_damaztic_status().get("available"):
-            items.append((23, self._build_alphaark_damaztic_model_entry()))
-        if (not (self.root_dir / "alphaark.only").is_file()) and self.get_alphaark_bloodwolf_status().get("available"):
-            items.append((24, self._build_alphaark_bloodwolf_model_entry()))
         if self.get_alphaark_status().get("available"):
-            items.append((25, self._build_alphaark_model_entry()))
+            items.append((0, self._build_alphaark_model_entry()))
+        if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
+            items.append((1, self._build_alphaark_bloodwolf_model_entry()))
+        if (not only_aa) and models_dir.is_dir():
+            for fname in UNIVERSAL_ONNX_FILENAMES:
+                fp = models_dir / fname
+                if not fp.is_file():
+                    continue
+                info = self.inspect_model(fp)
+                info["category"] = "universal"
+                info["supports_solo"] = True
+                info["supports_coop"] = True
+                info["coop_fallback_ids"] = list(COOP_ONNX_DEFAULT_FALLBACKS)
+                order = MODEL_DISPLAY_CATALOG.get(fname, (fp.stem, "", 50, ()))[2]
+                items.append((order, info))
         items.sort(key=lambda pair: (pair[0], pair[1]["name"]))
         return [info for _, info in items]
 
     def list_coop_models(self) -> list[dict[str, Any]]:
-        """扫描 models/coop/ 目录的多人联机叠层 Boss 专精 ONNX 模型（不影响单人 models 列表）。"""
-        coop_dir = self.root_dir / "models" / "coop"
-        items: list[tuple[int, dict[str, Any]]] = []
-        if coop_dir.is_dir():
-            for fp in sorted(coop_dir.glob("*.onnx")):
-                if fp.name.startswith("."):
-                    continue
-                info = self.inspect_model(fp)
-                cat = COOP_MODEL_DISPLAY_CATALOG.get(fp.name)
-                info["id"] = f"models/coop/{fp.name}"
-                info["category"] = "coop"
-                if cat is not None:
-                    info["display_name"] = str(cat["display_name"])
-                    info["faction"] = str(cat["faction"])
-                    info["desc"] = str(cat["desc"])
-                    info["tier_rank"] = int(cat["tier_rank"])
-                    info["tier_label"] = str(cat["tier_label"])
-                    info["badge"] = str(cat["badge"])
-                    info["metrics"] = dict(cat["metrics"])
-                    info["preferred_strategies"] = list(cat["preferred_strategies"])
-                    order = int(cat["order"])
-                else:
-                    info["faction"] = ""
-                    info["tier_rank"] = 3
-                    info["tier_label"] = "备选"
-                    info["badge"] = "自定义联机模型"
-                    info["metrics"] = {}
-                    order = 50
-                items.append((order, info))
-        items.sort(key=lambda pair: (pair[0], pair[1]["name"]))
-        return [info for _, info in items]
+        """联机模式共享最新通用 AI 模型表（旧 models/coop/*_v7_sb.onnx 不再展示，磁盘权重保留）。"""
+        return [dict(item) for item in self.list_available_models()]
 
     def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
@@ -1928,10 +1771,14 @@ class StrongholdWebController:
             try:
                 raw_json = line.split("[StrongholdMAA 自检报告]", 1)[1].strip()
                 rep = json.loads(raw_json)
+                if isinstance(rep, dict):
+                    rep.setdefault("play_mode", str(self._current_cfg.get("play_mode") or "solo"))
                 self._live_metrics["self_check"] = rep
                 for key in ("round", "money", "level"):
                     self._live_metrics[key] = str(rep[key]) if rep.get(key) is not None else "-"
                 summary = rep.get("resolution", "?")
+                if rep.get("play_mode") == PLAY_MODE_COOP:
+                    summary += " · 联机"
                 if rep.get("shop_theme") == "terminal" and rep.get("shop_capacity") in (4, 5, 6):
                     summary += f" · 经典主题 · 商店 {rep['shop_capacity']} 格"
                 self._live_metrics["last_action"] = f"自检完成 ({summary})"
@@ -1944,6 +1791,7 @@ class StrongholdWebController:
 
     def get_meta(self) -> dict[str, Any]:
         aa_st = self.get_alphaark_status()
+        bw_st = self.get_alphaark_bloodwolf_status()
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = self.list_coop_models()
@@ -1954,6 +1802,12 @@ class StrongholdWebController:
             "model": default_model,
             "models": models,
             "coop_models": coop_models,
+            "universal_models": True,
+            "default_coop_fallbacks": {
+                ALPHAARK_MODEL_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+                ALPHAARK_BLOODWOLF_ID: list(COOP_BLOODWOLF_DEFAULT_FALLBACKS),
+                "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
+            },
             "presets_state": presets_state,
             "alphaark": {
                 "id": ALPHAARK_MODEL_ID,
@@ -1961,6 +1815,8 @@ class StrongholdWebController:
                 "display_name": ALPHAARK_DISPLAY_NAME,
                 "available": bool(aa_st.get("available")),
                 "error": str(aa_st.get("error") or ""),
+                "bloodwolf_available": bool(bw_st.get("available")),
+                "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,
                 "economy_version": "v0.3.0",
                 "placement_version": "v0.1.0",
@@ -2325,12 +2181,26 @@ class StrongholdWebController:
             "cleared_running_sync": bool(is_running),
         }
 
-    def capture_frame(self, device: str = "auto", adb_address: str = "", ld_touch: str = "auto") -> tuple[bool, str]:
+    def capture_frame(
+        self,
+        device: str = "auto",
+        adb_address: str = "",
+        ld_touch: str = "auto",
+        *,
+        play_mode: str = "",
+    ) -> tuple[bool, str]:
         """快速抓取一帧当前游戏实机画面（运行中则直接提示已开启实时画面流；保留当前记忆不重置）。"""
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return True, "任务运行中已开启实时截屏流（约每 1.2 秒自动刷新）！"
-        payload = {"mode": "check", "device": device, "adb_address": adb_address, "reset_memory": False}
+        payload: dict[str, Any] = {
+            "mode": "check",
+            "device": device,
+            "adb_address": adb_address,
+            "reset_memory": False,
+        }
+        if play_mode:
+            payload["play_mode"] = play_mode
         if device == "ldplayer9":
             payload["ld_touch"] = ld_touch
         return self.start_task(payload)
@@ -2373,6 +2243,13 @@ class StrongholdWebController:
             model_sel = str(payload.get("model_path") or "").strip()
             if (self.root_dir / "alphaark.only").is_file() and model_sel != ALPHAARK_MODEL_ID:
                 return False, "此版本仅运行 AlphaArk，请检查是否完整解压并重新扫描模型"
+            play_mode = normalize_play_mode(
+                payload.get("play_mode"),
+                zone=payload.get("zone") or payload.get("brain_zone"),
+                coop_flag=bool(payload.get("coop")),
+                game_mode=payload.get("game_mode"),
+            )
+            strategy_fallbacks = parse_strategy_fallbacks(payload.get("strategy_fallbacks"))
             is_alphaark_req = (
                 raw_brain.lower() == ALPHAARK_MODEL_ID
                 or self._is_alphaark_model_intent(model_sel)
@@ -2387,6 +2264,7 @@ class StrongholdWebController:
                     zone=zone,
                     game_mode=game_mode,
                     coop_flag=bool(payload.get("coop")),
+                    play_mode=play_mode,
                 )
                 if err_msg:
                     return False, err_msg
@@ -2419,7 +2297,11 @@ class StrongholdWebController:
                     model_sel = resolved_rel or "models/best.onnx"
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
-            selectable = brain == "onnx" and model_sel != ALPHAARK_MODEL_ID
+            selectable = brain == "onnx" and model_sel not in (
+                ALPHAARK_MODEL_ID,
+                ALPHAARK_BLOODWOLF_ID,
+                ALPHAARK_DAMAZTIC_ID,
+            )
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             reset_memory = bool(payload.get("reset_memory", True))
@@ -2435,6 +2317,9 @@ class StrongholdWebController:
                 ui_scale = 1.0
             ui_scale = max(0.5, min(2.0, ui_scale))
             strategy_id = str(payload.get("strategy_id") or "").strip()
+            lock_strategy = bool(payload.get("lock_strategy", False)) and bool(
+                strategy_id and strategy_id.lower() not in ("auto", "default")
+            )
             map_id = str(payload.get("map_id") or "").strip()
             avoid = payload.get("avoid_covenants")
             if isinstance(avoid, list):
@@ -2478,6 +2363,12 @@ class StrongholdWebController:
                 cmd.append("--no-auto-next")
             if strategy_id:
                 cmd.extend(["--strategy", strategy_id])
+            if lock_strategy:
+                cmd.append("--lock-strategy")
+            if play_mode == PLAY_MODE_COOP:
+                cmd.extend(["--play-mode", PLAY_MODE_COOP])
+                if strategy_fallbacks:
+                    cmd.extend(["--strategy-fallbacks", ",".join(strategy_fallbacks)])
             if map_id:
                 cmd.extend(["--map", map_id])
 
@@ -2523,7 +2414,10 @@ class StrongholdWebController:
                 "auto_next": auto_next,
                 "reset_memory": reset_memory,
                 "ui_scale": ui_scale,
+                "play_mode": play_mode,
                 "strategy_id": strategy_id,
+                "lock_strategy": lock_strategy,
+                "strategy_fallbacks": list(strategy_fallbacks) if play_mode == PLAY_MODE_COOP else [],
                 "map_id": map_id,
                 "avoid_covenants": avoid_list,
                 "effective_avoid_covenants": effective_avoid,
@@ -2964,7 +2858,7 @@ class StrongholdWebController:
                 if not isinstance(src_map["strategy_id"], str):
                     return None, False, f"{src_name}.strategy_id 必须为字符串"
                 sid = src_map["strategy_id"].strip()
-                if sid and sid not in STRAT_META and sid not in EXTRA_ACTIVE_STRATEGIES:
+                if sid and sid not in VALID_STRATEGY_IDS:
                     return None, False, f"未知策略 ID：{sid}"
             if "map_id" in src_map and src_map["map_id"] is not None:
                 if not isinstance(src_map["map_id"], str):
@@ -3405,8 +3299,14 @@ class StrongholdWebController:
             sid = str(match_d.get("strategy_id") or "").strip()
             if sid == "":
                 ctrl.match_strategy_id = None
-            elif sid in STRAT_META or sid in EXTRA_ACTIVE_STRATEGIES:
+            elif sid in VALID_STRATEGY_IDS:
                 ctrl.match_strategy_id = sid
+        if "play_mode" in match_d and match_d.get("play_mode") is not None:
+            ctrl.set_play_mode(normalize_play_mode(match_d.get("play_mode")))
+        if "alphaark_handoff_model" in match_d:
+            hm = str(match_d.get("alphaark_handoff_model") or "").strip()
+            ctrl._match_alphaark_handoff_model = hm or None
+            ctrl._match_alphaark_handoff_reason = str(match_d.get("alphaark_handoff_reason") or "").strip()
         if "avoid_covenants" not in locked and isinstance(match_d.get("avoid_covenants"), (list, tuple, set)):
             ctrl.avoid_covenants = {str(c).strip() for c in match_d["avoid_covenants"] if str(c).strip() in core_set}
         if "banned_core" not in locked and isinstance(match_d.get("banned_core"), (list, tuple, set)):
@@ -4015,6 +3915,26 @@ class StrongholdWebController:
             cfg = selection
         raw_cfg_brain = str(cfg.get("brain") or "").strip()
         cfg_mp = str(cfg.get("model_path") or "").strip()
+        snap = self.get_ai_memory_state()
+        snap_match = snap.get("match") if isinstance(snap, dict) and isinstance(snap.get("match"), dict) else {}
+        has_cfg_mode = (
+            any(cfg.get(k) not in (None, "") for k in ("play_mode", "zone", "brain_zone", "game_mode"))
+            or bool(cfg.get("coop"))
+        )
+        if has_cfg_mode:
+            eff_play_mode = normalize_play_mode(
+                cfg.get("play_mode"),
+                zone=cfg.get("zone") or cfg.get("brain_zone"),
+                coop_flag=bool(cfg.get("coop")),
+                game_mode=cfg.get("game_mode"),
+            )
+        else:
+            snap_pm = snap_match.get("play_mode")
+            ctrl_pm = getattr(ctrl, "_play_mode", None)
+            eff_play_mode = normalize_play_mode(
+                snap_pm if isinstance(snap_pm, str) and snap_pm.strip() else (ctrl_pm if isinstance(ctrl_pm, str) else None)
+            )
+        eff_diff = "mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None
         if raw_cfg_brain.lower() == ALPHAARK_MODEL_ID or self._is_alphaark_model_intent(cfg_mp):
             err_msg = self._validate_alphaark_request(
                 raw_brain=raw_cfg_brain,
@@ -4023,10 +3943,14 @@ class StrongholdWebController:
                 zone=str(cfg.get("zone") or cfg.get("brain_zone") or "").strip().lower(),
                 game_mode=str(cfg.get("game_mode") or "").strip(),
                 coop_flag=bool(cfg.get("coop")),
+                play_mode=eff_play_mode,
             )
             if err_msg:
                 raise ValueError(err_msg)
-            return ctrl._get_brain("onnx", ALPHAARK_MODEL_ID)
+            target_aa = cfg_mp if cfg_mp in (ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID) else ALPHAARK_MODEL_ID
+            if eff_diff:
+                return ctrl._get_brain("onnx", target_aa, difficulty_mode=eff_diff)
+            return ctrl._get_brain("onnx", target_aa)
 
         cfg_brain = StrongholdAgentController._normalize_brain_mode(cfg.get("brain"))
         if cfg_brain in RULE_BRAIN_MODES:
@@ -4072,7 +3996,10 @@ class StrongholdWebController:
                 selected = self.model_path
 
         if selected is not None and selected.is_file():
-            brain = ctrl._get_brain("onnx", str(selected), decision_mode=selected_mode)
+            if eff_diff:
+                brain = ctrl._get_brain("onnx", str(selected), decision_mode=selected_mode, difficulty_mode=eff_diff)
+            else:
+                brain = ctrl._get_brain("onnx", str(selected), decision_mode=selected_mode)
             if getattr(brain, "session", None) is not None:
                 return brain
         if selected_mode == MODEL and (cfg_mp or raw_cfg_brain == "onnx"):
@@ -4382,6 +4309,74 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 return None, "请求体顶层必须为 JSON 对象"
             return parsed, None
 
+        @staticmethod
+        def _is_loopback_host(host_val: str) -> bool:
+            h = str(host_val or "").strip().lower()
+            if h.startswith("[") and h.endswith("]"):
+                h = h[1:-1]
+            if h in ("127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"):
+                return True
+            if h.startswith("127."):
+                parts = h.split(".")
+                return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+            return False
+
+        def _validate_origin_url(self, raw_url: str, *, allow_path: bool = False) -> bool:
+            txt = str(raw_url or "").strip()
+            if not txt or txt.lower() == "null":
+                return False
+            try:
+                p = urlparse(txt)
+            except ValueError:
+                return False
+            if p.scheme not in ("http", "https"):
+                return False
+            if p.username or p.password:
+                return False
+            if not allow_path and ((p.path not in ("", "/")) or p.params or p.query or p.fragment):
+                return False
+            if not p.hostname or not self._is_loopback_host(p.hostname):
+                return False
+            try:
+                origin_port = p.port
+            except ValueError:
+                return False
+            if origin_port is None:
+                origin_port = 443 if p.scheme == "https" else 80
+            try:
+                srv_port = int(self.server.server_address[1])
+            except Exception:
+                srv_port = 0
+            if srv_port > 0 and origin_port != srv_port:
+                return False
+            return True
+
+        def _check_local_origin(self) -> tuple[bool, str]:
+            """校验本机回环来源与 Origin/Referer/Sec-Fetch-Site，防止跨站 CSRF 触发实机触控。"""
+            client_ip = str(self.client_address[0] or "") if self.client_address else ""
+            if not self._is_loopback_host(client_ip):
+                return False, f"拒绝非本机来源访问（client={client_ip or 'unknown'}）"
+            raw_host = str(self.headers.get("Host") or "").strip()
+            if raw_host:
+                try:
+                    hp = urlparse(f"http://{raw_host}")
+                    if not hp.hostname or not self._is_loopback_host(hp.hostname):
+                        return False, f"非法 Host 头：{raw_host}"
+                except ValueError:
+                    return False, f"非法 Host 头：{raw_host}"
+            sec_site = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_site and sec_site not in ("same-origin", "none"):
+                return False, f"拒绝跨站请求（Sec-Fetch-Site={sec_site}）"
+            raw_origin = self.headers.get("Origin")
+            if raw_origin is not None:
+                if not self._validate_origin_url(raw_origin, allow_path=False):
+                    return False, f"非法 Origin 来源：{raw_origin}"
+            raw_referer = self.headers.get("Referer")
+            if raw_referer is not None and str(raw_referer).strip():
+                if not self._validate_origin_url(raw_referer, allow_path=True):
+                    return False, f"非法 Referer 来源：{raw_referer}"
+            return True, ""
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
@@ -4496,6 +4491,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     ok, msg = ctrl.capture_frame(
                         str(body.get("device") or "auto"), str(body.get("adb_address") or ""),
                         str(body.get("ld_touch") or "auto"),
+                        play_mode=str(body.get("play_mode") or ""),
                     )
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
@@ -4520,12 +4516,32 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_json(info, HTTPStatus.OK if info.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR)
                     return
                 if path == "/api/manual/settings":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
                     ok, msg, st = ctrl.update_manual_control(self._read_json())
                     self._send_json({"ok": ok, "message": msg, "manual": st})
                     return
                 if path == "/api/manual/command":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
                     ok, msg, st = ctrl.enqueue_manual_command(self._read_json())
                     self._send_json({"ok": ok, "message": msg, "manual": st}, HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/manual/tap":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.manual_tap(raw_obj)
+                    self._send_json(resp_obj, status_code)
                     return
                 if path == "/api/ai-memory":
                     raw_obj, read_err = self._read_json_strict()

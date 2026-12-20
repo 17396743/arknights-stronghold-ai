@@ -41,6 +41,19 @@ class ActionTimings:
     max_sell_retries: int = 3
 
 
+# 联机紧凑时序：仅在联机模式启用，缩短轮询与动作间等待，同时保留完整买卖回执校验与防重买防误卖安全护栏
+COOP_ACTION_TIMINGS = ActionTimings(
+    double_click_interval_ms=35,
+    sell_click_wait_ms=30,
+    key_hold_ms=40,
+    post_buy_wait_ms=220,
+    post_sell_wait_ms=180,
+    post_refresh_wait_ms=220,
+    action_interval_ms=55,
+    max_sell_retries=3,
+)
+
+
 @dataclass(frozen=True)
 class RecordedGesture:
     kind: str  # "click" | "move" | "swipe" | "key" | "wait"

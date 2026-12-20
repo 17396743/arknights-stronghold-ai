@@ -30,8 +30,8 @@ PACKAGE_DIR_NAME = "StrongholdAI-Solo-Portable"
 DEFAULT_ZIP_NAME = "StrongholdAI-Solo-Portable-win64.zip"
 ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-v0.3.0-win64.zip"
-COMPLETE_DIR = "StrongholdAI-Solo-AlphaArk-Portable"
-COMPLETE_ZIP = "StrongholdAI-Solo-AlphaArk-Portable-win64.zip"
+COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
+COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 # 精确运行时第三方包闭包（通过 AST 静态扫描验证，零 PyTorch / 零 PySide6）
@@ -281,7 +281,7 @@ def _stage_project_files(
         skip_file=lambda f: f.suffix.lower() not in IMAGE_EXTS,
     )
 
-    # 按构建模式拷贝单人决策模型（不含联机与旧备份）
+    # 按构建模式拷贝决策模型（不含旧 models/coop/ 与旧备份）
     if complete:
         _stage_alphaark(maa_src, maa_dst, exclusive=False)
         _stage_alphaark_variant(
@@ -290,33 +290,33 @@ def _stage_project_files(
             repo_root,
             model_dir="alphaark_bloodwolf",
             expected_variant="bloodwolf",
-            title="AlphaArk 血狼破军无复奏多策略版（14 策略）",
-            summary="基于 AlphaArk v0.3.0 经济网络扩展 13 列策略嵌入并全程禁用复奏（0 局 band_bonus）训练，覆盖 14 个非复奏被动策略（504 局配对盲测 R14 93.06% / 隐藏解锁 92.06% / R15 84.13%）。",
+            title="AlphaArk 血狼电表倒转超叠版（P2 速杀超叠 · 单人/联机全策略）",
+            summary=(
+                "基于 AlphaArk v0.3.0 经济网络扩展 13 列策略嵌入并升级为 P2 速杀超叠版"
+                "（解除 300 层观测上限至 999 层、屏蔽无效连携枚举、已解除复奏锁定支持全策略直跑）。"
+                "512 局配对盲测（真实摆位评分）：R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / "
+                "双电表均值 209.7 层（P90 333 层、最高 525 层）。"
+            ),
         )
-        _stage_alphaark_variant(
-            maa_src,
-            maa_dst,
-            repo_root,
-            model_dir="alphaark_damaztic",
-            expected_variant="damaztic",
-            title="AlphaArk 血狼变形者集群专精版（band_damaztic）",
-            summary="专为变形者集群（band_damaztic）打造的远见/奇迹双电表与跨盟约变形同构体广度专精微调版（512 局配对盲测 R14 86.52% / 隐藏解锁 84.38% / R15 75.39%）。",
-        )
-        _copy_file(
-            maa_src / "models" / "generalist_v7_2801.onnx",
-            maa_dst / "models" / "generalist_v7_2801.onnx",
-        )
-        for extra_model in ("solo20_junge_tiny3.onnx", "solo20_junge_tiny3.facing.npz"):
+        for extra_model in (
+            "solo20_junge_tiny3.onnx",
+            "solo20_junge_tiny3.facing.npz",
+            "solo20_tiny3_recruit.onnx",
+            "solo20_tiny3_recruit.facing.npz",
+            "solo20_tiny3_recruit.item.npz",
+            "solo20_tiny3_facing.onnx",
+            "solo20_tiny3_facing.facing.npz",
+        ):
             extra_src = maa_src / "models" / extra_model
-            if extra_src.is_file():
-                _copy_file(extra_src, maa_dst / "models" / extra_model)
+            _copy_file(extra_src, maa_dst / "models" / extra_model)
     elif alphaark:
         _stage_alphaark(maa_src, maa_dst, exclusive=True)
     else:
-        _copy_file(
-            maa_src / "models" / "generalist_v7_2801.onnx",
-            maa_dst / "models" / "generalist_v7_2801.onnx",
-        )
+        for extra_model in (
+            "solo20_junge_tiny3.onnx",
+            "solo20_junge_tiny3.facing.npz",
+        ):
+            _copy_file(maa_src / "models" / extra_model, maa_dst / "models" / extra_model)
 
     # 创建干净的运行时空目录（不包含任何个人截图、日志或本机校准配置）
     (maa_dst / "debug").mkdir(parents=True, exist_ok=True)
@@ -412,9 +412,10 @@ def _stage_alphaark_variant(
         _copy_file(path, dst / name)
     _copy_file(manifest_path, dst / "manifest.json")
 
-    # 随附脱敏后的 13 列策略扩展引擎补丁源码包，确保 GPL-3.0 源码交付完整闭环
+    # 随附脱敏后的 13 列策略扩展与 P2 超叠引擎补丁源码包，确保 GPL-3.0 源码交付完整闭环
     patch_zip = dst / "multiband-engine-patch-source.zip"
     build_script = repo_root / "nana_placement" / "alphaark_bloodwolf" / "build_relocatable_sh_env.py"
+    p2_build_script = repo_root / "nana_placement" / "alphaark_bloodwolf" / "build_p2_sh_env.py"
     cpu_rs = maa_src / "alphaark" / "alphaark_cpu.rs"
     with zipfile.ZipFile(patch_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.comment = b""
@@ -423,6 +424,10 @@ def _stage_alphaark_variant(
             txt = txt.replace(r'Path(r"E:\aa_bw_build")', 'Path(tempfile.mkdtemp(prefix="aa_bw_build_"))')
             zi = zipfile.ZipInfo("build_relocatable_sh_env.py", date_time=NEUTRAL_ZIP_TIME)
             zf.writestr(zi, txt.encode("utf-8"))
+        if p2_build_script.is_file():
+            txt_p2 = p2_build_script.read_text(encoding="utf-8")
+            zi = zipfile.ZipInfo("build_p2_sh_env.py", date_time=NEUTRAL_ZIP_TIME)
+            zf.writestr(zi, txt_p2.encode("utf-8"))
         if cpu_rs.is_file():
             zi = zipfile.ZipInfo("alphaark_cpu.rs", date_time=NEUTRAL_ZIP_TIME)
             zf.writestr(zi, cpu_rs.read_bytes())
@@ -439,26 +444,62 @@ def _stage_alphaark_variant(
 
 
 def _customize_complete(stage_root: Path) -> None:
-    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续），并保留全部引擎可一键切换。"""
-    for rel_py, label in (
-        ("stronghold_maa/web_ui.py", "便携版 web_ui 默认关闭安全遮罩"),
-        ("stronghold_maa/agent/main.py", "便携版 main 默认关闭安全遮罩"),
-    ):
-        p = stage_root / rel_py
-        txt = p.read_text(encoding="utf-8")
-        txt = _replace_once(
-            txt,
-            '"force_continue": False,',
-            '"force_continue": True,',
-            f"{label}(默认值)",
-        )
-        txt = _replace_once(
-            txt,
-            'bool(raw.get("force_continue", False))',
-            'bool(raw.get("force_continue", True))',
-            f"{label}(缺省读值)",
-        )
-        p.write_text(txt, encoding="utf-8", newline="\n")
+    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续）并默认开启仅高危格回核提速，保留全部单人/联机通用引擎。"""
+    p_web = stage_root / "stronghold_maa" / "web_ui.py"
+    txt_web = p_web.read_text(encoding="utf-8")
+    txt_web = _replace_once(
+        txt_web,
+        '"force_continue": False,',
+        '"force_continue": True,',
+        "便携版 web_ui 默认关闭安全遮罩(默认值)",
+    )
+    txt_web = _replace_once(
+        txt_web,
+        'bool(raw.get("force_continue", False))',
+        'bool(raw.get("force_continue", True))',
+        "便携版 web_ui 默认关闭安全遮罩(缺省读值)",
+    )
+    txt_web = _replace_once(
+        txt_web,
+        '"board_verify_mode": "full",',
+        '"board_verify_mode": "high_risk",',
+        "便携版 web_ui 默认开启仅高危格回核(默认值)",
+    )
+    txt_web = _replace_once(
+        txt_web,
+        'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
+        'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
+        "便携版 web_ui 默认开启仅高危格回核(缺省读值)",
+    )
+    p_web.write_text(txt_web, encoding="utf-8", newline="\n")
+
+    p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
+    txt_main = p_main.read_text(encoding="utf-8")
+    txt_main = _replace_once(
+        txt_main,
+        '"force_continue": False,',
+        '"force_continue": True,',
+        "便携版 main 默认关闭安全遮罩(默认值)",
+    )
+    txt_main = _replace_once(
+        txt_main,
+        'bool(raw.get("force_continue", False))',
+        'bool(raw.get("force_continue", True))',
+        "便携版 main 默认关闭安全遮罩(缺省读值)",
+    )
+    txt_main = _replace_once(
+        txt_main,
+        '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
+        '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
+        "便携版 main 默认开启仅高危格回核(默认值)",
+    )
+    txt_main = _replace_once(
+        txt_main,
+        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
+        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
+        "便携版 main 默认开启仅高危格回核(缺省读值)",
+    )
+    p_main.write_text(txt_main, encoding="utf-8", newline="\n")
 
     bat = (
         '@echo off\r\ncd /d "%~dp0"\r\nchcp 65001 >nul\r\n'
@@ -467,9 +508,9 @@ def _customize_complete(stage_root: Path) -> None:
     )
     (stage_root / "离线自检.bat").write_bytes(bat.encode("utf-8"))
 
-    guide = """# 卫戍协议单人实机助手 · AlphaArk 高胜率全系列绿色便携版（Windows x64）
+    guide = """# 卫戍协议实机助手 V8.2 · AlphaArk 高胜率全系列绿色便携版（Windows x64）
 
-本压缩包为**完整开箱即用绿色便携版**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**强烈推荐的 AlphaArk 高胜率全系列模型**与单人 ONNX / 纯规则引擎。无需安装 Python、Rust 或 CUDA，解压即可直接运行。
+本压缩包为**完整开箱即用绿色便携版（单人 20 难 / 联机通用模型版）**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**强烈推荐的 2 款 AlphaArk 高胜率全策略模型 + 3 款最新 3M 通用模型 + 2 套纯规则脚本**。无需安装 Python、Rust 或 CUDA，解压即可直接运行。
 
 ## 一、快速上手步骤
 
@@ -477,36 +518,44 @@ def _customize_complete(stage_root: Path) -> None:
 2. **可选离线自检**：双击 **`离线自检.bat`**，快速校验 AlphaArk 引擎、权重哈希、OCR 与地图数据（纯离线，不连模拟器、不发触控）。
 3. **启动游戏或模拟器**：支持 MuMu 12、雷电 9（需开启本地 ADB 调试）、通用 ADB 模拟器或 PC 官服窗口。
 4. **双击 `启动实机控制台.bat`**：自动启动本地控制服务并打开浏览器控制台（默认 `http://127.0.0.1:8765/`，端口冲突时自动换口）。
-   - 控制台首次打开会**默认选中推荐的 AlphaArk 模型**；
+   - 控制台首次打开会**默认选中推荐的原版 AlphaArk 模型**；
+   - 本便携版已**默认开启「仅高危格回核·提速」**（位于「启动前重置记忆」旁边）：正常两帧确认或已详情核验的格子跳过回合初重复点查，大幅缩短准备耗时；若 HUD 人口与记录不符会自动升级全量回核，随时可取消勾选切回全量回核；
    - 本便携版已**默认关闭安全暂停遮罩并启用「遇障强制继续」**（挂机遇偶发遮罩或识别异常会自动清理遮罩重试，必要时跳过争议动作直接开打，避免无人值守时卡死）；如需严格步步校验，可在底部「人工接管与纠正」面板取消勾选「关闭安全遮罩 · 遇障强制继续」；需要人工接手或立刻跳过卡点时，可随时点击「暂停接管」或「强制继续（跳过卡点）」。
    - 在右上角「设备与偏好 → 设备连接」选择对应模拟器并执行一次「画面自检」确认识别无误，即可开始全自动单人托管。
 5. **日志回放台**：双击 **`启动日志可视化演示.bat`** 可在本地复盘对局日志（默认 `http://127.0.0.1:8785/`）。
 
-## 二、强烈推荐：AlphaArk 高胜率系列模型（下拉框一键切换）
+## 二、强烈推荐：5 款单人/联机通用 AI 模型（下拉框一键切换）
 
-在控制台左侧「推理引擎」选择 **ONNX 强化学习** 后，可在模型列表中一键切换全部内置高胜率模型：
+在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / 3M）** 后，可在模型列表中一键切换全部内置通用模型：
 
-1. **`AlphaArk · 单人 20`（`alphaark`，推荐首选）**
-   - 适用策略：**二重奏（复奏 `band_bonus`）**，作者五阶自选池含莫菲丝与赤刃明霄陈。
-   - 使用原版经济网络 `v0.3.0` + 站位生成与评分 `v0.1.0`，实机实测表现极稳、胜率很高，已通过规程 20 难从自动开局到 R15 隐藏首领完胜结算全程零人工干预实机验证。
-2. **`AlphaArk · 血狼破军无复奏多策略版`（`alphaark_bloodwolf`）**
-   - 适用策略：**14 个非复奏策略**（哈洛德、变形者集群、阿米娅、歌利亚、伊奥莱塔、杰西卡、陈、贾维、休露丝、玛恩纳、奥达、老鲤、佩佩、坎诺特），不挑复奏也能高胜率通关。
-   - 504 局仿真配对盲测：R14 通关率 **93.06%** / 隐藏解锁 **92.06%** / R15 隐藏首领通关率 **84.13%**。
-3. **`AlphaArk · 血狼变形者集群专精版`（`alphaark_damaztic`）**
-   - 适用策略：**变形者集群（`band_damaztic`）**，远见/奇迹双电表与跨盟约变形同构体专精微调版。
-   - 512 局仿真配对盲测：R14 通关率 **86.52%** / 隐藏解锁 **84.38%** / R15 隐藏首领通关率 **75.39%**。
-4. **其他内置单人备选引擎**
-   - `generalist_v7_2801.onnx`（V8 全阵营单人通才）、`solo20_junge_tiny3.onnx`（3M 自主朝向单人模型），以及零权重依赖的 **奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**（规则与常规 ONNX 引擎支持自定义预设阵容锁位）。
+1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**
+   - 使用原版经济网络 `v0.3.0` + 站位生成与评分 `v0.1.0`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
+   - 已通过规程 20 难从自动开局到 R15 隐藏首领完胜结算全程零人工干预实机验证。
+2. **`AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 · 全策略）`（`alphaark_bloodwolf`，强力推荐）**
+   - 升级为 **P2 速杀超叠引擎**（解除 300 层观测上限至 999 层、屏蔽无效连携枚举），同样**已解除复奏锁定**，原生直跑全策略且擅长拉高远见/奇迹双电表与速杀首领。
+   - 512 局配对盲测（真实摆位评分）：**R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / 双电表均值 209.7 层（P90 333 层、最高 525 层）**。
+3. **3 款最新 V8 3M 通用 ONNX 模型**
+   - `solo20_junge_tiny3.onnx`（血狼军哥特化 · 自主朝向）
+   - `solo20_tiny3_recruit.onnx`（自主朝向 + 检索采购评估）
+   - `solo20_tiny3_facing.onnx`（自由选策 + 自主朝向）
+4. **纯规则零权重引擎**
+   - 同时内置 **奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**（规则与常规 3M ONNX 引擎支持自定义预设阵容锁位）。
+
+## 三、新版亮点与联机试跑提示
+
+- **锁定人工策略刷**：选择具体开局策略后可勾选「锁定人工策略刷」，人工策略优先级严格高于 AI 与备选顺位，未刷到或被抢直接暂停，绝不私自改选。
+- **单人 / 联机模式切换**：5 款通用模型均支持切换到「联机模式」（内置联机低延时参数、防误进单人护栏、4 人轮选策略备选顺位、6 选项动态悬赏/奖励识别与官方倒计时预算收口）。
+  - **注意**：联机模式目前为**手动匹配进局后开启局内托管的体验态**（暂无自动匹配进房与自动连刷，倒计时按本机计时估算），建议先手动匹配进房，在选策或 R1 开头启动托管，并保持「仅高危格回核·提速」开启。
 
 > 使用 AlphaArk 系列时请保持自定义预设阵容关闭、保持详情查名与自动穿装开启、窗口无遮挡；需要人工接手时随时点击暂停。
 
-## 三、AlphaArk 上游出处与开源许可声明
+## 四、AlphaArk 上游出处与开源许可声明
 
 - **上游 AI 引擎与原模型权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（原始推理权重来自 [AlphaArk v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）。
 - **上游仿真规则与 V3_1_1 数据出处**：[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
   - 本版本仅限个人免费学习与研究交流。AlphaArk 原模型权重与评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**严禁售卖、搭售、付费分发或商业使用**。
-  - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包已随包附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip` 及各变体目录 `multiband-engine-patch-source.zip`，同时保留 `MaaFramework`、`MaaTouch`、`StrongholdAssistant` 等上游源码与声明文件（见 `stronghold_maa/models/alphaark/licenses/` 与 `README.md`）。
+  - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包已随包附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip` 及变体目录 `stronghold_maa/models/alphaark_bloodwolf/multiband-engine-patch-source.zip`，同时保留 `MaaFramework`、`MaaTouch`、`StrongholdAssistant` 等上游源码与声明文件（见 `stronghold_maa/models/alphaark/licenses/` 与 `README.md`）。
   - 本版本未经原作者或游戏官方背书，所有 Web 服务仅监听本机回环 `127.0.0.1`，绝不上传截图、日志或账号信息。游戏相关素材与数据归原权利人所有。
 """
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
@@ -524,10 +573,10 @@ def _customize_alphaark(stage_root: Path) -> None:
     index.write_text(html, encoding="utf-8", newline="\n")
     cli = maa / "run_live.py"
     src = cli.read_text(encoding="utf-8")
-    src = _replace_once(src, '    model_path: str = "models/generalist_v7_2801.onnx",',
+    src = _replace_once(src, '    model_path: str = "models/solo20_junge_tiny3.onnx",',
                         '    model_path: str = "alphaark",', "AlphaArk run_live")
-    src = _replace_once(src, '        default="models/generalist_v7_2801.onnx",\n'
-                        '        help="ONNX 模型路径（默认 models/generalist_v7_2801.onnx，可放入自定义单人模型）",',
+    src = _replace_once(src, '        default="models/solo20_junge_tiny3.onnx",\n'
+                        '        help="ONNX 模型路径（默认 models/solo20_junge_tiny3.onnx，可放入自定义单人模型）",',
                         '        default="alphaark",\n        help="单人 AlphaArk 标识",', "AlphaArk CLI 默认")
     cli.write_text(src, encoding="utf-8", newline="\n")
     bat = (
@@ -634,8 +683,9 @@ def _stage_portable_python(stage_root: Path) -> None:
     (py_dst / f"{py_ver_tag}._pth").write_text(pth_content, encoding="utf-8", newline="\n")
 
 
-def _sanitize_staged_files(stage_root: Path) -> None:
-    print("[3/5] 正在对副本执行去联机、默认模型修正与彻底匿名脱敏...", flush=True)
+def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None:
+    mode_desc = "默认模型修正与彻底匿名脱敏（保留单人/联机通用入口）" if keep_coop else "去联机、默认模型修正与彻底匿名脱敏"
+    print(f"[3/5] 正在对副本执行{mode_desc}...", flush=True)
 
     # 1. nana_placement/adapter.py
     p = stage_root / "nana_placement" / "adapter.py"
@@ -711,11 +761,11 @@ def _sanitize_staged_files(stage_root: Path) -> None:
     )
     p.write_text(txt, encoding="utf-8", newline="\n")
 
-    # 6. stronghold_maa/web_ui.py（去联机 + 移除远端 5090 同步 + 默认模型回退 + 端口冲突自动切换）
+    # 6. stronghold_maa/web_ui.py（禁用旧 models/coop 路径 + 移除远端同步 + 默认模型回退 + 端口冲突自动切换）
     p = stage_root / "stronghold_maa" / "web_ui.py"
     txt = p.read_text(encoding="utf-8")
 
-    # 6a. 清空联机模型目录
+    # 6a. 清空旧联机模型目录常量（兼容已清空或非空两种源码态）
     coop_cat_re = re.compile(
         r"COOP_MODEL_DISPLAY_CATALOG:\s*dict\[str,\s*dict\[str,\s*Any\]\]\s*=\s*\{.*?\n\}\n",
         re.S,
@@ -724,7 +774,7 @@ def _sanitize_staged_files(stage_root: Path) -> None:
         raise RuntimeError("web_ui.py 未找到 COOP_MODEL_DISPLAY_CATALOG 定义")
     txt = coop_cat_re.sub("COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {}\n", txt, count=1)
 
-    # 6b. 禁用 pivot_coop 与 models/coop 白名单路由
+    # 6b. 禁用 pivot_coop 与旧 models/coop 白名单路由；纯单人包额外清空 list_coop_models
     txt = _replace_once(
         txt,
         '''    _VIRTUAL_PIVOT_LABELS: dict[str, str] = {
@@ -743,19 +793,19 @@ def _sanitize_staged_files(stage_root: Path) -> None:
             fname = parts[2]''',
         '''        elif len(parts) == 3 and parts[0] == "models" and parts[1] == "coop":
             return None''',
-        "web_ui.py 拒绝 models/coop 模型路径",
+        "web_ui.py 拒绝旧 models/coop 模型路径",
     )
-    txt = _replace_once(
-        txt,
-        '''    def list_coop_models(self) -> list[dict[str, Any]]:
-        """扫描 models/coop/ 目录的多人联机叠层 Boss 专精 ONNX 模型（不影响单人 models 列表）。"""
-        coop_dir = self.root_dir / "models" / "coop"''',
-        '''    def list_coop_models(self) -> list[dict[str, Any]]:
+    if not keep_coop:
+        txt = _replace_once(
+            txt,
+            '''    def list_coop_models(self) -> list[dict[str, Any]]:
+        """联机模式共享最新通用 AI 模型表（旧 models/coop/*_v7_sb.onnx 不再展示，磁盘权重保留）。"""
+        return [dict(item) for item in self.list_available_models()]''',
+            '''    def list_coop_models(self) -> list[dict[str, Any]]:
         """单人便携版不启用联机模型目录，固定返回空列表。"""
-        return []
-        coop_dir = self.root_dir / "models" / "coop"''',
-        "web_ui.py list_coop_models 固定空列表",
-    )
+        return []''',
+            "web_ui.py list_coop_models 固定空列表",
+        )
 
     # 6c. 彻底移除 sync_model_from_5090 方法与内部训练机路径表
     sync_re = re.compile(
@@ -782,23 +832,23 @@ def _sanitize_staged_files(stage_root: Path) -> None:
         "web_ui.py 禁用 /api/sync-model 路由",
     )
 
-    # 6d. 默认模型回退改为 models/generalist_v7_2801.onnx
+    # 6d. 默认 ONNX 模型回退改为包内实际内置的 models/solo20_junge_tiny3.onnx
     txt = _replace_once(
         txt,
         'self.model_path = self.root_dir / "models" / "best.onnx"',
-        'self.model_path = self.root_dir / "models" / "generalist_v7_2801.onnx"',
+        'self.model_path = self.root_dir / "models" / "solo20_junge_tiny3.onnx"',
         "web_ui.py 默认 model_path",
     )
     txt = _replace_once(
         txt,
         '                        model_sel = "models/best.onnx"',
-        '                        model_sel = "models/generalist_v7_2801.onnx"',
+        '                        model_sel = "models/solo20_junge_tiny3.onnx"',
         "web_ui.py 回退 model_sel 1",
     )
     txt = _replace_once(
         txt,
         '                    model_sel = resolved_rel or "models/best.onnx"',
-        '                    model_sel = resolved_rel or "models/generalist_v7_2801.onnx"',
+        '                    model_sel = resolved_rel or "models/solo20_junge_tiny3.onnx"',
         "web_ui.py 回退 model_sel 2",
     )
 
@@ -831,19 +881,19 @@ def _sanitize_staged_files(stage_root: Path) -> None:
     txt = _replace_once(
         txt,
         '    model_path: str = "models/best.onnx",',
-        '    model_path: str = "models/generalist_v7_2801.onnx",',
+        '    model_path: str = "models/solo20_junge_tiny3.onnx",',
         "run_live.py 函数默认 model_path",
     )
     txt = _replace_once(
         txt,
         '        preview_model_path, _ = core.resolve_specialist_model_path(\n            "models/best.onnx",',
-        '        preview_model_path, _ = core.resolve_specialist_model_path(\n            "models/generalist_v7_2801.onnx",',
+        '        preview_model_path, _ = core.resolve_specialist_model_path(\n            "models/solo20_junge_tiny3.onnx",',
         "run_live.py preview_model_path 默认值",
     )
     txt = _replace_once(
         txt,
         '        default="models/best.onnx",\n        help="ONNX 模型路径（支持十阵营 V7 如 models/ursus_v7_grid.onnx、models/best.onnx 或 auto 按Ban自动路由）",',
-        '        default="models/generalist_v7_2801.onnx",\n        help="ONNX 模型路径（默认 models/generalist_v7_2801.onnx，可放入自定义单人模型）",',
+        '        default="models/solo20_junge_tiny3.onnx",\n        help="ONNX 模型路径（默认 models/solo20_junge_tiny3.onnx，可放入自定义单人模型）",',
         "run_live.py CLI 默认 --model",
     )
     p.write_text(txt, encoding="utf-8", newline="\n")
@@ -854,38 +904,39 @@ def _sanitize_staged_files(stage_root: Path) -> None:
     txt = _replace_at_least(
         txt,
         '"models/best.onnx"',
-        '"models/generalist_v7_2801.onnx"',
+        '"models/solo20_junge_tiny3.onnx"',
         1,
         "interface.json 默认模型路径",
     )
     p.write_text(txt, encoding="utf-8", newline="\n")
 
-    # 9. stronghold_maa/ui/index.html 隐藏联机分区与无效模型项
-    p = stage_root / "stronghold_maa" / "ui" / "index.html"
-    txt = p.read_text(encoding="utf-8")
-    txt = _replace_once(
-        txt,
-        '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="组队模式">',
-        '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="组队模式" style="display:none">',
-        "index.html 隐藏 brainZoneSwitch",
-    )
-    txt = _replace_once(
-        txt,
-        '<label id="lblModelSelect" for="selModel">单人兜底模型</label>',
-        '<label id="lblModelSelect" for="selModel">单人模型</label>',
-        "index.html 修改单人模型标签",
-    )
-    txt = _replace_once(
-        txt,
-        '<div class="dock-coop-sec" id="coopCompareSection">',
-        '<div class="dock-coop-sec" id="coopCompareSection" style="display:none">',
-        "index.html 隐藏 coopCompareSection",
-    )
-    # 通过页面能力标识启用单人限制。模型列表和分区切换共用前端校验。
-    txt = _replace_once(
-        txt, "<body>", '<body data-solo-package="true">', "index.html 启用单人便携版",
-    )
-    p.write_text(txt, encoding="utf-8", newline="\n")
+    # 9. stronghold_maa/ui/index.html（仅纯单人包隐藏联机分区；完整通用包保留单人/联机切换）
+    if not keep_coop:
+        p = stage_root / "stronghold_maa" / "ui" / "index.html"
+        txt = p.read_text(encoding="utf-8")
+        txt = _replace_once(
+            txt,
+            '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">',
+            '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式" style="display:none">',
+            "index.html 隐藏 brainZoneSwitch",
+        )
+        txt = _replace_once(
+            txt,
+            '<label id="lblModelSelect" for="selModel">通用 AI 模型</label>',
+            '<label id="lblModelSelect" for="selModel">单人模型</label>',
+            "index.html 修改单人模型标签",
+        )
+        txt = _replace_once(
+            txt,
+            '<div class="dock-coop-sec" id="coopCompareSection">',
+            '<div class="dock-coop-sec" id="coopCompareSection" style="display:none">',
+            "index.html 隐藏 coopCompareSection",
+        )
+        # 通过页面能力标识启用单人限制。模型列表和分区切换共用前端校验。
+        txt = _replace_once(
+            txt, "<body>", '<body data-solo-package="true">', "index.html 启用单人便携版",
+        )
+        p.write_text(txt, encoding="utf-8", newline="\n")
 
     # 10. live_log_visualizer/server.py 增加端口冲突自动回退
     p = stage_root / "live_log_visualizer" / "server.py"
@@ -1201,7 +1252,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _stage_project_files(repo_root, stage_root, alphaark=args.alphaark, complete=args.complete)
         _stage_portable_python(stage_root)
-        _sanitize_staged_files(stage_root)
+        _sanitize_staged_files(stage_root, keep_coop=args.complete)
         _write_launchers_and_docs(stage_root)
         if args.complete:
             _customize_complete(stage_root)

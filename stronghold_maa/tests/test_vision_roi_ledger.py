@@ -541,6 +541,119 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
                 self.assertEqual(st["restored"], 0)
                 self.assertEqual(set(self.ctrl.board_unit_records), cells)
                 self.assertEqual(self.ctrl.occupied_board_cells, cells)
+                if panel:
+                    # 实机详情确实打开但满员且无同名空旧格时，绝不撒谎标为已清空一致，必须标疑冲突待对账
+                    self.assertEqual(st["matched"], 0)
+                    self.assertEqual(st["uncertain"], 1)
+                    self.assertEqual(self.ctrl._last_verify_issues["uncertain"][0]["reason"], "full_board_occupied_conflict")
+                else:
+                    self.assertEqual(st["matched"], 1)
+                    self.assertEqual(st["uncertain"], 0)
+
+    def test_full_board_vacated_cell_relocates_only_verified_empty_same_name_and_guards_duplicates(self) -> None:
+        """满员 8/8 回核预期空格却实机确认有干员时：仅当实机点查同名旧格有唯一空格才迁移，绝不误合并同名或错位装备。"""
+        actor = SimpleNamespace(dry_run=False, w=1280, h=720, _sleep=lambda _ms: None)
+        brain = SimpleNamespace(env=SimpleNamespace(deploy_cap=8))
+
+        # 1) 正例：还原 M06 R8 异客 (3,2)->(3,1) 满员 8/8 移位，(3,2) 实机确认为空 -> 迁移至 (3,1) 且保留装备/精锐
+        base_8 = {
+            (0, 3): "鸿雪", (2, 1): "承曦格雷伊", (2, 2): "华法琳", (2, 3): "霍尔海雅",
+            (3, 2): "异客", (3, 3): "水灯心", (4, 3): "镜匠", (5, 2): "水灯心",
+        }
+        self.ctrl.board_unit_records = dict(base_8)
+        self.ctrl.occupied_board_cells = set(base_8)
+        self.ctrl.board_unit_meta = {
+            c: {"name": nm, "elite": (c == (3, 2)), "facing": "down", "equips": (["萨尔贡浓茶"] if c == (3, 2) else [])}
+            for c, nm in base_8.items()
+        }
+        self.ctrl._pending_board_verify.clear()
+        self.ctrl._mark_board_cell_operated((3, 1), "", op_kind="vacate", round_num=8)
+
+        def inspect_relocate(*_a, **kw):
+            lbl = kw.get("label", "")
+            if "(3,1)" in lbl:
+                return DetailPanelReading(name="异客", kind="operator", confidence=1.0, elite=1, equips=[], panel_opened=True)
+            if "(3,2)" in lbl:
+                return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+            raise AssertionError(f"unexpected inspect {lbl}")
+
+        self.ctrl.inspect_point_via_detail = inspect_relocate
+        st = self.ctrl._verify_operated_board_cells(
+            None, None, actor, None, shop_expanded=True, round_num=8, brain=brain,
+            remaining_deploy=0, allow_fallback_last_rem=False,
+        )
+        self.assertEqual(st["corrected"], 1)
+        self.assertEqual(st["matched"], 0)
+        self.assertEqual(st["uncertain"], 0)
+        self.assertEqual(len(self.ctrl.board_unit_records), 8)
+        self.assertNotIn((3, 2), self.ctrl.board_unit_records)
+        self.assertEqual(self.ctrl.board_unit_records.get((3, 1)), "异客")
+        self.assertEqual(self.ctrl.board_unit_meta[(3, 1)]["equips"], ["萨尔贡浓茶"])
+        self.assertTrue(self.ctrl.board_unit_meta[(3, 1)]["elite"])
+
+        # 2) 正例：同名双干员带不同装备，仅 (5,2) 水灯心移位至 (4,2)，(3,3) 仍在位 -> 绝不误动 (3,3) 或串装
+        self.ctrl.board_unit_records = dict(base_8)
+        self.ctrl.occupied_board_cells = set(base_8)
+        self.ctrl.board_unit_meta = {
+            c: {"name": nm, "elite": False, "facing": "right", "equips": []}
+            for c, nm in base_8.items()
+        }
+        self.ctrl.board_unit_meta[(3, 3)]["equips"] = ["精准狙击镜"]
+        self.ctrl.board_unit_meta[(5, 2)]["equips"] = ["萨尔贡浓茶"]
+        self.ctrl._pending_board_verify.clear()
+        self.ctrl._mark_board_cell_operated((4, 2), "", op_kind="vacate", round_num=8)
+
+        def inspect_dup_one_empty(*_a, **kw):
+            lbl = kw.get("label", "")
+            if "(4,2)" in lbl:
+                return DetailPanelReading(name="水灯心", kind="operator", confidence=1.0, elite=0, equips=["萨尔贡浓茶"], panel_opened=True)
+            if "(3,3)" in lbl:
+                return DetailPanelReading(name="水灯心", kind="operator", confidence=1.0, elite=0, equips=["精准狙击镜"], panel_opened=True)
+            if "(5,2)" in lbl:
+                return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+            raise AssertionError(f"unexpected inspect {lbl}")
+
+        self.ctrl.inspect_point_via_detail = inspect_dup_one_empty
+        st2 = self.ctrl._verify_operated_board_cells(
+            None, None, actor, None, shop_expanded=True, round_num=8, brain=brain,
+            remaining_deploy=0, allow_fallback_last_rem=False,
+        )
+        self.assertEqual(st2["corrected"], 1)
+        self.assertEqual(len(self.ctrl.board_unit_records), 8)
+        self.assertNotIn((5, 2), self.ctrl.board_unit_records)
+        self.assertEqual(self.ctrl.board_unit_records[(3, 3)], "水灯心")
+        self.assertEqual(self.ctrl.board_unit_meta[(3, 3)]["equips"], ["精准狙击镜"])
+        self.assertEqual(self.ctrl.board_unit_records[(4, 2)], "水灯心")
+        self.assertEqual(self.ctrl.board_unit_meta[(4, 2)]["equips"], ["萨尔贡浓茶"])
+
+        # 3) 反例：同名双干员均仍在位 OR 均为空（多格歧义）-> 绝不误删、绝不造第 9 人、绝不撒谎标已清空
+        for both_empty in (False, True):
+            with self.subTest(both_empty=both_empty):
+                self.ctrl.board_unit_records = dict(base_8)
+                self.ctrl.occupied_board_cells = set(base_8)
+                self.ctrl._pending_board_verify.clear()
+                self.ctrl._mark_board_cell_operated((4, 2), "", op_kind="vacate", round_num=8)
+
+                def inspect_ambig(*_a, **kw):
+                    lbl = kw.get("label", "")
+                    if "(4,2)" in lbl:
+                        return DetailPanelReading(name="水灯心", kind="operator", confidence=1.0, panel_opened=True)
+                    if both_empty:
+                        return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+                    return DetailPanelReading(name="水灯心", kind="operator", confidence=1.0, panel_opened=True)
+
+                self.ctrl.inspect_point_via_detail = inspect_ambig
+                st_bad = self.ctrl._verify_operated_board_cells(
+                    None, None, actor, None, shop_expanded=True, round_num=8, brain=brain,
+                    remaining_deploy=0, allow_fallback_last_rem=False,
+                )
+                self.assertEqual(st_bad["corrected"], 0)
+                self.assertEqual(st_bad["restored"], 0)
+                self.assertEqual(st_bad["matched"], 0)
+                self.assertEqual(st_bad["uncertain"], 1)
+                self.assertEqual(self.ctrl.board_unit_records, base_8)
+                self.assertIn((4, 2), self.ctrl._pending_board_verify)
+                self.assertEqual(self.ctrl._last_verify_issues["uncertain"][0]["reason"], "full_board_occupied_conflict")
 
     def test_post_turn_operated_board_cell_verify_and_sync(self) -> None:
         from agent.onnx_brain import OnnxStrongholdBrain

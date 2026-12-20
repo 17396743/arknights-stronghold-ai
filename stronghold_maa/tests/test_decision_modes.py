@@ -298,3 +298,200 @@ def test_interface_mode_visible_to_every_automation_route():
                    for node in case["pipeline_override"].values())
     for task in package["task"]:
         assert ("决策大脑" in task.get("option", [])) == ("ONNX 决策模式" in task.get("option", []))
+
+
+def test_direct_promo_pick_opens_bench_sell_when_live_hand_full_blocks_all_promo_buys(game):
+    from agent.vision import ShopSlotReading
+    from env import ACT_SELL_START
+
+    ctrl, _, _ = game
+    brain = direct(ACT_SELL_START + 1, ACT_SELL_START)
+    env = brain.env
+    env.bench = [
+        UnitInst(env.catalog.operators["慕斯"], elite=False),
+        UnitInst(env.catalog.operators["地灵"], elite=False),
+    ]
+    st = screen(
+        round_num=10,
+        money=8,
+        in_promo_pick=True,
+        hand_full=True,
+        shop_cards={
+            3: ShopSlotReading(slot=3, name="夜莺", kind="operator", price=0),
+            4: ShopSlotReading(slot=4, name="山", kind="operator", price=0),
+            5: ShopSlotReading(slot=5, name="森蚺", kind="operator", price=0),
+        },
+    )
+    brain.sync_live_state(st)
+    blocked = ctrl._unavailable_buys(brain, st)
+    assert blocked == {ACT_BUY_START + 3, ACT_BUY_START + 4, ACT_BUY_START + 5}
+    act, val = brain.predict_live_action(blocked)
+    assert act == ACT_SELL_START + 1 and val == 0.375
+    assert brain.last_decision["model_action"] == ACT_SELL_START + 1
+    # 若整备区也无合法卖牌（全部被屏蔽或整备为空），仍必须 fail-closed 抛 DecisionUnavailable
+    with pytest.raises(DecisionUnavailable):
+        brain.predict_live_action(blocked | {ACT_SELL_START, ACT_SELL_START + 1})
+
+
+def test_equip_replace_dismissed_marks_cell_full_and_skips_repeat_target(game, monkeypatch):
+    from agent.vision import DetailPanelReading
+    from env import ACT_EQUIP_DPS, EquipInst
+
+    ctrl, _, device = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "auto_equip": True})
+    brain = direct(ACT_EQUIP_DPS, ACT_END_BALANCED)
+    brain.begin_rest_turn(13)
+    specs = [s for s in brain.env.catalog.operators.values() if not s.is_healer and s.n_atk > 0]
+    specs.sort(key=lambda s: (s.n_atk / s.n_interval, s.n_atk), reverse=True)
+    top_dps, second_dps = specs[0], specs[1]
+    ctrl.board_unit_records = {(2, 1): top_dps.name, (1, 2): second_dps.name}
+    ctrl.occupied_board_cells = {(2, 1), (1, 2)}
+    ctrl.board_unit_meta = {
+        (2, 1): {"name": top_dps.name, "elite": False, "equips": ["电流维式重锤"]},
+        (1, 2): {"name": second_dps.name, "elite": False, "equips": []},
+    }
+    ctrl._inspected_equip_cache = {0: DetailPanelReading("不屈弹射器", "equipment", 1.0, panel_opened=True)}
+    ctrl._equip_inspect_status = {0: "confirmed"}
+    brain.env.board = [UnitInst(top_dps, elite=False), UnitInst(second_dps, elite=False)]
+    brain.env.equip_bag = [EquipInst(spec=brain.env.catalog.equipments["不屈弹射器"], elite=False)]
+    assert ctrl._model_equip_targets(brain, to_tank=False)[0][0] == (2, 1)
+
+    drag_targets = []
+    def fake_drag(context, controller, actor, slot, target, slots, **kwargs):
+        drag_targets.append(target)
+        if target == (2, 1):
+            ctrl._last_equip_replace_dismissed = True
+            return device.image, [0]
+        ctrl._last_equip_replace_dismissed = False
+        return device.image, []
+
+    monkeypatch.setattr(ctrl, "_checked_equip_drag", fake_drag)
+    monkeypatch.setattr(ctrl, "_scan_equip_slots_safe", lambda *a, **kw: [0] if len(drag_targets) < 2 else [])
+    monkeypatch.setattr(ctrl, "_get_brain", lambda *a, **kw: brain)
+    monkeypatch.setattr(ctrl.vision, "read_state", lambda *a, **kw: screen(round_num=13, money=0))
+    monkeypatch.setattr(ctrl, "_verify_turn_money", lambda *a, **kw: 0)
+    monkeypatch.setattr(ctrl, "_recover_missing_roster", lambda *a, **kw: False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    res = ctrl.execute_rest_turn(
+        object(),
+        device,
+        {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL, "auto_ready": False},
+    )
+    assert drag_targets == [(2, 1), (1, 2)]
+    assert (2, 1) in ctrl._confirmed_full_equip_cells
+    assert ctrl._model_equip_targets(brain, to_tank=False) == [((1, 2), second_dps.name)]
+    assert not ctrl.read_manual_control()["paused"] and res["gestures"] >= 0
+
+
+def test_model_only_receipt_full_does_not_abort_shop_loop_as_unchanged(game, monkeypatch):
+    from agent.main import _PurchaseReceipt, _ShopPurchase
+    from agent.vision import ShopSlotReading
+    from env import ACT_REFRESH
+
+    ctrl, _, device = game
+    brain = direct(ACT_BUY_START, ACT_REFRESH, ACT_END_BALANCED)
+    st0 = screen(
+        round_num=14,
+        money=3,
+        hand_full=True,
+        shop_cards={0: ShopSlotReading(slot=0, name="伪装服", kind="equipment", price=1)},
+    )
+    st1 = screen(
+        round_num=14,
+        money=2,
+        hand_full=True,
+        shop_cards={0: ShopSlotReading(slot=0, name="源石溶剂", kind="equipment", price=1)},
+    )
+    st2 = screen(round_num=14, money=0, hand_full=True, shop_cards={})
+    seq = iter([st0, st0, st1, st1, st2, st2])
+    cur_st = {"v": st0}
+
+    def read_st(*a, **kw):
+        cur_st["v"] = next(seq, st2)
+        return cur_st["v"]
+
+    monkeypatch.setattr(ctrl, "_get_brain", lambda *a, **kw: brain)
+    monkeypatch.setattr(ctrl.vision, "read_state", read_st)
+    monkeypatch.setattr(ctrl, "_verify_turn_money", lambda *a, **kw: cur_st["v"].money)
+    monkeypatch.setattr(ctrl, "_recover_missing_roster", lambda *a, **kw: False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+    monkeypatch.setattr(
+        _ShopPurchase,
+        "run",
+        lambda self: _PurchaseReceipt(False, False, None, set(), True, full=True),
+    )
+
+    res = ctrl.execute_rest_turn(
+        object(),
+        device,
+        {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL,
+         "auto_ready": False, "max_actions_per_round": 10},
+    )
+    assert not ctrl.read_manual_control()["paused"]
+    assert any("结束休整" in act for act in res["actions"])
+
+
+def test_apply_shadow_action_promo_sell_preserves_promo_shop_and_sells_bench(game):
+    from agent.vision import ShopSlotReading
+    from env import ACT_SELL_START
+
+    ctrl, _, _ = game
+    brain = direct(ACT_SELL_START + 1, ACT_SELL_START)
+    env = brain.env
+    env.board = []
+    env.bench = [
+        UnitInst(env.catalog.operators["慕斯"], elite=False),
+        UnitInst(env.catalog.operators["地灵"], elite=False),
+    ]
+    st = screen(
+        round_num=10,
+        money=8,
+        in_promo_pick=True,
+        hand_full=True,
+        shop_cards={
+            3: ShopSlotReading(slot=3, name="夜莺", kind="operator", price=0),
+            4: ShopSlotReading(slot=4, name="山", kind="operator", price=0),
+            5: ShopSlotReading(slot=5, name="森蚺", kind="operator", price=0),
+        },
+    )
+    brain.sync_live_state(st)
+    assert env.in_promo_shop is True
+    assert not bool(env.action_mask()[ACT_SELL_START + 1])
+
+    blocked = ctrl._unavailable_buys(brain, st)
+    act, _ = brain.predict_live_action(blocked)
+    assert act == ACT_SELL_START + 1
+
+    brain.apply_shadow_action(act)
+    assert env.in_promo_shop is True
+    assert [u.spec.name for u in env.bench] == ["慕斯"]
+    assert [u.spec.name for u in env.board] == []
+    assert env.shop[3].bought is False
+    assert "action_mask" not in env.__dict__
+
+
+def test_bloodwolf_four_extra_strategies_whitelisted_in_onnx_brain():
+    brain = direct(ACT_END_BALANCED)
+    for sid in ("band_harold", "band_damaztic", "band_bond", "band_pepe"):
+        brain.set_strategy(sid)
+        assert brain.env.strategy_id == sid
+        assert brain.env.in_strategy_pick is False
+
+        brain.env.strategy_id = ""
+        brain._override_locked_fields.clear()
+        brain.apply_memory_override({"strategy_id": sid})
+        assert brain.env.strategy_id == sid
+        assert "strategy_id" in brain._override_locked_fields
+        obs = brain.env.get_obs()
+        assert obs.ndim == 1 and obs.size > 0
+
+
+def test_stronghold_json_omits_hardcoded_max_actions_per_round():
+    import json
+
+    pipe_path = Path(__file__).resolve().parents[1] / "resource" / "base" / "pipeline" / "stronghold.json"
+    pipe = json.loads(pipe_path.read_text(encoding="utf-8"))
+    for node_name in ("Stronghold_ExecuteRestTurn", "Stronghold_ExecuteSingleTurn"):
+        assert "max_actions_per_round" not in pipe[node_name]["custom_action_param"]
+

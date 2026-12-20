@@ -702,3 +702,75 @@ def test_number_and_question_cannot_swap_during_one_transaction(game, question_f
     ctrl.execute_rest_turn(p.context, device, AUTO)
     brain.predict_action.assert_called_once()
     assert device.clicks == [(1216, 458), (1200, 103)]
+
+
+def test_round15_double_question_mid_match_takeover_without_r14(game):
+    """第 15 回合「回合 ??」中途直接接管（未走过 R14）应稳定按 R15 同步、交易、防误判切回合与恢复。"""
+    ctrl, brain, device = game
+    p, *_ = _r3_purchase(game)
+    # 确认初始状态完全未走过 R14
+    ctrl._last_turn_round = 0
+    ctrl._last_observed_ocr_round = 0
+    ctrl._last_observed_question_round = False
+    ctrl._last_observed_question_only = False
+    brain.env.round_num = 1
+    _one_deployed(ctrl, p.state)
+
+    r15_s0 = replace(p.state, round_num=15, is_question_round=True, money=5)
+    r15_s1 = replace(r15_s0, money=3)
+    p.state = r15_s0
+    ctrl.vision.read_state.side_effect = None
+    ctrl.vision.read_state.return_value = r15_s0
+    # _ShopPurchase._check_phase 对 (15, True) 在首帧短暂未确认后重试不得因 is_question_round=True 误报切回合
+    ctrl.vision.purchase_phase_active.side_effect = [False, True]
+    p._check_phase(device.image)
+    ctrl.vision.purchase_phase_active.side_effect = None
+    ctrl.vision.purchase_phase_active.return_value = True
+
+    frames = iter([r15_s0, r15_s1])
+    ctrl.vision.read_state.side_effect = lambda *_a, **_kw: next(frames, r15_s1)
+    actions = iter([(ACT_REFRESH, 1.0), (ACT_END_TURTLE, 1.0)])
+    brain.predict_action = Mock(side_effect=lambda *_a, **_kw: next(actions, (ACT_END_TURTLE, 1.0)))
+
+    result = ctrl.execute_rest_turn(p.context, device, AUTO)
+    assert result["posture"] == "boss_push"
+    assert result["gestures"] == 2
+    assert not ctrl.read_manual_control()["paused"]
+    assert ctrl._last_turn_round == 15
+    assert ctrl._last_observed_ocr_round == 15
+    assert ctrl._last_observed_question_round is True
+    assert ctrl._last_observed_question_only is False
+    assert ctrl._current_round_token() == 15
+    assert brain.env.round_num == 15
+    # 刷新一次 + 就绪一次，无误停或重试暂停
+    assert device.clicks == [(1216, 458), (1200, 103)]
+
+    # R15 完成就绪后已记为 _finish_only_round == 15；若异常重入同一 R15，只确认就绪不重放推理
+    assert ctrl._finish_only_round == 15
+    device.clicks.clear()
+    ctrl.vision.read_state.side_effect = None
+    ctrl.vision.read_state.return_value = r15_s1
+    brain.predict_action = Mock(side_effect=AssertionError("不应重放推理"))
+    ctrl.execute_rest_turn(p.context, device, AUTO)
+    assert device.clicks == [(1200, 103)]
+    assert not ctrl.read_manual_control()["paused"]
+
+    # 重置恢复锁后模拟 R15 交易中断（遮罩触发）：恢复锁记为 15，遮罩消失后重入仅恢复就绪不重放交易
+    ctrl._finish_only_round = None
+    device.clicks.clear()
+
+    def _fault_in_r15():
+        ctrl.vision.is_sell_overlay_visible.return_value = True
+        ctrl._pause_for_verification("模拟中断")
+
+    brain.predict_action = Mock(side_effect=_fault_in_r15)
+    ctrl.execute_rest_turn(p.context, device, AUTO)
+    assert ctrl._finish_only_round == 15
+    brain.predict_action.assert_called_once()
+
+    ctrl.vision.is_sell_overlay_visible.return_value = False
+    ctrl.execute_rest_turn(p.context, device, AUTO)
+    brain.predict_action.assert_called_once()
+    assert device.clicks == [(1200, 103)]
+    assert not ctrl.read_manual_control()["paused"]
+

@@ -2,7 +2,29 @@
 const byId = id => document.getElementById(id);
 
 const ALPHAARK_MODEL_ID = "alphaark";
-const ALPHAARK_DISPLAY_NAME = "AlphaArk · 单人 20（实验）";
+const ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf";
+const ALPHAARK_MODEL_IDS = new Set([ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID]);
+const ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）";
+const ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）";
+
+const COOP_UI_STORAGE_KEY = "stronghold_coop_ui_prefs_v1";
+
+const DEFAULT_COOP_FALLBACKS = {
+  alphaark: [
+    "band_bonus", "band_amiya", "band_ioleta", "band_sarkazb", "band_weakness",
+    "band_cannot", "band_smith", "band_lmlee", "band_harold", "band_damaztic",
+    "band_jesica", "band_kjerag", "band_mlynar", "band_pepe", "band_bond",
+  ],
+  alphaark_bloodwolf: [
+    "band_bonus", "band_amiya", "band_ioleta", "band_sarkazb", "band_weakness",
+    "band_harold", "band_damaztic", "band_cannot", "band_smith", "band_lmlee",
+    "band_jesica", "band_kjerag", "band_mlynar", "band_pepe", "band_bond",
+  ],
+  onnx: [
+    "band_bonus", "band_amiya", "band_ioleta", "band_sarkazb", "band_weakness",
+    "band_amedic", "band_cannot", "band_smith", "band_lmlee",
+  ],
+};
 
 const DECISION_MODE_META = {
   model: {
@@ -94,7 +116,7 @@ let lastLdAddress = "";
 let liveViewMode = "twin"; // "twin" (纯网页战术沙盘) | "shot" (按需实机原图)
 let activeMainTab = "main"; // "main" | "preset"
 let activeDockTab = "logs"; // "logs" | "manual" | "shadow" | "editor" | "model"
-let brainZone = "solo"; // "solo" (单人兜底) | "coop" (4人叠层)
+let brainZone = "solo"; // "solo" (单人模式) | "coop" (联机模式)
 let decisionMode = "model"; // "model" (AI 原始决策) | "assisted" (规则辅助)
 let lastSoloModelId = "";
 let lastCoopModelId = "";
@@ -102,11 +124,21 @@ let lastCoopModelId = "";
 let availableModels = [];
 let coopModels = [];
 let coopTierFilter = "all";
+let defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS };
+let coopCustomFallbacks = {}; // 按模型 ID 分桶保存联机备选策略列表，切模型不串味
+let manualLockStrategy = false; // 是否锁定人工指定的开局策略刷（优先级高于 AI）
+let preferredManualStrategy = ""; // 最近一次人工选定的具体开局策略 ID
+let statusConfigSynced = false;
+let lastSyncedStatusCfgSig = "";
+let pendingStatusConfig = null;
+let userExplicitCoopConfigChange = false;
 let alphaArkMeta = {
   id: ALPHAARK_MODEL_ID,
   display_name: ALPHAARK_DISPLAY_NAME,
   available: false,
   error: "",
+  bloodwolf_available: false,
+  bloodwolf_error: "",
   portable_default: false,
   economy_version: "v0.3.0",
   placement_version: "v0.1.0",

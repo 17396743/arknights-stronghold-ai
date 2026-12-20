@@ -469,9 +469,10 @@ class TestTier5Adversarial(unittest.TestCase):
         finally:
             safe_rmtree_preserving_junction_targets(tmp_root)
 
-    # ── T5-C2: 完整真实 12 模型仓库环境下冷启动 desktop_app --headless 与 inspect_model 精度 ──
+    # ── T5-C2: 完整真实 12+ 模型仓库环境下冷启动 desktop_app --headless 与 inspect_model / 5 通用展示契约精度 ──
     def test_t5c_desktop_headless_cold_start_with_all_real_models(self) -> None:
         import time
+        from agent.coop_support import UNIVERSAL_ONNX_FILENAMES
         from web_ui import StrongholdWebController
 
         real_models = sorted((MAA_ROOT / "models").glob("*.onnx"))
@@ -479,37 +480,53 @@ class TestTier5Adversarial(unittest.TestCase):
 
         tmp_root = Path(tempfile.mkdtemp(prefix="t5c2_"))
         try:
-            # 1) 验证轻量 SessionOptions 下的 inspect_model / get_meta 对 12 个真实模型的维度识别 100% 准确
+            # 1) 验证冷态 get_meta 的 5 通用模型展示契约（原版 AlphaArk / 血狼多策略 + 3 款最新通用 tiny3）
             with preserve_stronghold_debug_dir(MAA_ROOT / "debug"):
                 wctrl = StrongholdWebController(root_dir=MAA_ROOT)
                 t0 = time.perf_counter()
                 meta = wctrl.get_meta()
                 meta_elapsed = time.perf_counter() - t0
+                inspected_by_name = {fp.name: wctrl.inspect_model(fp) for fp in real_models}
+                inspect_elapsed = time.perf_counter() - t0
             self.assertLess(meta_elapsed, 15.0, f"冷态 get_meta 耗时过长: {meta_elapsed:.3f}s")
+            self.assertLess(inspect_elapsed, 15.0, f"全盘 inspect_model 耗时过长: {inspect_elapsed:.3f}s")
 
+            only_aa = (MAA_ROOT / "alphaark.only").is_file()
             virtual = [m["id"] for m in meta["models"] if m.get("virtual")]
             expected_virtual: list[str] = []
-            if wctrl.get_alphaark_damaztic_status().get("available"):
-                expected_virtual.append("alphaark_damaztic")
-            if wctrl.get_alphaark_bloodwolf_status().get("available"):
-                expected_virtual.append("alphaark_bloodwolf")
             if meta.get("alphaark", {}).get("available"):
                 expected_virtual.append("alphaark")
+            if (not only_aa) and wctrl.get_alphaark_bloodwolf_status().get("available"):
+                expected_virtual.append("alphaark_bloodwolf")
             self.assertEqual(virtual, expected_virtual)
-            models_by_name = {m["name"]: m for m in meta["models"] if not m.get("virtual")}
-            self.assertEqual(len(models_by_name), len(real_models))
-            v7_items = [m for nm, m in models_by_name.items() if nm.endswith("_v7_grid.onnx")]
+            self.assertNotIn("alphaark_damaztic", virtual)
+
+            shown_onnx = {m["name"]: m for m in meta["models"] if not m.get("virtual")}
+            expected_universal = (
+                [] if only_aa else [fn for fn in UNIVERSAL_ONNX_FILENAMES if (MAA_ROOT / "models" / fn).is_file()]
+            )
+            self.assertEqual(set(shown_onnx.keys()), set(expected_universal))
+            self.assertEqual([m["id"] for m in meta["coop_models"]], [m["id"] for m in meta["models"]])
+            for fn in expected_universal:
+                item = shown_onnx[fn]
+                self.assertTrue(item["exists"])
+                self.assertIn(item["obs_dim"], (1227, 2119), f"{fn} obs_dim 异常: {item}")
+                self.assertEqual(item["num_actions"], 56, f"{fn} num_actions 异常: {item}")
+
+            # 2) 验证轻量 SessionOptions / 快速 Protobuf 头解析下 inspect_model 对盘上全部真实模型的维度识别 100% 准确
+            self.assertEqual(len(inspected_by_name), len(real_models))
+            v7_items = [m for nm, m in inspected_by_name.items() if nm.endswith("_v7_grid.onnx")]
             self.assertEqual(len(v7_items), 10)
             for item in v7_items:
                 self.assertTrue(item["exists"])
                 self.assertIn(item["obs_dim"], (1227, 2119), f"{item['name']} obs_dim 异常: {item}")
                 self.assertEqual(item["num_actions"], 56, f"{item['name']} num_actions 异常: {item}")
             for v6_name in ("best.onnx", "ursus_dream6.onnx"):
-                if v6_name in models_by_name:
-                    self.assertEqual(models_by_name[v6_name]["obs_dim"], 879)
-                    self.assertEqual(models_by_name[v6_name]["num_actions"], 28)
+                if v6_name in inspected_by_name:
+                    self.assertEqual(inspected_by_name[v6_name]["obs_dim"], 879)
+                    self.assertEqual(inspected_by_name[v6_name]["num_actions"], 28)
 
-            # 2) 在全新子进程（屏蔽 torch）以真实 12 模型仓库冷启动 desktop_app --headless --port 0
+            # 3) 在全新子进程（屏蔽 torch）以真实 12+ 模型仓库冷启动 desktop_app --headless --port 0
             script = tmp_root / "run_headless_real_models.py"
             script.write_text(
                 "import sys\n"

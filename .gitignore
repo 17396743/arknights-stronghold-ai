@@ -34,6 +34,7 @@ desktop.ini
 /video_showcase/
 /docs/
 /.agents/
+/.codex-attachments/
 
 # 打包压缩包与训练产物
 /dist/

@@ -85,9 +85,15 @@ def test_bare_inference_rejected_and_preset_does_not_take_over(demo):
         b.predict_action()
     with pytest.raises(AlphaArkError):
         b.set_custom_preset({"name": "x"})
-    with pytest.raises(AlphaArkError):
-        b.predict_opening_strategy(["band_amiya"])
+    assert b.predict_opening_strategy(["band_amiya"])[0] == "band_amiya"
     assert b.predict_opening_strategy(["band_amiya", "band_bonus"])[0] == "band_bonus"
+    with pytest.raises(AlphaArkError):
+        b.predict_opening_strategy([])
+    bw = AlphaArkBrain(runner=b.runner, variant="alphaark_bloodwolf")
+    assert bw.predict_opening_strategy(["band_amiya", "band_bonus"])[0] == "band_bonus"
+    assert bw.predict_opening_strategy(["band_amiya"])[0] == "band_amiya"
+    bw.set_strategy("band_amedic")
+    assert bw.env.strategy_id == "band_amedic"
 
 
 @pytest.mark.parametrize("level,left", [(1, 2), (2, 1), (3, 1), (4, 0), (5, 0), (6, 0)])
@@ -906,7 +912,18 @@ def test_alphaark_auto_reconcile_respects_max_heals_and_hard_blocks(demo, monkey
         assert not o._can_auto_reconcile_alphaark(AlphaArkError(msg), {}, 0)
 
     # 2) 可自愈错误超过单回合上限（默认 3 次）后必须安全暂停，避免死循环
-    monkeypatch.setattr(AlphaArkTurn, "step", Mock(side_effect=AlphaArkError("场上 [1, 1] 无法确认占用")))
+    monkeypatch.setattr(
+        AlphaArkTurn,
+        "step",
+        Mock(
+            side_effect=[
+                AlphaArkError("场上 [1, 1] 无法确认占用"),
+                AlphaArkError("场上 [1, 2] 无法确认占用"),
+                AlphaArkError("场上 [1, 3] 无法确认占用"),
+                AlphaArkError("场上 [1, 4] 无法确认占用"),
+            ]
+        ),
+    )
     o._self_heal_alphaark_state = Mock(return_value=True)
     result = o.execute_rest_turn(
         None,
@@ -2821,3 +2838,948 @@ def test_force_continue_reward_fallback_and_manual_command_unpauses(demo, tmp_pa
     assert mc_res["paused"] is False
     assert o._finish_only_round is None and o._force_continue_hits == 0
     assert (570, 290) in device.clicks
+
+
+def test_alphaark_read_and_remove_low_contrast_ice_board_unit_uses_detail_and_triple_verify(demo):
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m11"
+    b.set_map("m11")
+    o.board_unit_records = {(3, 3): "摆渡人", (4, 3): "霜叶"}
+    o.occupied_board_cells = {(3, 3), (4, 3)}
+    o.board_unit_meta = {
+        (3, 3): {"name": "摆渡人", "elite": False, "facing": "right", "equips": ["迅捷作战粮"]},
+        (4, 3): {"name": "霜叶", "elite": False, "facing": "right", "equips": []},
+    }
+    st.money = 11
+    st.remaining_deploy = 0
+
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    t.actor = Mock(w=1280, h=720, history=[])
+    t.st, t.locked = st, set()
+    t.current = Mock(return_value=frame)
+    t._hand = Mock(return_value={4, 6, 7, 9})
+    dep = Mock()
+    # 模拟 m11 冰面上 (3, 3) 摆渡人在 patches 中存在，但 scores 始终漏检该格
+    patch_stub = np.zeros((56, 64), dtype=np.uint8)
+    ice_scan = BoardScan((), {(3, 3): patch_stub, (4, 3): patch_stub}, {(4, 3): 0.91})
+    dep._grid_frame = Mock(return_value=ice_scan)
+    t._deployment = Mock(return_value=dep)
+    o.vision.read_money = Mock(return_value=13)
+    o.vision.read_state = Mock(return_value=SimpleNamespace(remaining_deploy=1))
+    o._check_auto_input = Mock()
+    inspect_seq = iter([
+        DetailPanelReading("摆渡人", "operator", 1.0, elite=0, equips=["迅捷作战粮"], panel_opened=True),
+        DetailPanelReading(None, "operator", 0.0, panel_opened=False),
+    ])
+    o.inspect_point_via_detail = Mock(side_effect=lambda *a, **kw: next(inspect_seq))
+
+    piece = {
+        "name": "摆渡人",
+        "uid": b.board_uid((3, 3)),
+        "cell": [3, 3],
+        "elite": False,
+        "items": [{"name": "迅捷作战粮", "elite": False}],
+    }
+    t._remove(piece, sale=True)
+    assert (3, 3) not in o.board_unit_records
+    t.actor.sell_board_unit.assert_called_once_with(3, 3, shop_expanded=True, unit_name="摆渡人")
+    assert o.inspect_point_via_detail.call_count == 2
+
+    # 1) 拖后详情复核仍看到摆渡人（未真正卖掉）时，严格抛错拒绝记账
+    o.board_unit_records[(3, 3)] = "摆渡人"
+    o.occupied_board_cells.add((3, 3))
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("摆渡人", "operator", 1.0, elite=0, equips=["迅捷作战粮"], panel_opened=True)
+    )
+    with pytest.raises(AlphaArkError, match="离场结果无法确认"):
+        t._remove(piece, sale=True)
+    assert (3, 3) in o.board_unit_records
+
+    # 2) 关闭 click_inspect_uncertain 时，绝不绕过视觉占用校验
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": False})
+    with pytest.raises(AlphaArkError, match="无法确认占用"):
+        t._read(piece)
+
+
+def test_tall_move_rechecks_source_empty_when_below_unit_lights_source_in_final_scan(demo):
+    """tall_move 查落点并关闭详情后，若下方邻格立绘在 final_scan 闪亮原格 source，须实机点查 source 确认为空才放行，否则严格暂停。"""
+    import numpy as np
+    from agent.main import _AutoInputStopped, _BoardDeployment
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m06"
+    b.set_map("m06")
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    corners = (0, 0, 1280, 720)
+    patch_before = np.zeros((56, 64), dtype=np.uint8)
+    patch_after = np.full((56, 64), 120, dtype=np.uint8)
+    patches_before = {(c, r): patch_before for c in range(6) for r in range(4)}
+    patches_after = {
+        (c, r): (patch_after if (c, r) in ((3, 0), (3, 1)) else patch_before)
+        for c in range(6) for r in range(4)
+    }
+    before_scan = BoardScan(corners, patches_before, {(3, 2): 0.92, (3, 3): 0.94})
+    after_scan = BoardScan(corners, patches_after, {(3, 0): 0.68, (3, 1): 0.93, (3, 3): 0.94})
+    # final_scan 里下方 (3, 3) 干员立绘闪亮原格 (3, 2)
+    final_scan_lit_src = BoardScan(corners, patches_after, {(3, 0): 0.68, (3, 1): 0.93, (3, 2): 0.62, (3, 3): 0.94})
+
+    def _run_case(src_rd: DetailPanelReading):
+        o.board_unit_records = {(3, 2): "异客", (3, 3): "水灯心"}
+        o.occupied_board_cells = {(3, 2), (3, 3)}
+        o.board_unit_meta = {
+            (3, 2): {"name": "异客", "elite": False, "facing": "down", "equips": []},
+            (3, 3): {"name": "水灯心", "elite": False, "facing": "right", "equips": []},
+        }
+        actor = Mock(w=1280, h=720)
+        actor._sleep = Mock()
+        o.vision.detect_occupied_bench_slots = Mock(return_value=[])
+        o.vision.read_state = Mock(return_value=SimpleNamespace(remaining_deploy=6))
+        dep = _BoardDeployment(o, object(), device, actor, b, st, 1.0, set(), lambda _s: True)
+        dep.shared_only = False
+        dep._allowed = Mock(return_value=True)
+        dep.frame = Mock(return_value=frame)
+        dep.scan = Mock(return_value=(frame, []))
+        dep.last_scan_frame = frame
+        dep._remaining = Mock(return_value=6)
+        scans = iter([before_scan, after_scan, after_scan, final_scan_lit_src, final_scan_lit_src])
+        dep._grid_frame = Mock(side_effect=lambda *_a, **_kw: next(scans, final_scan_lit_src))
+        # 跳过落格前空位视觉阻塞
+        dep._board_before_place = Mock(return_value=(frame, before_scan, []))
+        calls = []
+
+        def fake_inspect(_ctx, _ctrl, _act, _pt, **kw):
+            lbl = kw.get("label", "")
+            calls.append((lbl, kw.get("before_image")))
+            if "落点核对" in lbl:
+                return DetailPanelReading("异客", "operator", 1.0, elite=0, equips=[], panel_opened=True)
+            if "源格空位复核" in lbl:
+                return src_rd
+            raise AssertionError(f"unexpected {lbl}")
+
+        o.inspect_point_via_detail = Mock(side_effect=fake_inspect)
+        return dep.place(None, "异客", (3, 1), "down", source=(3, 2)), calls
+
+    # 1) 正例：实机补查源格 (3, 2) 严格返回空（panel_opened=False, name=None），且 before_image=None 使用新鲜帧 -> 放行
+    (landed, _, _), calls = _run_case(DetailPanelReading(None, "operator", 0.0, panel_opened=False))
+    assert landed == (3, 1)
+    assert any("源格空位复核(3, 2)" in lbl and before_img is None for lbl, before_img in calls)
+
+    # 2) 反例：实机补查源格 (3, 2) 仍显示有详情（panel_opened=True）-> 严格安全暂停，绝不放行
+    with pytest.raises(_AutoInputStopped, match="仍有角色详情"):
+        _run_case(DetailPanelReading(None, "operator", 0.0, panel_opened=True))
+
+
+def test_confirm_retries_unconfirmed_elite_and_blocks_sale_when_same_name_has_elite(demo):
+    o, b, _, st, device = demo
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    t.actor = Mock(_sleep=Mock())
+    o.board_unit_meta = {}
+    o.live_bench_meta = {
+        0: {"name": "华法琳", "elite": True, "equips": []},
+        1: {"name": "华法琳", "elite": False, "equips": []},
+    }
+    piece_elite = {"name": "华法琳", "slot": 0, "elite": True, "uid": 11, "items": []}
+    piece_normal = {"name": "华法琳", "slot": 1, "elite": False, "uid": 12, "items": []}
+
+    # 1) 首帧等级缺失(elite=None)、重试读出精锐(LV60) -> 正常通过
+    reads = iter([
+        DetailPanelReading("华法琳", "operator", 1.0, elite=None, level=None, panel_opened=True),
+        DetailPanelReading("华法琳", "operator", 1.0, elite=1, level=60, panel_opened=True),
+    ])
+    t._read = Mock(side_effect=lambda *_a, **_kw: next(reads))
+    rd = t._confirm(piece_elite, sale=True)
+    assert rd.elite == 1 and rd.level == 60
+    assert t._read.call_count == 2
+
+    # 2) 反例：同名存在精锐华法琳，卖出记为普通(elite=False)的 #1 时，重读仍 elite=None -> 严禁盲卖
+    t._read = Mock(return_value=DetailPanelReading("华法琳", "operator", 1.0, elite=None, level=None, panel_opened=True))
+    with pytest.raises(AlphaArkError, match="期望精锐=False, 实读精锐=None"):
+        t._confirm(piece_normal, sale=True)
+    assert t._read.call_count == 2
+
+    # 3) 反例：实读等级明确与账本精锐冲突(LV60 vs 期望普通) -> 严格拒绝
+    t._read = Mock(return_value=DetailPanelReading("华法琳", "operator", 1.0, elite=1, level=60, panel_opened=True))
+    with pytest.raises(AlphaArkError, match="期望精锐=False, 实读精锐=1, 等级=60"):
+        t._confirm(piece_normal, sale=True)
+
+
+def test_self_heal_reconcile_rejects_unconfirmed_elite_for_old_elite_or_duplicate_name(demo):
+    from agent.actions import NativeMaaActions
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m02"
+    b.set_map("m02")
+    st.round_num = 15
+    st.remaining_deploy = 7  # cap=8 -> expected=1
+    st.money = 2
+    o.board_unit_records = {(2, 0): "风絮"}
+    o.occupied_board_cells = {(2, 0)}
+    o.board_unit_meta = {(2, 0): {"name": "风絮", "elite": False, "facing": "right", "equips": []}}
+    o.live_bench_slots = [(0, "华法琳"), (1, "华法琳")]
+    o.live_bench_meta = {
+        0: {"name": "华法琳", "elite": True, "equips": []},
+        1: {"name": "华法琳", "elite": False, "equips": []},
+    }
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False)
+    actor._sleep = Mock()
+    o.vision.recognize_board_map = Mock(return_value=("m02", 0.99, 0.2))
+    o.vision.rank_board_candidates = Mock(return_value=[(2, 0)])
+    o.vision.read_state = Mock(return_value=st)
+    o._scan_bench_slots_safe = Mock(return_value=[0, 1])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+    o._last_equip_readings = []
+
+    # 1) 反例（复现 R15 华法琳死循环）：整备 #0 华法琳重查仍 elite=None，必须诚实返回 False 退出，不得沿用旧 True 假装自愈成功
+    def inspect_unconfirmed(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        if "场上" in lbl:
+            return DetailPanelReading("风絮", "operator", 1.0, elite=0, level=1, panel_opened=True)
+        if "#0" in lbl:
+            return DetailPanelReading("华法琳", "operator", 1.0, elite=None, level=None, panel_opened=True)
+        return DetailPanelReading("华法琳", "operator", 1.0, elite=0, level=1, panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=inspect_unconfirmed)
+    ok_bad = o._self_heal_alphaark_state(
+        object(), device, actor, b, 1.0, set(), 15, reason="华法琳精英状态不符", heal_idx=1,
+    )
+    assert ok_bad is False
+
+    # 2) 正例：整备 #0 华法琳重查明确读出 LV60(elite=1)、#1 读出 LV1(elite=0) -> 与 _confirm 同口径成功自愈
+    def inspect_confirmed(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        if "场上" in lbl:
+            return DetailPanelReading("风絮", "operator", 1.0, elite=0, level=1, panel_opened=True)
+        if "#0" in lbl:
+            return DetailPanelReading("华法琳", "operator", 1.0, elite=1, level=60, panel_opened=True)
+        return DetailPanelReading("华法琳", "operator", 1.0, elite=0, level=1, panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=inspect_confirmed)
+    ok_good = o._self_heal_alphaark_state(
+        object(), device, actor, b, 1.0, set(), 15, reason="华法琳精英状态不符", heal_idx=1,
+    )
+    assert ok_good is True
+    assert o.live_bench_meta[0]["elite"] is True
+    assert o.live_bench_meta[1]["elite"] is False
+
+
+def test_resume_roster_blocks_unconfirmed_elite_on_duplicate_name_or_old_elite(demo):
+    from agent.actions import NativeMaaActions
+    from agent.main import _AutoInputStopped
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m02"
+    b.set_map("m02")
+    o.board_unit_records.clear()
+    o.occupied_board_cells.clear()
+    o.board_unit_meta.clear()
+    st.round_num = 15
+    st.remaining_deploy = 7  # expected=1
+
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False)
+    actor._sleep = Mock()
+    o.vision.recognize_board_map = Mock(return_value=("m02", 0.99, 0.2))
+    o.vision.rank_board_candidates = Mock(return_value=[(1, 1)])
+    o.vision.read_state = Mock(return_value=st)
+    o._scan_bench_slots_safe = Mock(return_value=[0])
+    o._scan_equip_slots_safe = Mock(return_value=[])
+
+    # 同名两只华法琳（场上 + 整备），其中场上那只重查后仍无法读出等级(elite=None) -> 必须安全暂停，不能静默落成 False
+    def inspect_dup(_ctx, _ctrl, _act, _pt, **kw):
+        lbl = kw.get("label", "")
+        if "场上" in lbl:
+            return DetailPanelReading("华法琳", "operator", 1.0, elite=None, level=None, panel_opened=True)
+        return DetailPanelReading("华法琳", "operator", 1.0, elite=0, level=1, panel_opened=True)
+
+    o.inspect_point_via_detail = Mock(side_effect=inspect_dup)
+    with pytest.raises(_AutoInputStopped, match="无法从详情栏等级确认精锐状态"):
+        o._recover_missing_roster(object(), device, actor, b, st, device.image, 1.0, set())
+    assert o.read_manual_control()["paused"]
+
+
+def test_mimic_substance_syncs_live_elite_upgrade_and_consumes_merged_bench_slot(demo):
+    import numpy as np
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.board_unit_records = {(3, 2): "迷迭香"}
+    o.occupied_board_cells = {(3, 2)}
+    o.board_unit_meta = {(3, 2): {"name": "迷迭香", "elite": False, "facing": "left", "equips": []}}
+    o.live_bench_slots = [(3, "迷迭香")]
+    o.live_bench_meta = {3: {"name": "迷迭香", "elite": False, "equips": []}}
+
+    t = AlphaArkTurn(o, b, object(), device, 1, [])
+    after_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    # 模拟拟态物质触发三合一：整备 #3 迷迭香消失，场上 (3,2) 迷迭香实机详情升级为 LV60 (elite=1)
+    t._hand = Mock(return_value=set())
+    t._read = Mock(return_value=DetailPanelReading("迷迭香", "operator", 1.0, elite=1, level=60, panel_opened=True))
+
+    t._sync_consumable_elite_upgrade(
+        "拟态物质",
+        {"name": "拟态物质", "elite": False, "slot": 4},
+        {"name": "迷迭香", "elite": False, "slot": 3},
+        after_img,
+        pre_normal_board=[(3, 2)],
+        pre_normal_bench=[3],
+    )
+    assert o.board_unit_meta[(3, 2)]["elite"] is True
+    assert 3 not in o.live_bench_meta
+    assert all(s != 3 for s, _ in o.live_bench_slots)
+
+
+def test_remove_board_recall_and_sale_with_above_empty_vanish_and_special_terrain(demo):
+    """复现 M03 R12 撤回(4,1)与 R10 卖出(5,1)：上方空位角标随离场熄灭、原格因下方遮挡或高台/特殊地形仍亮时可靠确认。"""
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m03"
+    b.set_map("m03")
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    # 1) 正例：M03 R12 撤回 (4,1)「艾雅法拉」——上方空位 (4,0) 被立绘点亮后随离场熄灭，下方 (4,2) 站着卡涅利安使 (4,1) 仍亮
+    o.board_unit_records = {(4, 1): "艾雅法拉", (4, 2): "卡涅利安"}
+    o.occupied_board_cells = {(4, 1), (4, 2)}
+    o.board_unit_meta = {
+        (4, 1): {"name": "艾雅法拉", "elite": False, "facing": "down", "equips": []},
+        (4, 2): {"name": "卡涅利安", "elite": True, "facing": "right", "equips": []},
+    }
+    st.money = 14
+    st.remaining_deploy = 0
+
+    t = AlphaArkTurn(o, b, object(), device, 1.0, set())
+    t.actor = Mock(w=1280, h=720, history=[])
+    t.st = st
+    t.current = Mock(return_value=frame)
+    t._confirm = Mock()
+    # 撤回前整备 {2}，撤回后稳定新增 #9
+    hand_seq = iter([{2}, {2, 9}, {2, 9}])
+    t._hand = Mock(side_effect=lambda _im: next(hand_seq, {2, 9}))
+    dep = Mock()
+    scan_seq = iter([
+        BoardScan((), {}, {(4, 0): 0.77, (4, 1): 0.78, (4, 2): 0.99}),
+        BoardScan((), {}, {(4, 1): 0.55, (4, 2): 0.99}),
+        BoardScan((), {}, {(4, 1): 0.54, (4, 2): 0.99}),
+    ])
+    dep._grid_frame = Mock(side_effect=lambda _im: next(scan_seq, BoardScan((), {}, {(4, 1): 0.54, (4, 2): 0.99})))
+    t._deployment = Mock(return_value=dep)
+    o.vision.read_state = Mock(return_value=SimpleNamespace(remaining_deploy=1))
+    o._check_auto_input = Mock()
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading(None, "terrain_platform", 0.0, panel_opened=False)
+    )
+
+    piece_r12 = {"name": "艾雅法拉", "uid": b.board_uid((4, 1)), "cell": [4, 1], "elite": False, "items": []}
+    t._remove(piece_r12, sale=False)
+    assert (4, 1) not in o.board_unit_records
+    t.actor.recall_from_board.assert_called_once()
+    o.inspect_point_via_detail.assert_called_once()
+
+    # 2) 正例：无下方占格的 m03 射击台(5,1) & m06 特殊地形沼泽(4,1) 卖出后原格因地形仍亮，经余额+名额+详情空位确认
+    for map_id, cell, rd_empty in (
+        ("m03", (5, 1), DetailPanelReading(None, "terrain_platform", 0.0, panel_opened=False)),
+        ("m06", (4, 1), DetailPanelReading(None, "operator", 0.0, panel_opened=False)),
+    ):
+        o.match_map_id = map_id
+        b.set_map(map_id)
+        o.board_unit_records = {cell: "卡达"}
+        o.occupied_board_cells = {cell}
+        o.board_unit_meta = {cell: {"name": "卡达", "elite": True, "facing": "down", "equips": []}}
+        st.money = 5
+        st.remaining_deploy = 0
+        t2 = AlphaArkTurn(o, b, object(), device, 1.0, set())
+        t2.actor = Mock(w=1280, h=720, history=[])
+        t2.st = st
+        t2.current = Mock(return_value=frame)
+        t2._confirm = Mock()
+        t2._hand = Mock(return_value={2})
+        dep2 = Mock()
+        dep2._grid_frame = Mock(return_value=BoardScan((), {}, {cell: 0.62}))
+        t2._deployment = Mock(return_value=dep2)
+        o.vision.read_money = Mock(return_value=6)
+        o.vision.read_state = Mock(return_value=SimpleNamespace(remaining_deploy=1))
+        o.inspect_point_via_detail = Mock(return_value=rd_empty)
+
+        piece_sp = {"name": "卡达", "uid": b.board_uid(cell), "cell": list(cell), "elite": True, "items": []}
+        t2._remove(piece_sp, sale=True)
+        assert cell not in o.board_unit_records
+        t2.actor.sell_board_unit.assert_called_once()
+        o.inspect_point_via_detail.assert_called_once()
+
+
+def test_remove_board_rejects_unexplained_lit_real_unit_bad_rem_and_unrelated_changes(demo):
+    """严格守住全部反例：真实占格、未知弹窗、无关格增删、上方真干员消失、名额不可靠、普通无遮挡地面格、帧间闪动均必须拒绝且不重放。"""
+    import numpy as np
+    from agent.vision import BoardScan
+
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o.match_map_id = "m03"
+    b.set_map("m03")
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    o._check_auto_input = Mock()
+
+    def _run_case(
+        *,
+        src=(4, 1),
+        board_records=None,
+        before_scores=None,
+        after_scans=None,
+        sale=True,
+        money_after=13,
+        rem_before=0,
+        rem_after=1,
+        detail_rd=None,
+    ):
+        o.board_unit_records = dict(board_records or {src: "艾雅法拉", (src[0], src[1] + 1): "卡涅利安"})
+        o.occupied_board_cells = set(o.board_unit_records)
+        o.board_unit_meta = {
+            c: {"name": nm, "elite": False, "facing": "right", "equips": []}
+            for c, nm in o.board_unit_records.items()
+        }
+        st.money = 12
+        st.remaining_deploy = rem_before
+        t = AlphaArkTurn(o, b, object(), device, 1.0, set())
+        t.actor = Mock(w=1280, h=720, history=[])
+        t.st = st
+        t.current = Mock(return_value=frame)
+        t._confirm = Mock()
+        if sale:
+            t._hand = Mock(return_value={2})
+        else:
+            hs = iter([{2}, {2, 9}, {2, 9}, {2, 9}, {2, 9}, {2, 9}, {2, 9}])
+            t._hand = Mock(side_effect=lambda _im: next(hs, {2, 9}))
+        dep = Mock()
+        scans = [BoardScan((), {}, dict(before_scores))] + [BoardScan((), {}, dict(s)) for s in after_scans]
+        scan_it = iter(scans)
+        dep._grid_frame = Mock(side_effect=lambda _im: next(scan_it, scans[-1]))
+        t._deployment = Mock(return_value=dep)
+        o.vision.read_money = Mock(return_value=money_after)
+        o.vision.read_state = Mock(return_value=SimpleNamespace(remaining_deploy=rem_after))
+        o.inspect_point_via_detail = Mock(
+            return_value=detail_rd or DetailPanelReading(None, "terrain_platform", 0.0, panel_opened=False)
+        )
+        piece = {"name": o.board_unit_records[src], "uid": b.board_uid(src), "cell": list(src), "elite": False, "items": []}
+        with pytest.raises(AlphaArkError, match="离场结果无法确认"):
+            t._remove(piece, sale=sale)
+        # 绝不重放拖动且不删除原格账本
+        assert src in o.board_unit_records
+        if sale:
+            t.actor.sell_board_unit.assert_called_once()
+        else:
+            t.actor.recall_from_board.assert_called_once()
+        return o.inspect_point_via_detail.call_count
+
+    # 反例 1：上方 (4,0) 实际站着真干员却消失 -> 不属于 allow_vanish，绝不放行
+    assert _run_case(
+        src=(4, 1),
+        board_records={(4, 0): "纯烬艾雅法拉", (4, 1): "艾雅法拉", (4, 2): "卡涅利安"},
+        before_scores={(4, 0): 0.9, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(4, 1): 0.6, (4, 2): 0.95}],
+    ) == 0
+
+    # 反例 2：无关格 (2,2) 消失 -> 绝不放行
+    assert _run_case(
+        src=(4, 1),
+        board_records={(2, 2): "陨星", (4, 1): "艾雅法拉", (4, 2): "卡涅利安"},
+        before_scores={(2, 2): 0.9, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(4, 1): 0.6, (4, 2): 0.95}],
+    ) == 0
+
+    # 反例 3：无关陌生格 (0,2) 新增亮起 -> 绝不放行
+    assert _run_case(
+        src=(4, 1),
+        before_scores={(4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(0, 2): 0.7, (4, 1): 0.6, (4, 2): 0.95}],
+    ) == 0
+
+    # 反例 4：剩余部署名额读数不可靠（None 或未 +1）-> 绝不弱化名额约束
+    assert _run_case(
+        src=(4, 1),
+        before_scores={(4, 0): 0.75, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(4, 1): 0.6, (4, 2): 0.95}],
+        rem_after=None,
+    ) == 0
+    assert _run_case(
+        src=(4, 1),
+        before_scores={(4, 0): 0.75, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(4, 1): 0.6, (4, 2): 0.95}],
+        rem_after=0,
+    ) == 0
+
+    # 反例 5：卖出余额未增长 -> 绝不放行
+    assert _run_case(
+        src=(4, 1),
+        before_scores={(4, 0): 0.75, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(4, 1): 0.6, (4, 2): 0.95}],
+        money_after=12,
+    ) == 0
+
+    # 反例 6：普通无遮挡地面格 (4,2)（下方 (4,3) 无人且非特殊/高台地形）仍亮 -> 绝不放宽普通地面格
+    assert _run_case(
+        src=(4, 2),
+        board_records={(4, 2): "玛恩纳"},
+        before_scores={(4, 2): 0.95},
+        after_scans=[{(4, 2): 0.80}],
+    ) == 0
+
+    # 反例 7：帧间 visible 来回闪动从未连续两帧一致 -> 绝不仓促通过
+    assert _run_case(
+        src=(4, 1),
+        before_scores={(4, 0): 0.75, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[
+            {(4, 0): 0.75, (4, 1): 0.6, (4, 2): 0.95},
+            {(4, 1): 0.6, (4, 2): 0.95},
+            {(4, 0): 0.75, (4, 1): 0.6, (4, 2): 0.95},
+            {(4, 1): 0.6, (4, 2): 0.95},
+            {(4, 0): 0.75, (4, 1): 0.6, (4, 2): 0.95},
+            {(4, 1): 0.6, (4, 2): 0.95},
+        ],
+    ) == 0
+
+    # 反例 8：详情空位核对看到真实占格或未知弹窗(panel_opened=True, name=None) -> 必须拦截
+    assert _run_case(
+        src=(4, 1),
+        before_scores={(4, 0): 0.75, (4, 1): 0.8, (4, 2): 0.95},
+        after_scans=[{(4, 1): 0.6, (4, 2): 0.95}],
+        detail_rd=DetailPanelReading(None, "operator", 0.0, panel_opened=True),
+    ) == 1
+
+
+def test_current_allow_promo_handles_jixing_sale_promo_and_guards_invalid_states(demo):
+    """卖出吉星触发免费三选一时，AlphaArkTurn.current(allow_promo=True) 须先校验同回合晋升态并绕过 same_rest 拒绝，同时拦住错回合/战斗/就绪。"""
+    import numpy as np
+    from agent.vision import BoardScan
+    from test_live_guards import screen
+
+    o, b, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[4, 4] = (20, 30, 40)
+    device.image = frame
+    cur_st = screen(round_num=6, is_rest_phase=True, is_ready=False, is_battle=False,
+                    in_promo_pick=False, shop_expanded=True, money=10, remaining_deploy=2)
+
+    def strict_same_rest(check):
+        return bool(
+            check.is_rest_phase
+            and not check.is_ready
+            and not check.in_promo_pick
+            and "不足" not in check.raw_ready
+            and not check.is_battle
+        )
+
+    t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t.actor = Mock(w=1280, h=720, dry_run=False, _sleep=Mock())
+    t.st, t.locked, t.same_rest = cur_st, set(), strict_same_rest
+    t.check = Mock()
+    o.vision.has_detail_panel = Mock(return_value=False)
+
+    promo_ok = screen(round_num=6, is_rest_phase=True, is_ready=False, is_battle=False,
+                      in_promo_pick=True, shop_expanded=False, raw_ready="准备就绪")
+    o.vision.read_state = Mock(return_value=promo_ok)
+    got = t.current(wait_expand=True, allow_promo=True)
+    assert got is frame
+    assert t._last_current_promo is True
+
+    # allow_promo=False 遇到晋升页仍须拒绝
+    with pytest.raises(AlphaArkError, match="发生变化"):
+        t.current(wait_expand=True, allow_promo=False)
+
+    # 非法晋升态（错回合 / 已就绪 / 战斗中 / 部署不足 / 非休整）全部拒绝
+    for bad_st in (
+        screen(round_num=7, is_rest_phase=True, in_promo_pick=True),
+        screen(round_num=6, is_rest_phase=True, is_ready=True, in_promo_pick=True),
+        screen(round_num=6, is_rest_phase=True, is_battle=True, in_promo_pick=True),
+        screen(round_num=6, is_rest_phase=True, raw_ready="部署位不足", in_promo_pick=True),
+        screen(round_num=6, is_rest_phase=False, in_promo_pick=True),
+    ):
+        o.vision.read_state = Mock(return_value=bad_st)
+        with pytest.raises(AlphaArkError, match="发生变化"):
+            t.current(wait_expand=True, allow_promo=True)
+
+    # 端到端 _remove 卖出吉星后连读两帧晋升页：正常记账离场且不抛异常
+    src = (2, 1)
+    o.match_map_id = "m10"
+    o.board_unit_records = {src: "吉星"}
+    o.occupied_board_cells = {src}
+    o.board_unit_meta = {src: {"name": "吉星", "elite": False, "equips": [], "equip_items": []}}
+    b.record = Mock()
+    t._confirm = Mock(return_value=DetailPanelReading("吉星", "operator", 0.99, elite=0, panel_opened=True))
+    t._hand = Mock(return_value=set())
+    dep = Mock(_grid_frame=Mock(return_value=BoardScan((), {}, {src: 0.9})))
+    t._deployment = Mock(return_value=dep)
+    o.vision.read_state = Mock(side_effect=[cur_st, promo_ok, promo_ok])
+    piece = {"name": "吉星", "uid": b.board_uid(src), "cell": list(src), "elite": False, "items": []}
+    t._remove(piece, sale=True)
+    assert src not in o.board_unit_records
+    b.record.assert_called_once_with("sell", uid=piece["uid"], dest=None)
+
+
+def test_alphaark_full_equip_syncs_to_owner_across_turns_and_migrates_on_reposition(demo):
+    """AlphaArk 触发满装替换关窗后须同步 owner._confirmed_full_equip_cells，跨回合生效且换位时随干员迁移。"""
+    import numpy as np
+    from agent.alphaark_live import _EQUIP_REJECTED
+    from agent.alphaark_policy import Choice, Seat
+
+    o, b, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (15, 25, 35)
+    device.image = frame
+    b.gear = b.gear | frozenset({"变形同构体", "维式重锤", "盟约之币"})
+    o._write_manual_control({**o.read_manual_control(), "auto_equip": True})
+
+    src = (2, 1)
+    dest = (5, 1)
+    o.board_unit_records = {src: "隐德来希"}
+    o.occupied_board_cells = {src}
+    o.board_unit_meta = {src: {"name": "隐德来希", "elite": False, "facing": "right", "equips": [], "equip_items": []}}
+    o._confirmed_full_equip_cells.clear()
+    o._inspected_equip_cache = {
+        0: DetailPanelReading("变形同构体", "equipment", 0.95, panel_opened=True),
+        1: DetailPanelReading("盟约之币", "equipment", 0.95, panel_opened=True),
+    }
+    o._last_detected_equip_occ = [0, 1]
+
+    t1 = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t1.actor = Mock(w=1280, h=720, dry_run=False)
+    t1.st, t1.locked, t1.same_rest = st, set(), lambda s: True
+    t1.check = Mock()
+    t1.current = Mock(return_value=frame)
+    t1._bag = Mock(return_value={0, 1})
+    t1._confirm = Mock(return_value=DetailPanelReading("隐德来希", "operator", 0.96, elite=0, panel_opened=True))
+
+    def fake_drag(*_a, **_kw):
+        o._last_equip_replace_dismissed = True
+        o._last_equip_drag_occluded_after = False
+        return frame, [0, 1]
+
+    o._checked_equip_drag = Mock(side_effect=fake_drag)
+    o._inspect_equip_slot_via_detail = Mock(
+        return_value=DetailPanelReading("变形同构体", "equipment", 0.95, panel_opened=True)
+    )
+
+    uid_src = b.board_uid(src)
+    tgt = {"name": "隐德来希", "uid": uid_src, "cell": list(src), "elite": False, "items": []}
+    eq_perm = {"slot": 0, "name": "变形同构体", "elite": False}
+    assert t1._equip(eq_perm, tgt) is _EQUIP_REJECTED
+    assert uid_src in t1._full_equip_targets
+    assert src in o._confirmed_full_equip_cells
+
+    # 模拟进入下一回合的新 AlphaArkTurn（_full_equip_targets 为空），step() 仍须从 owner._confirmed_full_equip_cells 合并屏蔽永久装备
+    t2 = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t2.check = Mock()
+    t2._snapshot = Mock()
+    seat = Seat(state={
+        "round": 13, "board": [], "bench": [], "bag": [], "tiles": [[2, 1, False], [5, 1, False]],
+        "unknown_bench": [], "unknown_bag": [], "promo": False, "free": 0,
+    })
+    seat.add("board", {"name": "隐德来希", "uid": uid_src, "cell": list(src), "dir": "right", "elite": False, "items": []})
+    seat.add("bag", {"name": "变形同构体", "slot": 0, "uid": 300, "elite": False})
+    seat.add("bag", {"name": "盟约之币", "slot": 1, "uid": 301, "elite": False})
+    b.observe = Mock(return_value=seat)
+    captured = {}
+
+    def fake_decide(_seat, _st, **kw):
+        captured["rejected"] = set(kw.get("rejected_equips") or ())
+        b.last_decision = {"reason": "test", "rank": 1, "logit": 1.0}
+        return Choice("end", "结束", {})
+
+    b.decide = Mock(side_effect=fake_decide)
+    t2._reposition = Mock()
+    t2.step(Mock(w=1280, h=720, dry_run=False, history=[]), st, frame, set(), set(), "m11", lambda s: True)
+    assert (0, uid_src) in captured["rejected"]
+    assert (1, uid_src) not in captured["rejected"]
+
+    # _reposition 将满装干员从 (2,1) 换位至 (5,1) 后，owner._confirmed_full_equip_cells 与 _full_equip_targets 同步迁移
+    t3 = AlphaArkTurn(o, b, object(), device, 1.0, [])
+    t3.actor = Mock(w=1280, h=720, dry_run=False)
+    t3.st, t3.locked, t3.same_rest = st, set(), lambda s: True
+    t3.check = Mock()
+    t3._snapshot = Mock()
+    t3._full_equip_targets.add(uid_src)
+    b.layout = Mock(return_value={
+        "source": "model", "scored": 1,
+        "plan": [{"uid": uid_src, "cell": list(dest), "dir": "left"}],
+    })
+    dep = Mock(place=Mock(return_value=(dest, None, None)), move_blocked="", visual_blocks=Mock(return_value=set()))
+    t3._deployment = Mock(return_value=dep)
+    t3._reposition(seat)
+
+    uid_dest = b.board_uid(dest)
+    assert src not in o._confirmed_full_equip_cells
+    assert dest in o._confirmed_full_equip_cells
+    assert uid_src not in t3._full_equip_targets
+    assert uid_dest in t3._full_equip_targets
+
+
+def test_board_verify_high_risk_skips_clean_and_verifies_risky_cells(demo):
+    """high_risk 模式跳过干净确认格，保留 full 全量行为，并对高危/传播格精准回核。"""
+    import numpy as np
+    from agent.alphaark_policy import Seat
+
+    o, b, _r, _st0, device = demo
+    st = screen(round_num=6, money=10, remaining_deploy=2)
+    fake_brain = SimpleNamespace(
+        env=SimpleNamespace(deploy_cap=4),
+        board_uid=b.board_uid,
+        record=b.record,
+        gear=b.gear,
+        layout=None,
+    )
+    b_orig = b
+    b = fake_brain
+
+    def _make_turn():
+        t = AlphaArkTurn(o, b, object(), device, 1.0, [])
+        t.actor = Mock(w=1280, h=720, dry_run=False)
+        t.st, t.locked, t.same_rest = st, set(), lambda s: True
+        t.check = Mock()
+        t._snapshot = Mock()
+        return t
+
+    # 1) 干净的 _field / _reposition / _remove 全部标 high_risk=False
+    o._write_manual_control({
+        **o.DEFAULT_MANUAL_CONTROL,
+        "click_inspect_uncertain": True,
+        "board_verify_mode": "high_risk",
+    })
+    o.board_unit_records = {(1, 1): "卡达", (2, 1): "灰喉"}
+    o.occupied_board_cells = {(1, 1), (2, 1)}
+    o.board_unit_meta = {
+        (1, 1): {"name": "卡达", "elite": False, "facing": "right", "equips": [], "equip_items": []},
+        (2, 1): {"name": "灰喉", "elite": False, "facing": "right", "equips": [], "equip_items": []},
+    }
+    o.live_bench_slots = [(0, "异客")]
+    o.live_bench_meta = {0: {"name": "异客", "elite": False, "source": "buy", "inspect_status": "confirmed"}}
+    o.inspect_point_via_detail = Mock(
+        return_value=DetailPanelReading("异客", "operator", 0.99, panel_opened=True, elite=0)
+    )
+    t = _make_turn()
+    clean_dep = SimpleNamespace(
+        place=Mock(side_effect=lambda slot, nm, dest, face, **kw: (dest, [], None)),
+        last_place_risk_reasons=(),
+        last_place_extra_risk_cells=(),
+        move_blocked="",
+        visual_blocks=Mock(return_value=set()),
+    )
+    t._deployment = Mock(return_value=clean_dep)
+    t._field({"slot": 0, "name": "异客", "uid": 1001, "elite": False, "items": []}, {"cell": [3, 1], "dir": "right"})
+    # 模拟干净换位 (1,1) -> (4,1)
+    seat = Seat(state={
+        "round": 6, "board": [], "bench": [], "bag": [], "tiles": [[1, 1, False], [4, 1, False]],
+        "unknown_bench": [], "unknown_bag": [], "promo": False, "free": 0,
+    })
+    uid_k = b.board_uid((1, 1))
+    seat.add("board", {"name": "卡达", "uid": uid_k, "cell": [1, 1], "dir": "right", "elite": False, "items": []})
+    b.layout = Mock(return_value={"source": "model", "scored": 1, "plan": [{"uid": uid_k, "cell": [4, 1], "dir": "left"}]})
+    t._reposition(seat)
+    # 模拟干净离场 (2,1)
+    t._vacate((2, 1), high_risk=False, risk_reason="")
+
+    assert len(o._pending_board_verify) == 4
+    assert all(not info["high_risk"] for info in o._pending_board_verify.values())
+    # 人口一致：deploy_cap=4, remaining=1 -> hud=3, ledger=3 ((3,1),(4,1) + 若再加1)
+    o.board_unit_records[(0, 1)] = "夏栎"
+    o.occupied_board_cells.add((0, 1))
+    res = o._verify_operated_board_cells(
+        object(), device, t.actor, np.zeros((720, 1280, 3), dtype=np.uint8),
+        shop_expanded=True, round_num=6, brain=b, remaining_deploy=1,
+    )
+    assert res["checked"] == 0
+    assert o.inspect_point_via_detail.call_count == 0
+    assert o._pending_board_verify == {}
+    assert o._last_board_verify_summary["skipped_clean"] == 4
+    assert o._last_board_verify_summary["mode"] == "high_risk"
+
+    # 2) full 模式维持原有全量回核行为
+    o._write_manual_control({
+        **o.DEFAULT_MANUAL_CONTROL,
+        "click_inspect_uncertain": True,
+        "board_verify_mode": "full",
+    })
+    o._mark_board_cell_operated((3, 1), "异客", op_kind="alphaark", round_num=6, high_risk=False)
+    o.inspect_point_via_detail.reset_mock()
+    res_full = o._verify_operated_board_cells(
+        object(), device, t.actor, np.zeros((720, 1280, 3), dtype=np.uint8),
+        shop_expanded=True, round_num=6, brain=b, remaining_deploy=1,
+    )
+    assert res_full["checked"] == 1
+    assert o.inspect_point_via_detail.call_count == 1
+
+    # 3) high_risk 模式下：无害消耗品不标高危；简易通讯机单格标记且换位单向迁移（旧格/中转格不留红）；
+    #    tall_move 仅波及上方格 (4,0) 在后续无 detail_verified 落子时标红，且不连锁传染。
+    o._write_manual_control({
+        **o.DEFAULT_MANUAL_CONTROL,
+        "click_inspect_uncertain": True,
+        "board_verify_mode": "high_risk",
+    })
+    o._pending_board_verify.clear()
+    o._turn_risk_cells.clear()
+    o.board_unit_records = {(5, 0): "镜匠", (3, 2): "云迹", (2, 1): "卡达"}
+    o.occupied_board_cells = {(5, 0), (3, 2), (2, 1)}
+    o.board_unit_meta = {
+        (5, 0): {"name": "镜匠", "elite": False, "facing": "right", "equips": [], "equip_items": []},
+        (3, 2): {"name": "云迹", "elite": False, "facing": "right", "equips": [], "equip_items": []},
+        (2, 1): {"name": "卡达", "elite": False, "facing": "right", "equips": [], "equip_items": []},
+    }
+    o._inspected_equip_cache[0] = DetailPanelReading("简易通讯机", "equipment", 0.99, panel_opened=True)
+    o._equip_inspect_status[0] = "confirmed"
+    o._inspected_equip_cache[1] = DetailPanelReading("盟约之币", "equipment", 0.99, panel_opened=True)
+    o._equip_inspect_status[1] = "confirmed"
+    o._last_detected_equip_occ = [0, 1]
+    o._checked_equip_drag = Mock(return_value=(np.zeros((720, 1280, 3), dtype=np.uint8), []))
+    t2 = _make_turn()
+    t2._confirm = Mock(return_value=DetailPanelReading("镜匠", "operator", 0.99, panel_opened=True, elite=0))
+    t2.current = Mock(return_value=np.zeros((720, 1280, 3), dtype=np.uint8))
+    t2._bag = Mock(return_value={0, 1})
+    uid_m = b.board_uid((5, 0))
+    uid_k2 = b.board_uid((2, 1))
+    # 3a) 无害消耗品「盟约之币」不应标高危
+    t2._equip({"slot": 1, "name": "盟约之币", "elite": False},
+              {"name": "卡达", "uid": uid_k2, "cell": [2, 1], "elite": False, "items": []})
+    assert (2, 1) not in o._pending_board_verify
+    assert (2, 1) not in o._turn_risk_cells
+    # 3b) 「简易通讯机」（TARGET_ITEMS）仅标 (5,0) 单格高危，不写入 _turn_risk_cells
+    t2._equip({"slot": 0, "name": "简易通讯机", "elite": False},
+              {"name": "镜匠", "uid": uid_m, "cell": [5, 0], "elite": False, "items": []})
+    assert (5, 0) not in o._turn_risk_cells
+    assert o._pending_board_verify[(5, 0)]["high_risk"] is True
+    assert o._pending_board_verify[(5, 0)]["risk_reason"] == "consumable:简易通讯机"
+
+    # 3c) 镜匠从 (5,0) 换位至 (4,0)（无 detail_verified）：风险单向迁移至 (4,0)，旧格 (5,0) 清空变干净不留红
+    seat2 = Seat(state={
+        "round": 6, "board": [], "bench": [], "bag": [],
+        "tiles": [[5, 0, False], [4, 0, False], [3, 2, False], [2, 2, False], [4, 1, False], [1, 1, False]],
+        "unknown_bench": [], "unknown_bag": [], "promo": False, "free": 0,
+    })
+    seat2.add("board", {"name": "镜匠", "uid": uid_m, "cell": [5, 0], "dir": "right", "elite": False, "items": []})
+    b.layout = Mock(return_value={"source": "model", "scored": 1, "plan": [{"uid": uid_m, "cell": [4, 0], "dir": "left"}]})
+    t2._deployment = Mock(return_value=SimpleNamespace(
+        place=Mock(return_value=((4, 0), [], None)),
+        last_place_risk_reasons=(),
+        last_place_extra_risk_cells=(),
+        last_place_detail_verified=False,
+        move_blocked="",
+        visual_blocks=Mock(return_value=set()),
+    ))
+    t2._reposition(seat2)
+    assert o._pending_board_verify[(5, 0)]["high_risk"] is False
+    assert o._pending_board_verify[(4, 0)]["high_risk"] is True
+    assert "consumable:简易通讯机" in o._pending_board_verify[(4, 0)]["risk_reason"]
+
+    # 3d) 模拟 (4,1) 发生 tall_move（当场 detail_verified=True，无风险原因但记入上方格 (4,0)）；
+    #     若 (3,2)->(2,2) 干净换位，不传染；再若 (2,2) 无详情核验落入立绘延伸格 (1,1)，仅标 (1,1)
+    o._turn_risk_cells.add((1, 1))
+    uid_c = b.board_uid((3, 2))
+    seat3 = Seat(state={
+        "round": 6, "board": [], "bench": [], "bag": [],
+        "tiles": [[3, 2, False], [2, 2, False], [1, 1, False], [1, 2, False]],
+        "unknown_bench": [], "unknown_bag": [], "promo": False, "free": 0,
+    })
+    seat3.add("board", {"name": "云迹", "uid": uid_c, "cell": [3, 2], "dir": "right", "elite": False, "items": []})
+    # 先演练 detail_verified=True 的 tall_move 落到 (1,2)（带 extra (1,1)），本身不标红
+    o.live_bench_slots = [(1, "夏栎")]
+    o.live_bench_meta = {1: {"name": "夏栎", "elite": False, "source": "buy", "inspect_status": "confirmed"}}
+    t2._deployment = Mock(return_value=SimpleNamespace(
+        place=Mock(return_value=((1, 2), [], None)),
+        last_place_risk_reasons=(),
+        last_place_extra_risk_cells=((1, 1),),
+        last_place_detail_verified=True,
+        move_blocked="",
+        visual_blocks=Mock(return_value=set()),
+    ))
+    t2._field({"slot": 1, "name": "夏栎", "uid": 1002, "elite": False, "items": []}, {"cell": [1, 2], "dir": "right"})
+    assert o._pending_board_verify[(1, 2)]["high_risk"] is False
+    # 云迹干净换位 (3,2)->(2,2)：两格均不标高危
+    b.layout = Mock(return_value={"source": "model", "scored": 1, "plan": [{"uid": uid_c, "cell": [2, 2], "dir": "left"}]})
+    t2._deployment = Mock(return_value=SimpleNamespace(
+        place=Mock(return_value=((2, 2), [], None)),
+        last_place_risk_reasons=(),
+        last_place_extra_risk_cells=(),
+        last_place_detail_verified=False,
+        move_blocked="",
+        visual_blocks=Mock(return_value=set()),
+    ))
+    t2._reposition(seat3)
+    assert o._pending_board_verify[(3, 2)]["high_risk"] is False
+    assert o._pending_board_verify[(2, 2)]["high_risk"] is False
+    # 再有一名干员无 detail_verified 落入立绘延伸上方格 (1,1) -> 仅 (1,1) 标 tall_overlap_land
+    o.live_bench_slots = [(2, "灰喉")]
+    o.live_bench_meta = {2: {"name": "灰喉", "elite": False, "source": "buy", "inspect_status": "confirmed"}}
+    t2._deployment = Mock(return_value=SimpleNamespace(
+        place=Mock(return_value=((1, 1), [], None)),
+        last_place_risk_reasons=(),
+        last_place_extra_risk_cells=(),
+        last_place_detail_verified=False,
+        move_blocked="",
+        visual_blocks=Mock(return_value=set()),
+    ))
+    t2._field({"slot": 2, "name": "灰喉", "uid": 1003, "elite": False, "items": []}, {"cell": [1, 1], "dir": "right"})
+    assert o._pending_board_verify[(1, 1)]["high_risk"] is True
+    assert "tall_overlap_land" in o._pending_board_verify[(1, 1)]["risk_reason"]
+    assert (1, 1) not in o._turn_risk_cells
+
+    # 3e) 已当场核验的 vacate（含 need_below_verify）不留红
+    t2._vacate((2, 1), high_risk=False, risk_reason="")
+
+    # 核对：干净的 (5,0),(3,2),(2,2),(1,2),(2,1) 全部跳过，仅核对真正高危的 (4,0),(1,1)
+    inspected_pts = []
+
+    def _fake_inspect(_ctx, _ctrl, _actor, pt, **kw):
+        inspected_pts.append(kw.get("label", ""))
+        return DetailPanelReading(None, None, 0.0, panel_opened=False)
+
+    o.inspect_point_via_detail = Mock(side_effect=_fake_inspect)
+    b.env.deploy_cap = 6
+    o._verify_operated_board_cells(
+        object(), device, t2.actor, np.zeros((720, 1280, 3), dtype=np.uint8),
+        shop_expanded=True, round_num=6, brain=b, remaining_deploy=2,
+    )
+    joined = "|".join(inspected_pts)
+    assert "(4,0)" in joined and "(1,1)" in joined
+    for clean_lbl in ("(5,0)", "(3,2)", "(2,2)", "(1,2)", "(2,1)"):
+        assert clean_lbl not in joined
+
+
+def test_board_verify_high_risk_escalates_on_population_mismatch(demo):
+    """high_risk 模式下若 HUD 在场人数与账本不符，自动升级全盘回核。"""
+    import numpy as np
+
+    o, b, _r, _st0, device = demo
+    o._write_manual_control({
+        **o.DEFAULT_MANUAL_CONTROL,
+        "click_inspect_uncertain": True,
+        "board_verify_mode": "high_risk",
+    })
+    b = SimpleNamespace(env=SimpleNamespace(deploy_cap=4))
+    o.board_unit_records = {(1, 1): "卡达", (2, 1): "灰喉"}
+    o.occupied_board_cells = {(1, 1), (2, 1)}
+    o._mark_board_cell_operated((1, 1), "卡达", op_kind="alphaark", round_num=6, high_risk=False)
+    labels = []
+    o.inspect_point_via_detail = Mock(
+        side_effect=lambda _ctx, _ctrl, _actor, _pt, **kw: (
+            labels.append(kw.get("label", ""))
+            or DetailPanelReading(None, None, 0.0, panel_opened=False)
+        )
+    )
+    # deploy_cap=4, remaining_deploy=1 -> HUD 在场 3 人 != 账本 2 人
+    o._verify_operated_board_cells(
+        object(), device, Mock(w=1280, h=720, dry_run=False), np.zeros((720, 1280, 3), dtype=np.uint8),
+        shop_expanded=True, round_num=6, brain=b, remaining_deploy=1,
+    )
+    joined = "|".join(labels)
+    assert "(1,1)" in joined and "(2,1)" in joined
+
+
+
+
+

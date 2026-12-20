@@ -31,11 +31,11 @@ ID = "alphaark"
 BLOODWOLF_ID = "alphaark_bloodwolf"
 DAMAZTIC_ID = "alphaark_damaztic"
 LABEL = "AlphaArk · 经济 v0.3.0 / 摆位与评分 v0.1.0"
-BLOODWOLF_LABEL = "AlphaArk · 血狼破军无复奏多策略版（14策略经济微调 / 原版摆位+评分）"
+BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
 BAND = "band_bonus"
 DAMAZTIC_BAND = "band_damaztic"
-# 按 504 局无复奏多策略配对盲测实测战绩 + 血狼爽感排序（严禁包含 band_bonus 复奏）
+# 保留旧 14 非复奏策略元组供外部导入兼容
 BLOODWOLF_BANDS: tuple[str, ...] = (
     "band_harold",
     "band_damaztic",
@@ -52,7 +52,25 @@ BLOODWOLF_BANDS: tuple[str, ...] = (
     "band_pepe",
     "band_cannot",
 )
-BLOODWOLF_DEFAULT_BAND = BLOODWOLF_BANDS[0]
+# 原版与新版血狼默认开局策略顺位（复奏优先，但支持全策略运行与自由顺延）
+ALPHAARK_DEFAULT_BANDS: tuple[str, ...] = (
+    BAND,
+    "band_amiya",
+    "band_ioleta",
+    "band_sarkazb",
+    "band_weakness",
+    "band_cannot",
+    "band_smith",
+    "band_lmlee",
+    "band_harold",
+    "band_damaztic",
+    "band_jesica",
+    "band_kjerag",
+    "band_mlynar",
+    "band_pepe",
+    "band_bond",
+)
+BLOODWOLF_DEFAULT_BAND = BAND
 FACING = {"left", "right", "up", "down"}
 
 
@@ -105,7 +123,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self.variant = BLOODWOLF_ID
             self._asset_root = BLOODWOLF_ROOT
             default_runner = bloodwolf_runtime
-            init_band = BLOODWOLF_DEFAULT_BAND
+            init_band = BAND
         else:
             self.variant = ID
             self._asset_root = ROOT
@@ -127,13 +145,16 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return BLOODWOLF_LABEL if self.variant == BLOODWOLF_ID else LABEL
 
     def set_strategy(self, strategy_id: str) -> None:
-        """支持 AlphaArk 全量策略（含 14 个非复奏被动策略与变形者集群），避免被工作台 STRAT_META 白名单静默丢弃。"""
+        """支持 AlphaArk 全量策略（含复奏及任意 band_* 策略），避免被工作台 STRAT_META 白名单静默丢弃。"""
         sid = str(strategy_id or "").strip()
         if sid in BLOODWOLF_BANDS or sid == BAND:
             self.env.strategy_id = sid
             self.env.in_strategy_pick = False
             return
         super().set_strategy(sid)
+        if sid.startswith("band_") and getattr(self.env, "strategy_id", None) != sid:
+            self.env.strategy_id = sid
+            self.env.in_strategy_pick = False
 
     def _load_diy(self):
         """Add missing T5 forms to this ledger only, without changing other models' vocabularies."""
@@ -206,22 +227,22 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return
 
     def predict_opening_strategy(self, candidate_ids, *, preferred_ids=()):
+        cands = list(candidate_ids or ())
         if self.variant == DAMAZTIC_ID:
-            if DAMAZTIC_BAND not in (candidate_ids or ()):
+            if DAMAZTIC_BAND not in cands:
                 raise AlphaArkError("未找到变形者集群专精版要求的「变形者集群」策略（band_damaztic），请手动选择")
             return DAMAZTIC_BAND, 0.0
-        if self.variant == BLOODWOLF_ID:
-            cands = list(candidate_ids or ())
-            for pid in preferred_ids or ():
-                if pid in BLOODWOLF_BANDS and pid in cands:
-                    return pid, 0.0
-            for bid in BLOODWOLF_BANDS:
-                if bid in cands:
-                    return bid, 0.0
-            raise AlphaArkError("未找到血狼无复奏多策略版支持的非复奏策略，请手动选择")
-        if BAND not in candidate_ids:
-            raise AlphaArkError("未找到原版配置的复奏策略，请手动选择")
-        return BAND, 0.0
+        if not cands:
+            raise AlphaArkError("未识别到可选的开局策略，请手动选择")
+        for pid in preferred_ids or ():
+            if pid in cands:
+                return pid, 0.0
+        if BAND in cands:
+            return BAND, 0.0
+        for bid in ALPHAARK_DEFAULT_BANDS:
+            if bid in cands:
+                return bid, 0.0
+        return cands[0], 0.0
 
     def _predict_action_impl(self):
         raise AlphaArkError("AlphaArk 必须使用实机观测，禁止调用工作台策略")
@@ -249,8 +270,6 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self._new_round(None)
         if self.variant == DAMAZTIC_ID:
             self.set_strategy(DAMAZTIC_BAND)
-        elif self.variant == BLOODWOLF_ID:
-            self.set_strategy(BLOODWOLF_DEFAULT_BAND)
         else:
             self.set_strategy(BAND)
 
@@ -277,8 +296,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
     def pick_reward(self, reading):
         # Workbench labels can be ordered by its heuristic. Restore screen order
         # before inferring and never pass its score to the network.
-        options = sorted(reading.options, key=lambda x: x.col_idx)
-        if len(options) < 2 or len({o.col_idx for o in options}) != len(options):
+        raw_opts = [o for o in (reading.options or ()) if getattr(o, "available", True)]
+        options = sorted(raw_opts, key=lambda x: x.col_idx)
+        is_coop_layout = str(getattr(reading, "layout", "") or "").startswith("coop_")
+        min_needed = 1 if is_coop_layout else 2
+        if len(options) < min_needed or len({o.col_idx for o in options}) != len(options):
             raise AlphaArkError("奖励候选不完整，请手动选择")
         data = json.loads((ROOT / "data/choices.json").read_bytes())["cards"]
         if reading.kind == "bounty":

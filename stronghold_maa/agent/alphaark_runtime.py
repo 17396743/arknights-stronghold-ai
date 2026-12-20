@@ -177,10 +177,18 @@ def _read_frames(stream, inbox: queue.Queue) -> None:
 class AlphaArkRuntime:
     """One serial request at a time. Every frame contains a complete, fresh observation."""
 
-    def __init__(self, timeout: float = 20.0, *, root: Path | None = None, checker=None):
+    def __init__(
+        self,
+        timeout: float = 20.0,
+        *,
+        root: Path | None = None,
+        checker=None,
+        extra_env: dict[str, str] | None = None,
+    ):
         self.timeout = timeout
         self._root = ROOT if root is None else root
         self._checker = _check_install if checker is None else checker
+        self._extra_env = dict(extra_env or {})
         self._lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
         self._inbox = queue.Queue()
@@ -190,6 +198,7 @@ class AlphaArkRuntime:
         self._checker(force=True)
         env = {k: v for k, v in os.environ.items() if k.upper() in {
             "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
+        env.update(self._extra_env)
         self._proc = subprocess.Popen(
             [str(self._root / "alphaark_cpu.exe")], cwd=self._root, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -259,7 +268,11 @@ class AlphaArkRuntime:
 
 
 runtime = AlphaArkRuntime()
-bloodwolf_runtime = AlphaArkRuntime(root=BLOODWOLF_ROOT, checker=_check_bloodwolf_install)
+bloodwolf_runtime = AlphaArkRuntime(
+    root=BLOODWOLF_ROOT,
+    checker=_check_bloodwolf_install,
+    extra_env={"SH_LAYERS_CAP999": "1", "ECON_NO_LINK": "1"},
+)
 damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install)
 atexit.register(runtime.close)
 atexit.register(bloodwolf_runtime.close)

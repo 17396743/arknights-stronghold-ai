@@ -155,6 +155,7 @@ async function startTask() {
     ...target,
     ...brainCfg,
     strategy_id: byId("selStrategy").value,
+    lock_strategy: isStrategyLockActive(),
     map_id: byId("selMap").value,
     avoid_covenants: [...avoidSet],
     prefer_hotkeys: byId("chkHotkeys").checked,
@@ -177,7 +178,10 @@ async function captureFrame() {
     const res = await fetch("/api/capture-frame", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(selectedDevice()),
+      body: JSON.stringify({
+        ...selectedDevice(),
+        play_mode: brainZone === "coop" ? "coop" : "solo",
+      }),
     });
     const data = await res.json();
     showToast(data.message || "正在抓取实机画面…");
@@ -345,7 +349,10 @@ async function loadMeta() {
   }
 
   availableModels = data.models || [];
-  coopModels = data.coop_models || [];
+  coopModels = data.coop_models || availableModels;
+  if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
+    defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS, ...data.default_coop_fallbacks };
+  }
   const aa = (data.alphaark && typeof data.alphaark === "object") ? data.alphaark : {};
   document.body.classList.toggle("alphaark-only", Boolean(aa.exclusive));
   alphaArkMeta = {
@@ -353,6 +360,8 @@ async function loadMeta() {
     display_name: String(aa.display_name || ALPHAARK_DISPLAY_NAME),
     available: Boolean(aa.available),
     error: String(aa.error || ""),
+    bloodwolf_available: Boolean(aa.bloodwolf_available),
+    bloodwolf_error: String(aa.bloodwolf_error || ""),
     portable_default: Boolean(aa.portable_default),
     economy_version: String(aa.economy_version || "v0.3.0"),
     placement_version: String(aa.placement_version || "v0.1.0"),
@@ -362,8 +371,7 @@ async function loadMeta() {
 
   const selModel = byId("selModel");
   const oldModel = selModel ? selModel.value : "";
-  if (isValidCoopModelId(oldModel)) {
-    brainZone = "coop";
+  if (brainZone === "coop" && isValidCoopModelId(oldModel)) {
     lastCoopModelId = oldModel;
   } else if (isValidSoloModelId(oldModel)) {
     lastSoloModelId = oldModel;
@@ -384,7 +392,7 @@ async function loadMeta() {
     lastSoloModelId = ALPHAARK_MODEL_ID;
   }
   initialModelSelectionApplied = true;
-  setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId);
+  setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
   renderCoopModels();
 
   if (data.presets_state) {
@@ -402,6 +410,11 @@ async function loadConfiguration() {
   try {
     await loadMeta();
     metadataReady = true;
+    if (pendingStatusConfig && typeof syncCoopConfigFromStatus === "function") {
+      const pending = pendingStatusConfig;
+      pendingStatusConfig = null;
+      syncCoopConfigFromStatus(pending.cfg, pending.isRunning);
+    }
   } catch (_e) {
     showToast("读取配置失败，正在重试");
     setTimeout(loadConfiguration, 4000);
@@ -597,6 +610,7 @@ function applyManualState(mc) {
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
+  setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");
   const inp = byId("inpEquipPriority");
   if (inp && document.activeElement !== inp && !equipPrioritySynced) {
     inp.value = (mc.equip_priority_ops || []).join(", ");
@@ -765,6 +779,9 @@ async function pollStatus() {
     lastTaskMode = String(d.config?.mode || "");
     const running = d.status === "running";
     const stopping = d.status === "stopping";
+    if (d.config && typeof syncCoopConfigFromStatus === "function") {
+      syncCoopConfigFromStatus(d.config, running || stopping);
+    }
     const dot = byId("statusDot");
     if (dot) dot.className = "dot" + (running ? " running" : (stopping ? " stopping" : ""));
     const stTxt = byId("statusText");
@@ -879,6 +896,7 @@ hydrateIcons();
 enhanceAllSelects();
 initMainTabs();
 initMemEditor();
+if (typeof loadCoopUiPrefs === "function") loadCoopUiPrefs();
 syncDecisionModeUI();
 renderEmptySlotsPlaceholders();
 selectMode("check");

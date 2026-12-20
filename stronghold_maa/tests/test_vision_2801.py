@@ -1018,6 +1018,622 @@ class TestVision2801(unittest.TestCase):
         noisy[sy + 20, int(round(138 * s))] = (230, 230, 230)
         self.assertEqual(vis._read_detail_equips(None, noisy, operator_name="溯光星源"), [])
 
+    def test_round15_double_question_banner_and_negative_guards(self) -> None:
+        """第 15 回合真实顶栏「回合 ??」应稳定识别为 (15, True)，同时守住正常数字与反例边界。"""
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        vis_plain = StrongholdVision(self.geo, self.data_dir)
+
+        # 1) 正例：紧凑、带空格、全角双问号、粘连休整词、以及分拆为 2/3 个 OCR 框
+        positive_cases = [
+            # 实机 live_07.png 常见顶栏 OCR 分布：右侧伴随「休息一下」与血量「14」
+            [
+                OcrBox("回合??", 443, 20, 71, 23, 0.93),
+                OcrBox("休息一下", 583, 17, 116, 26, 1.0),
+                OcrBox("14", 792, 20, 40, 23, 1.0),
+            ],
+            [OcrBox("回合 ??", 443, 20, 76, 23, 0.95)],
+            [OcrBox("回合 ？？", 443, 20, 76, 23, 0.95)],
+            [OcrBox("回合?? 休整期", 443, 20, 150, 24, 0.95)],
+            [OcrBox("回合??休息一下", 443, 20, 160, 24, 0.95)],
+            [
+                OcrBox("回合", 443, 20, 36, 23, 0.99),
+                OcrBox("??", 482, 20, 32, 23, 0.96),
+                OcrBox("14", 792, 20, 40, 23, 1.0),
+            ],
+            [
+                OcrBox("回合", 443, 20, 36, 23, 0.99),
+                OcrBox("?", 482, 20, 14, 23, 0.94),
+                OcrBox("?", 497, 20, 14, 23, 0.94),
+            ],
+            [
+                OcrBox("回合?", 443, 20, 52, 23, 0.95),
+                OcrBox("?", 497, 20, 14, 23, 0.94),
+            ],
+        ]
+        for boxes in positive_cases:
+            with self.subTest(case=[b.text for b in boxes]):
+                self.assertEqual(vis_plain._read_banner_round(None, blank, boxes), (15, True))
+
+        # 2) 正例：首轮 OCR 仅读到「回合」，放大紧邻灰白徽章补读出「??」 -> (15, True)
+        badge_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        badge_img[22:42, 480:516] = (170, 170, 170)
+        badge_img[26:38, 490:496] = (20, 20, 20)
+        badge_img[26:38, 502:508] = (20, 20, 20)
+        vis_zoom = StrongholdVision(
+            self.geo,
+            self.data_dir,
+            ocr_fn=lambda _img, _rect: [OcrBox("??", 8, 8, 40, 24, 0.99)],
+        )
+        self.assertEqual(
+            vis_zoom._read_banner_round(
+                None,
+                badge_img,
+                [OcrBox("回合", 443, 20, 36, 23, 0.99), OcrBox("14", 792, 20, 40, 23, 1.0)],
+            ),
+            (15, True),
+        )
+
+        # 3) 正例：purchase_phase_active 在 R15「回合??」画面下只接受 round_num=15
+        def fake_r15_ocr(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            if rect.y == 0:
+                return [
+                    OcrBox("回合??", 443, 20, 71, 23, 0.93),
+                    OcrBox("休息一下", 583, 17, 116, 26, 1.0),
+                    OcrBox("14", 792, 20, 40, 23, 1.0),
+                ]
+            if rect.x > 900 and rect.y < 160:
+                return [OcrBox("准备就绪", 1140, 88, 95, 28, 0.99)]
+            return []
+
+        vis_r15 = StrongholdVision(self.geo, self.data_dir, ocr_fn=fake_r15_ocr)
+        st_r15 = vis_r15.read_state(None, blank, read_shop=False)
+        self.assertEqual((st_r15.round_num, st_r15.is_question_round, st_r15.is_rest_phase), (15, True, True))
+        self.assertTrue(vis_r15.purchase_phase_active(None, blank, round_num=15))
+        self.assertFalse(vis_r15.purchase_phase_active(None, blank, round_num=14))
+        self.assertFalse(vis_r15.purchase_phase_active(None, blank, round_num=None))
+
+        # 4) 正常数字与单问号遗留行为不变
+        self.assertEqual(
+            vis_plain._read_banner_round(
+                None,
+                blank,
+                [
+                    OcrBox("回合14", 443, 22, 71, 21, 1.0),
+                    OcrBox("休息一下", 593, 18, 106, 25, 1.0),
+                    OcrBox("14", 776, 19, 44, 27, 1.0),
+                ],
+            ),
+            (14, False),
+        )
+        self.assertEqual(
+            vis_plain._read_banner_round(None, blank, [OcrBox("回合 7", 443, 22, 65, 21, 1.0)]),
+            (7, False),
+        )
+        self.assertEqual(
+            vis_plain._read_banner_round(None, blank, [OcrBox("回合 ? 休整期", 440, 20, 200, 32, 0.95)]),
+            (None, True),
+        )
+
+        # 5) 反例：空读数、普通失败、其它区域问号、旁边血量 14、结算「通过回合 14」、超长问号或数字粘连
+        negative_cases = [
+            [],
+            [OcrBox("14", 792, 20, 40, 23, 1.0)],
+            [OcrBox("休息一下??", 583, 17, 130, 26, 0.95)],
+            [OcrBox("??", 620, 20, 32, 23, 0.95)],
+            [OcrBox("回合", 443, 20, 36, 23, 0.99), OcrBox("??", 540, 20, 32, 23, 0.95)],
+            [OcrBox("回合", 443, 20, 36, 23, 0.99), OcrBox("14", 792, 20, 40, 23, 1.0)],
+            [OcrBox("通过回合 14", 443, 20, 120, 23, 0.99)],
+            [OcrBox("通过", 400, 20, 40, 23, 0.99), OcrBox("回合14", 443, 20, 71, 23, 0.99)],
+            [OcrBox("通过回合 ??", 443, 20, 120, 23, 0.99)],
+            [OcrBox("回合???", 443, 20, 82, 23, 0.95)],
+            [OcrBox("回合??4", 443, 20, 82, 23, 0.95)],
+        ]
+        for boxes in negative_cases:
+            with self.subTest(negative=[b.text for b in boxes]):
+                self.assertEqual(vis_plain._read_banner_round(None, blank, boxes), (None, False))
+
+    def test_detail_elite_level_digits_glued_and_conflict_guards(self) -> None:
+        """干员详情栏等级→精锐映射：纯数字子区、LV粘连(160/L60/V60)、防阶数/商店/裸LV混同与冲突保守判未知。"""
+        w, h = 1280, 720
+        s = self.geo.base_scale(w, h)
+        base_panel = np.zeros((h, w, 3), dtype=np.uint8)
+        base_panel[int(round(520 * s)) : int(round(530 * s)), int(round(40 * s)) : int(round(520 * s))] = (210, 120, 40)
+        lv_roi = self.geo.roi_detail_level(w, h)
+        digits_roi = self.geo.roi_detail_level_digits(w, h)
+        self.assertGreater(digits_roi.x, lv_roi.x)
+        self.assertGreater(digits_roi.y, lv_roi.y)
+
+        vis_base = StrongholdVision(self.geo, self.data_dir)
+        # 1) 实机高频粘连正例：R15 精锐华法琳 '160'、精锐迷迭香 'L60'、2阶普通 'V60'
+        for op_name, glued_text, exp_elite, exp_lv in (
+            ("华法琳", "160", 1, 60),
+            ("迷迭香", "L60", 1, 60),
+            ("折光", "V60", 0, 60),
+            ("夏栎", "150", 1, 50),
+            ("真理", "155", 1, 55),
+        ):
+            with self.subTest(glued=(op_name, glued_text)):
+                boxes = [OcrBox(glued_text, lv_roi.x, lv_roi.y + 4, lv_roi.w - 2, lv_roi.h - 4, 0.85)]
+                self.assertEqual(
+                    vis_base._parse_detail_level_and_elite(None, base_panel, op_name, boxes),
+                    (exp_elite, exp_lv),
+                )
+
+        # 2) 主栏误读 '7' 或出现冲突 ['L1', '60'] 时，优先切纯数字子区 roi_detail_level_digits 纠偏
+        def ocr_digits_fix(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            if rect == digits_roi:
+                return [OcrBox("1", rect.x + 4, rect.y + 4, 24, 30, 0.98)]
+            return []
+
+        vis_fix = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_digits_fix)
+        conflict_main = [
+            OcrBox("LV1", lv_roi.x, lv_roi.y + 4, 32, 24, 0.70),
+            OcrBox("60", lv_roi.x + 20, lv_roi.y + 4, 40, 28, 0.80),
+        ]
+        self.assertEqual(
+            vis_fix._parse_detail_level_and_elite(None, base_panel, "华法琳", conflict_main),
+            (0, 1),
+        )
+
+        # 3) 双增强结果冲突保护：desat 读 '1'、zoom 读 '60' 时必须保守返回 (None, None) 不盲猜
+        textured_panel = base_panel.copy()
+        textured_panel[digits_roi.y : digits_roi.y + digits_roi.h, digits_roi.x : digits_roi.x + digits_roi.w] = (30, 30, 30)
+        textured_panel[digits_roi.y + 6 : digits_roi.y + 30, digits_roi.x + 8 : digits_roi.x + 28] = (240, 240, 240)
+        enh_calls = {"n": 0}
+
+        def ocr_conflict_enh(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            if rect == digits_roi:
+                return [OcrBox("7", rect.x + 4, rect.y + 4, 24, 30, 0.65)]
+            if rect.x == 0 and rect.y == 0:
+                enh_calls["n"] += 1
+                txt = "1" if enh_calls["n"] == 1 else "60"
+                return [OcrBox(txt, 20, 20, 40, 40, 0.90)]
+            return []
+
+        vis_conflict = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_conflict_enh)
+        self.assertEqual(
+            vis_conflict._parse_detail_level_and_elite(None, textured_panel, "华法琳", []),
+            (None, None),
+        )
+
+        # 4) 反例：裸 LV、干员阶数 IV/V/VI、商店 LEVEL 5、非目标数字 7/20/1368 绝不误判为精锐或初始
+        for bad_txt in ("LV", "IV", "V", "VI", "LEVEL V", "LEVEL 5", "7", "20", "1368", "M1", "E"):
+            with self.subTest(bad=bad_txt):
+                bad_boxes = [OcrBox(bad_txt, lv_roi.x, lv_roi.y + 4, 48, 28, 0.95)]
+                self.assertEqual(
+                    vis_base._parse_detail_level_and_elite(None, base_panel, "华法琳", bad_boxes),
+                    (None, None),
+                )
+
+    def test_per_operator_level_rule_table_aliases_conflicts_and_cross_tier_semantics(self) -> None:
+        """逐干员 normalStats/eliteStats 等级查表：全量核对、同数值不同干员精锐语义、特殊别名与冲突安全熔断。"""
+        import json
+        import tempfile
+
+        w, h = 1280, 720
+        blank = np.zeros((h, w, 3), dtype=np.uint8)
+        lv_roi = self.geo.roi_detail_level(w, h)
+        vis = StrongholdVision(self.geo, self.data_dir)
+
+        # 1) 全量对比 operator_profiles.json 的 221 名干员，逐名核对与 normalStats/eliteStats 100% 一致且零冲突
+        profiles_path = self.data_dir / "operator_profiles.json"
+        self.assertTrue(profiles_path.is_file())
+        prof_ops = json.loads(profiles_path.read_text(encoding="utf-8"))["operators"]
+        self.assertGreaterEqual(len(prof_ops), 221)
+        self.assertEqual(vis._op_level_conflicts, set())
+        for nm, prof in prof_ops.items():
+            exp = (int(prof["normalStats"]["level"]), int(prof["eliteStats"]["level"]))
+            self.assertEqual(vis.get_operator_level_rule(nm), exp, msg=f"干员 {nm} 等级规则不符")
+
+        # 2) 核实隐藏、别名、替补与自选干员全部可按真实表解析
+        for special_op, exp_rule in (
+            ("莫菲丝", (1, 60)),
+            ("预备干员-先锋", (1, 60)),
+            ("预备干员-近卫", (1, 60)),
+            ("预备干员-重装", (1, 60)),
+            ("预备干员-术师", (1, 60)),
+            ("“暴躁铁皮”", (1, 60)),
+            ("暴躁铁皮", (1, 60)),
+            ("盟约·辅助干员", (1, 60)),
+            ("Pith", (1, 60)),
+            ("Pith（优等生）", (1, 60)),
+            ("Pith(优等生)", (1, 60)),
+            ("阿米娅", (1, 60)),
+            ("医疗阿米娅", (1, 60)),
+            ("阿米娅(医疗)", (1, 60)),
+            ("阿米娅（医疗）", (1, 60)),
+            ("领主·Sharp", (1, 60)),
+            ("夏栎", (55, 50)),
+            ("角峰", (55, 50)),
+            ("折光", (60, 55)),
+            ("承曦格雷伊", (60, 55)),
+            ("真理", (60, 55)),
+            ("华法琳", (1, 60)),
+            ("迷迭香", (1, 60)),
+        ):
+            with self.subTest(special_op=special_op):
+                self.assertEqual(vis.get_operator_level_rule(special_op), exp_rule)
+
+        # 3) 同数值不同干员等级语义相反（LV 55 / LV 60 / LV 50 / LV 1），且绝不把错读 '7' 强改为 1
+        cross_cases = [
+            # LV 55: 1阶=初始(0), 2阶=精锐(1), 3-6阶=非法(None)
+            ("夏栎", "55", (0, 55)),
+            ("角峰", "55", (0, 55)),
+            ("折光", "55", (1, 55)),
+            ("承曦格雷伊", "55", (1, 55)),
+            ("华法琳", "55", (None, None)),
+            ("迷迭香", "55", (None, None)),
+            # LV 60: 2阶=初始(0), 3-6阶/隐藏/替补=精锐(1), 1阶=非法(None)
+            ("折光", "60", (0, 60)),
+            ("承曦格雷伊", "60", (0, 60)),
+            ("华法琳", "60", (1, 60)),
+            ("迷迭香", "60", (1, 60)),
+            ("莫菲丝", "60", (1, 60)),
+            ("预备干员-先锋", "60", (1, 60)),
+            ("盟约·辅助干员", "60", (1, 60)),
+            ("“暴躁铁皮”", "60", (1, 60)),
+            ("医疗阿米娅", "60", (1, 60)),
+            ("夏栎", "60", (None, None)),
+            # LV 50: 仅 1阶=精锐(1)
+            ("夏栎", "50", (1, 50)),
+            ("角峰", "50", (1, 50)),
+            ("折光", "50", (None, None)),
+            ("华法琳", "50", (None, None)),
+            # LV 1: 仅 3-6阶/替补=初始(0)
+            ("华法琳", "1", (0, 1)),
+            ("迷迭香", "1", (0, 1)),
+            ("莫菲丝", "1", (0, 1)),
+            ("预备干员-术师", "1", (0, 1)),
+            ("Pith", "1", (0, 1)),
+            ("夏栎", "1", (None, None)),
+            ("折光", "1", (None, None)),
+            # 严禁把错误 OCR '7' 强改为 1
+            ("华法琳", "7", (None, None)),
+            ("迷迭香", "7", (None, None)),
+            ("纯烬艾雅法拉", "7", (None, None)),
+        ]
+        for op_nm, lv_txt, expected in cross_cases:
+            with self.subTest(case=(op_nm, lv_txt)):
+                boxes = [OcrBox(lv_txt, lv_roi.x + 16, lv_roi.y + 8, 36, 28, 0.95)]
+                self.assertEqual(vis._parse_detail_level_and_elite(None, blank, op_nm, boxes), expected)
+
+        # 4) 未知干员与占位名「甄选干员」绝不套用默认卡阶/全局阈值
+        for unknown_nm in ("甄选干员", "未知新干员ABC", ""):
+            self.assertIsNone(vis.get_operator_level_rule(unknown_nm))
+            for lv_txt in ("1", "50", "55", "60"):
+                boxes = [OcrBox(lv_txt, lv_roi.x + 16, lv_roi.y + 8, 36, 28, 0.95)]
+                self.assertEqual(vis._parse_detail_level_and_elite(None, blank, unknown_nm, boxes), (None, None))
+
+        # 5) 跨表冲突安全熔断：若 chess.json 某干员等级与 operator_profiles.json 冲突，该干员立即退化为未知(None)
+        with tempfile.TemporaryDirectory() as td:
+            aa_tmp = Path(td)
+            conflict_chess = {
+                "c_a": {"chessId": "c_a", "baseId": "c_a", "isGolden": False, "isDiy": False, "name": "华法琳", "status": {"phase": 1, "level": 55}},
+                "c_b": {"chessId": "c_b", "baseId": "c_a", "isGolden": True, "isDiy": False, "name": "华法琳", "status": {"phase": 2, "level": 50}},
+            }
+            (aa_tmp / "chess.json").write_text(json.dumps(conflict_chess, ensure_ascii=False), encoding="utf-8")
+            vis_conf = StrongholdVision(self.geo, self.data_dir, alphaark_data_dir=aa_tmp)
+            self.assertIn("华法琳", vis_conf._op_level_conflicts)
+            self.assertIsNone(vis_conf.get_operator_level_rule("华法琳"))
+            boxes60 = [OcrBox("60", lv_roi.x + 16, lv_roi.y + 8, 36, 28, 0.95)]
+            self.assertEqual(vis_conf._parse_detail_level_and_elite(None, blank, "华法琳", boxes60), (None, None))
+            # 不受影响的其他干员仍正常解析
+            self.assertEqual(vis_conf.get_operator_level_rule("迷迭香"), (1, 60))
+
+    def test_empty_shooting_platform_detail_treated_as_deployable_empty_cell(self) -> None:
+        """m02/m03 空「射击台」点击弹左栏详情(无特质/天赋)应判为空位，防顶部噪点误匹配「年」，且守住真占格与背景误判反例。"""
+        w, h = 1280, 720
+        s = self.geo.base_scale(w, h)
+        panel = np.zeros((h, w, 3), dtype=np.uint8)
+        panel[int(round(520 * s)) : int(round(530 * s)), int(round(40 * s)) : int(round(520 * s))] = (210, 120, 40)
+
+        # 1) 正例：实机 m03 (4,1)/(5,1) 空射击台 + 顶部盟约栏低置信噪点「年」(score=0.25)
+        #    -> 在进全屏/mid_roi 兜底前直接判为 terrain_platform，绝不误匹配「年」
+        scanned_mid = False
+
+        def ocr_platform_with_bg_noise(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            nonlocal scanned_mid
+            if rect.x >= int(w * 0.20) and rect.w >= int(w * 0.50):
+                scanned_mid = True
+                return [
+                    OcrBox("远见", 843, 113, 32, 19, 1.0),
+                    OcrBox("年", 845, 72, 26, 26, 0.25),
+                ]
+            return [
+                OcrBox("射击台", 14, 182, 71, 29, 1.0),
+                OcrBox("攻击O", 14, 244, 46, 18, 0.93),
+                OcrBox("防御O", 15, 260, 45, 19, 0.83),
+                OcrBox("技能", 61, 359, 39, 23, 1.0),
+                OcrBox("被动", 115, 421, 38, 22, 1.0),
+                OcrBox("可将高台干员部署于其上", 95, 446, 179, 20, 1.0),
+                OcrBox("生命", 332, 334, 33, 20, 1.0),
+                OcrBox("100/100", 377, 333, 75, 21, 1.0),
+            ]
+
+        vis_plat = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_platform_with_bg_noise)
+        rd_plat = vis_plat.read_detail_panel(None, panel, expected_kind="operator")
+        self.assertIsNone(rd_plat.name)
+        self.assertEqual(rd_plat.kind, "terrain_platform")
+        self.assertIs(rd_plat.panel_opened, False)
+        self.assertFalse(scanned_mid, "空射击台应直接短路返回，不应继续触发 mid_roi 兜底扫描")
+
+        # 2) 正例：真实单字干员「年」在左标题区 -> 正常识别，不被单字护栏误杀
+        def ocr_real_nian(_img: np.ndarray, _rect: PixelRect) -> list[OcrBox]:
+            return [
+                OcrBox("年", 14, 182, 32, 29, 0.98),
+                OcrBox("LV 1", 112, 211, 56, 30, 0.99),
+                OcrBox("特质", 34, 360, 37, 22, 1.0),
+                OcrBox("天赋", 359, 360, 37, 22, 1.0),
+            ]
+
+        vis_nian = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_real_nian)
+        rd_nian = vis_nian.read_detail_panel(None, panel, expected_kind="operator")
+        self.assertEqual(rd_nian.name, "年")
+        self.assertEqual(rd_nian.kind, "operator")
+        self.assertIs(rd_nian.panel_opened, True)
+
+        # 3) 反例 1：含「特质/天赋」干员页签的未识别干员面板（即便正文提到射击台）-> 绝不判空，保持 panel_opened=True
+        def ocr_unknown_op(_img: np.ndarray, _rect: PixelRect) -> list[OcrBox]:
+            return [
+                OcrBox("未知新干员", 14, 182, 90, 29, 0.95),
+                OcrBox("攻击450", 14, 244, 60, 18, 0.99),
+                OcrBox("特质", 34, 360, 37, 22, 1.0),
+                OcrBox("天赋", 359, 360, 37, 22, 1.0),
+                OcrBox("射击台", 95, 446, 60, 20, 0.9),
+                OcrBox("生命", 332, 334, 33, 20, 1.0),
+                OcrBox("1600/1600", 377, 333, 82, 21, 1.0),
+            ]
+
+        vis_unk = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_unknown_op)
+        rd_unk = vis_unk.read_detail_panel(None, panel, expected_kind="operator")
+        self.assertIsNone(rd_unk.name)
+        self.assertNotEqual(rd_unk.kind, "terrain_platform")
+        self.assertIs(rd_unk.panel_opened, True)
+
+        # 4) 反例 2：已知干员站在射击台上（即便偶发漏扫特质页签、正文含部署于其上）-> 仍识别为真实干员，绝不判空
+        def ocr_real_op_on_platform(_img: np.ndarray, _rect: PixelRect) -> list[OcrBox]:
+            return [
+                OcrBox("夏栎", 14, 182, 60, 29, 0.99),
+                OcrBox("LV 55", 112, 211, 56, 30, 0.99),
+                OcrBox("可将高台干员部署于其上", 95, 446, 179, 20, 0.95),
+            ]
+
+        vis_real_on_plat = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_real_op_on_platform)
+        rd_real_on_plat = vis_real_on_plat.read_detail_panel(None, panel, expected_kind="operator")
+        self.assertEqual(rd_real_on_plat.name, "夏栎")
+        self.assertEqual(rd_real_on_plat.kind, "operator")
+        self.assertIs(rd_real_on_plat.panel_opened, True)
+
+        # 5) 反例 3：未知干员漏扫特质页签、左标题是其他非射击台汉字名 -> 保守不判为空位
+        def ocr_unknown_no_tab_other_title(_img: np.ndarray, _rect: PixelRect) -> list[OcrBox]:
+            return [
+                OcrBox("未收录干员甲", 14, 182, 110, 29, 0.95),
+                OcrBox("可将高台干员部署于其上", 95, 446, 179, 20, 0.95),
+            ]
+
+        vis_unk_notab = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_unknown_no_tab_other_title)
+        rd_unk_notab = vis_unk_notab.read_detail_panel(None, panel, expected_kind="operator")
+        self.assertIsNone(rd_unk_notab.name)
+        self.assertNotEqual(rd_unk_notab.kind, "terrain_platform")
+        self.assertIs(rd_unk_notab.panel_opened, True)
+
+        # 6) 反例 4：无左栏详情面板弹出（panel_open=False, diff_roi=None）时，仅背景文字含「射击台」/「年」
+        #    -> 绝不可误判为 terrain_platform，也绝不可误匹配背景单字「年」
+        bg_no_panel = np.full((h, w, 3), 24, dtype=np.uint8)
+        bg_no_panel[10, 10] = (80, 80, 80)
+
+        def ocr_bg_only_platform_and_noise(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            if rect.x >= int(w * 0.20) and rect.w >= int(w * 0.50):
+                return [OcrBox("年", 845, 72, 26, 26, 0.25)]
+            return [
+                OcrBox("射击台", 14, 182, 71, 29, 0.99),
+                OcrBox("可将高台干员部署于其上", 95, 446, 179, 20, 0.99),
+            ]
+
+        vis_bg_only = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_bg_only_platform_and_noise)
+        rd_bg_only = vis_bg_only.read_detail_panel(None, bg_no_panel, expected_kind="operator")
+        self.assertIsNone(rd_bg_only.name)
+        self.assertNotEqual(rd_bg_only.kind, "terrain_platform")
+
+        # 7) 反例 5：未知左侧面板打开（非射击台）+ mid_roi 顶部盟约栏出现低置信「年」-> 拦截单字噪点，安全保持 name=None, panel_opened=True
+        def ocr_unknown_panel_with_mid_nian(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
+            if rect.x >= int(w * 0.20) and rect.w >= int(w * 0.50):
+                return [
+                    OcrBox("远见", 843, 113, 32, 19, 1.0),
+                    OcrBox("年", 845, 72, 26, 26, 0.25),
+                ]
+            return [
+                OcrBox("神秘未知名", 14, 182, 95, 29, 0.95),
+                OcrBox("特质", 34, 360, 37, 22, 1.0),
+            ]
+
+        vis_mid_noise = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_unknown_panel_with_mid_nian)
+        rd_mid_noise = vis_mid_noise.read_detail_panel(None, panel, expected_kind="operator")
+        self.assertIsNone(rd_mid_noise.name)
+        self.assertIs(rd_mid_noise.panel_opened, True)
+
+    def test_coop_strategy_top_roi_my_turn_priority_and_locked_bleed_guard(self) -> None:
+        """校验联机策略页拓宽 top_roi、己方回合优先于左侧队友等待文案，以及详情栏全部锁定词均防第 4 列串扰。"""
+        w, h = 1280, 720
+        blank = np.full((h, w, 3), 24, dtype=np.uint8)
+
+        def _intersect_ocr(all_boxes: list[OcrBox]):
+            def _fn(_img: np.ndarray, roi: PixelRect) -> list[OcrBox]:
+                rx0, ry0, rx1, ry1 = roi.x, roi.y, roi.x + roi.w, roi.y + roi.h
+                return [
+                    b for b in all_boxes
+                    if (b.x < rx1 and b.x + b.w > rx0 and b.y < ry1 and b.y + b.h > ry0)
+                ]
+            return _fn
+
+        # 1) 顶部右上角「正在选择策略」(x=920, y=48) 落在旧 roi_top_banner 外，coop_mode=True 拓宽 top_roi 后必须检出并返回 False
+        boxes_wait_hdr = [
+            OcrBox("2/3选择策略", 560, 20, 140, 30, 0.99),
+            OcrBox("正在选择策略", 920, 48, 120, 25, 0.99),
+        ]
+        vis_wait_hdr = StrongholdVision(self.geo, self.data_dir, ocr_fn=_intersect_ocr(boxes_wait_hdr))
+        ok_w, cands_w, btn_w = vis_wait_hdr.read_strategy_pick_screen(None, blank, coop_mode=True)
+        self.assertFalse(ok_w)
+        self.assertEqual(cands_w, [])
+        self.assertIsNone(btn_w)
+
+        # 2) 顶部命中「请选择策略」(COOP_MY_TURN_TOKENS) 且左侧队友栏含「等待选择」/「等待队友」-> 必须判定为己方回合不死锁
+        boxes_my_turn_left_wait = [
+            OcrBox("2/3选择策略", 560, 20, 140, 30, 0.99),
+            OcrBox("请选择策略", 940, 20, 140, 32, 0.99),
+            OcrBox("等待选择", 90, 280, 100, 28, 0.99),
+            OcrBox("等待队友", 90, 420, 100, 28, 0.99),
+            OcrBox("确认选择", 1040, 620, 120, 36, 0.99),
+        ]
+        vis_my_turn = StrongholdVision(self.geo, self.data_dir, ocr_fn=_intersect_ocr(boxes_my_turn_left_wait))
+        ok_m, _cands_m, btn_m = vis_my_turn.read_strategy_pick_screen(None, blank, coop_mode=True)
+        self.assertTrue(ok_m)
+        self.assertEqual(btn_m, (1100, 638))
+
+        # 3) 即使顶部漏读「请选择策略」，仅左侧队友栏 (cx < 0.55w) 含等待文案不拦截；右侧按钮区 (cx >= 0.55w) 含「等待选择」必须拦截
+        boxes_left_only = [
+            OcrBox("2/3选择策略", 560, 20, 140, 30, 0.99),
+            OcrBox("等待队友", 110, 300, 100, 28, 0.99),
+        ]
+        vis_left_only = StrongholdVision(self.geo, self.data_dir, ocr_fn=_intersect_ocr(boxes_left_only))
+        ok_lo, _, _ = vis_left_only.read_strategy_pick_screen(None, blank, coop_mode=True)
+        self.assertTrue(ok_lo)
+
+        boxes_right_wait = [
+            OcrBox("2/3选择策略", 560, 20, 140, 30, 0.99),
+            OcrBox("等待选择", 1070, 645, 110, 32, 0.99),
+        ]
+        vis_right_wait = StrongholdVision(self.geo, self.data_dir, ocr_fn=_intersect_ocr(boxes_right_wait))
+        ok_rw, cands_rw, btn_rw = vis_right_wait.read_strategy_pick_screen(None, blank, coop_mode=True)
+        self.assertFalse(ok_rw)
+        self.assertEqual(cands_rw, [])
+        self.assertIsNone(btn_rw)
+
+        # 4) read_strategy_detail_panel 对全部 COOP_STRATEGY_LOCKED_TOKENS 均过滤 x < 0.75w 的右列串扰，仅 x >= 0.75w 生效
+        dark_detail = np.zeros((h, w, 3), dtype=np.uint8)
+        for tok in ("已禁用", "已被占用", "未解锁", "队友已选"):
+            with self.subTest(locked_token=tok):
+                bleed_boxes = [
+                    OcrBox(tok, 860, 300, 80, 26, 0.99),  # cx = 900 < 960 (0.75 * 1280)
+                    OcrBox("众志合一", 1020, 220, 120, 30, 0.99),
+                    OcrBox("确认选择", 1040, 620, 120, 34, 0.99),
+                ]
+                vis_bleed = StrongholdVision(self.geo, self.data_dir, ocr_fn=_intersect_ocr(bleed_boxes))
+                sid_b, pt_b, lit_b = vis_bleed.read_strategy_detail_panel(None, dark_detail)
+                self.assertEqual(sid_b, "band_amiya")
+                self.assertEqual(pt_b, (1100, 637))
+                self.assertTrue(lit_b)
+
+                real_lock_boxes = [
+                    OcrBox(tok, 1020, 560, 100, 26, 0.99),  # cx = 1070 >= 960
+                    OcrBox("众志合一", 1020, 220, 120, 30, 0.99),
+                    OcrBox("确认选择", 1040, 620, 120, 34, 0.99),
+                ]
+                vis_lock = StrongholdVision(self.geo, self.data_dir, ocr_fn=_intersect_ocr(real_lock_boxes))
+                sid_l, _pt_l, lit_l = vis_lock.read_strategy_detail_panel(None, dark_detail)
+                self.assertEqual(sid_l, "band_amiya")
+                self.assertFalse(lit_l)
+
+    def test_promo_pick_low_conf_single_slot_precise_ocr_refines_name(self) -> None:
+        """晋升三选一 conf < 0.85 的槽位（如单字「锏」/「青枳」）复用单槽精准补读更新置信度，仍低于 0.85 时保持 uncertain。"""
+        from unittest import mock
+
+        w, h = 1280, 720
+        img = np.full((h, w, 3), 24, dtype=np.uint8)
+        r3 = self.geo.shop_card_rect(3, w, h, 1.0, theme="terminal")
+        r4 = self.geo.shop_card_rect(4, w, h, 1.0, theme="terminal")
+        r5 = self.geo.shop_card_rect(5, w, h, 1.0, theme="terminal")
+        strip_roi = self.geo.roi_shop_strip(w, h)
+
+        # 1) 非 classic（terminal）：整条 OCR 读出 锏(0.72) / 青枳(0.76) / 山(0.95)，单槽红通道补读提升至 >= 0.94
+        sub_calls: list[PixelRect] = []
+
+        def _ocr_promo_non_classic(_im: np.ndarray, roi: PixelRect) -> list[OcrBox]:
+            if roi.y == 0:
+                return [OcrBox("回合 10 休息一下 晋升", 440, 20, 240, 32, 0.99)]
+            if roi.y < 160 and roi.x > 900:
+                return [OcrBox("准备就绪", 1140, 88, 95, 28, 0.99)]
+            if roi.x > 1000 and roi.y > 580:
+                return [OcrBox("收起", 1160, 655, 60, 24, 0.99)]
+            if roi == strip_roi:
+                return [
+                    OcrBox("锏", r3.x + 28, r3.y + r3.h - 46, 26, 20, 0.72),
+                    OcrBox("青枳", r4.x + 28, r4.y + r4.h - 46, 54, 20, 0.76),
+                    OcrBox("山", r5.x + 28, r5.y + r5.h - 46, 26, 20, 0.95),
+                ]
+            if roi.h <= 60 and roi.y > 550:
+                sub_calls.append(roi)
+                if r3.x <= roi.x < r3.x + r3.w:
+                    return [OcrBox("锏", roi.x + 4, roi.y + 4, 24, 20, 0.96)]
+                if r4.x <= roi.x < r4.x + r4.w:
+                    return [OcrBox("青枳", roi.x + 4, roi.y + 4, 48, 20, 0.94)]
+            return []
+
+        vis_nc = StrongholdVision(self.geo, self.data_dir, ocr_fn=_ocr_promo_non_classic)
+        st_nc = vis_nc.read_state(None, img, read_shop=True)
+        self.assertTrue(st_nc.in_promo_pick)
+        self.assertEqual(st_nc.shop_cards[3].name, "锏")
+        self.assertFalse(st_nc.shop_cards[3].uncertain)
+        self.assertGreaterEqual(st_nc.shop_cards[3].confidence, 0.95)
+        self.assertEqual(st_nc.shop_cards[4].name, "青枳")
+        self.assertFalse(st_nc.shop_cards[4].uncertain)
+        self.assertGreaterEqual(st_nc.shop_cards[4].confidence, 0.93)
+        self.assertEqual(st_nc.shop_cards[5].name, "山")
+        self.assertFalse(st_nc.shop_cards[5].uncertain)
+        self.assertEqual(st_nc.uncertain_shop_slots, [])
+        self.assertEqual(len(sub_calls), 2)
+
+        # 2) 反例：补读后置信度仍 < 0.85 时，不得降阈值放行，必须继续标 uncertain
+        def _ocr_promo_still_low(_im: np.ndarray, roi: PixelRect) -> list[OcrBox]:
+            if roi.h <= 60 and roi.y > 550:
+                return [OcrBox("锏", roi.x + 4, roi.y + 4, 24, 20, 0.70)]
+            return _ocr_promo_non_classic(_im, roi)
+
+        vis_low = StrongholdVision(self.geo, self.data_dir, ocr_fn=_ocr_promo_still_low)
+        st_low = vis_low.read_state(None, img, read_shop=True)
+        self.assertTrue(st_low.in_promo_pick)
+        self.assertTrue(st_low.shop_cards[3].uncertain)
+        self.assertIn(3, st_low.uncertain_shop_slots)
+        self.assertFalse(st_low.shop_cards[5].uncertain)
+
+        # 3) classic 主题：conf < 0.85 槽位优先调用 _classic_card_name，高置信槽位不重复调用
+        import agent.classic_shop as classic_shop_mod
+
+        c_rects = [self.geo.shop_card_rect(i, w, h, 1.0) for i in range(6)]
+        c_lbl3 = classic_shop_mod.name_rect(c_rects[3])
+        c_lbl5 = classic_shop_mod.name_rect(c_rects[5])
+
+        def _ocr_promo_classic(_im: np.ndarray, roi: PixelRect) -> list[OcrBox]:
+            if roi.y == 0:
+                return [OcrBox("回合 10 休息一下 晋升", 440, 20, 240, 32, 0.99)]
+            if roi.y < 160 and roi.x > 900:
+                return [OcrBox("准备就绪", 1140, 88, 95, 28, 0.99)]
+            if roi.x > 1000 and roi.y > 580:
+                return [OcrBox("收起", 1160, 655, 60, 24, 0.99)]
+            if roi == strip_roi:
+                return [
+                    OcrBox("锏", c_lbl3.x + 8, c_lbl3.y + 2, 24, max(12, c_lbl3.h - 4), 0.70),
+                    OcrBox("山", c_lbl5.x + 8, c_lbl5.y + 2, 24, max(12, c_lbl5.h - 4), 0.96),
+                ]
+            return []
+
+        vis_cls = StrongholdVision(self.geo, self.data_dir, ocr_fn=_ocr_promo_classic)
+        with (
+            mock.patch.object(classic_shop_mod, "panel_scale", return_value=1.0),
+            mock.patch.object(classic_shop_mod, "tag_strip", return_value={}),
+            mock.patch.object(classic_shop_mod, "free_pick", return_value=True),
+            mock.patch.object(classic_shop_mod, "infer_upgrade_column", return_value=None),
+            mock.patch.object(vis_cls, "_classic_prices", return_value={}),
+            mock.patch.object(vis_cls, "_classic_card_name", return_value=("锏", "operator", 0.97)) as m_cls_name,
+        ):
+            st_cls = vis_cls.read_state(None, img, read_shop=True)
+        self.assertTrue(st_cls.in_promo_pick)
+        self.assertEqual(m_cls_name.call_count, 1)
+        self.assertEqual(st_cls.shop_cards[3].name, "锏")
+        self.assertFalse(st_cls.shop_cards[3].uncertain)
+        self.assertAlmostEqual(st_cls.shop_cards[3].confidence, 0.97, places=4)
+        self.assertEqual(st_cls.uncertain_shop_slots, [])
+
 
 if __name__ == "__main__":
     unittest.main()

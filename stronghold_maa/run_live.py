@@ -37,6 +37,14 @@ from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
     register_screen_self_check, run_custom_action_safely,
 )
+from agent.coop_support import (
+    PLAY_MODE_COOP,
+    PLAY_MODE_SOLO,
+    VALID_PLAY_MODES,
+    build_coop_pipeline_override,
+    normalize_play_mode,
+    parse_strategy_fallbacks,
+)
 from agent.decision import DECISION_LABELS, MODEL
 from agent.onnx_brain import (
     route_decision_mode,
@@ -336,7 +344,77 @@ def _at_opening_screen(tasker: Any) -> bool:
     return False
 
 
-def _auto_flow_override(auto_next: bool, common: dict[str, Any], *, at_opening: bool = False) -> dict[str, Any]:
+def _merge_pipeline_overrides(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """按节点深度合并 MaaFramework pipeline 覆写，避免仅覆写 post_delay 时冲掉 custom_action_param。"""
+    merged: dict[str, Any] = {
+        k: (dict(v) if isinstance(v, dict) else v)
+        for k, v in (base or {}).items()
+    }
+    for node_name, node_patch in (patch or {}).items():
+        if node_name in merged and isinstance(merged[node_name], dict) and isinstance(node_patch, dict):
+            cur = dict(merged[node_name])
+            for field, val in node_patch.items():
+                if field == "custom_action_param" and isinstance(cur.get(field), dict) and isinstance(val, dict):
+                    cur[field] = {**cur[field], **val}
+                else:
+                    cur[field] = val
+            merged[node_name] = cur
+        else:
+            merged[node_name] = dict(node_patch) if isinstance(node_patch, dict) else node_patch
+    return merged
+
+
+def _build_check_override(
+    ui_scale: float,
+    strategy_id: str | None,
+    *,
+    play_mode: str = PLAY_MODE_SOLO,
+) -> dict[str, Any]:
+    """构造画面自检 Stronghold_ScreenSelfCheck 覆写并完整透传 play_mode。"""
+    return {
+        "Stronghold_ScreenSelfCheck": {
+            "custom_action_param": {
+                "ui_scale": ui_scale,
+                "strategy_id": strategy_id,
+                "play_mode": normalize_play_mode(play_mode),
+            }
+        }
+    }
+
+
+def _build_auto_override(
+    auto_next: bool,
+    common_param: dict[str, Any],
+    *,
+    at_opening: bool = False,
+    play_mode: str = PLAY_MODE_SOLO,
+) -> dict[str, Any]:
+    """构造 Stronghold_AutoPlay 完整 pipeline 覆写，确保联机节点延迟与自定义动作参数完整并存。"""
+    base = {
+        "Stronghold_HandleManualControl": {
+            "custom_action_param": {**common_param, "dry_run": False}
+        },
+        "Stronghold_PickReward": {
+            "custom_action_param": {**common_param, "dry_run": False}
+        },
+        "Stronghold_PickStrategy": {
+            "custom_action_param": {**common_param, "dry_run": False}
+        },
+        "Stronghold_ExecuteRestTurn": {
+            "custom_action_param": {**common_param, "dry_run": False, "auto_ready": True, "auto_recover": True}
+        },
+    }
+    flow = _auto_flow_override(auto_next, common_param, at_opening=at_opening, play_mode=play_mode)
+    return _merge_pipeline_overrides(base, flow)
+
+
+def _auto_flow_override(
+    auto_next: bool,
+    common: dict[str, Any],
+    *,
+    at_opening: bool = False,
+    play_mode: str = PLAY_MODE_SOLO,
+) -> dict[str, Any]:
     # 确认准备弹窗在 OCR 与实际点击之间也可能被用户接管。
     nodes = {
         name: {"action": "Custom", "custom_action": "Stronghold_GuardedClick",
@@ -345,17 +423,24 @@ def _auto_flow_override(auto_next: bool, common: dict[str, Any], *, at_opening: 
     }
     if auto_next:
         nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
-        return nodes
-    # 保留断线重连和本局选策。结算节点记账后终止管线，不点击返回主页。
-    if not at_opening:
-        for name in (*_OPENING_NODES, "Stronghold_FlowConfirmInfoOcr"):
-            nodes[name] = {"enabled": False}
-    nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
-    for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr", "Stronghold_SettlementReport"):
-        nodes[name] = {
-            "enabled": True, "next": [], "post_delay": 0,
-            "custom_action_param": {"step": "settlement", "auto_next": False},
-        }
+    else:
+        # 保留断线重连和本局选策。结算节点记账后终止管线，不点击返回主页。
+        if not at_opening:
+            for name in (*_OPENING_NODES, "Stronghold_FlowConfirmInfoOcr"):
+                nodes[name] = {"enabled": False}
+        nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
+        for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr", "Stronghold_SettlementReport"):
+            nodes[name] = {
+                "enabled": True, "next": [], "post_delay": 0,
+                "custom_action_param": {"step": "settlement", "auto_next": False},
+            }
+    if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
+        coop_ovr = build_coop_pipeline_override(common)
+        for node_name, patch in coop_ovr.items():
+            if node_name in nodes and isinstance(nodes[node_name], dict):
+                nodes[node_name] = {**nodes[node_name], **patch}
+            else:
+                nodes[node_name] = dict(patch)
     return nodes
 
 
@@ -369,6 +454,10 @@ def run_task(
     prefer_hotkeys: bool = True,
     ui_scale: float = 1.0,
     strategy_id: str | None = None,
+    lock_strategy: bool = False,
+    strategy_fallbacks: list[str] | tuple[str, ...] | str | None = None,
+    allow_model_handoff: bool = True,
+    play_mode: str = PLAY_MODE_SOLO,
     map_id: str | None = None,
     avoid_covenants: list[str] | None = None,
     brain_mode: str = "onnx",
@@ -387,11 +476,14 @@ def run_task(
     if not _CLEANUP_EXIT_REGISTERED:
         atexit.register(cleanup_debug_cache)
         _CLEANUP_EXIT_REGISTERED = True
+    eff_play_mode = normalize_play_mode(play_mode)
+    eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
     if (Path(__file__).parent / "alphaark.only").is_file() and (
             model_path != "alphaark" or brain_mode != "onnx" or focus_faction):
-        raise ValueError("此便携版本只支持 AlphaArk 单人模式")
+        raise ValueError("此便携版本仅支持 AlphaArk 模式")
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
+    core.set_play_mode(eff_play_mode)
     if brain_mode in ("astra", "nana"):
         prefix = f"{brain_mode}:"
         focus_faction = core._infer_model_focus_faction(
@@ -401,6 +493,15 @@ def run_task(
     selected_mode = route_decision_mode(brain_mode, model_path, decision_mode)
     if selected_mode == MODEL:
         avoid_list = []
+    if mode != "check":
+        core.configure_runtime_lock(
+            model_path=model_path,
+            play_mode=eff_play_mode,
+            allow_model_handoff=bool(allow_model_handoff),
+            brain_mode=brain_mode,
+            strategy_id=strategy_id or "",
+            lock_strategy=bool(lock_strategy and strategy_id),
+        )
     preview_model_path = model_path
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
@@ -412,6 +513,7 @@ def run_task(
         preview_model_path,
         focus_faction=focus_faction,
         decision_mode=selected_mode,
+        difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
     if mode != "check" and selected_mode == MODEL and brain.session is None:
         print(f"AI 原始决策无法加载 {preview_model_path}，未连接设备。请检查模型或切换规则辅助。", flush=True)
@@ -419,9 +521,12 @@ def run_task(
     brain.set_avoid_covenants(avoid_list)
     print("=" * 72, flush=True)
     cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in (*RULE_BRAIN_MODES, "teacher") else model_path
-    print(f"🐱 StrongholdMAA V7 (2.8.01) 实机助手 | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
+    mode_tag = "联机模式（低延时 · 6选项动态识别 · 禁进单人）" if eff_play_mode == PLAY_MODE_COOP else "单人模式"
+    print(f"🐱 StrongholdMAA 实机助手 | 玩法: {mode_tag} | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
+    eff_lock_strategy = bool(lock_strategy and strategy_id and str(strategy_id).strip().lower() not in ("auto", "default"))
+    strat_desc = (f"{strategy_id} (已锁定)" if eff_lock_strategy else strategy_id) if strategy_id else "默认"
     print(
-        f"   模式: {mode} | 策略: {strategy_id or '默认'} | 地图: {map_id or '自动识别'} | "
+        f"   任务: {mode} | 策略: {strat_desc} | 备选: {eff_fallbacks or '默认'} | 地图: {map_id or '自动识别'} | "
         f"自动避开: {sorted(brain.avoid_covenants) or '无'} | 快捷键: {prefer_hotkeys} | UI缩放: {int(ui_scale * 100)}% | 自动连开下一局: {auto_next}",
         flush=True,
     )
@@ -448,7 +553,11 @@ def run_task(
         "focus_faction": focus_faction,
         "prefer_hotkeys": prefer_hotkeys if target_kind == "win32" else False,
         "ui_scale": ui_scale,
+        "play_mode": eff_play_mode,
         "strategy_id": strategy_id,
+        "lock_strategy": eff_lock_strategy,
+        "strategy_fallbacks": eff_fallbacks,
+        "allow_model_handoff": bool(allow_model_handoff),
         "map_id": map_id,
         "avoid_covenants": avoid_list,
     }
@@ -458,11 +567,12 @@ def run_task(
 
     if mode == "check":
         entry = "Stronghold_ScreenSelfCheck"
-        override = {
-            "Stronghold_ScreenSelfCheck": {
-                "custom_action_param": {"ui_scale": ui_scale, "strategy_id": strategy_id}
-            }
-        }
+        override = _build_check_override(ui_scale, strategy_id, play_mode=eff_play_mode)
+        print(
+            f"[画面自检] 玩法模式={eff_play_mode} ({'联机' if eff_play_mode == PLAY_MODE_COOP else '单人'}) | "
+            f"策略={strategy_id or '自动'} | UI缩放={int(ui_scale * 100)}%",
+            flush=True,
+        )
     elif mode == "dry":
         entry = "Stronghold_SingleRestTurn"
         override = {
@@ -479,24 +589,15 @@ def run_task(
         }
     else:
         entry = "Stronghold_AutoPlay"
-        override = {
-            "Stronghold_HandleManualControl": {
-                "custom_action_param": {**common_param, "dry_run": False}
-            },
-            "Stronghold_PickReward": {
-                "custom_action_param": {**common_param, "dry_run": False}
-            },
-            "Stronghold_PickStrategy": {
-                "custom_action_param": {**common_param, "dry_run": False}
-            },
-            "Stronghold_ExecuteRestTurn": {
-                "custom_action_param": {**common_param, "dry_run": False, "auto_ready": True, "auto_recover": True}
-            },
-        }
         at_opening = not auto_next and _at_opening_screen(tasker)
         if not auto_next:
             print("[单局] " + ("从开局界面启动" if at_opening else "接管当前对局") + "，结算后保留报告", flush=True)
-        override.update(_auto_flow_override(auto_next, common_param, at_opening=at_opening))
+        override = _build_auto_override(
+            auto_next,
+            common_param,
+            at_opening=at_opening,
+            play_mode=eff_play_mode,
+        )
 
     print(f"🚀 已启动任务 [{entry}]（按 Ctrl+C 可随时安全停止）...\n")
     try:
@@ -515,7 +616,7 @@ def run_task(
 
 def main() -> int:
     only_alphaark = (Path(__file__).parent / "alphaark.only").is_file()
-    title = "AlphaArk 单人 20 难实机助手" if only_alphaark else "StrongholdMAA V7 (2.8.01) 一键直连实机启动器"
+    title = "AlphaArk 实机助手（单人/联机通用）" if only_alphaark else "StrongholdMAA V7 (2.8.01) 一键直连实机启动器"
     parser = argparse.ArgumentParser(description=title)
     parser.add_argument(
         "--mode",
@@ -531,9 +632,13 @@ def main() -> int:
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
         "--strategy",
-        default="band_bonus" if only_alphaark else None,
-        help="开局策略（默认二重奏 / 复奏 band_bonus）" if only_alphaark else
-             "本局开局策略ID（如 band_amiya / band_ioleta / band_kjerag2 / band_clementia / band_closeout）",
+        default=None,
+        help="开局策略ID（留空自动优先复奏，未出现时顺延其他可用策略；如 band_bonus / band_amiya / band_ioleta / band_kjerag2）",
+    )
+    parser.add_argument(
+        "--lock-strategy",
+        action="store_true",
+        help="锁定 --strategy 指定的人工开局策略（人工优先级高于 AI，未找到或被抢时暂停，绝不改选）",
     )
     parser.add_argument("--map", default=None, help="本局地图ID（如 m01 / m04 / m10 / m12）")
     parser.add_argument(
@@ -564,6 +669,22 @@ def main() -> int:
         default=None,
         help=argparse.SUPPRESS if only_alphaark else
              "纯规则模式专精阵营（留空为通才自动看 Ban 选阵，可选 乌萨斯/萨尔贡/卡西米尔/谢拉格/莱塔尼亚/炎/伊比利亚/维多利亚/叙拉古/阿戈尔）",
+    )
+    parser.add_argument(
+        "--play-mode",
+        choices=list(VALID_PLAY_MODES),
+        default=PLAY_MODE_SOLO,
+        help="对局模式：solo=单人默认（三选一与正常时序）/ coop=联机模式（6选项动态识别、低延时、禁进单人、按启用顺位直跑全策略）",
+    )
+    parser.add_argument(
+        "--strategy-fallbacks",
+        default="",
+        help="联机只从此列表按顺序选策，留空使用模型默认列表。首选也须在列表中，如 band_bonus,band_amiya,band_ioleta",
+    )
+    parser.add_argument(
+        "--no-model-handoff",
+        action="store_true",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
     args = parser.parse_args()
@@ -609,6 +730,10 @@ def main() -> int:
         prefer_hotkeys=not args.no_hotkeys,
         ui_scale=args.ui_scale,
         strategy_id=args.strategy,
+        lock_strategy=bool(args.lock_strategy),
+        strategy_fallbacks=args.strategy_fallbacks,
+        allow_model_handoff=not args.no_model_handoff,
+        play_mode=args.play_mode,
         map_id=args.map,
         avoid_covenants=avoid_list,
         brain_mode=args.brain,

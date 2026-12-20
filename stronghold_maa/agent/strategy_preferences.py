@@ -1,11 +1,24 @@
 """开局推荐以策略 ID 为准，前端和实机共用。"""
 from pathlib import Path
 
+from agent.coop_support import (
+    COOP_ALPHAARK_DEFAULT_FALLBACKS,
+    COOP_BLOODWOLF_DEFAULT_FALLBACKS,
+    COOP_ONNX_DEFAULT_FALLBACKS,
+)
 from agent.onnx_brain import EXTRA_ACTIVE_STRATEGIES
 from env import V5_PASSIVE_STRATEGIES
 
 LABELS = {sid: label for sid, label, *_ in V5_PASSIVE_STRATEGIES}
 LABELS.update({sid: info[0] for sid, info in EXTRA_ACTIVE_STRATEGIES.items()})
+# 补充血狼多策略权重支持的官方策略显示名（来自 models/alphaark/data/bands.json，不猜造）
+for _extra_sid, _extra_lbl in (
+    ("band_harold", "人才盲盒(哈洛德)"),
+    ("band_damaztic", "变形同构(变形者集群)"),
+    ("band_bond", "精诚合作(贾维)"),
+    ("band_pepe", "流沙掘金(佩佩)"),
+):
+    LABELS.setdefault(_extra_sid, _extra_lbl)
 
 # 三种有主动策略优先规则的阵营。在没有该选项时仍按对应模型的推荐排序。
 FIRST_CHOICE = {"炎": "band_closeout", "谢拉格": "band_kjerag2", "阿戈尔": "band_clementia"}
@@ -23,48 +36,20 @@ RULE_PREFERENCES = {
     "叙拉古": ("band_siracusa", "band_amiya", "band_weakness", "band_ioleta", "band_sargon", "band_amedic"),
 }
 
+# 通用最新 ONNX 模型开局策略偏好表（旧十阵营联机模型与单人阵营专精已移除展示，磁盘权重保留）
 MODEL_PREFERENCES = {
-    "solo20_tiny3_facing.onnx": (),
-    "solo20_tiny3_recruit.onnx": (),
     "solo20_junge_tiny3.onnx": (),
-    "generalist_v7_2801.onnx": ("band_bonus", "band_cannot", "band_ioleta", "band_amiya", "band_amedic"),
-    "ursus_v7_2801.onnx": ("band_amedic", "band_weakness", "band_amiya", "band_ioleta", "band_pith"),
-    "sargon_v7_2801.onnx": ("band_sargon", "band_amiya", "band_weakness", "band_ioleta", "band_siracusa"),
-    "kazimierz_v7_2801.onnx": ("band_amiya", "band_siracusa", "band_mlynar", "band_sargon", "band_sarkazb"),
-    "kjerag_v7_2801.onnx": ("band_kjerag2", "band_amiya", "band_weakness", "band_ioleta", "band_amedic"),
-    "leithanien_v7_2801.onnx": ("band_weakness", "band_bonus", "band_amiya", "band_ioleta", "band_kjerag"),
-    "yan_v7_2801.onnx": ("band_closeout", "band_lmlee", "band_amiya", "band_amedic", "band_ioleta"),
-    "iberia_v7_2801.onnx": ("band_amiya", "band_amedic", "band_weakness", "band_ioleta", "band_pith"),
-    "aegir_v7_2801.onnx": ("band_clementia", "band_amiya", "band_amedic", "band_ioleta", "band_weakness"),
-    "victoria_v7_2801.onnx": ("band_victoria", "band_smith", "band_amedic", "band_amiya", "band_pith"),
-    "siracusa_v7_2801.onnx": ("band_siracusa", "band_amiya", "band_mlynar", "band_weakness", "band_ioleta"),
-    "victoria_v7_grid.onnx": ("band_victoria", "band_smith", "band_amedic", "band_amiya", "band_pith"),
-    "siracusa_v7_grid.onnx": ("band_siracusa", "band_amiya", "band_weakness", "band_ioleta", "band_amedic"),
-    "yan_v7_grid.onnx": ("band_closeout", "band_weakness", "band_amiya", "band_ioleta", "band_sarkazb"),
-    "sargon_v7_grid.onnx": ("band_sargon", "band_amiya", "band_weakness", "band_ioleta", "band_siracusa"),
-    "kjerag_v7_grid.onnx": ("band_amiya", "band_weakness", "band_ioleta", "band_bonus", "band_amedic"),
-    "ursus_v7_grid.onnx": ("band_amedic", "band_weakness", "band_amiya", "band_ioleta", "band_pith"),
-    "iberia_v7_grid.onnx": ("band_amedic", "band_ioleta", "band_weakness", "band_pith", "band_amiya"),
-    "leithanien_v7_grid.onnx": ("band_weakness", "band_bonus", "band_amiya", "band_ioleta", "band_kjerag"),
-    "aegir_v7_grid.onnx": ("band_amiya", "band_weakness", "band_amedic", "band_clementia", "band_ioleta"),
-    "kazimierz_v7_grid.onnx": ("band_mlynar", "band_amiya", "band_amedic", "band_weakness", "band_bonus"),
-    "ursus_dream6.onnx": ("band_amiya", "band_amedic", "band_ioleta", "band_weakness", "band_cannot"),
-    "best.onnx": ("band_amiya", "band_ioleta", "band_amedic", "band_weakness", "band_bonus"),
-    "victoria_v7_sb.onnx": ("band_victoria", "band_smith", "band_amedic", "band_amiya", "band_pith"),
-    "kazimierz_v7_sb.onnx": ("band_amiya", "band_siracusa", "band_mlynar", "band_sargon", "band_sarkazb"),
-    "siracusa_v7_sb.onnx": ("band_siracusa", "band_amiya", "band_mlynar", "band_weakness", "band_ioleta"),
-    "leithanien_v7_sb.onnx": ("band_weakness", "band_bonus", "band_amiya", "band_ioleta", "band_kjerag"),
-    "kjerag_v7_sb.onnx": ("band_kjerag2", "band_amiya", "band_weakness", "band_ioleta", "band_amedic"),
-    "iberia_v7_sb.onnx": ("band_amiya", "band_amedic", "band_weakness", "band_ioleta", "band_pith"),
-    "yan_v7_sb.onnx": ("band_closeout", "band_lmlee", "band_amiya", "band_amedic", "band_ioleta"),
-    "ursus_v7_sb.onnx": ("band_amedic", "band_weakness", "band_amiya", "band_ioleta", "band_pith"),
-    "sargon_v7_sb.onnx": ("band_sargon", "band_amiya", "band_weakness", "band_ioleta", "band_siracusa"),
-    "aegir_v7_sb.onnx": ("band_clementia", "band_amiya", "band_amedic", "band_ioleta", "band_weakness"),
+    "solo20_tiny3_recruit.onnx": (),
+    "solo20_tiny3_facing.onnx": (),
 }
 
 
+def strategy_labels(strategy_ids: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    return tuple(LABELS.get(sid, sid) for sid in strategy_ids)
+
+
 def model_labels(filename: str) -> tuple[str, ...]:
-    return tuple(LABELS[sid] for sid in MODEL_PREFERENCES[filename])
+    return tuple(LABELS.get(sid, sid) for sid in MODEL_PREFERENCES.get(filename, ()))
 
 
 def opening_preferences(model_path: str, faction: str | None, banned: set[str]) -> tuple[str, ...]:
