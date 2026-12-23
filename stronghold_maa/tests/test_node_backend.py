@@ -260,3 +260,33 @@ def test_throttled_shop_control_ocr_still_upgrades_in_the_real_four_slot_card(tm
     actor.upgrade_shop(shop_expanded=True, upgrade_center=st.upgrade_button_center)
     taps = [a.coords for a in actor.history if a.kind == "click"]
     assert len(taps) == 2 and all(331 < x < 442 and 521 < y < 711 for x, y in taps)
+
+
+@pytest.mark.parametrize("expanded, overlay, rd, allowed", [
+    (True, False, 7, True), (False, False, 7, False), (True, True, 7, False), (True, False, 8, False),
+])
+def test_node_rejoin_uses_actual_shop_controls_during_ocr_fallback(tmp_path, monkeypatch, expanded, overlay, rd, allowed):
+    from agent.alphaark_live import AlphaArkTurn, AlphaArkError
+    from agent.vision import LiveScreenState
+
+    core = StrongholdAgentController(preview_path=tmp_path / "sample.png")
+    core.info_source = "packet"
+    monkeypatch.setattr(core, "_packet_fresh_snapshot", lambda **kw: None)
+    frame = object()
+    turn = AlphaArkTurn(core, None, object(), None, 1.0, [])
+    turn.frame = lambda: frame
+    turn.st = LiveScreenState(width=1280, height=720, round_num=7, is_rest_phase=True)
+    turn.same_rest = lambda state: state.is_rest_phase and not state.is_ready and not state.is_battle
+    monkeypatch.setattr(core.vision, "has_detail_panel", lambda img: overlay)
+
+    def read(ctx, img, *, read_shop, controls_only, k):
+        assert controls_only and read_shop
+        return LiveScreenState(width=1280, height=720, round_num=rd, is_rest_phase=True,
+                               shop_expanded=expanded and read_shop)
+
+    monkeypatch.setattr(core.vision, "read_state", read)
+    if allowed:
+        assert turn.current() is frame
+    else:
+        with pytest.raises(AlphaArkError):
+            turn.current()

@@ -69,29 +69,12 @@ class AlphaArkTurn:
     def current(self, *, wait_expand: bool = False, allow_promo: bool = False):
         img = self.frame()
         v = self.owner.vision
+        # On a missing packet the same call falls back to vision. A phase-only
+        # read omits shop_expanded, so it cannot authorize a shop gesture.
         if getattr(self.owner, "info_source", "vision") != "vision":
-            # 抓包模式直接读协议+轻量控件/展开状态，不再额外跑一次整屏视觉 read_state（顶栏/就绪/整条商店 OCR）。
-            now = self.owner.read_live_state(self.context, img, read_shop=False, controls_only=True, k=self.k)
-            pk_now = now
+            now = self.owner.read_live_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
         else:
             now = v.read_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
-            pk_now = None
-        if pk_now is not None:
-            # 抓包模式下回合号、阶段（战斗/休整）、钱和部署人口以协议为准
-            now.round_num = pk_now.round_num
-            if pk_now.money is not None:
-                now.money = pk_now.money
-            if pk_now.remaining_deploy is not None:
-                now.remaining_deploy = pk_now.remaining_deploy
-            now.is_rest_phase = pk_now.is_rest_phase
-            now.is_battle = pk_now.is_battle
-            now.is_ready = pk_now.is_ready
-            # 三选一也以抓包为准：协议 options/picked（或形态兜底）比视觉的零金卡启发式可靠，
-            # 否则视觉误判/漏判会让 same_rest 一直失败或去点不该点的按钮。
-            now.in_promo_pick = bool(getattr(pk_now, "in_promo_pick", False))
-            now.promo_picked = bool(getattr(pk_now, "promo_picked", False))
-            if pk_now.raw_ready:
-                now.raw_ready = pk_now.raw_ready
         same_round = self.owner._state_round_token(now) == self.owner._state_round_token(self.st)
         if allow_promo and getattr(now, "in_promo_pick", False):
             raw_ready = str(getattr(now, "raw_ready", "") or "")
