@@ -2022,8 +2022,3 @@ def test_enemy_effects_catalog_s2c_302_extraction_and_export_round_buffs(tmp_pat
         }
         assert abyss["buffs_by_round"][0] == [1.1, 1.2, 0.0, 1.0]
         assert abyss["buffs_by_round"][14] == [2.143589, 11.192754, 0.0, 1.0]
-
-
-
-
-

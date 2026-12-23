@@ -18,6 +18,9 @@ def test_node_engine_opt_in_restore_and_missing_components(tmp_path, live_server
     assert browser.open(server["base_url"] + "/")
     wait = browser.wait_for
     wait("typeof selectedPacketEngine !== 'undefined' && !document.body.classList.contains('booting')")
+    wait("byId('terminal')?.textContent.includes('本工具免费')")
+    assert browser.eval_js("byId('terminal').textContent.includes('https://github.com/bluenight258/arknights-stronghold-ai/releases')")
+    assert browser.eval_js("!document.querySelector('dialog[open]')")
     assert browser.eval_js("selectedPacketEngine === 'native' && byId('packetSourceRow').hidden")
     assert browser.click("#btnPerceptPacket")
     assert browser.click("#btnPktEtw")
