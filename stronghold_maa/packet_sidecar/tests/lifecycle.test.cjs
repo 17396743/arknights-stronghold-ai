@@ -43,6 +43,29 @@ test('co-op result, early exit and solo on one live tracker', () => {
     assert.deepEqual(empty.bench, []);
     assert.deepEqual(empty.board, []);
     assert.equal(empty.gold, null);
+    assert.equal(empty.health.framesPushed, 0);
+    assert.equal(empty.timing.rawDeadlineHex, '');
+    assert.deepEqual(empty.timing.deadlineHistory, []);
+    tracker.pushBattleFrames([
+      {t:1, dir:'c2s', msg:1, data:Buffer.alloc(0)},
+      {t:2, dir:'s2c', msg:2, data:Buffer.alloc(0)}
+    ], [], t + 10);
+    assert.equal(tracker.snapshot().lifecyclePhase, 'waiting');
     t += 1_000;
   }
+  // A new opening may arrive before the 3.5 s post-result window expires.
+  assert.equal(replay(tracker,'multi-full', t).lifecyclePhase, 'ending');
+  const immediate = replay(tracker,'single-early-stop', t+6600);
+  assert.equal(immediate.lifecyclePhase, 'playing');
+  assert.equal(immediate.phase, 'prep');
+  assert.equal(immediate.round, 2);
+  assert.equal(immediate.health.lastError, '');
+  assert.ok(immediate.timing.deadlineHistory.every(h => h.round <= 2));
+  const clean = replay(new SessionTracker({ dataRoot: ref }),'single-early-stop',t+6600);
+  for (const key of ['mapId','modeId','gold','term','mySeat','shopSlots','shop','bench','board',
+                     'banPool','teammates','hasLoadouts','loadoutCount']) {
+    assert.deepEqual(immediate[key], clean[key], 'stale state: ' + key);
+  }
+  tracker.pump(t+11000);
+  assert.equal(tracker.snapshot().lifecyclePhase, 'playing');
 });
