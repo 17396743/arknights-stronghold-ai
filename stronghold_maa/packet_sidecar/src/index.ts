@@ -91,7 +91,9 @@ class LiveRunner {
       backend,
       scriptPath: '',
       capturerPath,
-      elevated: opts.elevated !== undefined ? Boolean(opts.elevated) : undefined,
+      // Upstream uses this flag to choose direct spawn. That process keeps the
+      // current token. Only explicit Npcap with standard access can opt in.
+      elevated: opts.elevated === true || (backend === 'npcap' && opts.npcapDirect === true),
       ...(opts.parentHwnd ? { parentHwnd: String(opts.parentHwnd) } : {}),
       ...(opts.loopback ? { loopback: opts.loopback } : {}),
       ...(opts.proxyProc ? { proxyProc: String(opts.proxyProc) } : {}),

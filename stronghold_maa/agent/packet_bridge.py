@@ -81,6 +81,26 @@ def probe_node_sidecar(*, sidecar_dir: Path | None = None, ref_root: str | Path 
             "message": "缺少 " + "、".join(missing) if missing else "组件齐全，启动时检查 Node.js 版本"}
 
 
+def _configure_npcap_launch(opts: dict[str, Any]) -> None:
+    if opts.get("backend") != "npcap":
+        return
+    from agent.packet_capture import npcap_allows_standard_access, probe_live_capture_environment
+
+    if not opts.get("elevated") and npcap_allows_standard_access():
+        opts["npcapDirect"] = True
+    if opts.get("iface") or opts.get("ifIndex"):
+        return
+    # The native probe already ranks interfaces by egress and link state.
+    try:
+        adapters = probe_live_capture_environment().get("adapters", [])
+        for item in adapters:
+            if item.get("backend") == "npcap" and item.get("up") and not item.get("virtual") and item.get("name"):
+                opts["iface"] = item["name"]
+                break
+    except (OSError, ValueError, RuntimeError):
+        pass  # Let the upstream selector try if the optional interface probe failed.
+
+
 class PacketBridge:
     """sidecar 子进程管理器。后台线程读取快照，主线程调用 get_fresh_snapshot。"""
 
@@ -216,6 +236,7 @@ class PacketBridge:
         if self.elevated is not None:
             opts["elevated"] = self.elevated
         opts.update(self.extra_options)
+        _configure_npcap_launch(opts)
         if not self._send({"cmd": "start", "options": opts}):
             self.stop()
             return False

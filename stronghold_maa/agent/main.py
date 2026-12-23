@@ -1962,6 +1962,7 @@ class StrongholdAgentController:
         self._packet_last_active_log: float = 0.0
         self._packet_last_fallback_log: float = 0.0
         self._packet_last_fail_mono: float = 0.0
+        self._node_ui_wait: tuple[int, float] | None = None
         self.match_banned_core: set[str] = set()
         self.match_banned_add: set[str] = set()
         self.match_strategy_id: str | None = None
@@ -5078,6 +5079,8 @@ class StrongholdAgentController:
             pass
 
     def _stop_packet_bridge(self) -> None:
+        self._node_ui_wait = None
+        self._packet_shop_expand_cache = None
         b = getattr(self, "_node_packet_bridge", None)
         self._node_packet_bridge = None
         if b is not None:
@@ -12713,6 +12716,30 @@ class StrongholdAgentController:
             _safe_print(f"  [自动对账中止] 无法安全核对实机状态，转人工接管：{heal_exc}")
             return False
 
+    def _node_prep_ui(self, context: Any, image: Any, rd: int) -> str:
+        """The server can announce prep while the game is still playing the transition."""
+        now = time.monotonic()
+        pending = self._node_ui_wait
+        if not pending or pending[0] != rd:
+            self._node_ui_wait = pending = (rd, now)
+            self._packet_shop_expand_cache = None
+        if image is None or not getattr(image, "size", 0):
+            return "waiting_client_rest_ui"
+        self.geo.update_viewport_from_image(image, k=1.0)
+        ready, shop = self.vision.is_rest_ui_ready_fast(image, k=1.0)
+        if ready and shop:
+            self._packet_shop_expand_cache = (image, now, 1.0, True)
+            self._node_ui_wait = None
+            return "ready"
+        elapsed = now - pending[1]
+        if ready and elapsed >= 3.5 and context is not None and self.vision.is_shop_collapsed(context, image):
+            self._node_ui_wait = None
+            return "ready"
+        # A detector miss must not turn an old server event into permission to click.
+        if elapsed >= 16.0:
+            return "verify_ocr"
+        return "waiting_shop_open" if ready else "waiting_client_rest_ui"
+
     def check_rest_phase(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
         is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
         self._save_live_preview(image, min_interval=COOP_PREVIEW_MIN_INTERVAL_SEC if is_coop else 1.2)
@@ -12750,7 +12777,29 @@ class StrongholdAgentController:
                     "is_ready": True,
                     "source": "packet_fast",
                 }
-        st = self.read_live_state(context, image, read_shop=False)
+        verify_ocr = False
+        if getattr(self, "_node_packet_bridge", None) is not None:
+            prep = self._packet_fresh_snapshot(st_need_prep=True)
+            if prep and not prep.get("prepReady"):
+                rd = prep["round"]
+                ui = self._node_prep_ui(context, image, rd)
+                if ui.startswith("waiting_"):
+                    now = time.monotonic()
+                    if now - self._last_wait_log_ts >= 4.0:
+                        self._last_wait_log_ts = now
+                        _safe_print(f"[抓包等待画面] R{rd} 休整数据已到，等待客户端切场和商店动画完成")
+                    return False, {"round": rd, "is_rest_phase": False, "is_ready": False,
+                                   "source": "node_wait_ui", "reason": ui}
+                verify_ocr = ui == "verify_ocr"
+            else:
+                self._node_ui_wait = None
+        if verify_ocr:
+            st = self.read_live_state(context, image, read_shop=False, force_vision=True)
+            if st.is_battle or (st.round_num is not None and st.round_num != rd):
+                return False, {"round": rd, "is_rest_phase": False, "is_ready": False,
+                               "source": "node_wait_ui", "reason": "ocr_phase_mismatch"}
+        else:
+            st = self.read_live_state(context, image, read_shop=False)
         self._remember_observed_round(st)
         hit = bool(st.is_rest_phase and not st.is_ready)
         if self._active_brain is not None:

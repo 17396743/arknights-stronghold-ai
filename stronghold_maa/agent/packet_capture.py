@@ -2082,6 +2082,20 @@ def _default_is_admin() -> bool:
     return False
 
 
+def npcap_allows_standard_access() -> bool:
+    """Read the existing Windows driver policy. Never modify ACLs or driver settings."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\npcap\Parameters") as key:
+            value, kind = winreg.QueryValueEx(key, "AdminOnly")
+        return kind == winreg.REG_DWORD and value == 0
+    except (ImportError, OSError):
+        # Unknown configuration must retain the original elevation flow.
+        return False
+
+
 def _default_has_npcap() -> bool:
     if os.name == "nt":
         sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
@@ -3171,7 +3185,7 @@ class PassiveSocketSnifferSource(PacketSource):
             return _missing_physical_npcap_err()
         return "", "", "npcap_unavailable", "未检测到可用的 Npcap 或 Windows 原生 ETW（ndiscap.sys）抓包后端，建议切换 OCR 模式"
 
-    def _build_capture_command(self, cap_exe: Path, backend: str, iface_arg: str, is_admin: bool) -> list[str]:
+    def _build_capture_command(self, cap_exe: Path, backend: str, iface_arg: str, direct_mode: bool) -> list[str]:
         bpf = ports_to_bpf_filter(self._ports_spec)
         cap_args = [
             "-q",
@@ -3198,7 +3212,7 @@ class PassiveSocketSnifferSource(PacketSource):
             "--proxy-proc",
             self._proxy_proc or "Arknights.exe",
         ]
-        if is_admin:
+        if direct_mode:
             return [str(cap_exe), *cap_args]
         return [str(cap_exe), "--elevate", *cap_args]
 
@@ -3493,7 +3507,13 @@ class PassiveSocketSnifferSource(PacketSource):
             return
 
         is_admin = bool(probe.get("is_admin")) if self._explicit_is_admin_fn is None else bool(self._is_admin_fn())
-        if not is_admin and not self._allow_elevate:
+        # Only the explicitly selected Npcap backend may use the installed driver's
+        # non-admin access policy. Automatic detection and ETW retain the UAC flow.
+        standard_npcap = (
+            not is_admin and self._scheme == "live" and self._mode == "npcap"
+            and npcap_allows_standard_access()
+        )
+        if not is_admin and not standard_npcap and not self._allow_elevate:
             self._state = "permission_denied_admin_required"
             self._last_error = "当前进程非管理员权限且未允许 UAC 提权，无法启动底层纯被动抓包"
             self._fallback_recommended = True
@@ -3537,14 +3557,15 @@ class PassiveSocketSnifferSource(PacketSource):
             return
 
         try:
-            cmd = self._build_capture_command(cap_exe, backend, iface_arg, is_admin)
+            direct_mode = is_admin or (standard_npcap and backend == "npcap")
+            cmd = self._build_capture_command(cap_exe, backend, iface_arg, direct_mode)
         except ValueError as exc:
             self._state = "error"
             self._last_error = f"抓包参数校验失败: {exc}"
             self._fallback_recommended = True
             return
 
-        self._direct_mode = is_admin
+        self._direct_mode = direct_mode
         self._closing = False
         self._started_mono = self._clock_fn()
         self._elevated_ready_mono = 0.0
