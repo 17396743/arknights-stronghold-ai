@@ -216,7 +216,7 @@ FORBIDDEN_ONNX_BYTES: tuple[bytes, ...] = (
 )
 
 TEXT_AUDIT_EXTS: frozenset[str] = frozenset({
-    ".py", ".js", ".mjs", ".html", ".css", ".json", ".txt", ".md",
+    ".py", ".js", ".mjs", ".cjs", ".html", ".css", ".json", ".txt", ".md",
     ".bat", ".cmd", ".ps1", ".pth", ".cfg", ".ini", ".toml", ".yaml", ".yml",
     ".c", ".h",
 })
@@ -282,6 +282,37 @@ def _replace_at_least(text: str, old: str, new: str, min_count: int, label: str)
     return text.replace(old, new)
 
 
+# Only the pinned v0.2.8 tables may enter an explicitly requested private trial.
+_NODE_TABLES = (
+    "attribution-rules", "chess-id-map.zh_CN", "covenants.zh_CN", "enemy-pool",
+    "item-effects", "routes", "skill-info.zh_CN",
+)
+_LOCAL_NODE_FILES = (
+    "dist/sidecar.cjs", "bin/ak-cap.exe", "package.json", "LICENSE", "NOTICE.md", "README.md",
+    *(f"data/{name}.json" for name in (
+        *_NODE_TABLES, "bosses.zh_CN", "char-names.zh_CN", "effect-info.zh_CN",
+        "enemy-names.zh_CN", "mode-enemies", "versions",
+    )),
+    *(f"data/versions/V3_1/{name}.json" for name in _NODE_TABLES),
+)
+
+
+def _stage_local_node(maa_src: Path, maa_dst: Path) -> None:
+    """Opt-in local build. No package manager, credentials, recordings or unlisted tables."""
+    src = (maa_src / "packet_sidecar").resolve()
+    dst = maa_dst / "packet_sidecar"
+    for rel in _LOCAL_NODE_FILES:
+        path = (src / rel).resolve()
+        if not path.is_relative_to(src) or not path.is_file() or not path.stat().st_size:
+            raise FileNotFoundError(f"Node.js 试用包缺少有效组件 {rel}")
+    for rel in _LOCAL_NODE_FILES:
+        _copy_file(src / rel, dst / rel)
+    (dst / "README.md").write_text(
+        "> 仅供本地验证，请勿直接公开分发此试用包。\n\n" + (dst / "README.md").read_text(encoding="utf-8"),
+        encoding="utf-8", newline="\n",
+    )
+
+
 def _stage_project_files(
     repo_root: Path,
     stage_root: Path,
@@ -289,6 +320,7 @@ def _stage_project_files(
     alphaark: bool = False,
     complete: bool = False,
     full_experience: bool = False,
+    local_node: bool = False,
 ) -> None:
     print("[1/5] 正在按白名单拷贝运行闭包...", flush=True)
     maa_src = repo_root / "stronghold_maa"
@@ -328,6 +360,12 @@ def _stage_project_files(
         if not asset.is_file() or not asset.stat().st_size:
             raise FileNotFoundError(f"作战台缺少静态资源 ui/{name}，请检查源码并在 frontend 目录运行 npm run build")
     _copy_file(maa_src / "config" / "maa_option.json", maa_dst / "config" / "maa_option.json")
+
+    # Do not publish a partially built Node backend or copy a developer's reference data by default.
+    if local_node:
+        if not full_experience:
+            raise ValueError("本地 Node 试用包需要 --full-experience")
+        _stage_local_node(maa_src, maa_dst)
 
     # 流程模板、Pipeline、PP-OCRv4 与策略头像库
     _copy_tree_filtered(
@@ -623,7 +661,7 @@ def _customize_complete(stage_root: Path) -> None:
 在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / 3M）** 后，可在模型列表中一键切换全部内置通用模型：
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**
-   - 使用原版经济网络 `v0.3.0` + 站位生成与评分 `v0.1.0`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
+   - 原版经济与摆位版本以模型清单和面板显示为准，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
    - 已通过规程 20 难从自动开局到 R15 隐藏首领完胜结算全程零人工干预实机验证。
 2. **`AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 · 全策略）`（`alphaark_bloodwolf`，强力推荐）**
    - 升级为 **P2 速杀超叠引擎**（解除 300 层观测上限至 999 层、屏蔽无效连携枚举），同样**已解除复奏锁定**，原生直跑全策略且擅长拉高远见/奇迹双电表与速杀首领。
@@ -757,7 +795,7 @@ def _customize_full_experience(stage_root: Path) -> None:
         "$entryPath = Join-Path $pkgRoot (Join-Path 'stronghold_maa' $entryName)\r\n"
         "$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())\r\n"
         "$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\r\n"
-        "$pyArgs = @('-X', 'utf8', '-s', '-E', $entryPath)\r\n"
+        "$pyArgs = @('-B', '-X', 'utf8', '-s', '-E', $entryPath)\r\n"
         "if ($WebOnly) {\r\n"
         "    $wp = if ($Port -gt 0) { $Port } else { 8765 }\r\n"
         "    $pyArgs += @('--host', '127.0.0.1', '--port', [string]$wp)\r\n"
@@ -766,7 +804,8 @@ def _customize_full_experience(stage_root: Path) -> None:
         "    if ($Overlay) { $pyArgs += '--overlay' }\r\n"
         "}\r\n"
         "if (-not $isAdmin) {\r\n"
-        "    Start-Process -FilePath $pyExe -ArgumentList $pyArgs -WorkingDirectory $pkgRoot -Verb RunAs\r\n"
+        "    $elevatedArgs = foreach ($item in $pyArgs) { '\"' + $item + '\"' }\r\n"
+        "    Start-Process -FilePath $pyExe -ArgumentList $elevatedArgs -WorkingDirectory $pkgRoot -Verb RunAs\r\n"
         "    exit 0\r\n"
         "}\r\n"
         "$env:PYTHONUTF8 = '1'\r\n"
@@ -777,7 +816,7 @@ def _customize_full_experience(stage_root: Path) -> None:
         "& $pyExe @pyArgs\r\n"
         "exit $LASTEXITCODE\r\n"
     )
-    (stage_root / "runtime" / "launch_portable_admin.ps1").write_bytes(ps1_admin.encode("utf-8"))
+    (stage_root / "runtime" / "launch_portable_admin.ps1").write_bytes(ps1_admin.encode("utf-8-sig"))
 
     bat_desktop_admin = (
         '@echo off\r\n'
@@ -870,6 +909,8 @@ def _customize_full_experience(stage_root: Path) -> None:
     guide = """# 卫戍协议实机助手 V8.3 · 全内容桌面体验版（Windows x64 绿色便携）
 
 本压缩包为**全功能开箱即用绿色便携桌面体验版**，完整内置隔离版 Python 运行时、完整 **PySide6 + QtWebEngine 独立桌面客户端**、**棋盘透明鼠标穿透悬浮窗**、**纯被动本地旁路抓包快速模式**（免 Npcap / 原生 Windows ETW 零驱动捕获）、**AI 战斗预测与玩家手操辅助建议**、**能天使主题与 Q 版透明立绘 UI**、**全 61 策略头像自动选策**、**AlphaArk 三大高胜率模型 + 3 款 V8 3M 通用 ONNX + 2 套纯规则脚本**，以及本地日志回放台。无需安装 Python、Rust、CUDA 或 Wireshark，解压即可运行。
+
+> **本工具免费提供**，无需购买激活码或加入付费群。请对照项目发布页核验下载包的 SHA-256。
 
 ## 一、快速上手（3 步开玩）
 
@@ -1114,6 +1155,14 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
             "256 局配对盲测：",
             "web_ui.py 清除稳态版描述中的 5090 字样",
         )
+
+    # Source checkouts include the public URL. Portable builds keep the anonymous free-use notice.
+    txt = _replace_once(
+        txt,
+        '项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases',
+        '请对照项目发布页核验下载包的 SHA-256。',
+        "web_ui.py 便携版保留免费提示并去除账号",
+    )
 
     # 6a. 清空旧联机模型目录常量（兼容已清空或非空两种源码态）
     coop_cat_re = re.compile(
@@ -1585,7 +1634,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
     parser.add_argument("--full-experience", action="store_true", help="生成 V8.3 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
+    parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
     args = parser.parse_args(argv)
+    if args.local_node and (not args.full_experience or not args.out_zip):
+        parser.error("--local-node 仅用于 --full-experience 并需显式指定 --out-zip")
 
     mode_flags = sum(bool(x) for x in (args.complete, args.alphaark, args.full_experience))
     if mode_flags > 1:
@@ -1622,6 +1674,7 @@ def main(argv: list[str] | None = None) -> int:
             alphaark=args.alphaark,
             complete=args.complete,
             full_experience=args.full_experience,
+            local_node=args.local_node,
         )
         _stage_portable_python(stage_root, include_pyside6=bool(args.full_experience))
         _sanitize_staged_files(stage_root, keep_coop=bool(args.complete or args.full_experience))

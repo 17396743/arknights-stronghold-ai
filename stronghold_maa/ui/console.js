@@ -166,7 +166,10 @@ async function startTask() {
   const payload = {
     mode: currentMode,
     perception_mode: typeof currentPerceptionMode === "string" ? currentPerceptionMode : "ocr",
-    packet_source: pktSourceEl ? String(pktSourceEl.value || "").trim() : "",
+    packet_engine: (typeof selectedPacketEngine !== "undefined" && currentPerceptionMode === "packet_fast")
+      ? selectedPacketEngine : "native",
+    packet_source: typeof resolveEffectivePacketSource === "function"
+      ? resolveEffectivePacketSource() : (pktSourceEl ? String(pktSourceEl.value || "").trim() : ""),
     ...target,
     ...brainCfg,
     strategy_id: byId("selStrategy").value,
@@ -357,8 +360,8 @@ async function loadMeta() {
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
     portable_default: Boolean(aa.portable_default),
-    economy_version: String(aa.economy_version || "v0.3.0"),
-    placement_version: String(aa.placement_version || "v0.1.0"),
+    economy_version: String(aa.economy_version || "v0.3.1"),
+    placement_version: String(aa.placement_version || "v0.2.0"),
     preferred_strategy_id: String(aa.preferred_strategy_id || "band_bonus"),
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };

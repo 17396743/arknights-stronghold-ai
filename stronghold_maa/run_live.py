@@ -506,6 +506,8 @@ def run_task(
     decision_mode: str | None = None,
     model_path: str = "models/best.onnx",
     focus_faction: str | None = None,
+    packet_engine: str = "native",
+    packet_ref_root: str | None = None,
     auto_next: bool = True,
     perception_mode: str = "ocr",
     packet_source: str = "",
@@ -517,6 +519,18 @@ def run_task(
         raise ValueError(f"不支持的感知模式：{perception_mode}")
     if mode not in ("check", "dry", "single", "auto", "advisor"):
         raise ValueError(f"不支持的运行模式：{mode}")
+
+    use_node = eff_perception_mode == "packet_fast" and packet_engine == "node"
+    use_native = eff_perception_mode == "packet_fast" and not use_node
+    if packet_engine not in ("native", "node"):
+        raise ValueError("抓包后端只支持 native 或 node")
+    if use_node:
+        from agent.packet_bridge import node_backend, probe_node_sidecar
+        backend = node_backend(packet_source)
+        probe = probe_node_sidecar(ref_root=packet_ref_root)
+        if not probe["available"]:
+            print(f"[Node.js] {probe['message']}，请补齐组件或在抓包加速中选择原生后端。", flush=True)
+            return 4
 
     res_clean = cleanup_debug_cache()
     if res_clean["freed_mb"] >= 1.0:
@@ -571,7 +585,9 @@ def run_task(
     print("=" * 72, flush=True)
     cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in (*RULE_BRAIN_MODES, "teacher") else model_path
     mode_tag = "联机模式（低延时 · 6选项动态识别 · 禁进单人）" if eff_play_mode == PLAY_MODE_COOP else "单人模式"
-    perc_tag = "抓包快速模式" if eff_perception_mode == "packet_fast" else "OCR 识图模式"
+    perc_tag = "抓包快速模式" if use_native else "OCR 识图模式"
+    if use_node:
+        perc_tag = f"Node.js 抓包辅助（{backend}，异常回退 OCR）"
     print(f"🐱 StrongholdMAA 实机助手 | 感知: {perc_tag} | 玩法: {mode_tag} | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
     eff_lock_strategy = bool(lock_strategy and strategy_id and str(strategy_id).strip().lower() not in ("auto", "default"))
     strat_desc = (f"{strategy_id} (已锁定)" if eff_lock_strategy else strategy_id) if strategy_id else "默认"
@@ -587,9 +603,9 @@ def run_task(
         pkt_src_low.startswith(("replay://", "pcap://"))
         or (bool(pkt_src_low) and "://" not in pkt_src_low and pkt_src_low.endswith((".jsonl", ".pcap", ".pcapng")))
     )
-    use_hybrid_packet_auto = (eff_perception_mode == "packet_fast" and mode == "auto" and not is_offline_pkt)
+    use_hybrid_packet_auto = (use_native and mode == "auto" and not is_offline_pkt)
 
-    if eff_perception_mode == "packet_fast" and not use_hybrid_packet_auto:
+    if use_native and not use_hybrid_packet_auto:
         return _run_packet_fast_task(
             mode=mode,
             core=core,
@@ -633,6 +649,9 @@ def run_task(
         "allow_model_handoff": bool(allow_model_handoff),
         "map_id": map_id,
         "avoid_covenants": avoid_list,
+        "info_source": "packet" if use_node else "vision",
+        **({"packet_backend": backend} if use_node else {}),
+        **({"packet_ref_root": packet_ref_root} if use_node and packet_ref_root else {}),
     }
 
     if on_tasker_created is not None:
@@ -641,11 +660,10 @@ def run_task(
     if mode == "advisor":
         entry = "Stronghold_ScreenSelfCheck"
         override = _build_check_override(ui_scale, strategy_id, play_mode=eff_play_mode)
-        print(
-            "[只读手操顾问 · OCR 模式] 已启动只读画面识别与战斗预测（零触控；如需毫秒级实时同步请切换抓包快速模式）。",
-            flush=True,
-        )
+        print(f"[只读手操顾问 · {perc_tag}] 已启动只读识别与战斗预测（零触控）。", flush=True)
         try:
+            if use_node:
+                core.configure_info_source(common_param)
             while True:
                 job = tasker.post_task(entry, override)
                 job.wait()
@@ -654,6 +672,9 @@ def run_task(
             print("\n🛑 收到手动停止信号，已退出只读手操顾问。", flush=True)
             tasker.post_stop().wait()
             return 0
+        finally:
+            if use_node:
+                core.close_packet_bridge()
 
     if mode == "check":
         entry = "Stronghold_ScreenSelfCheck"
@@ -734,6 +755,8 @@ def run_task(
 
     print(f"🚀 已启动任务 [{entry}]（按 Ctrl+C 可随时安全停止）...\n")
     try:
+        if use_node:
+            core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
         job.wait()
         if not job.succeeded:
@@ -746,6 +769,8 @@ def run_task(
         tasker.post_stop().wait()
         return 0
     finally:
+        if use_node:
+            core.close_packet_bridge()
         if packet_bridge is not None:
             try:
                 packet_bridge.close()
@@ -1007,6 +1032,8 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
+    parser.add_argument("--packet-engine", choices=["native", "node"], default="native", help="抓包加速后端，默认原生。node 为可选 Node.js 实验后端")
+    parser.add_argument("--packet-ref-root", default=None, help="参考仓 arknights-live-ref 根目录（需含 data/ 协议映射表，也可用环境变量 STRONGHOLD_REF_ROOT）")
     args = parser.parse_args()
     if args.ld_touch != "auto" and args.device != "ldplayer9":
         parser.error("--ld-touch 请搭配 --device ldplayer9 使用")
@@ -1063,6 +1090,8 @@ def main() -> int:
         auto_next=not args.no_auto_next,
         perception_mode=args.perception_mode,
         packet_source=args.packet_source,
+        packet_engine=args.packet_engine,
+        packet_ref_root=args.packet_ref_root,
     )
 
 

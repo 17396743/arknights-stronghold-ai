@@ -459,6 +459,13 @@ body {
   border: 1px solid var(--line);
   background: var(--well);
 }
+.packet-engine-switch {
+  grid-template-columns: 1fr 1fr;
+}
+.packet-engine-switch .packet-preset-btn {
+  min-height: 26px;
+  font-size: 12px;
+}
 .packet-preset-btn {
   padding: 3px 4px;
   border-radius: 4px;

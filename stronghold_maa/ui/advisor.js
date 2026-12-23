@@ -91,11 +91,14 @@ const PACKET_STATE_TEXT = {
   unsupported_binary_protocol: ["未解析二进制协议，建议切回 OCR", "is-warn"],
   npcap_unavailable: ["未检测到 Npcap/WinDivert 驱动", "is-err"],
   permission_denied_admin_required: ["网卡监听权限不足，建议切回 OCR", "is-err"],
+  node_waiting: ["Node.js 等待有效对局数据，当前使用 OCR", ""],
+  node_fallback: ["Node.js 已回退 OCR", "is-warn"],
   error: ["抓包通道异常", "is-err"],
 };
 
 const PACKET_LIVE_PRESETS = new Set(["live://auto", "live://etw", "live://npcap"]);
 let selectedPacketLiveSource = "live://auto";
+let selectedPacketEngine = "native";
 let latestPacketProbe = null;
 let packetProbeInFlight = false;
 let packetProbeFetchedOnce = false;
@@ -124,16 +127,37 @@ function normalizePacketLivePreset(src) {
   return PACKET_LIVE_PRESETS.has(s) ? s : "live://auto";
 }
 
+function selectPacketEngine(engine) {
+  selectedPacketEngine = engine === "node" ? "node" : "native";
+  syncPacketPresetUI();
+  renderPacketProbeCard(latestPacketProbe, packetProbeInFlight ? "loading" : "");
+  savePerceptionPrefs();
+  if (packetTaskState === "running" || packetTaskState === "ocr") {
+    showToast("抓包后端将在下次启动任务时切换");
+  }
+}
+
 function resolveEffectivePacketSource() {
   if (currentPerceptionMode !== "packet_fast") return "";
   const srcInp = byId("inpPacketSource");
   const customVal = srcInp ? String(srcInp.value || "").trim() : "";
-  if (customVal) return customVal;
+  if (customVal && selectedPacketEngine !== "node") return customVal;
   return normalizePacketLivePreset(selectedPacketLiveSource);
 }
 
 function syncPacketPresetUI() {
-  const srcInp = byId("inpPacketSource");
+  const node = selectedPacketEngine === "node";
+  const engines = byId("packetEngineSwitch");
+  if (engines) {
+    engines.querySelectorAll("[data-packet-engine]").forEach(btn => {
+      const active = btn.getAttribute("data-packet-engine") === selectedPacketEngine;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+  const advanced = byId("packetAdvancedFold");
+  if (advanced) advanced.hidden = node;
+  const srcInp = node ? null : byId("inpPacketSource");
   const customVal = srcInp ? String(srcInp.value || "").trim() : "";
   const activePreset = customVal ? "" : normalizePacketLivePreset(selectedPacketLiveSource);
   const sw = byId("packetPresetSwitch");
@@ -163,7 +187,7 @@ function selectPacketLivePreset(src, opts) {
   const normalized = normalizePacketLivePreset(src);
   selectedPacketLiveSource = normalized;
   const srcInp = byId("inpPacketSource");
-  if (srcInp && srcInp.value) srcInp.value = "";
+  if (srcInp && srcInp.value && selectedPacketEngine !== "node") srcInp.value = "";
   syncPacketPresetUI();
   if (!opts || !opts.skipSave) savePerceptionPrefs();
   if (!opts || !opts.silent) {
@@ -204,6 +228,17 @@ function renderPacketProbeCard(probe, stateHint) {
     badgeEl.textContent = "自动监听 · TCP 6000–6009 / 6100–6109";
     sumEl.textContent = "正在检测本机网卡、Npcap 与免驱动 ETW 环境…";
     sumEl.title = sumEl.textContent;
+    return;
+  }
+
+  if (selectedPacketEngine === "node") {
+    const node = probe?.node;
+    card.className = "packet-probe-card" + (node?.available ? " is-ok" : " is-warn");
+    badgeEl.textContent = node?.available ? "Node.js · 组件齐全" : "Node.js · 组件未就绪";
+    sumEl.textContent = node?.available
+      ? "仅用于实机，数据过期时自动回退 OCR"
+      : (node?.message || "请检查组件或切回原生后端");
+    sumEl.title = node?.message || sumEl.textContent;
     return;
   }
 
@@ -359,6 +394,7 @@ function savePerceptionPrefs() {
     const srcInp = byId("inpPacketSource");
     localStorage.setItem(PERCEPTION_STORAGE_KEY, JSON.stringify({
       perceptionMode: currentPerceptionMode === "packet_fast" ? "packet_fast" : "ocr",
+      packetEngine: selectedPacketEngine,
       packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
       packetSource: srcInp ? String(srcInp.value || "").trim() : "",
     }));
@@ -380,6 +416,7 @@ function loadPerceptionPrefs() {
       syncPacketPresetUI();
       return;
     }
+    selectedPacketEngine = parsed.packetEngine === "node" ? "node" : "native";
     if (typeof parsed.packetLiveSource === "string") {
       selectedPacketLiveSource = normalizePacketLivePreset(parsed.packetLiveSource);
     }
@@ -480,8 +517,9 @@ function renderPacketStatus(pkt) {
         : baseMsg));
 
   bar.className = "packet-status-bar" + (cls ? " " + cls : "");
-  txtEl.textContent = msg;
-  txtEl.title = msg;
+  const currentMsg = pkt?.source_kind === "node" && st === "active_plaintext" ? "Node.js · " + msg : msg;
+  txtEl.textContent = currentMsg;
+  txtEl.title = currentMsg;
 
   const needFallback = Boolean(
     pkt && (
@@ -490,6 +528,7 @@ function renderPacketStatus(pkt) {
       || st === "unsupported_binary_protocol"
       || st === "npcap_unavailable"
       || st === "permission_denied_admin_required"
+      || st === "node_fallback"
       || st === "error"
     )
   );

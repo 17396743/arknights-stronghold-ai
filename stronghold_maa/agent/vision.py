@@ -194,6 +194,7 @@ class LiveScreenState:
     is_battle: bool = False
     shop_expanded: bool = False
     in_promo_pick: bool = False
+    promo_picked: bool = False  # 抓包模式下三选一已提交、等待商店恢复（引擎 picked 非空）
     round_num: int | None = None
     money: int | None = None
     level: int | None = None
@@ -4605,6 +4606,7 @@ class StrongholdVision:
         theme: str | None = None,
         in_shop_only: bool = True,
         controls_only: bool = False,
+        with_refresh_cost: bool = False,
     ) -> LiveScreenState:
         """controls_only 跳过经济和商品详情，保留商店条晋升判断。叠加 read_shop=False 时仅核验阶段。"""
         img = _normalize_bgr_uint8(image)
@@ -4743,8 +4745,8 @@ class StrongholdVision:
         if m_free:
             st.refresh_cost = 0
             st.free_refreshes = int(m_free.group(1)) if m_free.group(1) else 1
-        elif not controls_only and "刷新" in ctrl_joined:
-            st.refresh_cost = None if classic_k else 2
+        elif "刷新" in ctrl_joined and (not controls_only or with_refresh_cost):
+            st.refresh_cost = None if classic_k else 1
             # 精准读取「刷新」按钮正上方小圆圈里的真实刷新费用（支持 0/1/2，例如规程/策略减费后刷新仅需 1 金）
             ref_anchor = next((b for b in ctrl_boxes if "刷新" in b.text), None)
             if classic_k:
@@ -4753,16 +4755,31 @@ class StrongholdVision:
                     st.refresh_cost = int(r_boxes[0].text.strip())
             elif ref_anchor is not None and context is not None:
                 s_ui = self.geo.base_scale(w, h) * k
+                # 费用黄圈中心对齐“刷新”文字块的水平中心略偏左（实测 ref_anchor.x + 0.2*w 附近），
+                # 原先从 ref_anchor.x 往左退 16px 会偏到文字左侧图标空白处，漏掉减费后的 1。
                 r_rect = PixelRect(
-                    max(0, int(ref_anchor.x - 16 * s_ui)),
-                    max(0, int(ref_anchor.y - 44 * s_ui)),
-                    int(44 * s_ui),
+                    max(0, int(ref_anchor.x + ref_anchor.w * 0.05 - 18 * s_ui)),
+                    max(0, int(ref_anchor.y - 30 * s_ui)),
+                    int(40 * s_ui),
                     int(40 * s_ui),
                 )
                 r_boxes = self._run_ocr(context, img, r_rect)
                 r_val = _parse_first_int("".join(b.text for b in r_boxes))
-                if r_val is not None and 0 <= r_val <= 4:
+                if r_val is not None and 1 <= r_val <= 4:
                     st.refresh_cost = r_val
+                else:
+                    # 小框漏读/读到 0 时，回退主控栏 OCR 里「刷新」左侧同行黄圈数字（常在 ref_anchor.x-60 同行）
+                    peers = [
+                        b for b in ctrl_boxes
+                        if b.cx < ref_anchor.x - 6
+                        and ref_anchor.x - b.cx < 90 * s_ui
+                        and abs(b.cy - ref_anchor.cy) < 20 * s_ui
+                        and b.score >= 0.45
+                        and re.fullmatch(r"[0-4]", str(b.text).strip())
+                    ]
+                    if peers:
+                        nearest = max(peers, key=lambda b: b.cx)
+                        st.refresh_cost = int(str(nearest.text).strip())
 
         # 3) 右下资金数字 + 手牌区满载状态（HSV 橙红警示条，零 OCR 耗时）
         if not controls_only:
@@ -5475,6 +5492,98 @@ class StrongholdVision:
         return st
 
     read_rest_state = read_state
+
+    def read_packet_slim_controls(
+        self, context: Any, image: np.ndarray, *, k: float = 1.0, theme: str | None = None,
+    ) -> Any:
+        """抓包模式专用轻量 OCR：只读右侧刷新/冻结控件区和左下升级卡，
+
+        不跑顶栏横幅、就绪按钮、商店展开与整条商店 OCR（原 read_state(controls_only=True)
+        仍会顺带 OCR 这些区域，是抓包模式下大量无谓耗时的来源）。
+        """
+        from types import SimpleNamespace
+        out = SimpleNamespace(
+            frozen=None, refresh_cost=None, free_refreshes=0, upgrade_pending=False,
+            refresh_button_center=None, freeze_button_center=None, upgrade_button_center=None,
+        )
+        img = _normalize_bgr_uint8(image)
+        if img is None or (context is None and self._custom_ocr_fn is None):
+            return out
+        h, w = img.shape[:2]
+        try:
+            controls = self.geo.roi_right_controls(w, h, k)
+            ctrl_boxes = self._run_ocr(context, img, controls)
+            ctrl_joined = "".join(b.text.replace(" ", "") for b in ctrl_boxes)
+
+            def button_center(*labels: str) -> tuple[int, int] | None:
+                hits = [b for b in ctrl_boxes if b.score >= 0.75 and "".join(b.text.split()) in labels
+                        and controls.x <= b.cx < controls.x + controls.w
+                        and controls.y <= b.cy < controls.y + controls.h]
+                if len(hits) == 1:
+                    return round(hits[0].cx), round(hits[0].cy)
+                return None
+
+            out.refresh_button_center = button_center("刷新")
+            out.freeze_button_center = button_center("冻结", "解冻")
+            if "解冻" in ctrl_joined:
+                out.frozen = True
+            elif "冻结" in ctrl_joined:
+                out.frozen = False
+            m_free = re.search(r"(?:免费|FREE)[×x]?(\d*)", ctrl_joined, flags=re.IGNORECASE)
+            if m_free:
+                out.refresh_cost = 0
+                out.free_refreshes = int(m_free.group(1)) if m_free.group(1) else 1
+            elif "刷新" in ctrl_joined:
+                ref_anchor = next((b for b in ctrl_boxes if "刷新" in b.text), None)
+                if ref_anchor is not None:
+                    s_ui = self.geo.base_scale(w, h) * k
+                    r_rect = PixelRect(
+                        max(0, int(ref_anchor.x + ref_anchor.w * 0.05 - 18 * s_ui)),
+                        max(0, int(ref_anchor.y - 30 * s_ui)),
+                        int(40 * s_ui), int(40 * s_ui),
+                    )
+                    r_val = _parse_first_int("".join(b.text for b in self._run_ocr(context, img, r_rect)))
+                    if r_val is not None and 1 <= r_val <= 4:
+                        out.refresh_cost = r_val
+                    else:
+                        peers = [
+                            b for b in ctrl_boxes
+                            if b.cx < ref_anchor.x - 6
+                            and ref_anchor.x - b.cx < 90 * s_ui
+                            and abs(b.cy - ref_anchor.cy) < 20 * s_ui
+                            and b.score >= 0.45
+                            and re.fullmatch(r"[0-4]", str(b.text).strip())
+                        ]
+                        if peers:
+                            nearest = max(peers, key=lambda b: b.cx)
+                            out.refresh_cost = int(str(nearest.text).strip())
+        except Exception:
+            pass
+        try:
+            # 升级卡随商品栏扩展向左移，只扫左下 40% 宽区域，识别「确认升级」与升级文字锚点。
+            up_roi = PixelRect(0, int(h * 0.70), int(w * 0.40), int(h * 0.30))
+            up_boxes = self._run_ocr(context, img, up_roi)
+            level_anchor = None
+            upgrade_anchor = None
+            for b in up_boxes:
+                txt = b.text.strip()
+                upper = txt.upper().replace(" ", "")
+                if "确认升级" in txt:
+                    out.upgrade_pending = True
+                if "LEVEL" in upper or "LEUEL" in upper:
+                    level_anchor = b
+                if ("升级" in txt or "已满级" in txt) and upgrade_anchor is None:
+                    upgrade_anchor = b
+            anchor = level_anchor or upgrade_anchor
+            if anchor is not None:
+                vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+                s_ui = self.geo.base_scale(vw, vh) * k
+                out.upgrade_button_center = (
+                    int(round(anchor.cx)), int(round(vy + vh - 135.0 * s_ui)),
+                )
+        except Exception:
+            pass
+        return out
 
     def read_shop_cards(
         self,

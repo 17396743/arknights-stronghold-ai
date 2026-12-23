@@ -132,6 +132,7 @@ def _build(work: Path) -> Path:
         TMP=str(work),
         CC=str(gcc),
         AR=str(gcc.with_name("ar.exe")),
+        STRONGHOLD_ALPHAARK_LEGACY="1",
         CARGO_ENCODED_RUSTFLAGS="\x1f".join(
             ("-C", "link-self-contained=yes", f"--remap-path-prefix={work}=.")
         ),

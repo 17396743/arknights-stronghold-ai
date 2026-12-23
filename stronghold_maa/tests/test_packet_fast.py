@@ -1372,6 +1372,29 @@ def test_web_ui_packet_probe_endpoint_and_default_live_source(tmp_path: Path) ->
             assert captured_cmds[-1][captured_cmds[-1].index("--packet-source") + 1] == "live://etw"
             ctrl.stop_task()
 
+            assert "--packet-engine" not in captured_cmds[-1]
+            node_cfg = {"mode": "advisor", "brain": "rule", "perception_mode": "packet_fast",
+                        "packet_source": "live://npcap", "packet_engine": "node"}
+            with mock.patch("agent.packet_bridge.probe_node_sidecar", return_value={"available": True}):
+                ok3, msg3 = ctrl.start_task(node_cfg)
+                assert ok3, msg3
+                cmd = captured_cmds[-1]
+                assert cmd[cmd.index("--packet-engine") + 1] == "node"
+                assert cmd[cmd.index("--packet-source") + 1] == "live://npcap"
+                ctrl.stop_task()
+            before = len(captured_cmds)
+            with mock.patch("agent.packet_bridge.probe_node_sidecar",
+                            return_value={"available": False, "message": "缺少组件"}):
+                for bad in [node_cfg, {**node_cfg, "packet_engine": "external"},
+                            {**node_cfg, "packet_source": "replay://data.jsonl"}]:
+                    ok, _ = ctrl.start_task(bad)
+                    assert not ok
+                assert len(captured_cmds) == before
+                ok, msg = ctrl.start_task({**node_cfg, "perception_mode": "ocr"})
+                assert ok, msg
+                assert "--packet-engine" not in captured_cmds[-1]
+                ctrl.stop_task()
+
             # 非法 live:// 空体与注入字符均被拦截
             for bad_src in ("live://", "live://auto;whoami"):
                 ok_bad, _ = ctrl.start_task(
@@ -4256,7 +4279,7 @@ def test_e2e_s2c_302_enemy_effects_to_packet_match_state_and_battle_advisor(tmp_
     assert (
         pred_buffed.expected_hp_loss > pred_plain.expected_hp_loss
         or pred_buffed.win_prob < pred_plain.win_prob
-        or pred_buffed.avg_duration_sec != pred_plain.avg_duration_sec
+        or [w.duration_sec for w in pred_buffed.wave_outcomes] != [w.duration_sec for w in pred_plain.wave_outcomes]
     ), f"实时词条未穿透战力预测: plain={pred_plain}, buffed={pred_buffed}"
 
     # 4) 新对局 s2c:300 触发 reset_for_new_match 自动清空 enemy_effects / enemy_buff_summary

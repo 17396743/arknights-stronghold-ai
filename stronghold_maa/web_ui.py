@@ -377,6 +377,7 @@ class _WindowsJobGuard:
             pass
 
 _ROOT = Path(__file__).resolve().parent
+_RELEASE_HINT = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
 _WORKSPACE = _ROOT.parent
 _RL_DIR = _WORKSPACE / "stronghold_rl_ai"
 for _p in (str(_ROOT), str(_RL_DIR)):
@@ -429,12 +430,12 @@ ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
 ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）"
 ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
-ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 v0.3.0 / 摆位 + 评分 v0.1.0"
+ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
 ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 v0.3.0 / 极小换位惩罚 + 防互换摆位 v0.1.0"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DESC = (
-    "原版 AlphaArk 经济决策（v0.3.0）与摆位 + 评分（v0.1.0），支持单人 20 难与联机通用。"
+    "原版 AlphaArk 经济决策（{econ}）与站位生成（{placement}）+ 评分（v0.1.0），支持单人 20 难与联机通用。"
     "已解除复奏锁定，默认优先「二重奏(复奏)」(band_bonus)，也可自由指定或锁定任意策略，"
     "未出现或被抢时由原版权重直接按顺位顺延运行。"
 )
@@ -657,7 +658,10 @@ class StrongholdWebController:
         if reset_memory_on_init and not live_task_running(self.debug_dir):
             self.reset_session_memory(reason="程序启动自动重置", log_if_empty=False)
         self._get_debug_cache_mb(force=True)
-        self.append_log("system", "作战台已就绪。选择任务模式后即可启动。")
+        self.append_log(
+            "system",
+            f"作战台已就绪。本工具免费，无需付费激活。{_RELEASE_HINT}",
+        )
 
     def _default_manual_control(self) -> dict[str, Any]:
         return {
@@ -1444,7 +1448,10 @@ class StrongholdWebController:
         error = str(raw.get("error") or "").strip()
         if not available and not error:
             error = "AlphaArk 模型或运行环境未就绪"
-        return {"available": available, "error": "" if available else error}
+        result = {"available": available, "error": "" if available else error}
+        if available:
+            result.update({key: raw[key] for key in ("econ", "placement", "scorer") if raw.get(key)})
+        return result
 
     def get_alphaark_stable_status(self) -> dict[str, Any]:
         """懒加载查询独立并存的 AlphaArk 原版低换位衍生版状态；未安装时静默返回不可用，不影响原版。"""
@@ -1620,7 +1627,10 @@ class StrongholdWebController:
             },
         }
 
-    def _build_alphaark_model_entry(self) -> dict[str, Any]:
+    def _build_alphaark_model_entry(self, aa_st: dict[str, Any] | None = None) -> dict[str, Any]:
+        aa_st = aa_st if aa_st is not None else self.get_alphaark_status()
+        econ = "v" + str(aa_st.get("econ") or "0.3.1")
+        placement = "v" + str(aa_st.get("placement") or "0.2.0")
         bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
         return {
             "exists": True,
@@ -1633,7 +1643,7 @@ class StrongholdWebController:
             "model_items": False,
             "id": ALPHAARK_MODEL_ID,
             "display_name": ALPHAARK_DISPLAY_NAME,
-            "desc": ALPHAARK_DESC,
+            "desc": ALPHAARK_DESC.format(econ=econ, placement=placement),
             "preferred_strategies": [bonus_label],
             "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
             "first_choice": bonus_label,
@@ -1641,13 +1651,13 @@ class StrongholdWebController:
             "size_mb": 0.0,
             "obs_dim": 0,
             "num_actions": 0,
-            "arch_label": ALPHAARK_ARCH_LABEL,
+            "arch_label": ALPHAARK_ARCH_LABEL.format(econ=econ, placement=placement),
             "updated_at": "-",
             "alphaark": {
                 "available": True,
                 "error": "",
-                "economy_version": "v0.3.0",
-                "placement_version": "v0.1.0",
+                "economy_version": econ,
+                "placement_version": placement,
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": bonus_label,
                 "portable_default": self._is_alphaark_portable_default(),
@@ -1798,8 +1808,9 @@ class StrongholdWebController:
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        if self.get_alphaark_status().get("available"):
-            items.append((0, self._build_alphaark_model_entry()))
+        aa_st = self.get_alphaark_status()
+        if aa_st.get("available"):
+            items.append((0, self._build_alphaark_model_entry(aa_st)))
         if (not only_aa) and self.get_alphaark_stable_status().get("available"):
             items.append((1, self._build_alphaark_stable_model_entry()))
         if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
@@ -1943,8 +1954,8 @@ class StrongholdWebController:
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,
-                "economy_version": "v0.3.0",
-                "placement_version": "v0.1.0",
+                "economy_version": "v" + str(aa_st.get("econ") or "0.3.1"),
+                "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),
             },
@@ -2377,6 +2388,20 @@ class StrongholdWebController:
                 return False, ps_err or "非法的抓包数据源参数"
             if perception_mode == "packet_fast" and packet_source in ("", "auto"):
                 packet_source = "live://auto"
+            packet_engine = str(payload.get("packet_engine") or "native").strip().lower()
+            if packet_engine not in ("native", "node"):
+                return False, "不支持的抓包后端，请选择原生或 Node.js。"
+            if perception_mode != "packet_fast":
+                packet_engine = "native"
+            if packet_engine == "node":
+                from agent.packet_bridge import node_backend, probe_node_sidecar
+                try:
+                    node_backend(packet_source)
+                except ValueError as exc:
+                    return False, str(exc)
+                probe = probe_node_sidecar()
+                if not probe["available"]:
+                    return False, f"Node.js {probe['message']}，请补齐组件或切回原生。"
             device = str(payload.get("device") or "auto")
             if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
                 return False, "未知的设备通道，请重新选择。"
@@ -2534,6 +2559,8 @@ class StrongholdWebController:
                     cmd.extend(["--strategy-fallbacks", ",".join(strategy_fallbacks)])
             if map_id:
                 cmd.extend(["--map", map_id])
+            if packet_engine == "node":
+                cmd.extend(["--packet-engine", "node"])
 
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
@@ -2582,6 +2609,7 @@ class StrongholdWebController:
                 "auto_next": auto_next,
                 "reset_memory": reset_memory,
                 "ui_scale": ui_scale,
+                "packet_engine": packet_engine,
                 "play_mode": play_mode,
                 "strategy_id": strategy_id,
                 "lock_strategy": lock_strategy,
@@ -4693,7 +4721,13 @@ class StrongholdWebController:
         try:
             from agent.packet_capture import probe_live_capture_environment
 
-            return probe_live_capture_environment(force=bool(force))
+            native = dict(probe_live_capture_environment(force=bool(force)))
+            try:
+                from agent.packet_bridge import probe_node_sidecar
+                native["node"] = probe_node_sidecar()
+            except (OSError, ImportError) as exc:
+                native["node"] = {"available": False, "message": f"可选组件未就绪，{exc}"}
+            return native
         except Exception as exc:
             return {
                 "ok": False,

@@ -33,7 +33,7 @@ ID = "alphaark"
 STABLE_ID = "alphaark_stable"
 BLOODWOLF_ID = "alphaark_bloodwolf"
 DAMAZTIC_ID = "alphaark_damaztic"
-LABEL = "AlphaArk · 经济 v0.3.0 / 摆位与评分 v0.1.0"
+LABEL = "AlphaArk · 经济 v0.3.1 / 摆位 v0.2.0 / 评分 v0.1.0"
 STABLE_LABEL = "AlphaArk · 原版低换位（原版权重 / 极小换位惩罚 + 防互换）"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
@@ -301,7 +301,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return DAMAZTIC_LABEL
         if self.variant == STABLE_ID:
             return STABLE_LABEL
-        return BLOODWOLF_LABEL if self.variant == BLOODWOLF_ID else LABEL
+        if self.variant == BLOODWOLF_ID:
+            return BLOODWOLF_LABEL
+        if getattr(self, "device_info", {}).get("econ") == "0.3.0":
+            return "AlphaArk · 经济 v0.3.0 / 摆位与评分 v0.1.0"
+        return LABEL
 
     def set_strategy(self, strategy_id: str) -> None:
         """支持 AlphaArk 全量策略（含复奏及任意 band_* 策略），避免被工作台 STRAT_META 白名单静默丢弃。"""

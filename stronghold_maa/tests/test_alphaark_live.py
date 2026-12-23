@@ -23,7 +23,7 @@ class DemoRunner:
     def request(self, op, state=None):
         self.calls.append((op, copy.deepcopy(state)))
         if op == "status":
-            return {"econ": "0.3.0"}
+            return {"econ": "0.3.1", "placement": "0.2.0", "scorer": "0.1.0"}
         if op == "catalog":
             return {"operators": ["拜松", "霜叶", "慕斯", "深靛", "角峰", "伊桑"],
                     "items": ["盟约之币", "简易通讯机", "维式重锤", "人事部记录"]}
@@ -666,7 +666,12 @@ class TestInstalled:
             assert all(len(row["tiles"]) == (19 if i % 2 == 0 else 24) for i, row in enumerate(rows))
             with pytest.raises(AlphaArkError, match="duplicate slot"):
                 run.request("rank", {"bench": [dict(name="拜松", uid=i, slot=3) for i in (101, 102)]})
-            assert run.request("status")["econ"] == "0.3.0"
+            installed = alphaark_status()
+            assert installed["available"]
+            status = run.request("status")
+            assert tuple(status[k] for k in ("econ", "placement", "scorer")) == tuple(
+                installed[k] for k in ("econ", "placement", "scorer")
+            )
         finally:
             run.close()
         assert run._proc is None

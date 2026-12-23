@@ -2,6 +2,11 @@
 // Workbench adapter, 2026-12-16. Use the original AlphaArk candidate generator,
 // tokenizer, attention network, placement generator and scorer on an observed seat.
 // No replay of a simulated shop, no networking and no input-device access here.
+// The low-reposition build uses the archived v0.3.0 upstream checkout.
+const LEGACY_ASSETS: bool = option_env!("STRONGHOLD_ALPHAARK_LEGACY").is_some();
+const ECON_MODEL: &str = if LEGACY_ASSETS { "econ-v0.3.0" } else { "econ-v0.3.1" };
+const PLACEMENT_MODEL: &str = if LEGACY_ASSETS { "placement-v0.1.0.genrs" } else { "placement-v0.2.0.genrs" };
+
 use aa::diy::{BringSt, DiyPick, ViewGuard};
 use aa::econ::{
     attn::{forward_toks, AttnWork},
@@ -254,7 +259,7 @@ struct Engine {
 }
 impl Engine {
     fn new() -> Result<Self> {
-        let sh = Shared::load(Some("econ-v0.3.0"));
+        let sh = Shared::load(Some(ECON_MODEL));
         if sh.attn.is_none() {
             return Err("no attention weights".into());
         }
@@ -283,7 +288,7 @@ impl Engine {
         }
         Ok(Self {
             sh,
-            gen: GenRs::load("placement-v0.1.0.genrs")?,
+            gen: GenRs::load(PLACEMENT_MODEL)?,
             scorer: ScorerRs::load("placement-scorer-v0.1.0.bin")?,
             names,
             items,
@@ -1071,7 +1076,8 @@ impl Engine {
             return Err("workbench protocol mismatch".into());
         }
         if q["op"] == "status" {
-            return Ok(json!({"econ":"0.3.0","placement":"0.1.0","scorer":"0.1.0",
+            return Ok(json!({"econ": if LEGACY_ASSETS { "0.3.0" } else { "0.3.1" },
+                             "placement": if LEGACY_ASSETS { "0.1.0" } else { "0.2.0" }, "scorer":"0.1.0",
                              "device":self.gen.isa_name(),"names":self.names.len(),"items":self.items.len()}));
         }
         if q["op"] == "catalog" {
@@ -1121,6 +1127,7 @@ fn main() -> Result<()> {
         ("ECON_DIY", "1"),
         ("ECON_DIY_TIERS", "5"),
         ("SH_MAP_FEAT", "1"),
+        ("SH_REAL_FIXES", "all"),
         ("ECON_NO_ITEM_SELL", "1"),
         ("ECON_MORPHFEAT", "1"),
         ("ECON_OFFER_WAIT", "1"),

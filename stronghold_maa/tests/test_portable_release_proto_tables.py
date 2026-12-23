@@ -428,3 +428,31 @@ def test_audit_release_zip_rejects_any_case_insensitive_log_entry(
     with pytest.raises(SystemExit) as exc_info:
         bpr.audit_release_zip(micro_zip, package=pkg, allow_desktop=True)
     assert exc_info.value.code == 2
+
+
+def test_local_node_is_opt_in_and_excludes_recordings(tmp_path: Path, cached_alphaark_licenses: Path) -> None:
+    repo = _build_minimal_repo(tmp_path / "repo", cached_alphaark_licenses, _synthetic_proto_payloads())
+    sidecar = repo / "stronghold_maa" / "packet_sidecar"
+    for name in (*bpr._LOCAL_NODE_FILES, "node_modules/pkg/test.js", "data/record.json", "private.pcapng"):
+        _write_bytes(sidecar / name, b"fixture")
+    normal = tmp_path / "normal"
+    bpr._stage_project_files(repo, normal, full_experience=True)
+    assert not (normal / "stronghold_maa" / "packet_sidecar").exists()
+
+    local = tmp_path / "local"
+    bpr._stage_project_files(repo, local, full_experience=True, local_node=True)
+    dst = local / "stronghold_maa" / "packet_sidecar"
+    assert {p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file()} == set(bpr._LOCAL_NODE_FILES)
+    assert "本地验证" in (dst / "README.md").read_text(encoding="utf-8")
+    assert "本地验证" not in (sidecar / "README.md").read_text(encoding="utf-8")
+
+
+def test_local_node_fails_closed_before_staging_partial_assets(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    for name in bpr._LOCAL_NODE_FILES:
+        if name != "data/versions.json":
+            _write_bytes(src / "packet_sidecar" / name, b"fixture")
+    with pytest.raises(FileNotFoundError, match="versions.json"):
+        bpr._stage_local_node(src, dst)
+    assert not dst.exists()

@@ -813,6 +813,13 @@ function setBrainZone(zone, preferredModelId, opts) {
   onBrainChange();
 }
 
+function alphaArkVersions(id) {
+  if (id === ALPHAARK_STABLE_ID) return ["v0.3.0", "v0.1.0-stable"];
+  if (id === ALPHAARK_BLOODWOLF_ID) return ["v0.3.0-bloodwolf-p2-speedstack", "v0.1.0"];
+  if (id === "alphaark_damaztic") return ["v0.3.0-bloodwolf-damaztic", "v0.1.0"];
+  return [alphaArkMeta.economy_version || "v0.3.1", alphaArkMeta.placement_version || "v0.2.0"];
+}
+
 function renderAlphaArkInlineCard() {
   const card = byId("alphaArkInlineCard");
   if (!card) return;
@@ -834,12 +841,11 @@ function renderAlphaArkInlineCard() {
       ? "AlphaArk · 血狼电表倒转版"
       : (isStable ? "AlphaArk · 原版低换位 CPU" : "AlphaArk · 原版 CPU");
   }
-  const ecoVer = isBw ? "v0.3.0-bloodwolf-p2-speedstack" : (alphaArkMeta.economy_version || "v0.3.0");
-  const plcVer = isStable ? "v0.1.0-stable" : (alphaArkMeta.placement_version || "v0.1.0");
+  const [ecoVer, plcVer] = alphaArkVersions(curId);
   if (metaEl) {
     metaEl.textContent = isStable
-      ? `经济 ${ecoVer} · 低换位摆位与评分 ${plcVer}`
-      : `经济 ${ecoVer} · 摆位与评分 ${plcVer}`;
+      ? `经济 ${ecoVer} · 低换位摆位 ${plcVer} · 评分 v0.1.0`
+      : `经济 ${ecoVer} · 摆位 ${plcVer} · 评分 v0.1.0`;
   }
 
   const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
@@ -972,8 +978,7 @@ function renderSelectedModelInfo() {
     renderCoopInlineCard(brainZone === "coop" ? (activeEntry || { id: selVal }) : null);
     renderAlphaArkInlineCard();
     const disp = (activeEntry && activeEntry.display_name) || (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME);
-    const ecoVer = isBw ? "v0.3.0-bloodwolf-p2-speedstack" : (alphaArkMeta.economy_version || "v0.3.0");
-    const plcVer = alphaArkMeta.placement_version || "v0.1.0";
+    const [ecoVer, plcVer] = alphaArkVersions(selVal);
     const engineReady = isBw ? alphaArkMeta.bloodwolf_available : alphaArkMeta.available;
     const engineErr = isBw ? alphaArkMeta.bloodwolf_error : alphaArkMeta.error;
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
@@ -1000,7 +1005,7 @@ function renderSelectedModelInfo() {
           ? `默认优先 <b>二重奏(复奏)</b>，支持全策略直跑与人工指定/锁定`
           : `默认优先 <b>二重奏(复奏)</b>，已解除复奏锁定，支持全策略直跑与人工指定/锁定`));
     box.innerHTML = `<div>当前引擎：<b>${escHtml(disp)}</b><span class="info-pill is-accent">${modeTag}</span></div>
-      <div class="model-info-dim">经济决策（${escHtml(ecoVer)}）与摆位 + 评分（${escHtml(plcVer)}）；单人与联机共享通用模型池。</div>
+      <div class="model-info-dim">经济决策（${escHtml(ecoVer)}）、摆位（${escHtml(plcVer)}）和评分（v0.1.0）；单人与联机共享通用模型池。</div>
       <div class="tnum">路由参数：<code translate="no">--brain onnx --model ${escHtml(selVal)}${brainZone === "coop" ? " --play-mode coop" : ""}${escHtml(lockArg)}${escHtml(customFbArg)}</code></div>
       <div>开局选策：${stratDesc}</div>
       ${stLine}`;

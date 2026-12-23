@@ -68,6 +68,10 @@
                 <button type="button" id="btnPerceptPacket" class="perception-btn" data-perception="packet_fast" aria-pressed="false" onclick="setPerceptionMode('packet_fast')">抓包加速</button>
               </div>
               <div id="packetSourceRow" class="packet-source-row" hidden>
+                <div id="packetEngineSwitch" class="packet-preset-switch packet-engine-switch" role="group" aria-label="抓包后端">
+                  <button type="button" class="packet-preset-btn active" data-packet-engine="native" aria-pressed="true" onclick="selectPacketEngine('native')">原生 · Python</button>
+                  <button type="button" class="packet-preset-btn" data-packet-engine="node" aria-pressed="false" onclick="selectPacketEngine('node')">Node.js · 实验</button>
+                </div>
                 <div id="packetProbeCard" class="packet-probe-card" aria-live="polite">
                   <div class="packet-probe-head">
                     <span class="packet-probe-title"><i class="packet-probe-dot"></i><span id="packetProbeBadge">自动监听 · TCP 6000–6009 / 6100–6109</span></span>
@@ -149,7 +153,7 @@
                 <span id="alphaArkInlineState" class="alphaark-inline-state tnum">单人/联机就绪</span>
               </div>
               <details>
-                <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">经济 v0.3.0 · 摆位与评分 v0.1.0</summary>
+                <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">正在核对模型版本</summary>
                 <ul class="alphaark-inline-list">
                   <li>支持单人和联机，默认优先复奏。手选策略可锁定。</li>
                   <li>使用独立决策，启动前需关闭阵容预设。</li>

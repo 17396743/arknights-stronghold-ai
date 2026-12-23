@@ -32,7 +32,7 @@ if ($DryCheck) {
     exit 0
 }
 
-$pyArgs = @('-X', 'utf8', $entryPath)
+$pyArgs = @('-B', '-X', 'utf8', $entryPath)
 if ($WebOnly) {
     $wp = if ($Port -gt 0) { $Port } else { 8765 }
     $pyArgs += @('--host', '127.0.0.1', '--port', [string]$wp)
@@ -42,7 +42,9 @@ if ($WebOnly) {
 }
 
 if (-not $isAdmin) {
-    Start-Process -FilePath $pyExe -ArgumentList $pyArgs -Verb RunAs
+    # Start-Process joins the arguments into one string. Quote the Windows script path.
+    $elevatedArgs = foreach ($item in $pyArgs) { '"' + $item + '"' }
+    Start-Process -FilePath $pyExe -ArgumentList $elevatedArgs -WorkingDirectory $scriptDir -Verb RunAs
     exit 0
 }
 

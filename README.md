@@ -1,5 +1,7 @@
 # Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.2 (2.8.01) · AlphaArk 高胜率实机工作台与 RL 训练框架
 
+> **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。
+
 > 基于 **AlphaArk 引擎实机适配 + PPO 强化学习 + 规则专家引擎 + MaaFramework + PySide6** 构建的《明日方舟》「卫戍协议：盟约」单人/联机实机全自动托管工作台与离线仿真训练框架，支持 **2.8.01（V3_1_1）** 版本数据。
 
 ---
@@ -25,7 +27,7 @@
 
 | 控制台模型标识 | 推荐场景与策略 | 胜率与实机表现说明 |
 | :--- | :--- | :--- |
-| **`alphaark`**<br>（原版 v0.3.0 · 推荐首选） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（默认优先复奏 `band_bonus`，支持全策略） | 原版经济决策 `v0.3.0` + 站位生成/评分 `v0.1.0`（五阶自选池含莫菲丝/赤刃明霄陈）。**已完成多轮规程 20 难实机验收（含高难冰图 `m11`），从自动开局到 R15 隐藏首领完胜结算全程零人工干预、零保护暂停全通！** |
+| **`alphaark`**<br>（原版 v0.3.0 / v0.3.1） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（默认优先复奏 `band_bonus`，支持全策略） | 原版经济决策 `v0.3.0` + 站位生成/评分 `v0.1.0`（五阶自选池含莫菲丝/赤刃明霄陈）。**已完成多轮规程 20 难实机验收（含高难冰图 `m11`），从自动开局到 R15 隐藏首领完胜结算全程零人工干预、零保护暂停全通！** |
 | **`alphaark_bloodwolf`**<br>（P2 速杀超叠新版 · 强力推荐） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（原生直跑全策略，主打高叠层 + 速杀首领） | 升级至 **`p2_speedstack net_007` + P2 引擎**（解除 300 层观测硬截断至 999 层、屏蔽无效连携枚举、支持全策略直跑）。512 局配对盲测（真实摆位评分）：**R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / 远见+奇迹双电表均值 209.7 层（P90 333 层、最高 525 层）**。 |
 | **`solo20_junge_tiny3.onnx`**<br>**`solo20_tiny3_recruit.onnx`**<br>**`solo20_tiny3_facing.onnx`** | 单人 20 难 / 联机通用 · V8 3M 轻量自主朝向 / 检索采购模型 | 3 款 3M 轻量通用 ONNX 模型（均配套自主朝向头，其中 `recruit` 额外支持通讯机/寻呼检索采购评估），CPU 毫秒级推理，同时兼容自定义「预设阵容」可视化锁位。 |
 
@@ -49,7 +51,7 @@
 使用[雷电 9](stronghold_maa/README.md#雷电-9) 时，开启本地 ADB 调试，在「设备与偏好 → 设备连接」选择「雷电 9（增强截图）」。多开时点选对应实例，再运行「画面自检」。夜神、蓝叠等模拟器可选择[通用 ADB](stronghold_maa/README.md#通用-adb)。
 
 - **多引擎决策大脑（单人 / 联机通用，单页秒切）**
-  - **AlphaArk 高胜率系列（强烈推荐）**：内置 `alphaark`（原版 v0.3.0）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
+  - **AlphaArk 高胜率系列（强烈推荐）**：内置 `alphaark`（原版 v0.3.0 / v0.3.1）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
   - **最新 V8 3M 通用 ONNX 与纯规则引擎**：内置 `solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`（自主朝向 / 检索采购），以及零权重依赖的 [gpt6.3Astra规则脚本](stronghold_maa/README.md#astra) 与[奈奈纯规则脚本](stronghold_maa/README.md#nana)。
   - **联机模式深度改造（体验态）**：支持 `mode_multi_abyss` 低延时管线、禁误进单人护栏、4 人轮选策略与有序备选顺位、6 选项动态悬赏/奖励布局聚类与置灰过滤，以及官方回合倒计时预算安全收口。
 - **全自动实机闭环、高危格回核提速与锁策略保护**
@@ -82,6 +84,8 @@ arknights-stronghold-ai/
 │   ├── frontend/                      # 实时日志与状态组件源码、构建与测试
 │   ├── ui/                            # 工作台页面、开局配置、工具页与静态资源
 │   ├── agent/                         # main / alphaark_* / onnx_brain / classic_shop / vision / geometry / actions
+│   │                                  # 以及抓包桥接 packet_bridge.py / packet_adapter.py
+│   ├── packet_sidecar/                # 可选抓包 sidecar（TypeScript + Node，需按 README 自行构建；dist/ 与 bin/ak-cap.exe 不入库）
 │   ├── alphaark/                      # AlphaArk Windows CPU 适配源码（alphaark_cpu.rs）与离线自检脚本
 │   ├── resource/                      # Pipeline JSON、流程模板图、61 策略头像库、OCR 词表
 │   ├── scripts/                       # 绿色便携包构建审计脚本（build_portable_release.py）、AlphaArk 构建脚本等
@@ -126,6 +130,26 @@ pip install -r stronghold_maa/requirements.txt PySide6
   python -X utf8 stronghold_maa/scripts/build_portable_release.py --complete
   ```
 
+### 4. 可选抓包后端（Windows）
+
+默认选择 OCR。控制台的「抓包加速」提供两种后端，选择会保存在本机并在下次启动任务时生效。
+
+| 后端 | 使用条件 | 行为 |
+| --- | --- | --- |
+| 原生 · Python | 现有原生组件 | 支持自动、ETW、Npcap、离线回放和自定义源。无需 Node.js。 |
+| Node.js · 实验 | Node.js 20+、已构建的辅助程序和映射数据 | 支持实机自动、ETW、Npcap。整备数据缺失或过期时回退 OCR。 |
+
+用户选择 Node.js 时只启动该后端。程序会在启动前提示缺失的组件。结算后清除旧局状态，下一局继续使用已选策略和连打设置。仅在本地有权限的设备上使用。
+
+- 使用原生或纯视觉模式可以跳过 Node.js 构建。
+- 选择 Node.js 时，请按[组件说明](stronghold_maa/packet_sidecar/README.md)准备依赖。命令行可使用下列参数启动只读自检。
+
+```powershell
+python -X utf8 stronghold_maa/run_live.py --mode check --perception-mode packet_fast --packet-engine node --packet-source live://auto
+```
+
+- 原版 AlphaArk 支持两套完整的模型清单，低换位、血狼和变形者继续使用旧版组件，详见[模型版本与校验](stronghold_maa/alphaark/README.md)。
+
 ---
 
 ## 离线自检与单元测试
@@ -146,9 +170,16 @@ pip install -r stronghold_maa/requirements.txt PySide6
 
 ---
 
+## 许可证与声明
+
+- AlphaArk、Stronghold-Protocol 与 arknights-live 组件随附各自的许可文本和署名。AlphaArk 原版权重及评测报告使用 CC BY-NC 4.0。游戏数据和素材的权利由各自权利人保留。
+- 完整声明见 [NOTICE.md](NOTICE.md) 与 [upstream-NOTICE.md](upstream-NOTICE.md)；抓包模块另有 [stronghold_maa/packet_sidecar/NOTICE.md](stronghold_maa/packet_sidecar/NOTICE.md) 与 [LICENSE](stronghold_maa/packet_sidecar/LICENSE)。
+- 本项目是非官方同人作品，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方没有任何关系，未获其授权或认可。
+
 ## 致谢与声明
 
 - **AlphaArk 引擎与原始权重**：致谢 **[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（v0.3.0，代码 GPL-3.0-or-later，模型权重 CC BY-NC 4.0）与 **[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)**（GPL-3.0-or-later）；
+- **抓包 sidecar 上游**：致谢 **[c-x-b / arknights-live](https://github.com/c-x-b/arknights-live)**（v0.2.8，GPL-3.0-or-later）；
 - **实机底层与识别**：基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework)、[MaaAgentBinary](https://github.com/MaaXYZ/MaaAgentBinary) 与 PP-OCRv4（Apache License 2.0）；
 - **静态游戏数据参考**：2.8.01 静态游戏数据参考自上游社区项目（StrongholdAssistant / ASP Assistant / ArknightsGameData），本仓库不包含任何第三方完整仓库副本；
-- 本项目仅限个人免费学习与强化学习算法研究交流使用，禁止商业用途，请遵守游戏及相关平台服务条款。
+- 项目作者有权单独许可的原创内容仅供个人免费学习与强化学习算法研究交流，禁止商业用途。各第三方组件及已有单独授权的内容依其许可使用，以上说明不对 GPL 覆盖的内容增加限制。请遵守游戏及相关平台服务条款。
