@@ -10685,7 +10685,8 @@ class StrongholdAgentController:
             # 入口、开始按钮和结算返回在右下方相互重叠，必须以点击前的新截图为准。
             point = self.vision.solo_opening_point(context, image, start=step == "start_sim")
             if point is None:
-                _safe_print(f"[自动开局] 未确认独立模拟的『{label}』，等待下一帧复核")
+                hint = "请确认已选「个人模拟」且右下角按钮无遮挡" if step != "start_sim" else "请确认左下角已选规程等级"
+                _safe_print(f"[自动开局] 未确认『{label}』，{hint}，等待下一帧复核")
                 return {"step": step, "clicked": False, "reason": "solo_unconfirmed"}
             tap = (point.x, point.y)
         elif step in ("data_sync", "daily_supply", "daily_checkin", "ark_notice"):

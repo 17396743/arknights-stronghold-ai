@@ -1542,6 +1542,33 @@ def test_auto_next_ignores_old_quick_box_and_clears_stale_round_once(game, step)
     assert ctrl._matches_finished == 0
 
 
+def test_solo_button_ocr_accepts_only_adjacent_exact_fragments(game):
+    ctrl, _, fake = game
+    boxes = [OcrBox("模拟", 1168, 649, 64, 34), OcrBox("独立", 1100, 650, 62, 34)]
+    ctrl.vision._custom_ocr_fn = lambda *_: boxes
+    cfg = {**CFG, "step": "enter_solo", "auto_next": True}
+    assert ctrl.execute_match_flow(None, fake, cfg, box=(735, 640, 110, 60))["clicked"]
+    assert fake.clicks == [(1166, 666)]
+
+
+@pytest.mark.parametrize("boxes", [
+    [OcrBox("极速", 1100, 650, 62, 34), OcrBox("模拟", 1168, 649, 64, 34)],
+    [OcrBox("联合", 1100, 650, 62, 34), OcrBox("模拟", 1168, 649, 64, 34)],
+    [OcrBox("独立", 1100, 639, 62, 28), OcrBox("模拟", 1168, 673, 64, 28)],
+    [OcrBox("独立", 1100, 650, 36, 34), OcrBox("模拟", 1200, 649, 60, 34)],
+    [OcrBox("独立", 1100, 650, 62, 34), OcrBox("模拟", 1168, 649, 64, 34, score=0.5)],
+    [OcrBox("独立模拟", 1100, 650, 124, 34), OcrBox("联合模拟", 1100, 650, 124, 34)],
+    [OcrBox("独立模拟", 1100, 650, 124, 34), OcrBox("独立模拟", 1100, 650, 124, 34)],
+])
+def test_solo_button_ocr_rejects_other_modes_or_ambiguous_fragments(game, boxes):
+    ctrl, _, fake = game
+    ctrl.vision._custom_ocr_fn = lambda *_: boxes
+    cfg = {**CFG, "step": "enter_solo", "auto_next": True}
+    result = ctrl.execute_match_flow(None, fake, cfg, box=(1104, 650, 136, 36))
+    assert not result["clicked"] and result["reason"] == "solo_unconfirmed"
+    assert not fake.clicks
+
+
 @pytest.mark.parametrize("level", ["极速模拟", "标准模拟", "规程等级0", "", "规程等级21"])
 def test_auto_start_requires_current_solo_level(game, level):
     ctrl, _, fake = game

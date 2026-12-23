@@ -1098,7 +1098,26 @@ class StrongholdVision:
                     yield re.sub(r"\s+", "", b.text), b
 
         expected = "开始模拟" if start else "独立模拟"
-        hits = [box for text, box in labels(1080, 631, 186, 75) if text == expected]
+        button = sorted(labels(1080, 631, 186, 75), key=lambda item: item[1].x)
+        hits = [box for text, box in button if text == expected]
+        if any(text in {"极速模拟", "联合模拟", "联机模拟", "快速模拟"} for text, _ in button):
+            return None
+        # A second OCR pass can split the same button into adjacent boxes.
+        # Only join the exact label, on one line and inside the original ROI.
+        if not start and not hits and 2 <= len(button) <= len(expected):
+            if "".join(text for text, _ in button) != expected:
+                return None
+            parts = [b for _, b in button]
+            height = min(b.h for b in parts)
+            if height <= 0 or any(b.w <= 0 for b in parts):
+                return None
+            if max(b.cy for b in parts) - min(b.cy for b in parts) > 0.35 * height:
+                return None
+            if any(not -0.15 * height <= right.x - left.x - left.w <= 0.65 * height
+                   for left, right in zip(parts, parts[1:])):
+                return None
+            return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
+                              round(sum(b.cy for b in parts) / len(parts)))
         if len(hits) != 1:
             return None
         if start:
