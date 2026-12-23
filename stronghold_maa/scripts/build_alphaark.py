@@ -1,6 +1,6 @@
 """Build the independent, stdin-only CPU runner and stage its exact source and weights.
 
-Requires an AlphaArk 393a6cae checkout, v0.3.0 assets, the V3_1_1 data tree
+Requires an AlphaArk 48cda56 checkout, v0.3.1 assets, the V3_1_1 data tree
 and a locked Windows GNU Rust toolchain. No installation or networking.
 """
 from __future__ import annotations
@@ -15,11 +15,11 @@ import subprocess
 import zipfile
 
 MAA = Path(__file__).resolve().parents[1]
-PIN = "393a6cae23bc9e83455260c50568ac8325348459"
+PIN = "48cda56acf9d1679130f1b853212dd436e85515c"
 ASSETS = {
-    "econ-v0.3.0": "ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131",
-    "econ-v0.3.0.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
-    "placement-v0.1.0.genrs": "5f449997f31c390c1328ca00ab5b4b262f62efa0a02b05f505e9ab26c34a1c7b",
+    "econ-v0.3.1": "bb2f8abaf42d01757da0d2415dad76da78fa77188a2cc0dfcc4f9372c853b82d",
+    "econ-v0.3.1.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "placement-v0.2.0.genrs": "f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a",
     "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
 }
 SLUG = "act3autochess-v3_1_1"

@@ -503,10 +503,13 @@ class StrongholdGeometry:
         return PixelPoint(r.x + r.w // 2, int(round(r.y + r.h * 0.64)))
 
     def upgrade_btn_fallback(self, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> PixelPoint:
+        """升级卡槽位 0 的默认点击点（对齐 LEVEL/「升级」文字中心，不能偏到槽位 0 左侧空白处）。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         first = self.shop_card_rect(0, w, h, k, theme)
-        s = self.base_scale(vw, vh) * max(0.75, float(k) / 0.9)
-        return PixelPoint(int(round(first.x - 85.0 * s)), int(round(vy + vh - 140.0 * s)))
+        s_ui = self.base_scale(vw, vh) * max(0.75, float(k))
+        x = int(round(first.x + first.w * 0.63))
+        y = int(round(vy + vh - 100.0 * s_ui))
+        return PixelPoint(x, y)
 
     # ── 棋盘格 / 整备区 / 第 4 行装备区坐标 ──────────────────────────────────────
     def board_cell_point(

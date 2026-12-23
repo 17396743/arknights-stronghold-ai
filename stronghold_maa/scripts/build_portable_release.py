@@ -254,6 +254,18 @@ def _stage_project_files(
     )
     _copy_file(maa_src / "config" / "maa_option.json", maa_dst / "config" / "maa_option.json")
 
+    # 抓包 sidecar（仅收集编译后的 bundle 与抓包器，不打包 node_modules）
+    for rel in (
+        "packet_sidecar/dist/sidecar.cjs",
+        "packet_sidecar/bin/ak-cap.exe",
+        "packet_sidecar/package.json",
+        "packet_sidecar/LICENSE",
+        "packet_sidecar/NOTICE.md",
+    ):
+        src_p = maa_src / rel
+        if src_p.is_file():
+            _copy_file(src_p, maa_dst / rel)
+
     # 流程模板、Pipeline、PP-OCRv4 与策略头像库
     _copy_tree_filtered(
         maa_src / "resource" / "base" / "image" / "stronghold_flow",
@@ -529,7 +541,7 @@ def _customize_complete(stage_root: Path) -> None:
 在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / 3M）** 后，可在模型列表中一键切换全部内置通用模型：
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**
-   - 使用原版经济网络 `v0.3.0` + 站位生成与评分 `v0.1.0`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
+   - 使用原版经济网络 `v0.3.1` + 站位生成 `v0.2.0` 与评分 `v0.1.0`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
    - 已通过规程 20 难从自动开局到 R15 隐藏首领完胜结算全程零人工干预实机验证。
 2. **`AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 · 全策略）`（`alphaark_bloodwolf`，强力推荐）**
    - 升级为 **P2 速杀超叠引擎**（解除 300 层观测上限至 999 层、屏蔽无效连携枚举），同样**已解除复奏锁定**，原生直跑全策略且擅长拉高远见/奇迹双电表与速杀首领。

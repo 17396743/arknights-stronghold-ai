@@ -4,7 +4,7 @@
 
 ## 来源与变更
 
-- [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459) 提供游戏引擎、候选生成、经济网络、站位生成及评分算法。[v0.3.0 发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 提供原始推理权重。作者的测试基于同人复刻环境，无法据此推断本适配在实机的胜率。
+- [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/48cda56acf9d1679130f1b853212dd436e85515c) 提供游戏引擎、候选生成、经济网络、站位生成及评分算法。[v0.3.1 发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1) 提供原始推理权重。作者的测试基于同人复刻环境，无法据此推断本适配在实机的胜率。
 - 上游规则与数据来自 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)，使用 AlphaArk 固定的 V3_1_1 数据补丁。作品与鹰角网络、Yostar 及关联方无关。游戏名称、角色、立绘、文本、素材和游戏数据的权利归原权利人所有。
 - 2026-12-16 的实机适配增加 Windows CPU 进程、逐帧观测转换、目标格定位、动作回执和工作台入口。Rust 运行路径改为本地相对目录，禁用 Unix 推理套接字，增加通过标准输入和输出通信的 alphaark_cpu。原发布版的推理权重保持不变。
 - AlphaArk 与 Stronghold-Protocol 的代码分别按 GPL-3.0-or-later 提供。适配后的 Rust 代码和离线依赖在同目录 AlphaArk-source.zip，编译方法见包内 BUILD.txt。工作台适配层以 Python 源码随包提供。查看 [LICENSE](LICENSE)、[NOTICE](NOTICE.md)、[上游许可证](upstream-LICENSE) 和 [上游声明](upstream-NOTICE.md)。
@@ -28,9 +28,9 @@
 
 | 文件 | SHA-256 |
 | --- | --- |
-| econ-v0.3.0 | ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131 |
-| econ-v0.3.0.json | b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6 |
-| placement-v0.1.0.genrs | 5f449997f31c390c1328ca00ab5b4b262f62efa0a02b05f505e9ab26c34a1c7b |
+| econ-v0.3.1 | ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131 |
+| econ-v0.3.1.json | b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6 |
+| placement-v0.2.0.genrs | f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a |
 | placement-scorer-v0.1.0.bin | 34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4 |
 
 SHA256SUMS 是作者的完整发布清单。实机推理无需其中的 PyTorch 训练文件。manifest.json 记录本包实际加载的组件。

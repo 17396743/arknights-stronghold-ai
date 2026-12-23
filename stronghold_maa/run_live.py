@@ -464,6 +464,8 @@ def run_task(
     decision_mode: str | None = None,
     model_path: str = "models/best.onnx",
     focus_faction: str | None = None,
+    info_source: str = "auto",
+    packet_ref_root: str | None = None,
     auto_next: bool = True,
     on_tasker_created: Any = None,
 ) -> int:
@@ -560,6 +562,8 @@ def run_task(
         "allow_model_handoff": bool(allow_model_handoff),
         "map_id": map_id,
         "avoid_covenants": avoid_list,
+        "info_source": info_source,
+        **({"packet_ref_root": packet_ref_root} if packet_ref_root else {}),
     }
 
     if on_tasker_created is not None:
@@ -612,6 +616,8 @@ def run_task(
         print("\n🛑 收到手动停止信号，正在安全终止任务...")
         tasker.post_stop().wait()
         return 0
+    finally:
+        core.close_packet_bridge()
 
 
 def main() -> int:
@@ -687,6 +693,8 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
+    parser.add_argument("--info-source", choices=["auto", "vision", "packet"], default="auto", help="信息来源：auto=抓包新鲜时优先抓包（异常回退视觉）/ vision=纯视觉 / packet=优先抓包")
+    parser.add_argument("--packet-ref-root", default=None, help="参考仓 arknights-live-ref 根目录（需含 data/ 协议映射表，也可用环境变量 STRONGHOLD_REF_ROOT）")
     args = parser.parse_args()
     if args.ld_touch != "auto" and args.device != "ldplayer9":
         parser.error("--ld-touch 请搭配 --device ldplayer9 使用")
@@ -741,6 +749,8 @@ def main() -> int:
         model_path=args.model,
         focus_faction=args.focus_faction,
         auto_next=not args.no_auto_next,
+        info_source=args.info_source,
+        packet_ref_root=args.packet_ref_root,
     )
 
 

@@ -611,8 +611,8 @@ function renderAlphaArkInlineCard() {
   const metaEl = byId("alphaArkInlineMeta");
   const warnEl = byId("alphaArkInlineWarn");
   if (titleEl) titleEl.textContent = isBw ? "AlphaArk · 血狼电表倒转版" : "AlphaArk · 原版 CPU";
-  const ecoVer = isBw ? "v0.3.0-bloodwolf-p2-speedstack" : (alphaArkMeta.economy_version || "v0.3.0");
-  const plcVer = alphaArkMeta.placement_version || "v0.1.0";
+  const ecoVer = isBw ? "v0.3.0-bloodwolf-p2-speedstack" : (alphaArkMeta.economy_version || "v0.3.1");
+  const plcVer = alphaArkMeta.placement_version || "v0.2.0";
   if (metaEl) metaEl.textContent = `经济 ${ecoVer} · 摆位与评分 ${plcVer}`;
 
   const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
@@ -765,8 +765,8 @@ function renderSelectedModelInfo() {
     renderStrategyOptions(fbLabels);
     renderAlphaArkInlineCard();
     const disp = (activeEntry && activeEntry.display_name) || (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME);
-    const ecoVer = isBw ? "v0.3.0-bloodwolf-p2-speedstack" : (alphaArkMeta.economy_version || "v0.3.0");
-    const plcVer = alphaArkMeta.placement_version || "v0.1.0";
+    const ecoVer = isBw ? "v0.3.0-bloodwolf-p2-speedstack" : (alphaArkMeta.economy_version || "v0.3.1");
+    const plcVer = alphaArkMeta.placement_version || "v0.2.0";
     const engineReady = isBw ? alphaArkMeta.bloodwolf_available : alphaArkMeta.available;
     const engineErr = isBw ? alphaArkMeta.bloodwolf_error : alphaArkMeta.error;
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);

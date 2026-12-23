@@ -30,7 +30,7 @@ from .onnx_brain import (
 ID = "alphaark"
 BLOODWOLF_ID = "alphaark_bloodwolf"
 DAMAZTIC_ID = "alphaark_damaztic"
-LABEL = "AlphaArk · 经济 v0.3.0 / 摆位与评分 v0.1.0"
+LABEL = "AlphaArk · 经济 v0.3.1 / 摆位 v0.2.0 / 评分 v0.1.0"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
 BAND = "band_bonus"

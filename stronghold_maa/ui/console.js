@@ -162,6 +162,7 @@ async function startTask() {
     auto_next: byId("chkAutoNext") ? byId("chkAutoNext").checked : true,
     reset_memory: byId("chkResetMemoryOnStart") ? byId("chkResetMemoryOnStart").checked : true,
     ui_scale: parseFloat(byId("selScale").value || "1.0"),
+    info_source: (byId("selInfoSource") && byId("selInfoSource").value) || "auto",
   };
   await submitTask("start", payload);
 }
@@ -363,8 +364,8 @@ async function loadMeta() {
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
     portable_default: Boolean(aa.portable_default),
-    economy_version: String(aa.economy_version || "v0.3.0"),
-    placement_version: String(aa.placement_version || "v0.1.0"),
+    economy_version: String(aa.economy_version || "v0.3.1"),
+    placement_version: String(aa.placement_version || "v0.2.0"),
     preferred_strategy_id: String(aa.preferred_strategy_id || "band_bonus"),
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };
