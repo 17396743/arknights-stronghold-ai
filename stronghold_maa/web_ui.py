@@ -1897,6 +1897,19 @@ class StrongholdWebController:
             self._live_metrics["money"] = m_step.group(3)
             self._live_metrics["level"] = m_step.group(4)
             self._live_metrics["last_action"] = "拟执行 " + m_step.group(5).strip()
+        # The AlphaArk runner writes one structured line per proposed action.
+        # Keep the roll-up useful between memory snapshots and after rejoining.
+        action = re.match(r"^\s*\[AlphaArk\]\s+R(\d+|\?)\s+([^|\r\n]+)", line)
+        state = re.match(r"^\s*\[抓包读取\]\s+生效中[：:]\s*R(\d+)\s+钱=(\d+)\s+本=(\d+)", line)
+        if action or state:
+            rd = (action or state).group(1)
+            if str(self._live_metrics.get("round")) != rd:
+                self._live_metrics.update(round=rd, steps=0, money="-", level="-", last_action="等待决策")
+            if state:
+                self._live_metrics.update(money=state.group(2), level=state.group(3))
+            if action:
+                self._live_metrics["steps"] += 1
+                self._live_metrics["last_action"] = "拟执行 " + action.group(2).strip()
         if "[已发送]" in line or "[已中断]" in line or "[跳过" in line or "未生效]" in line:
             self._live_metrics["last_action"] = line.strip()
         if "[StrongholdMAA 自检报告]" in line:
@@ -2660,9 +2673,10 @@ class StrongholdWebController:
             r"\[(?:ERR|ERROR|FTL|FATAL)\]|\berror\b|\w+Error:", line, re.I
         ):
             return "error"
-        if any(k in line for k in ("⚠️", "[WRN]", "防呆", "熔断", "🛑", "跳过", "未生效", "待复核", "已中断")):
+        if any(k in line for k in ("⚠️", "[WRN]", "防呆", "熔断", "🛑", "跳过", "未生效", "待复核", "已中断",
+                                   "[安全暂停]", "[自动对账触发]", "[抓包回退]", "取消触控")):
             return "warn"
-        if any(k in line for k in ("✅", "自检报告", "[升本已确认]", "[对局结算]")):
+        if any(k in line for k in ("✅", "自检报告", "[升本已确认]", "[对局结算]", "[自动对账自愈]")):
             return "ok"
         return "info"
 

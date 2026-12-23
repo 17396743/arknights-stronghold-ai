@@ -1781,6 +1781,27 @@ def test_self_check_keeps_low_hp_in_combat_and_locked_hp(game):
     assert not locked["unrecognized_check"] and locked["hp"] == brain.env.hp == 9
 
 
+def test_model_logs_update_workbench_metrics_and_distinguish_ocr_fallback(tmp_path):
+    web = StrongholdWebController(root_dir=tmp_path)
+    assert web._process_log_level("感知: Node.js 抓包辅助（npcap，数据缺失时使用 OCR）") == "info"
+    assert web._process_log_level("[抓包回退] 快照未就绪或已超龄") == "warn"
+    assert web._process_log_level("[抓包] sidecar 启动异常") == "error"
+    assert web._process_log_level("[自动对账触发] R9 第 1 次尝试") == "warn"
+    assert web._process_log_level("[自动对账自愈] R9 对账完成") == "ok"
+    web.append_log("info", "  [抓包读取] 生效中：R9 钱=0 本=4 场上=8人")
+    web.append_log("info", "  [AlphaArk] R9 刷新商店(0金) | AlphaArk 原版候选排序 | #1 logit=1.2")
+    web.append_log("info", "  [AlphaArk] R9 冻结商店 | AlphaArk 原版候选排序")
+    values = web.get_status()["metrics"]
+    assert [values[k] for k in ("round", "money", "level", "steps", "last_action")] == [
+        "9", "0", "4", 2, "拟执行 冻结商店"]
+    web.append_log("info", "[抓包读取] 生效中：R10 钱=11 本=4 场上=8人")
+    values = web.get_status()["metrics"]
+    assert values["last_action"] == "等待决策" and values["steps"] == 0
+    web.append_log("info", "[AlphaArk] R1 免费领取干员 | AlphaArk 原版候选排序")
+    values = web.get_status()["metrics"]
+    assert (values["round"], values["money"], values["level"], values["steps"]) == ("1", "-", "-", 1)
+
+
 def test_logs_and_strategy_preferences(tmp_path):
     web = StrongholdWebController(root_dir=tmp_path)
     assert web._process_log_level("[ERR] child return error") == "error"

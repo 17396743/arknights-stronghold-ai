@@ -587,7 +587,7 @@ def run_task(
     mode_tag = "联机模式（低延时 · 6选项动态识别 · 禁进单人）" if eff_play_mode == PLAY_MODE_COOP else "单人模式"
     perc_tag = "抓包快速模式" if use_native else "OCR 识图模式"
     if use_node:
-        perc_tag = f"Node.js 抓包辅助（{backend}，异常回退 OCR）"
+        perc_tag = f"Node.js 抓包辅助（{backend}，数据缺失时使用 OCR）"
     print(f"🐱 StrongholdMAA 实机助手 | 感知: {perc_tag} | 玩法: {mode_tag} | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
     eff_lock_strategy = bool(lock_strategy and strategy_id and str(strategy_id).strip().lower() not in ("auto", "default"))
     strat_desc = (f"{strategy_id} (已锁定)" if eff_lock_strategy else strategy_id) if strategy_id else "默认"

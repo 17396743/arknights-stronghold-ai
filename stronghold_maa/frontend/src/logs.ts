@@ -23,7 +23,7 @@ export interface Cursor {
   session: string
 }
 
-const decisions = /决策|策略|选策|买牌|购买|卖出|部署|撤退|升本|调度升级|穿装|选奖|奖励选择|对局结算|\[(?:action|decision)\]/i
+const decisions = /^\s*\[(?:AlphaArk|Step\s+\d+)\]\s+R(?:\d+|\?)\s|决策|策略|选策|买牌|购买|卖出|部署|撤退|升本|调度升级|穿装|选奖|奖励选择|对局结算|\[(?:action|decision)\]/i
 
 export function restarted(cursor: Cursor, batch: Batch) {
   return Boolean(cursor.session && batch.log_session && cursor.session !== batch.log_session)

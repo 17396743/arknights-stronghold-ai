@@ -103,3 +103,20 @@ test("marks settlement reports only and keeps the last ten results in order", ()
   assert.deepEqual(bad.recent, [])
   assert.match(bad.preview, /未执行动作/)
 })
+
+test("includes model and step actions in decisions without mixing in health and placement scores", () => {
+  const lines = [
+    "  [AlphaArk] R7 升至 2 本(0金) | AlphaArk 原版候选排序",
+    "  [AlphaArk] R10 刷新商店(0金) | AlphaArk 原版候选排序",
+    "[AlphaArk] R11 上场整备 #5「卡达」→ [1, 2] left",
+    "[AlphaArk] R11 撤回场上 (4, 2)「镜匠」",
+    "[AlphaArk] R11 冻结商店",
+    " [AlphaArk] R? 结束采购，规划站位",
+    " [Step 05] R7 钱=3 本=2 商店=[] -> 刷店",
+    " [抓包读取] 生效中：R9 钱=0 本=4 场上=8人",
+    " [AlphaArk 摆位] scorer 候选评分 18 组",
+    " [等待休整期] 画面=1280x720",
+  ]
+  const { rows } = mergeBatch([], fresh, {logs: lines.map((text, i) => event(i + 1, text))})
+  assert.deepEqual(rows.filter(r => r.decision).map(r => r.text), lines.slice(0, 7))
+})
