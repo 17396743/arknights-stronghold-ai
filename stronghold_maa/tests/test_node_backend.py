@@ -218,3 +218,45 @@ def test_node_waits_for_real_shop_and_never_uses_timeout_as_permission(monkeypat
     clock.now += 4.0
     assert engine._node_prep_ui(ctx, screen, 2) == "ready"
     assert engine._node_prep_ui(ctx, None, 3) == "waiting_client_rest_ui"
+
+
+@pytest.mark.parametrize("level, slots, x", [(1, 4, 386), (2, 5, 224), (3, 5, 224), (4, 6, 63)])
+def test_node_upgrade_tracks_shelf_width_when_ocr_is_throttled(tmp_path, level, slots, x):
+    from agent.packet_adapter import snapshot_to_live_screen_state
+
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "sample.png")
+    snap = {"phase": "prep", "round": 6, "gold": 9, "term": level, "price": 1,
+            "shopSlots": slots, "shop": [{"slot": 0, "name": "卡达", "price": 2}]}
+
+    def state(**overrides):
+        return snapshot_to_live_screen_state({**snap, **overrides}, ctrl.geo, w=1280, h=720)
+
+    for st in [state(), state(shop=[]), state(shopSlots=None)]:
+        cx, cy = st.upgrade_button_center
+        assert abs(cx - x) < 6 and 580 < cy < 660
+        assert cx < ctrl.geo.shop_card_rect(6 - slots, 1280, 720).x
+    assert state(phase="battle").upgrade_button_center is None
+    assert state(prepReady=True).upgrade_button_center is None
+    assert state(options=["a", "b", "c"]).upgrade_button_center is None
+
+
+def test_throttled_shop_control_ocr_still_upgrades_in_the_real_four_slot_card(tmp_path, monkeypatch):
+    import numpy as np
+    import time
+    from agent.actions import NativeMaaActions
+
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "sample.png")
+    ctrl.info_source = "packet"
+    ctrl._packet_controls_ocr_mono = time.monotonic()
+    snap = {"phase": "prep", "round": 5, "gold": 9, "term": 1, "price": 1,
+            "shopSlots": 4, "shop": [], "board": [], "bench": [], "beq": []}
+    monkeypatch.setattr(ctrl, "_packet_fresh_snapshot", lambda **kw: snap)
+    monkeypatch.setattr(ctrl, "_shop_expanded_cached", lambda *args: True)
+    skip = Mock(side_effect=AssertionError("unnecessary OCR"))
+    monkeypatch.setattr(ctrl.vision, "read_packet_slim_controls", skip)
+    st = ctrl.read_live_state(object(), np.zeros((720, 1280, 3), dtype=np.uint8), read_shop=True)
+    skip.assert_not_called()
+    actor = NativeMaaActions(None, ctrl.geo, 1280, 720, dry_run=True)
+    actor.upgrade_shop(shop_expanded=True, upgrade_center=st.upgrade_button_center)
+    taps = [a.coords for a in actor.history if a.kind == "click"]
+    assert len(taps) == 2 and all(331 < x < 442 and 521 < y < 711 for x, y in taps)

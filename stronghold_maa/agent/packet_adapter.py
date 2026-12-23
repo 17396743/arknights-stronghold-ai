@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .geometry import shop_upgrade_center
 from .vision import BenchSlotReading, DetailPanelReading, LiveScreenState, ShopSlotReading
 
 
@@ -106,6 +107,18 @@ def snapshot_to_live_screen_state(
         raw_banner=f"packet:{phase}",
         raw_ready="已准备" if (is_prep and snapshot.get("prepReady")) else ("准备" if is_prep else phase),
     )
+
+    # Slim OCR is throttled between actions. Compute the button on every
+    # fresh prep snapshot, including a shelf with sold or locked cards.
+    if is_prep and shop_expanded_eff and not st.is_ready and not in_promo_pick:
+        capacity = st.shop_capacity
+        if not capacity and st.level:
+            capacity = 4 if st.level == 1 else (5 if st.level < 4 else 6)
+        if capacity in (4, 5, 6):
+            try:
+                st.upgrade_button_center = shop_upgrade_center(geo, capacity, w, h, k=k, theme=theme)
+            except (TypeError, AttributeError, ValueError):
+                pass  # Allow explicit visual localization on custom layouts.
 
     shop_list = snapshot.get("shop") or []
     locked_any = False

@@ -41,6 +41,19 @@ class PixelPoint:
     y: int
 
 
+def shop_upgrade_center(geo: Any, slots: int, w: int, h: int, *, k: float = 1.0,
+                        theme: str = "terminal") -> tuple[int, int]:
+    """The upgrade card is immediately left of the full, right-aligned shelf."""
+    if slots not in (4, 5, 6):
+        raise ValueError("unsupported shop capacity")
+    first = geo.shop_card_rect(6 - slots, w, h, k=k, theme=theme)
+    x = int(round(first.center.x - first.w * 192.0 / 208.0))
+    y = int(round(first.center.y))
+    if not (0 <= x < first.x and x < w and 0 <= y < h):
+        raise ValueError("upgrade card outside the viewport")
+    return x, y
+
+
 @dataclass(frozen=True)
 class PixelRect:
     x: int

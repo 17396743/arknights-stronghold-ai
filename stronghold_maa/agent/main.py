@@ -5338,8 +5338,7 @@ class StrongholdAgentController:
                     if vst.upgrade_button_center:
                         st.upgrade_button_center = vst.upgrade_button_center
                     elif st.shop_expanded and st.upgrade_button_center is None:
-                        # 抓包模式本就没有协议升级按钮坐标，OCR 漏认 LEVEL 时兜底点必须落在槽位 0 升级卡内，
-                        # 不能落到默认 (63, 616) 那种左侧空白木板。
+                        # 容量和升级文字都缺失时才使用旧版兜底位置。
                         try:
                             fb = self.geo.upgrade_btn_fallback(image.shape[1], image.shape[0], k, theme)
                             st.upgrade_button_center = (int(fb.x), int(fb.y))

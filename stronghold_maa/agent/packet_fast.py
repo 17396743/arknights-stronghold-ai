@@ -28,7 +28,7 @@ import time
 from typing import Any, Callable
 
 from .board_swap import select_next_board_reposition_move
-from .geometry import PixelPoint
+from .geometry import PixelPoint, shop_upgrade_center
 from .packet_capture import (
     PacketEvent,
     PacketIngestStatus,
@@ -662,13 +662,9 @@ class PacketMatchState:
         upg_center = refresh_center = freeze_center = None
         if geo is not None:
             try:
-                left_slot = max(0, 6 - eff_width)
-                first_rect = geo.shop_card_rect(left_slot, w, h, theme=self.theme)
-                ux = int(round(first_rect.center.x - first_rect.w * 192.0 / 208.0))
-                uy = int(round(first_rect.center.y))
+                upg_center = shop_upgrade_center(geo, eff_width, w, h, theme=self.theme)
                 rp = geo.refresh_btn(w, h)
                 fp = geo.freeze_btn(w, h)
-                upg_center = (max(0, min(w - 1, ux)), max(0, min(h - 1, uy)))
                 refresh_center = (rp.x, rp.y)
                 freeze_center = (fp.x, fp.y)
             except Exception:
