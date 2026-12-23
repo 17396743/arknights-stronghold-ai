@@ -57,6 +57,7 @@
   - **锁定人工策略刷**：勾选后人工指定开局策略优先级严格高于 AI / 备选顺位 / 强制继续，未刷到或被队友抢选即安全暂停，绝不私自改选。
   - 支持从结算页/大厅自动返回主页 → 独立模拟 → 开始模拟 → 禁用确认 → 自动选策 → R1–R15 隐藏首领全自动连打，内置跨日数据同步与今日配给弹窗自动处理；涵盖冰面低对比棋盘离场核验、干员查名顺手同步已穿戴装备与跨回合满装预拦截、被遮挡装备槽点查确认、首领关 `+0.5` 列透视偏移对齐、卖出触发免费选卡直通与状态自动对账自愈。
   - **遇障强制继续与安全遮罩开关**：控制台内置「关闭安全遮罩 · 遇障强制继续」开关（绿色便携版默认开启）与一键「强制继续（跳过卡点）」按钮，可在无人值守挂机遇到偶发遮罩或校验异常时自动清理残留弹窗/详情并继续推进或强制开打，同时随时支持切回严格安全暂停。
+  - **抓包辅助信息源（可选 / 实验性）**：内置 `stronghold_maa/packet_sidecar` + `agent/packet_bridge.py` / `packet_adapter.py`，通过本机抓取游戏通信读取回合、金币、商店、手牌、棋盘与三选一协议状态；快照不可用/过期时自动回退视觉。纯视觉模式仍然是默认可用方式，无需 Node 或参考仓。
 - **零卡顿纯代码实时战术沙盘与日志回放台**
   - 默认以 **60fps 纯 HTML/CSS/SVG** 渲染全部 10 张官方地图（`m01`–`m06`、`m09`–`m12`），展示高台 `H` / 地面 `G` / 封锁地面 `S` / 障碍 `X`、蓝门/红门、敌军路线、特殊地形、干员头像、朝向、精锐星标 `★`、装备与商店高亮。
   - 内置 `live_log_visualizer` 本地日志可视化演示台，可实时追踪或导入历史 `.log` 逐回合复盘。
@@ -80,6 +81,8 @@ arknights-stronghold-ai/
 │   ├── interface.json                 # MFAAvalonia Project Interface V2 声明
 │   ├── ui/                            # 工作台页面、状态同步、沙盘、校准与样式
 │   ├── agent/                         # main / alphaark_* / onnx_brain / classic_shop / vision / geometry / actions
+│   │                                  # 以及抓包桥接 packet_bridge.py / packet_adapter.py
+│   ├── packet_sidecar/                # 可选抓包 sidecar（TypeScript + Node，需按 README 自行构建；dist/ 与 bin/ak-cap.exe 不入库）
 │   ├── alphaark/                      # AlphaArk Windows CPU 适配源码（alphaark_cpu.rs）与离线自检脚本
 │   ├── resource/                      # Pipeline JSON、流程模板图、61 策略头像库、OCR 词表
 │   ├── scripts/                       # 绿色便携包构建审计脚本（build_portable_release.py）、AlphaArk 构建脚本等
@@ -124,6 +127,28 @@ pip install -r stronghold_maa/requirements.txt PySide6
   python -X utf8 stronghold_maa/scripts/build_portable_release.py --complete
   ```
 
+### 4. 抓包模式（可选 / 实验性，仅 Windows）
+
+实机托管默认走视觉识别；以下步骤仅在你需要启用「抓包辅助信息源」时才需要执行。
+
+1. **准备参考仓**：克隆 `https://github.com/c-x-b/arknights-live`（v0.2.8，GPL-3.0-or-later）到本机任意目录，例如 `D:\arknights-live-ref`。抓包运行时需要其中的 `data/` 映射表，构建 sidecar 时需要其 `src/` 源码。
+2. **构建 sidecar**（需要 Node.js 20+）：
+   ```powershell
+   cd stronghold_maa\packet_sidecar
+   npm install
+   $env:STRONGHOLD_REF_ROOT = "D:\arknights-live-ref"   # 改为你的参考仓目录
+   npm run build                                        # 生成 dist/sidecar.cjs（不入库）
+   ```
+3. **准备 `ak-cap.exe`**：按上游 `arknights-live` 仓库 `native/ak-cap` 的说明编译（需管理员权限抓网卡流量），把 `ak-cap.exe` 放到 `stronghold_maa\packet_sidecar\bin\ak-cap.exe`（不入库）。
+4. **启用**：以管理员身份启动控制台（抓包模式需要网卡权限）。控制台的「信息来源」默认是「自动（抓包新鲜时优先抓包，异常回退视觉）」，也可在命令行指定：
+   ```powershell
+   python -X utf8 stronghold_maa/run_live.py --mode auto --brain onnx --model alphaark --info-source auto --packet-ref-root D:\arknights-live-ref
+   ```
+   可选值：`auto` / `packet` / `vision`；`--packet-ref-root` 或环境变量 `STRONGHOLD_REF_ROOT` 指向参考仓。
+5. **只读对拍排查**：`python -X utf8 stronghold_maa/scripts/dual_source_compare.py --once --show-json` 可在不点击游戏的情况下并排比较视觉与抓包读数。
+
+> 抓包模块只读取本机与游戏服务器之间的流量用于自动化状态判断，不修改游戏客户端，也不采集其他程序流量；请遵守游戏及相关平台服务条款。不需要抓包时跳过本节即可，纯视觉模式不依赖 Node、参考仓或管理员权限。
+
 ---
 
 ## 离线自检与单元测试
@@ -144,9 +169,16 @@ pip install -r stronghold_maa/requirements.txt PySide6
 
 ---
 
+## 许可证与声明
+
+- 本仓库代码按 **[GPL-3.0-or-later](LICENSE)** 发布；模型权重与评测报告按 CC BY-NC 4.0 提供；游戏数据与素材不在代码许可范围内，版权归原权利人所有。
+- 完整声明见 [NOTICE.md](NOTICE.md) 与 [upstream-NOTICE.md](upstream-NOTICE.md)；抓包模块另有 [stronghold_maa/packet_sidecar/NOTICE.md](stronghold_maa/packet_sidecar/NOTICE.md) 与 [LICENSE](stronghold_maa/packet_sidecar/LICENSE)。
+- 本项目是非官方同人作品，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方没有任何关系，未获其授权或认可；仅供个人学习研究与技术交流，禁止商业使用。
+
 ## 致谢与声明
 
 - **AlphaArk 引擎与原始权重**：致谢 **[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（v0.3.0，代码 GPL-3.0-or-later，模型权重 CC BY-NC 4.0）与 **[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)**（GPL-3.0-or-later）；
+- **抓包 sidecar 上游**：致谢 **[c-x-b / arknights-live](https://github.com/c-x-b/arknights-live)**（v0.2.8，GPL-3.0-or-later）；
 - **实机底层与识别**：基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework)、[MaaAgentBinary](https://github.com/MaaXYZ/MaaAgentBinary) 与 PP-OCRv4（Apache License 2.0）；
 - **静态游戏数据参考**：2.8.01 静态游戏数据参考自上游社区项目（StrongholdAssistant / ASP Assistant / ArknightsGameData），本仓库不包含任何第三方完整仓库副本；
 - 本项目仅限个人免费学习与强化学习算法研究交流使用，禁止商业用途，请遵守游戏及相关平台服务条款。

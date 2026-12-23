@@ -88,3 +88,12 @@ id_ed25519*
 *.sqlite
 *.sqlite3
 *.db
+
+# 本机运行生成的 MaaFramework 配置与全干员配装导出文档（个人工作区数据，不入库）
+/config/
+/stronghold_loadout/
+
+# 抓包 sidecar 的第三方依赖与构建产物（按 README 自行构建；ak-cap.exe 需从上游编译）
+stronghold_maa/packet_sidecar/node_modules/
+stronghold_maa/packet_sidecar/dist/
+stronghold_maa/packet_sidecar/bin/*.exe
