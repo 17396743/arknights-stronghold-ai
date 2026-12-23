@@ -8,13 +8,16 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 from typing import Any, Callable
+from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agent.coop_support import COOP_ALPHAARK_DEFAULT_FALLBACKS
 from agent.main import StrongholdAgentController
 from agent.vision import OcrBox, StrongholdVision
 
@@ -224,6 +227,89 @@ def test_packet_fast_three_matches_repeated_settlement_and_strategy_inheritance(
     assert core._match_results == ["模拟完成", "模拟中断", "模拟完成"]
     assert len(ctrl.clicks) == 6
     assert list((tmp_path / "debug").glob("flow_stuck_*.png")) == []
+
+
+@pytest.mark.parametrize(
+    "mode,auto_next,extra,available,expected",
+    [
+        ("solo", True, {}, ("band_bonus", "band_amiya"), "band_amiya"),
+        ("solo", True, {"strategy_id": "auto"}, ("band_bonus", "band_amiya"), "band_amiya"),
+        ("solo", False, {}, ("band_bonus", "band_amiya"), "band_bonus"),
+        ("solo", True, {"strategy_id": "band_bonus"}, ("band_bonus", "band_amiya"), "band_bonus"),
+        ("solo", True, {"strategy_id": "band_bonus", "lock_strategy": True}, ("band_bonus", "band_amiya"), "band_bonus"),
+        ("solo", True, {}, ("band_bonus",), "band_bonus"),
+        ("coop", True, {}, ("band_bonus", "band_amiya"), "band_amiya"),
+        ("coop", True, {"strategy_fallbacks": list(COOP_ALPHAARK_DEFAULT_FALLBACKS)}, ("band_bonus", "band_amiya"), "band_amiya"),
+        ("coop", True, {"strategy_fallbacks": ["band_bonus", "band_amiya"]}, ("band_bonus", "band_amiya"), "band_bonus"),
+        ("coop", True, {}, ("band_bonus", "band_amiya:taken"), "band_bonus"),
+        ("coop", True, {"strategy_fallbacks": ["band_bonus"]}, ("band_bonus", "band_amiya"), "band_bonus"),
+        ("coop", True, {"play_mode": "solo"}, ("band_bonus", "band_amiya"), "band_bonus"),
+    ],
+)
+def test_next_opening_uses_actual_strategy_only_when_available(
+    tmp_path: Path, monkeypatch, mode, auto_next, extra, available, expected,
+) -> None:
+    """用与默认策略不同的手动改选，验证结算后重新选策及人工优先级。"""
+    from agent.actions import NativeMaaActions
+    from agent.alphaark_policy import AlphaArkBrain
+    from agent.vision import StrategyCandidateReading
+
+    monkeypatch.setattr(NativeMaaActions, "_sleep", lambda *args: None)
+    core = _make_controller(tmp_path, ["模拟完成"])
+    core.set_play_mode(mode)
+    device = _FakeController(np.zeros((720, 1280, 3), dtype=np.uint8))
+    core._last_turn_round = 15
+    core.match_strategy_id = "band_bonus"
+    core.apply_memory_override({"match": {"strategy_id": "band_amiya"}})
+    assert core.match_strategy_id == "band_amiya"
+    core.occupied_board_cells.add((1, 2))
+    core.match_banned_core.add("炎")
+    for _ in range(2):
+        core.execute_match_flow(None, device, {"step": "settlement", "auto_next": auto_next}, box=SETTLEMENT_BOX)
+    assert core._matches_finished == 1
+    assert not core.occupied_board_cells and not core.match_banned_core and core.match_strategy_id is None
+    assert "strategy_id" not in core._override_locked_fields
+    assert bool(device.clicks) is auto_next
+
+    # 使用原版的候选排序，只替换引擎进程和图像输入。
+    brain = MagicMock(variant="alphaark", active_engine_name="AlphaArk", model_only=False,
+                      avoid_covenants=set(), _override_locked_fields=set())
+    brain.predict_opening_strategy = AlphaArkBrain.predict_opening_strategy.__get__(brain)
+    monkeypatch.setattr(core, "_get_brain", lambda *args, **kwargs: brain)
+    cards = []
+    for i, label in enumerate(available):
+        sid, _, status = label.partition(":")
+        cards.append(StrategyCandidateReading(sid, sid, "", 25, (300 + i * 180, 260), 0.99, "portrait", taken=status == "taken"))
+    monkeypatch.setattr(core.vision, "read_strategy_pick_screen", lambda *a, **kw: (True, cards, (1080, 620)))
+    monkeypatch.setattr(core.vision, "read_strategy_detail_panel", lambda *a: (None, None, False))
+    cfg = {"brain": "onnx", "model_path": "alphaark", "play_mode": mode, "dry_run": True, **extra}
+    result = core.execute_pick_strategy(None, device, cfg)
+    assert result["picked"] == expected
+    assert core.match_strategy_id == expected
+
+
+@pytest.mark.parametrize(
+    "selected,engine,round_num,expected,engine_note",
+    [
+        ("band_amiya", "band_bonus", 15, "band_amiya", False),
+        (None, "band_bonus", 15, "band_bonus", True),
+        (None, "band_bonus", 0, "未知", False),
+        (None, "unknown", 15, "未知", False),
+    ],
+)
+def test_settlement_reports_rejoin_engine_without_committing_unseen_pick(
+    tmp_path: Path, capsys, selected, engine, round_num, expected, engine_note,
+) -> None:
+    core = _make_controller(tmp_path, ["模拟完成"])
+    device = _FakeController(np.zeros((720, 1280, 3), dtype=np.uint8))
+    core._last_turn_round = round_num
+    core.match_strategy_id = selected
+    core._active_brain = SimpleNamespace(env=SimpleNamespace(strategy_id=engine))
+    core.execute_match_flow(None, device, {"step": "settlement", "auto_next": True}, box=SETTLEMENT_BOX)
+    log = capsys.readouterr().out
+    assert f"策略={expected} |" in log
+    assert ("策略来源=引擎记录" in log) is engine_note
+    assert core._next_opening_strategy == (("solo", selected) if selected else None)
 
 
 def test_auto_next_false_keeps_settlement_without_click_or_recount(tmp_path: Path) -> None:

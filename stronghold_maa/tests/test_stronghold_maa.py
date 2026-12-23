@@ -6248,6 +6248,29 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertEqual(dev4.drag_dirs, ["down"])
             self.assertTrue(any(kw.get("auto_layout") is True and kw.get("detect_taken") is False for kw in scan_kwargs_log))
 
+            # 场景 4：连打上局实选在第二页，首页虽有默认策略也要翻页。目标锁灰时才回到首页。
+            for available in (True, False):
+                with self.subTest(repeat_available=available):
+                    ctrl5 = StrongholdAgentController(
+                        data_dir=self.data_dir, control_path=Path(td) / "mc5.json",
+                        preview_path=Path(td) / "last5.png", state_path=Path(td) / "state5.json",
+                    )
+                    ctrl5._get_brain = mock.MagicMock(return_value=fake_aa)
+                    ctrl5._next_opening_strategy = ("solo", "band_ursus")
+                    ctrl5.vision.read_strategy_pick_screen = mock.MagicMock(return_value=(True, pages_ondemand[0], (1080, 620)))
+                    ctrl5.vision.scan_strategy_grid_portraits = mock.MagicMock(side_effect=_scan_rec)
+                    ctrl5.vision.read_strategy_detail_panel = mock.MagicMock(
+                        side_effect=[("band_ursus", (1080, 620), available), ("band_bonus", (1080, 620), True)]
+                    )
+                    dev5 = _PagedCtrl(total_pages=2)
+                    res5 = ctrl5.execute_pick_strategy(None, dev5, {"brain": "onnx", "model_path": "alphaark"})
+                    self.assertTrue(res5["confirmed"])
+                    self.assertEqual(res5["picked"], "band_ursus" if available else "band_bonus")
+                    self.assertEqual(dev5.drag_dirs[0], "down")
+                    self.assertEqual(dev5.taps[0], (740, 340))
+                    self.assertEqual(dev5.taps.count((1080, 620)), 1)
+                    self.assertEqual(dev5.taps[-2], (740, 340) if available else (720, 260))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

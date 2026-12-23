@@ -74,6 +74,7 @@ from agent.coop_support import (
     PLAY_MODE_SOLO,
     build_coop_strategy_priority,
     coop_turn_budget_status,
+    default_coop_fallbacks_for_model,
     normalize_play_mode,
     parse_strategy_fallbacks,
 )
@@ -2046,6 +2047,7 @@ class StrongholdAgentController:
         self._bounty_selected_at = 0.0
         self._matches_finished: int = 0
         self._match_results: list[str] = []
+        self._next_opening_strategy: tuple[str, str] | None = None
         self._flow_last_step: str = ""
         self._flow_repeat: int = 0
         self._strategy_attempts: int = 0
@@ -9461,6 +9463,24 @@ class StrongholdAgentController:
         is_auto_strategy = cfg_strategy.lower() in ("", "auto", "default")
         explicit_strategy = "" if is_auto_strategy else cfg_strategy
 
+        # 上局实选仅作为自动选策的优先项，缺席或被占用时仍走正常备选。
+        repeat_sid = ""
+        previous = self._next_opening_strategy
+        if previous and previous[0] == play_mode and is_auto_strategy:
+            if is_coop:
+                # 桌面端即使没有自定义顺位，也会传递完整默认列表。手排顺位和停用项优先。
+                use_defaults = not custom_fallbacks or custom_fallbacks == default_coop_fallbacks_for_model(model_path)
+                if use_defaults and previous[1] in coop_priority:
+                    first = previous[1]
+                    coop_priority = (first, *(sid for sid in coop_priority if sid != first))
+            else:
+                repeat_sid = previous[1]
+                if model_only and not is_alphaark:
+                    from env import STRAT_META
+                    if repeat_sid not in STRAT_META:
+                        repeat_sid = ""
+        scan_strategy = explicit_strategy or repeat_sid
+
         preferred_ids = () if model_only else opening_preferences(
             model_path if brain_mode == "onnx" else "", eff_fac,
             set(self.match_banned_core) | set(brain.avoid_covenants),
@@ -9502,6 +9522,11 @@ class StrongholdAgentController:
                     missing_alphaark_strategy(
                         f"未找到人工指定的开局策略 {explicit_strategy}，未由 AI 改选，请手动选择"
                     )
+            if repeat_sid:
+                picked = next((c for c in pool if c.strategy_id == repeat_sid and not getattr(c, "taken", False)), None)
+                if picked is not None:
+                    _safe_print(f"[自动连打] 优先沿用上局策略「{picked.name}」({repeat_sid})")
+                    return picked, 0.0
             if is_alphaark_dm:
                 if not dry_run and self._is_force_continue() and pool:
                     _safe_print(
@@ -9729,8 +9754,8 @@ class StrongholdAgentController:
                 rem_prio = [sid for sid in coop_priority if sid not in self._unavailable_strategies]
                 fast_targets = set(rem_prio[:1] if ((is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == "band_bonus") else rem_prio[:3])
                 min_fast_hits = 1
-            elif explicit_strategy:
-                fast_targets = {explicit_strategy}
+            elif scan_strategy:
+                fast_targets = {scan_strategy}
                 min_fast_hits = 1
             elif is_alphaark_dm:
                 fast_targets = {"band_damaztic"}
@@ -9784,7 +9809,7 @@ class StrongholdAgentController:
 
             def _has_fast_targets() -> bool:
                 avail_ids = set(all_by_id.keys()) - self._unavailable_strategies
-                if model_only and not explicit_strategy and not is_coop:
+                if model_only and not scan_strategy and not is_coop:
                     from env import STRAT_META
                     return len(avail_ids.intersection(STRAT_META)) >= 3
                 return len(avail_ids & fast_targets) >= min_fast_hits
@@ -9969,12 +9994,12 @@ class StrongholdAgentController:
                                 else ""
                             )
                             need_more_scan = bool(top_need and top_need not in avail_ids_now)
-                        elif explicit_strategy:
+                        elif scan_strategy:
                             top_need = (
-                                explicit_strategy
+                                scan_strategy
                                 if (
-                                    explicit_strategy not in self._unavailable_strategies
-                                    and explicit_strategy not in tried_in_call
+                                    scan_strategy not in self._unavailable_strategies
+                                    and scan_strategy not in tried_in_call
                                 )
                                 else ""
                             )
@@ -10028,7 +10053,7 @@ class StrongholdAgentController:
                 def _more_scan_satisfied() -> bool:
                     if top_need:
                         return top_need in avail_ids_now
-                    if model_only and not explicit_strategy and not is_coop:
+                    if model_only and not scan_strategy and not is_coop:
                         from env import STRAT_META
                         return bool(avail_ids_now.intersection(STRAT_META))
                     if need_fast_only:
@@ -10499,6 +10524,7 @@ class StrongholdAgentController:
         self.match_banned_core = set()
         self.match_banned_add = set()
         self.match_strategy_id = None
+        self._next_opening_strategy = None
         self._match_strategy_committed = False
         self._match_alphaark_handoff_model = None
         self._match_alphaark_handoff_reason = ""
@@ -10655,12 +10681,25 @@ class StrongholdAgentController:
             self._match_results.append(res_label)
             wins = sum(1 for r in self._match_results if r == "模拟完成")
             losses = sum(1 for r in self._match_results if r == "模拟中断")
+            sid = self.match_strategy_id
+            played = (self._last_turn_round or 0) > 0
+            # 中途接管可能没有经过选策页。引擎记录只用于展示，不冒充实选传给下一局。
+            report_sid = sid or "未知"
+            source_note = ""
+            if played and not sid and "strategy_id" not in self._override_locked_fields:
+                engine_sid = str(getattr(getattr(self._active_brain, "env", None), "strategy_id", "") or "")
+                if engine_sid in VALID_STRATEGY_IDS:
+                    report_sid = engine_sid
+                    source_note = " | 策略来源=引擎记录，未核实开局选择"
             _safe_print(
                 f"[对局结算] 第 {self._matches_finished} 局结束：{res_label} | 最后休整回合 R{self._last_turn_round} | "
-                f"策略={self.match_strategy_id or '未知'} | 本次累计 通关 {wins} / 中断 {losses}"
+                f"策略={report_sid} | 本次累计 通关 {wins} / 中断 {losses}{source_note}"
                 + ("，保留报告并结束任务" if hold_report else "，返回主页准备下一局")
             )
+            # 连打只传递已打过的上一局策略。棋盘、禁选、旧纠错锁与本局实选均由重置清空。
             self.reset_match_state()
+            if played and not hold_report and sid and sid in VALID_STRATEGY_IDS:
+                self._next_opening_strategy = (self._resolve_play_mode(cfg), sid)
             self._match_settled = True
             cleanup_debug_cache(self._preview_path.parent)
             self._save_ai_memory_snapshot(phase=f"对局结算({res_label})", min_interval=0.0)
@@ -13200,6 +13239,7 @@ class StrongholdAgentController:
     def _reset_match_flow_guards(self) -> None:
         """确认进入有效休整回合后，解除上局结算去重与开局流程重试计数。"""
         self._match_settled = False
+        self._next_opening_strategy = None
         self._strategy_attempts = 0
         self._flow_last_step = ""
         self._flow_repeat = 0

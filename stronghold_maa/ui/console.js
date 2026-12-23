@@ -99,7 +99,7 @@ function syncControls() {
   const mode = running ? lastTaskMode : currentMode;
   repeat.disabled = running || stopping || Boolean(pendingTask);
   byId("repeatHint").textContent = mode !== "auto" ? "自动托管时生效" :
-    repeat.checked ? "结算后沿用上局策略" : "结算后停止";
+    repeat.checked ? "优先沿用上局策略" : "结算后停止";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
