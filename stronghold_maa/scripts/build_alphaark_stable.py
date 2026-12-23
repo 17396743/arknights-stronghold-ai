@@ -173,17 +173,18 @@ def _install(src: Path, work: Path, built_exe: Path, dst: Path) -> dict[str, str
         files[name] = ark / name
         files["upstream-" + name] = src / "up" / name
     files["SHA256SUMS"] = src / "models/SHA256SUMS"
+    # The upstream notices are pinned in manifest.json. A local notice must never overwrite them.
+    files["workbench-NOTICE.md"] = MAA / "alphaark/NOTICE.md"
 
     for name, path in files.items():
         _put(dst / name, path.read_bytes())
-    for path in (MAA / "alphaark").glob("*.md"):
-        _put(dst / path.name, path.read_bytes())
+    _put(dst / "README.md", (MAA / "alphaark/README.md").read_bytes())
 
     srczip = work / "AlphaArk-stable-source.zip"
     with zipfile.ZipFile(srczip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         z.write(MAA / "alphaark" / "alphaark_cpu.rs", "alphaark_cpu.rs")
         z.write(Path(__file__), "build_alphaark_stable.py")
-        for name in ("LICENSE", "NOTICE.md", "upstream-LICENSE", "upstream-NOTICE.md"):
+        for name in ("LICENSE", "NOTICE.md", "upstream-LICENSE", "upstream-NOTICE.md", "workbench-NOTICE.md"):
             z.write(dst / name, name)
         z.writestr(
             "BUILD.txt",

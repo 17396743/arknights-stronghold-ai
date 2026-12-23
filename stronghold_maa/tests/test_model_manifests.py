@@ -67,3 +67,42 @@ def test_legacy_specialist_clean_missing_and_tampered(tmp_path, monkeypatch, var
     hashes[placement.name] = hashlib.sha256(placement.read_bytes()).hexdigest()
     write_manifest()
     assert not status()["available"], "a rewritten manifest cannot override frozen placement"
+
+
+@pytest.mark.parametrize("stable", [False, True])
+def test_install_preserves_both_upstream_notices_and_their_hashes(tmp_path, monkeypatch, stable):
+    import runpy
+    import zipfile
+
+    root = Path(__file__).resolve().parents[1]
+    script = "build_alphaark_stable.py" if stable else "build_alphaark.py"
+    module = runpy.run_path(str(root / "scripts" / script), run_name="_check_notice")
+    fn = module["_install" if stable else "install"]
+    source, work, dest = (tmp_path / sub for sub in ("src", "work", "dst"))
+
+    def write(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    binary = work / "target/release/alphaark_cpu.exe"
+    write(binary, b"synthetic fixture, never executed")
+    for path in ("ark/engine/tables_v3_1_1.json", "ark/engine/diy_v3_1_1.json",
+                 "ark/LICENSE", "ark/NOTICE.md", "up/LICENSE", "up/NOTICE.md", "models/SHA256SUMS"):
+        write(source / path, path.encode())
+    for i in range(16):
+        write(source / "native/formal_data/data/versions" / module["SLUG"] / f"{i}.json", b"{}")
+    monkeypatch.setitem(fn.__globals__, "ASSETS", {})
+    if stable:
+        fn(source, work, binary, dest)
+    else:
+        fn(source, work, dest)
+
+    digests = json.loads((dest / "manifest.json").read_bytes())["sha256"]
+    for name, digest in digests.items():
+        assert hashlib.sha256((dest / name).read_bytes()).hexdigest() == digest, name
+    with zipfile.ZipFile(next(dest.glob("*source.zip"))) as archive:
+        for name, expected in {
+            "NOTICE.md": b"ark/NOTICE.md", "upstream-NOTICE.md": b"up/NOTICE.md",
+            "workbench-NOTICE.md": (root / "alphaark/NOTICE.md").read_bytes(),
+        }.items():
+            assert (dest / name).read_bytes() == archive.read(name) == expected
