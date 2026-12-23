@@ -58,20 +58,40 @@ class LiveRunner {
   private timer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private stopping = false;
+  private draining: Promise<void> | null = null;
+
+  private async discardTemporaryCapture(): Promise<void> {
+    // Only our new session's fixed output file. Never follow a replacement
+    // directory or delete user-supplied recordings / neighboring sessions.
+    const expected = path.join(this.sessionDir, 'battle.pcapng');
+    if (!this.sessionDir || expected !== this.pcapFile) return;
+    for (let attempt = 0; attempt <= 3; ++attempt) {
+      try {
+        if (!fs.lstatSync(this.sessionDir).isDirectory()) return;
+        await fs.promises.unlink(expected);
+        return;
+      } catch (err: any) {
+        if (err.code === 'ENOENT') return;
+        if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code) || attempt === 3) {
+          logError('temporary capture cleanup failed: ' + String(err.code || 'unknown'));
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+    }
+  }
 
   async start(opts: Record<string, any>): Promise<void> {
     // 清理上一次抓包残留时绝不能传 exitAfter=true（否则进程会直接退出）
-    if (this.capture) await this.stop(false);
+    if (this.capture || this.draining) await this.stop(false);
     this.stopping = false;
     const dataRoot = String(opts.dataRoot || opts.refRoot || process.env.STRONGHOLD_REF_ROOT || defaultRefRoot);
     const refRoot = String(opts.refRoot || dataRoot);
     const capturerPath = String(opts.capturerPath || path.resolve(__dirname, '..', 'bin', 'ak-cap.exe'));
     if (!fs.existsSync(capturerPath)) throw new Error(`找不到 ak-cap.exe: ${capturerPath}`);
     const baseDir = String(opts.dir || path.join(os.tmpdir(), 'stronghold-packet'));
-    this.sessionDir = path.join(baseDir, `s_${Date.now()}_${process.pid}`);
-    fs.mkdirSync(this.sessionDir, { recursive: true });
-    const keepOldStatus = path.join(this.sessionDir, 'live-status.json');
-    if (fs.existsSync(keepOldStatus)) fs.unlinkSync(keepOldStatus);
+    fs.mkdirSync(baseDir, { recursive: true });
+    this.sessionDir = fs.mkdtempSync(path.join(path.resolve(baseDir), 's_' + process.pid + '_'));
 
     this.tracker = new SessionTracker({
       dataRoot,
@@ -99,16 +119,17 @@ class LiveRunner {
       ...(opts.proxyProc ? { proxyProc: String(opts.proxyProc) } : {}),
       ...(opts.proxyPid ? { proxyPid: Number(opts.proxyPid) } : {}),
     });
-    this.pcapFile = this.capture.pcapFile;
-    this.capture.start();
+    const capture = this.capture;
+    this.pcapFile = capture.pcapFile;
     try {
-      await this.capture.waitRunning(60000);
+      capture.start();
+      await capture.waitRunning(60000);
     } catch (err) {
-      try { await this.capture.stop(10000); } catch {}
-      this.capture = null;
+      if (this.stopping || this.capture !== capture) return;
+      await this.stop(false);
       throw err;
     }
-    if (this.stopping) return;
+    if (this.stopping || this.capture !== capture) return;
     this.tail = new PcapngTail(this.pcapFile);
     logInfo('capture running', { sessionDir: this.sessionDir, backend, iface: opts.iface || null, ports: CAPTURE_PORTS_SPEC, refRoot });
     send({ type: 'status', status: 'running', sessionDir: this.sessionDir, pcap: this.pcapFile });
@@ -130,16 +151,40 @@ class LiveRunner {
       }
     }, 80);
     this.heartbeatTimer = setInterval(() => {
-      if (this.tracker && !this.stopping) send(this.tracker.snapshot());
+      if (!this.tracker || this.stopping || this.capture !== capture) return;
+      const status = capture.status();
+      if (status.status === 'stopped' || status.status === 'error') {
+        send({ type: 'error', context: 'capture', message: status.detail || '采集器意外停止，已回退 OCR' });
+        void this.stop(true);
+        return;
+      }
+      send(this.tracker.snapshot());
     }, 1000);
   }
 
   async stop(exitAfter = false): Promise<void> {
+    // quit, stdin EOF and a console signal can all arrive together.
+    const pending = this.draining ??= this.finish();
+    try {
+      await pending;
+    } finally {
+      if (this.draining === pending) this.draining = null;
+    }
+    if (exitAfter) process.exit(0);
+  }
+
+  private async finish(): Promise<void> {
     this.stopping = true;
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
     if (this.capture) {
-      try { await this.capture.stop(15000); } catch (err: any) { logError(`capture stop warning: ${err}`); }
+      let closed = false;
+      try {
+        const status = await this.capture.stop(10000);
+        closed = status.status === 'stopped' || status.status === 'error';
+      } catch (err) {
+        logError('capture stop warning: ' + String(err));
+      }
       if (this.tail && this.tracker) {
         try {
           const rest = this.tail.readNew();
@@ -148,12 +193,14 @@ class LiveRunner {
           send(this.tracker.snapshot());
         } catch {}
       }
+      if (closed) await this.discardTemporaryCapture();
+      else if (fs.existsSync(this.pcapFile)) logError('capture still active, temporary file retained');
       this.capture = null;
+      this.pcapFile = '';
     }
     this.tail = null;
     this.tracker = null;
     send({ type: 'status', status: 'stopped', sessionDir: this.sessionDir });
-    if (exitAfter) process.exit(0);
   }
 }
 

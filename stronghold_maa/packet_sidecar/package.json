@@ -8,6 +8,6 @@
   },
   "scripts": {
     "build": "node build.cjs",
-    "test": "node --test tests/lifecycle.test.cjs"
+    "test": "node --test tests/lifecycle.test.cjs tests/cleanup.test.cjs"
   }
 }
