@@ -1,6 +1,6 @@
 """
 ===============================================================================
-StrongholdMAA V7 独立 Windows 桌面应用外壳（desktop_app.py）
+StrongholdMAA 独立 Windows 桌面应用外壳（desktop_app.py）
 ===============================================================================
 基于 PySide6 (QMainWindow + QWebEngineView) 封装独立桌面窗口：
   - 零本地 PyTorch 依赖（纯 onnxruntime + 本地 HTTP/JSON 控制服务）
@@ -57,7 +57,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="StrongholdMAA V7 独立桌面控制台")
+    parser = argparse.ArgumentParser(description="StrongholdMAA 独立桌面控制台")
     parser.add_argument("--host", default="127.0.0.1", help="本地内嵌服务监听地址（默认 127.0.0.1）")
     parser.add_argument("--port", type=int, help=f"指定监听端口，0 自动分配。省略时优先使用 {_DEFAULT_PORT}，占用时自动换端口")
     parser.add_argument("--headless", action="store_true", help="无头自检模式：启动并验证服务与组件后立即安全退出")
@@ -363,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
             self._cleaned_up = False
             self._page_frozen = False
             self.overlay_manager = overlay_mgr
-            self.setWindowTitle("PRTS // 卫戍协议 V7 实机战术控制台 · StrongholdMAA")
+            self.setWindowTitle("卫戍协议 · 作战台 | StrongholdMAA")
             self.resize(1380, 900)
             self.view = QWebEngineView(self)
             self.setCentralWidget(self.view)

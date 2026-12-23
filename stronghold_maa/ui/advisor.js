@@ -86,10 +86,10 @@ const PACKET_STATE_TEXT = {
   offline: ["服务断开，等待重新连接", ""],
   ocr: ["当前任务使用 OCR，下次启动时生效", ""],
   listening: ["自动监听中 · 等待卫戍对局报文", "is-ok"],
-  active_plaintext: ["明文旁路已同步（100% 置信度）", "is-ok"],
+  active_plaintext: ["已同步对局数据", "is-ok"],
   encrypted_tls_unreadable: ["检测到加密 TLS 流，纯被动不可解密", "is-err"],
   unsupported_binary_protocol: ["未解析二进制协议，建议切回 OCR", "is-warn"],
-  npcap_unavailable: ["未检测到 Npcap/WinDivert 驱动", "is-err"],
+  npcap_unavailable: ["Npcap 不可用，请检查驱动或切换监听源", "is-err"],
   permission_denied_admin_required: ["网卡监听权限不足，建议切回 OCR", "is-err"],
   node_waiting: ["Node.js 等待有效对局数据，当前使用 OCR", ""],
   node_fallback: ["Node.js 已回退 OCR", "is-warn"],
@@ -754,7 +754,7 @@ function buildExusiaiSpeech(mood, pred, advice, pkt) {
   }
   if (topAdv && topAdv.title) return `随时待命中！推荐手操：${topAdv.title}`;
   return (typeof currentPerceptionMode === "string" && currentPerceptionMode === "packet_fast")
-    ? "免填端口，开启后进游戏即可自动识别卫戍对局（支持 MuMu12 模拟器与 PC 官服）！"
+    ? "免填端口，支持 MuMu12 和 PC 官服。"
     : "企鹅物流随时待命！";
 }
 

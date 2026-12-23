@@ -1,6 +1,6 @@
 """
 ===============================================================================
-StrongholdMAA V7 本地桌面与图形控制台后端服务（web_ui.py）
+StrongholdMAA 本地桌面与图形控制台后端服务（web_ui.py）
 ===============================================================================
 零第三方 Web 框架依赖（纯 Python 标准库 ThreadingHTTPServer），提供：
   - 明日方舟 PRTS 暗黑战术风图形界面（ui/index.html）
@@ -5233,7 +5233,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="StrongholdMAA V7 图形前端控制台")
+    parser = argparse.ArgumentParser(description="StrongholdMAA 图形前端控制台")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址")
     parser.add_argument("--port", type=int, default=8765, help="监听端口")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
@@ -5245,7 +5245,7 @@ def main() -> int:
     url = f"http://{args.host}:{args.port}/"
     atexit.register(lambda: server.controller.stop_overlay())  # type: ignore[attr-defined]
     print("=" * 68, flush=True)
-    print(f"🐱 StrongholdMAA V7 图形控制台已启动：{url}", flush=True)
+    print(f"🐱 StrongholdMAA 图形控制台已启动：{url}", flush=True)
     print("   默认全十阵营开放（不避开任何阵营）；关闭本窗口即可安全退出。", flush=True)
     print("=" * 68, flush=True)
 

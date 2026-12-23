@@ -1160,7 +1160,9 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     txt = _replace_once(
         txt,
         '项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases',
-        '请对照项目发布页核验下载包的 SHA-256。',
+        ('PR16 本地验收版，请用随附的 .sha256 文件核对压缩包。'
+         if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file()
+         else '请对照项目发布页核验下载包的 SHA-256。'),
         "web_ui.py 便携版保留免费提示并去除账号",
     )
 
