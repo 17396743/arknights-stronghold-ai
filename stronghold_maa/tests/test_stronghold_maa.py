@@ -301,6 +301,128 @@ class StrongholdMaaTests(unittest.TestCase):
                 expected = 1.0 if cov in b_core else 0.0
                 self.assertEqual(float(obs[16 + idx]), expected)
 
+    def test_coop_joint_defense_layer_stacking_disabled_not_misread_as_ban_screen(self) -> None:
+        """联防顶部『层数叠加已禁用』与玩家活跃盟约条绝不能误判为开局 Ban 阵营页，也不能覆盖本局已记录 Ban 表。"""
+        img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        initial_bans = {"乌萨斯", "伊比利亚", "萨尔贡", "谢拉格", "阿戈尔"}
+
+        scenarios = [
+            # 1) 真实联防界面顶部（含 回合6 + 层数叠加已禁用 + 活跃盟约条）
+            [
+                OcrBox("回合", 210, 26, 56, 28),
+                OcrBox("6", 295, 26, 30, 28),
+                OcrBox("0/7", 640, 24, 60, 28),
+                OcrBox("层数叠加已禁用", 560, 122, 180, 28),
+                OcrBox("灵巧", 90, 165, 50, 24),
+                OcrBox("奥术", 215, 165, 50, 24),
+                OcrBox("莱塔尼亚", 340, 165, 86, 24),
+                OcrBox("奇迹", 480, 165, 50, 24),
+                OcrBox("独行", 605, 165, 50, 24),
+                OcrBox("绝技", 740, 165, 50, 24),
+                OcrBox("精准", 870, 165, 50, 24),
+            ],
+            # 2) 仅扫出『层数叠加已禁用』而漏扫『回合』
+            [
+                OcrBox("层数叠加已禁用", 560, 122, 180, 28),
+                OcrBox("莱塔尼亚", 340, 165, 86, 24),
+                OcrBox("奇迹", 480, 165, 50, 24),
+            ],
+            # 3) 仅扫出『联防开始』+ 拆断的『叠加』『已禁用』
+            [
+                OcrBox("联防开始", 520, 32, 120, 28),
+                OcrBox("叠加", 540, 122, 60, 28),
+                OcrBox("已禁用", 620, 122, 80, 28),
+                OcrBox("莱塔尼亚", 340, 165, 86, 24),
+            ],
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            for idx, boxes in enumerate(scenarios):
+                with self.subTest(scenario=idx):
+                    def _ocr(_img: np.ndarray, _rect: PixelRect, _boxes=boxes) -> list[OcrBox]:
+                        return [
+                            b for b in _boxes
+                            if _rect.y <= b.cy <= _rect.y + _rect.h
+                            and _rect.x <= b.cx <= _rect.x + _rect.w
+                        ]
+
+                    core = StrongholdAgentController(
+                        data_dir=self.data_dir,
+                        preview_path=Path(tmpd) / f"preview_{idx}.png",
+                        control_path=Path(tmpd) / f"mc_{idx}.json",
+                        state_path=Path(tmpd) / f"mem_{idx}.json",
+                    )
+                    core.vision = StrongholdVision(self.geo, self.data_dir, ocr_fn=_ocr)
+                    core._last_turn_round = 6
+                    core.match_banned_core = set(initial_bans)
+                    core.match_banned_add = {"远见"}
+
+                    hit, b_core, b_add = core.detect_and_store_bans(None, img, force=True)
+                    self.assertFalse(hit)
+                    self.assertEqual(b_core, set())
+                    self.assertEqual(b_add, set())
+                    self.assertEqual(core.match_banned_core, initial_bans)
+                    self.assertEqual(core.match_banned_add, {"远见"})
+
+            # 4) 真实开局 Ban 页（哪怕正文带『每回合』说明字样）仍应准确识别
+            real_ban_boxes = [
+                OcrBox("本局已禁用盟约", 420, 60, 260, 36),
+                OcrBox("规程说明：每回合敌方攻击提升", 400, 560, 420, 32),
+                OcrBox("乌萨斯 伊比利亚 萨尔贡 谢拉格 阿戈尔", 360, 240, 600, 40),
+            ]
+
+            def _real_ban_ocr(_img: np.ndarray, _rect: PixelRect) -> list[OcrBox]:
+                return [
+                    b for b in real_ban_boxes
+                    if _rect.y <= b.cy <= _rect.y + _rect.h
+                    and _rect.x <= b.cx <= _rect.x + _rect.w
+                ]
+
+            vis_ok = StrongholdVision(self.geo, self.data_dir, ocr_fn=_real_ban_ocr)
+            hit_real, real_core, _ = vis_ok.read_ban_screen(None, img)
+            self.assertTrue(hit_real)
+            self.assertEqual(real_core, initial_bans)
+
+            # 5) 一旦正式开局（_last_turn_round >= 1），非强制轮询应直接 0 次 OCR 跳过，绝不再扫描或覆盖 Ban 表；
+            #    reset_match_state() 归零后开新局才恢复扫描
+            ocr_hits = {"n": 0}
+            fake_mid_boxes = [
+                OcrBox("本局禁用盟约：莱塔尼亚 维多利亚 炎 卡西米尔 叙拉古", 340, 120, 560, 32),
+            ]
+
+            def _mid_ocr(_img: np.ndarray, _rect: PixelRect) -> list[OcrBox]:
+                ocr_hits["n"] += 1
+                return [
+                    b for b in fake_mid_boxes
+                    if _rect.y <= b.cy <= _rect.y + _rect.h
+                    and _rect.x <= b.cx <= _rect.x + _rect.w
+                ]
+
+            core_mid = StrongholdAgentController(
+                data_dir=self.data_dir,
+                preview_path=Path(tmpd) / "preview_mid.png",
+                control_path=Path(tmpd) / "mc_mid.json",
+                state_path=Path(tmpd) / "mem_mid.json",
+            )
+            core_mid.vision = StrongholdVision(self.geo, self.data_dir, ocr_fn=_mid_ocr)
+            core_mid._last_turn_round = 1
+            core_mid.match_banned_core = set(initial_bans)
+            core_mid.match_banned_add = {"远见"}
+            hit_mid, b_core_mid, b_add_mid = core_mid.detect_and_store_bans(None, img, force=False)
+            self.assertFalse(hit_mid)
+            self.assertEqual(ocr_hits["n"], 0)
+            self.assertEqual(b_core_mid, set())
+            self.assertEqual(b_add_mid, set())
+            self.assertEqual(core_mid.match_banned_core, initial_bans)
+            self.assertEqual(core_mid.match_banned_add, {"远见"})
+
+            # 结算/新局重置后恢复正常扫描新局 Ban 表
+            core_mid.reset_match_state()
+            hit_new, b_core_new, _ = core_mid.detect_and_store_bans(None, img, force=False)
+            self.assertTrue(hit_new)
+            self.assertGreater(ocr_hits["n"], 0)
+            self.assertEqual(b_core_new, {"莱塔尼亚", "维多利亚", "炎", "卡西米尔", "叙拉古"})
+
     def test_maa_autoreverse_hand_full_and_slot_change_detection(self) -> None:
         """校验融合自 MaaAutoReverse 的橙红满手牌检测、10 格均值+方差新干员定位与 OCR 纠错。"""
         vis = StrongholdVision(self.geo, self.data_dir)
@@ -644,6 +766,7 @@ class StrongholdMaaTests(unittest.TestCase):
         from web_ui import (
             ALPHAARK_BLOODWOLF_DISPLAY_NAME,
             ALPHAARK_DISPLAY_NAME,
+            ALPHAARK_STABLE_DISPLAY_NAME,
             MODEL_DISPLAY_CATALOG,
         )
 
@@ -671,6 +794,8 @@ class StrongholdMaaTests(unittest.TestCase):
         }
         if meta.get("alphaark", {}).get("available"):
             expected_names["alphaark"] = ALPHAARK_DISPLAY_NAME
+        if ctrl.get_alphaark_stable_status().get("available"):
+            expected_names["alphaark_stable"] = ALPHAARK_STABLE_DISPLAY_NAME
         if ctrl.get_alphaark_bloodwolf_status().get("available"):
             expected_names["alphaark_bloodwolf"] = ALPHAARK_BLOODWOLF_DISPLAY_NAME
         self.assertEqual(model_names, expected_names)
@@ -1174,10 +1299,18 @@ class StrongholdMaaTests(unittest.TestCase):
                 return []
 
             core_skip.vision = StrongholdVision(self.geo, self.data_dir, ocr_fn=_counting_ocr)
-            # 战斗期首次扫描后，6 秒内再次轮询应直接 0ms 节流跳过
+            # 正式开局后（_last_turn_round >= 1）本局 Ban 不会再变动，直接 0 次 OCR 跳过
             core_skip.detect_and_store_bans(None, blank)
             hit_ban, _, _ = core_skip.detect_and_store_bans(None, blank)
             self.assertFalse(hit_ban)
+            self.assertEqual(ocr_called["n"], 0)
+            # 开局前（_last_turn_round == 0）若已扫过一次 Ban 页，6 秒内再次轮询应 0ms 节流跳过
+            core_skip._last_turn_round = 0
+            core_skip._ban_hit_once = True
+            core_skip._last_ban_scan_ts = 0.0
+            core_skip.detect_and_store_bans(None, blank)
+            hit_ban2, _, _ = core_skip.detect_and_store_bans(None, blank)
+            self.assertFalse(hit_ban2)
             self.assertEqual(ocr_called["n"], 1)
 
         # 2) 校验点击详情栏查名：装备区未知装备单击后弹出右侧详情栏（含「雪祀之衣 + 最大生命值+50% + 防御力+200」）
@@ -1915,7 +2048,8 @@ class StrongholdMaaTests(unittest.TestCase):
             # 校验前端页面关键可视化节点与防删除线规范（无裸半角波浪号）
             html = workbench_sources(ROOT / "ui")
             self.assertIn("shotOverlay", html)
-            self.assertIn("memBoardGrid", html)
+            self.assertNotIn("memBoardGrid", html)
+            self.assertIn("currentRoster", html)
             self.assertIn("memShadowBox", html)
             self.assertIn("memShopGrid", html)
             self.assertIn("memEquipGrid", html)
@@ -5721,13 +5855,16 @@ class StrongholdMaaTests(unittest.TestCase):
             ok_d, _, resp_d = wc.delete_preset({"id": pid})
             self.assertTrue(ok_d and resp_d["summary"]["total_presets"] == 0)
 
-        # 前端预设阵容与纯代码沙盘关键结构检查
+        # 前端保留预设和纠错编辑功能，作战台仅渲染运行记录
         html = workbench_sources(ROOT / "ui")
         self.assertIn('id="tabPreset" role="tab"', html)
         self.assertIn('id="panelPreset" class="tab-panel-shell" role="tabpanel"', html)
         self.assertIn('id="presetBoardGrid"', html)
         self.assertIn('id="presetOpGroups"', html)
-        self.assertIn('id="tacticalTwin"', html)
+        self.assertNotIn('id="tacticalTwin"', html)
+        self.assertNotIn("renderLiveBoardTwin", html)
+        self.assertIn('id="consoleApp"', html)
+        self.assertIn('id="edMiniBoardGrid"', html)
         self.assertNotIn("transition: all", html)
 
     def test_startup_reset_memory_and_equipment_meta_catalog(self) -> None:
@@ -5857,6 +5994,259 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertIn(token, html)
         self.assertNotIn("~", html)
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
+
+    def test_all_61_strategies_match_text_and_expanded_detail_panel_guards(self) -> None:
+        """校验全部 61 官方策略 OCR 匹配（弯引号/全大写英文/伊奥莱塔简称/防误撞）、单人展开态全列扫与详情栏边界防护。"""
+        import cv2
+        from agent.strategy_catalog import load_strategy_catalog
+
+        vis = StrongholdVision(self.geo, self.data_dir)
+        catalog = load_strategy_catalog(self.data_dir)
+        self.assertEqual(len(catalog), 61)
+        self.assertEqual(len(vis.strategies_meta), 61)
+
+        # 1) 全 61 策略名称与展示标签 100% 精准命中
+        for entry in catalog:
+            self.assertEqual(vis.match_strategy_text(entry.name), entry.id, f"策略名未命中: {entry.id}/{entry.name}")
+            self.assertEqual(vis.match_strategy_text(entry.label), entry.id, f"展示名未命中: {entry.id}/{entry.label}")
+
+        # 2) 弯引号、全大写英文发起人与中点简称别名
+        special_cases = (
+            ("“神秘顾客”", "band_ducklord"),
+            ("【神秘顾客】被动效果", "band_ducklord"),
+            ("“变形者集群”", "band_damaztic"),
+            ("策略发起人变形者集群", "band_damaztic"),
+            ("“追随者们”", "band_random"),
+            ("策略发起人追随者们", "band_random"),
+            ("TOUCH", "band_amedic"),
+            ("策略发起人 TOUCH", "band_amedic"),
+            ("PITH", "band_pith"),
+            ("MISERY", "band_breakaway"),
+            ("MECHANIST", "band_equipment"),
+            ("伊奥莱塔", "band_ioleta"),
+            ("策略发起人 伊奥莱塔", "band_ioleta"),
+            ("统御号令(伊奥莱塔)", "band_ioleta"),
+        )
+        for raw, expected_sid in special_cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(vis.match_strategy_text(raw), expected_sid)
+
+        # 3) 防误撞：全 61 描述/解锁条件不得跨策略误命中，通用 UI 词与短截断词应返回 None
+        for entry in catalog:
+            for field, txt in (("desc", entry.description), ("unlock", entry.unlock_requirement)):
+                if not txt:
+                    continue
+                hit = vis.match_strategy_text(txt)
+                self.assertIn(hit, (None, entry.id), f"{entry.id}.{field} 误撞至其他策略 {hit}: {txt[:40]}")
+        for noise in ("确认选择", "2/3选择策略", "等待队友选择", "伊奥", "神秘", "集群", "追随"):
+            self.assertIsNone(vis.match_strategy_text(noise), f"干扰词不应误命中: {noise}")
+
+        # 4) 单人 read_strategy_pick_screen(..., coop_mode=False) 展开态无关键词时仍应通过 auto_layout=True 扫满 4 列 16 项
+        bank = vis._load_strategy_portrait_bank()
+        self.assertIsNotNone(bank)
+        assert bank is not None
+        pick_ids = [e.id for e in catalog[:16]]
+        id_to_idx = {sid: idx for idx, sid in enumerate(bank["ids"])}
+        bgr32 = bank["bgr32"]
+        canvas = np.full((720, 1280, 3), 18, dtype=np.uint8)
+        col_xs = [457, 594, 734, 876]
+        row_ys = [245, 388, 531, 662]
+        yy, xx = np.ogrid[:120, :120]
+        circ_mask = ((xx - 60) ** 2 + (yy - 60) ** 2) <= (57 ** 2)
+        idx_c = 0
+        for cy in row_ys:
+            for cx in col_xs:
+                sid = pick_ids[idx_c]
+                idx_c += 1
+                tile = cv2.resize(np.clip(bgr32[id_to_idx[sid]], 0, 255).astype(np.uint8), (120, 120), interpolation=cv2.INTER_CUBIC)
+                y0, x0 = cy - 60, cx - 60
+                y1, x1 = min(720, y0 + 120), min(1280, x0 + 120)
+                canvas[y0:y1, x0:x1][circ_mask[: y1 - y0, : x1 - x0]] = tile[: y1 - y0, : x1 - x0][circ_mask[: y1 - y0, : x1 - x0]]
+
+        orig_ocr = vis._run_ocr
+        try:
+            # 顶部仅给「2/3 选择策略」，故意不给「确认选择/被动效果」展开提示词，验证单人 auto_layout=True 仍扫满 16/16（含第 1-2 列）
+            vis._run_ocr = lambda _ctx, _img, roi: (  # type: ignore[method-assign]
+                [OcrBox("2/3 选择策略", 500, 20, 180, 40)] if roi.y == 0 else []
+            )
+            is_pg, cands_solo, _btn = vis.read_strategy_pick_screen(None, canvas, coop_mode=False)
+            self.assertTrue(is_pg)
+            self.assertEqual(len(cands_solo), 16, f"单人展开态应扫满全部 4 列 16 个头像，实际={len(cands_solo)}")
+            self.assertEqual({c.strategy_id for c in cands_solo}, set(pick_ids))
+
+            # 5) 详情区 read_strategy_detail_panel 的 b.cx >= 0.72w 防左侧第 4 列窜入 + 标题区优先
+            blank = np.full((720, 1280, 3), 18, dtype=np.uint8)
+            cv2.rectangle(blank, (1010, 595), (1150, 645), (165, 200, 60), -1)
+
+            # 仅左侧第 4 列（cx=876 < 0.72*1280=921.6）有策略名时必须被过滤，返回 None
+            vis._run_ocr = lambda _ctx, _img, _roi: [  # type: ignore[method-assign]
+                OcrBox("坚不可摧", 846, 300, 60, 28),
+                OcrBox("确认选择", 1040, 605, 80, 30),
+            ]
+            det_left, det_pt, det_lit = vis.read_strategy_detail_panel(None, blank)
+            self.assertIsNone(det_left)
+            self.assertIsNotNone(det_pt)
+            self.assertTrue(det_lit)
+
+            # 左侧第 4 列有「坚不可摧」，右侧正文区（cy=460 >= 0.58*720=417.6）有「博学多通」，右侧标题区（cy=340 < 417.6）有「众志合一」 -> 严格命中标题区 band_amiya
+            vis._run_ocr = lambda _ctx, _img, _roi: [  # type: ignore[method-assign]
+                OcrBox("坚不可摧", 846, 300, 60, 28),
+                OcrBox("博学多通", 1040, 448, 80, 24),
+                OcrBox("众志合一", 1040, 326, 80, 28),
+                OcrBox("确认选择", 1040, 605, 80, 30),
+            ]
+            det_sid, _, det_lit2 = vis.read_strategy_detail_panel(None, blank)
+            self.assertEqual(det_sid, "band_amiya")
+            self.assertTrue(det_lit2)
+        finally:
+            vis._run_ocr = orig_ocr  # type: ignore[method-assign]
+
+    def test_solo_strategy_picker_10_page_scroll_back_to_top_and_ondemand_rescan(self) -> None:
+        """校验单人 16 行 10 页下翻触底、初始非置顶自动回顶补扫、单人 AlphaArk 零无效翻页与单人首屏未解锁按需下翻。"""
+        import tempfile
+        from unittest import mock
+        from agent import actions as actions_mod
+        from agent import vision as vision_mod
+        from agent.main import StrongholdAgentController
+        from agent.strategy_catalog import load_strategy_catalog
+        from agent.vision import StrategyCandidateReading
+
+        class _DoneJob:
+            def __init__(self, val: Any = None) -> None:
+                self._val = val
+
+            def wait(self) -> "_DoneJob":
+                return self
+
+            def get(self) -> Any:
+                return self._val
+
+        class _PagedCtrl:
+            def __init__(self, total_pages: int, start_page: int = 0) -> None:
+                self.total_pages = total_pages
+                self.page = start_page
+                self.taps: list[tuple[int, int]] = []
+                self.drag_dirs: list[str] = []
+                self._touch_y0 = 0
+                self._touch_y1 = 0
+
+            def post_screencap(self) -> _DoneJob:
+                return _DoneJob(np.full((720, 1280, 3), self.page, dtype=np.uint8))
+
+            def post_click(self, x: int, y: int) -> _DoneJob:
+                self.taps.append((int(x), int(y)))
+                return _DoneJob(True)
+
+            def post_touch_down(self, _x: int, y: int, *_a: Any, **_kw: Any) -> _DoneJob:
+                self._touch_y0 = int(y)
+                self._touch_y1 = int(y)
+                return _DoneJob(True)
+
+            def post_touch_move(self, _x: int, y: int, *_a: Any, **_kw: Any) -> _DoneJob:
+                self._touch_y1 = int(y)
+                return _DoneJob(True)
+
+            def post_touch_up(self, *_a: Any, **_kw: Any) -> _DoneJob:
+                if self._touch_y1 < self._touch_y0:
+                    self.drag_dirs.append("down")
+                    self.page = min(self.total_pages - 1, self.page + 1)
+                elif self._touch_y1 > self._touch_y0:
+                    self.drag_dirs.append("up")
+                    self.page = max(0, self.page - 1)
+                return _DoneJob(True)
+
+        catalog = load_strategy_catalog(self.data_dir)
+        other_ids = [e.id for e in catalog if e.id not in ("band_amiya", "band_bonus", "band_ursus")]
+
+        def _cand(sid: str, x: int = 720, y: int = 260) -> StrategyCandidateReading:
+            return StrategyCandidateReading(sid, sid, "", 25, (x, y), 0.95, "portrait")
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(actions_mod.NativeMaaActions, "_sleep", return_value=None), \
+             mock.patch.object(vision_mod.ShopChangeDetector, "wait_for_stability", side_effect=lambda fn, **kw: fn()):
+            # 场景 1：10 页列表（16 行全量范围），目标 band_ursus 在第 10 页（索引 9）-> 下翻 9 次精准找到并确认
+            pages_10 = [[_cand(other_ids[i * 2]), _cand(other_ids[i * 2 + 1], 860, 260)] for i in range(9)]
+            pages_10.append([_cand("band_ursus", 740, 340)])
+            ctrl1 = StrongholdAgentController(data_dir=self.data_dir)
+            ctrl1._control_path = Path(td) / "mc1.json"
+            ctrl1._control_path.write_text('{"paused": false, "auto_pick_strategy": true}', encoding="utf-8")
+            ctrl1.vision.read_strategy_pick_screen = mock.MagicMock(return_value=(True, list(pages_10[0]), (1080, 620)))
+            ctrl1.vision.scan_strategy_grid_portraits = mock.MagicMock(
+                side_effect=lambda img, **kw: list(pages_10[int(img[0, 0, 0])])
+            )
+            ctrl1.vision.read_strategy_detail_panel = mock.MagicMock(return_value=("band_ursus", (1080, 620), True))
+            dev1 = _PagedCtrl(total_pages=10, start_page=0)
+            res1 = ctrl1.execute_pick_strategy(
+                None, dev1, {"brain": "rule", "play_mode": "solo", "strategy_id": "band_ursus"}
+            )
+            self.assertTrue(res1["confirmed"])
+            self.assertEqual(res1["picked"], "band_ursus")
+            self.assertEqual(res1["scrolls"], 9)
+            self.assertEqual(dev1.drag_dirs, ["down"] * 9)
+
+            # 场景 2：初始停在底页（page 5），目标 band_amiya 在顶部（page 0）-> 下翻触底早停后自动向上回顶补扫并确认
+            pages_6 = [[_cand("band_amiya", 720, 260)]] + [
+                [_cand(other_ids[20 + i * 2]), _cand(other_ids[20 + i * 2 + 1], 860, 260)] for i in range(5)
+            ]
+            ctrl2 = StrongholdAgentController(data_dir=self.data_dir)
+            ctrl2._control_path = Path(td) / "mc2.json"
+            ctrl2._control_path.write_text('{"paused": false, "auto_pick_strategy": true}', encoding="utf-8")
+            ctrl2.vision.read_strategy_pick_screen = mock.MagicMock(return_value=(True, list(pages_6[5]), (1080, 620)))
+            ctrl2.vision.scan_strategy_grid_portraits = mock.MagicMock(
+                side_effect=lambda img, **kw: list(pages_6[int(img[0, 0, 0])])
+            )
+            ctrl2.vision.read_strategy_detail_panel = mock.MagicMock(return_value=("band_amiya", (1080, 620), True))
+            dev2 = _PagedCtrl(total_pages=6, start_page=5)
+            res2 = ctrl2.execute_pick_strategy(
+                None, dev2, {"brain": "rule", "play_mode": "solo", "strategy_id": "band_amiya"}
+            )
+            self.assertTrue(res2["confirmed"])
+            self.assertEqual(res2["picked"], "band_amiya")
+            self.assertEqual(dev2.drag_dirs[0], "down")
+            self.assertEqual(dev2.drag_dirs[1:], ["up"] * 5)
+
+            # 场景 3：单人 AlphaArk 首页命中 band_bonus -> 0 次拖拽零翻页直选；若首屏 band_bonus 未解锁 -> 按需下翻并透传 auto_layout=True 选次页策略
+            fake_aa = mock.MagicMock(
+                active_engine_name="AlphaArk", is_alphaark=True, model_only=False,
+                avoid_covenants=set(), _override_locked_fields=set(),
+            )
+            fake_aa.predict_opening_strategy.side_effect = lambda ids, **kw: ("band_bonus" if "band_bonus" in ids else ids[0], 1.0)
+            ctrl3 = StrongholdAgentController(data_dir=self.data_dir)
+            ctrl3._control_path = Path(td) / "mc3.json"
+            ctrl3._control_path.write_text('{"paused": false, "auto_pick_strategy": true}', encoding="utf-8")
+            ctrl3._get_brain = mock.MagicMock(return_value=fake_aa)
+            ctrl3.vision.read_strategy_pick_screen = mock.MagicMock(return_value=(True, [_cand("band_bonus")], (1080, 620)))
+            ctrl3.vision.read_strategy_detail_panel = mock.MagicMock(return_value=("band_bonus", (1080, 620), True))
+            dev3 = _PagedCtrl(total_pages=2, start_page=0)
+            res3 = ctrl3.execute_pick_strategy(None, dev3, {"brain": "onnx", "model_path": "alphaark", "play_mode": "solo"})
+            self.assertTrue(res3["confirmed"])
+            self.assertEqual(res3["picked"], "band_bonus")
+            self.assertEqual(res3["scrolls"], 0)
+            self.assertEqual(dev3.drag_dirs, [])
+
+            ctrl4 = StrongholdAgentController(data_dir=self.data_dir)
+            ctrl4._control_path = Path(td) / "mc4.json"
+            ctrl4._control_path.write_text('{"paused": false, "auto_pick_strategy": true}', encoding="utf-8")
+            ctrl4._get_brain = mock.MagicMock(return_value=fake_aa)
+            scan_kwargs_log: list[dict[str, Any]] = []
+            pages_ondemand = [[_cand("band_bonus")], [_cand("band_ursus", 740, 340)]]
+
+            def _scan_rec(img: np.ndarray, **kw: Any) -> list[StrategyCandidateReading]:
+                scan_kwargs_log.append(dict(kw))
+                return list(pages_ondemand[int(img[0, 0, 0])])
+
+            ctrl4.vision.read_strategy_pick_screen = mock.MagicMock(return_value=(True, list(pages_ondemand[0]), (1080, 620)))
+            ctrl4.vision.scan_strategy_grid_portraits = mock.MagicMock(side_effect=_scan_rec)
+            ctrl4.vision.read_strategy_detail_panel = mock.MagicMock(
+                side_effect=[("band_bonus", (1080, 620), False), ("band_ursus", (1080, 620), True)]
+            )
+            dev4 = _PagedCtrl(total_pages=2, start_page=0)
+            res4 = ctrl4.execute_pick_strategy(None, dev4, {"brain": "onnx", "model_path": "alphaark", "play_mode": "solo"})
+            self.assertTrue(res4["confirmed"])
+            self.assertEqual(res4["picked"], "band_ursus")
+            self.assertEqual(res4["scrolls"], 1)
+            self.assertEqual(dev4.drag_dirs, ["down"])
+            self.assertTrue(any(kw.get("auto_layout") is True and kw.get("detect_taken") is False for kw in scan_kwargs_log))
 
 
 if __name__ == "__main__":

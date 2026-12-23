@@ -134,9 +134,10 @@ def _draw_confirm_btn(img: np.ndarray, cx: int, cy: int, *, lit: bool = True) ->
     cv2.rectangle(img, (cx - 60, cy - 20), (cx + 60, cy + 20), color, -1)
 
 
-def _stub_alphaark_runtime(*, orig_ok: bool = True, bw_ok: bool = True, bw_err: str = "未安装血狼权重"):
+def _stub_alphaark_runtime(*, orig_ok: bool = True, st_ok: bool = False, bw_ok: bool = True, bw_err: str = "未安装血狼权重"):
     mod = types.ModuleType("agent.alphaark_runtime")
     mod.alphaark_status = lambda: {"available": orig_ok, "error": "" if orig_ok else "原版未就绪"}
+    mod.stable_status = lambda: {"available": st_ok, "error": "" if st_ok else "未安装原版低换位"}
     mod.bloodwolf_status = lambda: {"available": bw_ok, "error": "" if bw_ok else bw_err}
     mod.damaztic_status = lambda: {"available": True, "error": ""}
 
@@ -198,12 +199,35 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
             ]
             self.assertEqual(solo_ids, expected)
             self.assertEqual(coop_ids, expected)
+            self.assertNotIn("alphaark_stable", solo_ids)
             self.assertNotIn("alphaark_damaztic", solo_ids)
             self.assertNotIn("models/generalist_v7_2801.onnx", solo_ids)
             self.assertNotIn("models/victoria_v7_grid.onnx", solo_ids)
             self.assertNotIn("models/coop/victoria_v7_sb.onnx", coop_ids)
             self.assertTrue(meta["alphaark"]["bloodwolf_available"])
+            self.assertFalse(meta["alphaark"]["stable_available"])
             self.assertEqual(meta["default_coop_fallbacks"]["alphaark"][:2], ["band_bonus", "band_amiya"])
+
+            # 安装 alphaark_stable 后应排在 alphaark 与 alphaark_bloodwolf 之间
+            (root / "models" / "alphaark_stable").mkdir(parents=True)
+            (root / "models" / "alphaark_stable" / "manifest.json").write_text("{}", encoding="utf-8")
+            stub_st = _stub_alphaark_runtime(orig_ok=True, st_ok=True, bw_ok=True)
+            with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": stub_st}):
+                meta_st = wctrl.get_meta()
+                solo_st = [m["id"] for m in meta_st["models"]]
+                coop_st = [m["id"] for m in meta_st["coop_models"]]
+            expected_st = [
+                "alphaark",
+                "alphaark_stable",
+                "alphaark_bloodwolf",
+                "models/solo20_junge_tiny3.onnx",
+                "models/solo20_tiny3_recruit.onnx",
+                "models/solo20_tiny3_facing.onnx",
+            ]
+            self.assertEqual(solo_st, expected_st)
+            self.assertEqual(coop_st, expected_st)
+            self.assertTrue(meta_st["alphaark"]["stable_available"])
+            self.assertEqual(meta_st["default_coop_fallbacks"]["alphaark_stable"][:2], ["band_bonus", "band_amiya"])
 
     def test_start_task_propagates_coop_mode_fallbacks_and_rejects_invalid_coop_variants(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2118,6 +2142,125 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
             ctrl._verify_operated_board_cells.assert_not_called()
             ctrl._auto_equip_remaining.assert_not_called()
             ctrl._ready_after_deployment.assert_called_once()
+
+    def test_coop_all_61_extra_fallbacks_locked_tokens_and_cd_scroll_gate(self) -> None:
+        """联机支持全 61 官方策略备选/显式首选（不复活已停用默认项）、锁定词扩展、倒计时翻页门控与前端额外备选接线。"""
+        from agent import actions as actions_mod
+        from agent.coop_support import COOP_STRATEGY_LOCKED_TOKENS
+
+        # 1) 锁定关键词补齐
+        for tok in ("尚未解锁", "解锁条件", "本模式不可用"):
+            self.assertIn(tok, COOP_STRATEGY_LOCKED_TOKENS)
+
+        # 2) 全 61 策略联机备选与显式首选顺位：放行非默认官方策略且绝不复活已停用默认项
+        prio_extra = build_coop_strategy_priority(
+            "alphaark",
+            user_fallbacks=["band_bonus", "band_ursus", "band_closeout"],
+        )
+        self.assertEqual(prio_extra, ("band_bonus", "band_ursus", "band_closeout"))
+
+        prio_explicit_extra = build_coop_strategy_priority(
+            "alphaark",
+            explicit_strategy="band_protect",
+            user_fallbacks=["band_bonus", "band_ioleta"],
+        )
+        self.assertEqual(prio_explicit_extra, ("band_protect", "band_bonus", "band_ioleta"))
+
+        # 默认池内用户显式停用的 band_amiya 绝不能被 explicit_strategy 复活
+        prio_no_revive = build_coop_strategy_priority(
+            "alphaark",
+            explicit_strategy="band_amiya",
+            user_fallbacks=["band_bonus", "band_ursus"],
+        )
+        self.assertEqual(prio_no_revive, ("band_bonus", "band_ursus"))
+
+        # 3) 联机倒计时 cd_sec 门控：cd_sec=2 严禁翻页（0 拖拽）；cd_sec=5 总翻页严格不超过 2 次并可回翻确认首页备选
+        class _ScrollCapDev(_FakeController):
+            def __init__(self, total_pages: int = 12) -> None:
+                super().__init__([np.zeros((720, 1280, 3), dtype=np.uint8)])
+                self.total_pages = total_pages
+                self.page = 0
+                self.drags = 0
+                self._y0 = 0
+                self._y1 = 0
+
+            def post_screencap(self):
+                return _FakeJob(np.full((720, 1280, 3), self.page, dtype=np.uint8))
+
+            def post_touch_down(self, _x, y, *_a, **_kw):
+                self.drags += 1
+                self._y0 = int(y)
+                self._y1 = int(y)
+                return _FakeJob(True)
+
+            def post_touch_move(self, _x, y, *_a, **_kw):
+                self._y1 = int(y)
+                return _FakeJob(True)
+
+            def post_touch_up(self, *_a, **_kw):
+                if self._y1 < self._y0:
+                    self.page = min(self.total_pages - 1, self.page + 1)
+                elif self._y1 > self._y0:
+                    self.page = max(0, self.page - 1)
+                return _FakeJob(True)
+
+        for cd_val, max_expected_scrolls in ((2, 0), (5, 2)):
+            with self.subTest(cd_sec=cd_val), tempfile.TemporaryDirectory() as td, \
+                 mock.patch.object(actions_mod.NativeMaaActions, "_sleep", return_value=None), \
+                 mock.patch("agent.vision.ShopChangeDetector.wait_for_stability", side_effect=lambda fn, **kw: fn()):
+                ctrl = StrongholdAgentController()
+                ctrl._preview_path = Path(td) / "preview.png"
+                ctrl._ai_state_path = Path(td) / "ai_state.json"
+                ctrl._control_path = Path(td) / "manual_control.json"
+                ctrl.set_play_mode(PLAY_MODE_COOP)
+                fake_br = mock.MagicMock(active_engine_name="AlphaArk", is_alphaark=True, model_only=False, avoid_covenants=set(), _override_locked_fields=set())
+                ctrl._get_brain = mock.MagicMock(return_value=fake_br)
+                pages = [
+                    [StrategyCandidateReading("band_ursus", "铁血军规", "赫拉格", 25, (720, 260), 0.95, "portrait")],
+                ] + [
+                    [StrategyCandidateReading(f"band_tmp_{i}", f"tmp{i}", "", 25, (720, 260), 0.9, "portrait")]
+                    for i in range(1, 12)
+                ]
+                ctrl.vision.read_strategy_pick_screen = mock.MagicMock(
+                    side_effect=[(True, list(pages[0]), (1080, 620)), (False, [], None)]
+                )
+                ctrl.vision.read_strategy_countdown_sec = mock.MagicMock(return_value=cd_val)
+                ctrl.vision.scan_strategy_grid_portraits = mock.MagicMock(
+                    side_effect=lambda img, **kw: list(pages[int(img[0, 0, 0])])
+                )
+                ctrl.vision.read_strategy_detail_panel = mock.MagicMock(return_value=("band_ursus", (1080, 620), True))
+                dev = _ScrollCapDev(total_pages=len(pages))
+                res = ctrl.execute_pick_strategy(
+                    None,
+                    dev,
+                    {
+                        "brain": "onnx",
+                        "model_path": "alphaark",
+                        "play_mode": "coop",
+                        "strategy_fallbacks": ["band_bonus", "band_ursus"],
+                    },
+                )
+                self.assertTrue(res["confirmed"])
+                self.assertEqual(res["picked"], "band_ursus")
+                self.assertLessEqual(res["scrolls"], max_expected_scrolls)
+                if cd_val == 2:
+                    self.assertEqual(dev.drags, 0)
+                else:
+                    self.assertEqual(res["scrolls"], 2)
+
+        # 4) 前端联机全策略分组选单与追加下拉器接线校验（含零波浪号红线）
+        ui_src = workbench_sources(ROOT / "ui")
+        for token in (
+            'id="selCoopExtraFallback"',
+            "onCoopExtraFallbackChange",
+            "populateGroupedStrategySelect",
+            "renderEdStrategyOptions",
+            "coop_only",
+            "团伙行动(贾维)",
+            "博学多通(佩佩)",
+        ):
+            self.assertIn(token, ui_src, f"ui/* 缺少必需接线: {token}")
+        self.assertNotIn("\x7e", ui_src)
 
 
 if __name__ == "__main__":

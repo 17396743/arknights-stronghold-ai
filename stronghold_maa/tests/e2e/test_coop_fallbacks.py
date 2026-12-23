@@ -7,6 +7,8 @@ def test_coop_disabled_strategy_stays_disabled(live_server, qt_browser):
     qt_browser.eval_js("setBrainZone('coop', 'alphaark')")
     qt_browser.eval_js("resetCoopFallbacks()")
     assert qt_browser.eval_js("selectedBrainConfig().model_path") == "alphaark"
+    assert qt_browser.click("#coopFallbackTitle")
+    assert qt_browser.eval_js("byId('coopInlineCard').open && byId('coopFallbackChips').offsetHeight > 0")
     assert qt_browser.set_value("#selStrategy", "band_amiya")
     assert qt_browser.eval_js("byId('selStrategy').value") == "band_amiya"
     assert qt_browser.click("#coopFallbackChips button[title^='band_amiya']")
@@ -78,3 +80,75 @@ def test_onnx_explicit_strategy_does_not_reenable_disabled_fallback(live_server,
     assert reloaded["strategy_fallbacks"] == ["band_kjerag2", *expected_without_amiya]
     assert qt_browser.set_value("#selStrategy", "")
     assert qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks") == expected_without_amiya
+
+
+def test_coop_extra_fallback_selector_persistence_and_grouped_all_61_strategies(live_server, qt_browser):
+    """验证全 61 策略 <optgroup> 分组展示、单人仅联机标注、联机通过 #selCoopExtraFallback 追加/持久化/移出/恢复默认。"""
+    url = live_server["base_url"] + "/"
+    assert qt_browser.open(url)
+    qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+
+    # 1) 单人模式下 #selStrategy 与 #edStrategyId 均按 <optgroup> 完整展示全 61 官方策略，且 band_protect 标注「仅联机」
+    qt_browser.eval_js("setBrainZone('solo', 'alphaark')")
+    solo_groups = qt_browser.eval_js(
+        "Array.from(byId('selStrategy').querySelectorAll('optgroup'), g => g.label)"
+    )
+    assert solo_groups == ["推荐优先", "核心阵营策略", "通用被动策略", "通用主动/混合策略"]
+    solo_opts = qt_browser.eval_js(
+        "Array.from(byId('selStrategy').options, o => o.value).filter(Boolean)"
+    )
+    assert len(solo_opts) == 61 and len(set(solo_opts)) == 61
+    ed_opts = qt_browser.eval_js(
+        "Array.from(byId('edStrategyId').options, o => o.value).filter(Boolean)"
+    )
+    assert len(ed_opts) == 61 and len(set(ed_opts)) == 61
+    protect_solo_text = qt_browser.eval_js(
+        "byId('selStrategy').querySelector('option[value=\"band_protect\"]')?.textContent || ''"
+    )
+    assert "仅联机" in protect_solo_text
+
+    # 2) 切联机模式：band_protect 不再显示「仅联机」；通过 #selCoopExtraFallback 追加非默认策略 band_ursus 与 band_closeout
+    qt_browser.eval_js("setBrainZone('coop', 'alphaark')")
+    qt_browser.eval_js("resetCoopFallbacks()")
+    protect_coop_text = qt_browser.eval_js(
+        "byId('selStrategy').querySelector('option[value=\"band_protect\"]')?.textContent || ''"
+    )
+    assert protect_coop_text and "仅联机" not in protect_coop_text
+
+    base_fallbacks = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    assert "band_ursus" not in base_fallbacks and "band_closeout" not in base_fallbacks
+
+    assert qt_browser.set_value("#selCoopExtraFallback", "band_ursus")
+    assert qt_browser.set_value("#selCoopExtraFallback", "band_closeout")
+
+    after_add = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    assert after_add[-2:] == ["band_ursus", "band_closeout"]
+    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_ursus\"]'))")
+    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_closeout\"]'))")
+    assert not qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_ursus\"]'))")
+    assert not qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_closeout\"]'))")
+
+    # 3) 跨重载持久化（且不被已结束旧任务状态覆盖）
+    assert qt_browser.open(url)
+    qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    qt_browser.eval_js("""syncCoopConfigFromStatus({
+        play_mode: "coop", model_path: "alphaark", strategy_fallbacks: ["band_bonus"]
+    }, false)""")
+    reloaded_fb = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    assert "band_ursus" in reloaded_fb and "band_closeout" in reloaded_fb
+    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_ursus\"]'))")
+    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_closeout\"]'))")
+
+    # 4) 点击额外芯片移出 band_closeout，剩余 band_ursus 保留且 band_closeout 回到追加下拉器
+    assert qt_browser.click("#coopFallbackChips button.is-extra[title^='band_closeout']")
+    after_remove = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    assert "band_closeout" not in after_remove
+    assert "band_ursus" in after_remove
+    assert qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_closeout\"]'))")
+
+    # 5) 点击「恢复默认」清空全部额外策略，恢复模型默认顺位
+    assert qt_browser.click("#coopFallbackBox button.coop-link-btn")
+    after_reset = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    assert after_reset == base_fallbacks
+    assert qt_browser.eval_js("document.querySelectorAll('#coopFallbackChips button.is-extra').length") == 0
+    assert qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_ursus\"]'))")

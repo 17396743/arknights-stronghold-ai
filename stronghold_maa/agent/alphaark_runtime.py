@@ -13,6 +13,7 @@ import threading
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
+STABLE_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_stable"
 BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloodwolf"
 DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaztic"
 COMMIT = "393a6cae23bc9e83455260c50568ac8325348459"
@@ -71,6 +72,48 @@ def alphaark_status() -> dict[str, Any]:
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"available": False, "error": str(exc)}
     return {"available": True, "error": "", **VERSION}
+
+
+def _check_stable_install(*, force: bool = False) -> None:
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = STABLE_ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/alphaark_stable，未安装原版低换位衍生版")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (
+        meta.get("api") != 1
+        or meta.get("commit") != COMMIT
+        or meta.get("variant") != "stable"
+        or not _REQUIRED.issubset(hashes)
+        or any(hashes.get(k) != v for k, v in WEIGHTS.items())
+    ):
+        raise AlphaArkError("原版低换位 AlphaArk 清单或权重校验不符")
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            path = STABLE_ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"原版低换位组件校验失败 {name}")
+            _verified[path] = key
+
+
+def stable_status() -> dict[str, Any]:
+    """查询独立并存的原版低换位 AlphaArk 衍生版是否就绪。"""
+    try:
+        _check_stable_install()
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    return {"available": True, "error": "", "variant": "stable", **VERSION}
 
 
 def _check_bloodwolf_install(*, force: bool = False) -> None:
@@ -268,6 +311,7 @@ class AlphaArkRuntime:
 
 
 runtime = AlphaArkRuntime()
+stable_runtime = AlphaArkRuntime(root=STABLE_ROOT, checker=_check_stable_install)
 bloodwolf_runtime = AlphaArkRuntime(
     root=BLOODWOLF_ROOT,
     checker=_check_bloodwolf_install,
@@ -275,5 +319,6 @@ bloodwolf_runtime = AlphaArkRuntime(
 )
 damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install)
 atexit.register(runtime.close)
+atexit.register(stable_runtime.close)
 atexit.register(bloodwolf_runtime.close)
 atexit.register(damaztic_runtime.close)

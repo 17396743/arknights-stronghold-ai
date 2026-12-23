@@ -133,9 +133,20 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
     data = json.loads(line.split("T401_JSON:", 1)[1])
     assert not data.get("error"), f"T4-01 探针未就绪: {data}"
     assert data.get("js_errors") == [], f"T4-01 页面存在 JS 报错: {data.get('js_errors')}"
+    ensure_maa_import_paths()
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+
     assert "adb" in data["devices"] and "win32" in data["devices"]
     assert data["status"]["status"] == "idle"
-    assert any(m.get("exists") and m.get("obs_dim") == 1227 for m in data["meta"]["models"])
+    onnx_models = [m for m in data["meta"]["models"] if not m.get("virtual")]
+    assert len(onnx_models) >= 1
+    assert all(
+        m.get("exists")
+        and m.get("name") in UNIVERSAL_ONNX_FILENAMES
+        and (m.get("obs_dim"), m.get("num_actions")) == (2119, 56)
+        for m in onnx_models
+    )
+    assert all(m.get("id") in UNIVERSAL_ALPHAARK_IDS for m in data["meta"]["models"] if m.get("virtual"))
     assert data["meta"]["default_avoid"] == []
     assert data["brains"] == ["onnx", "astra", "nana"]
     assert data["avoid_chip_count"] == 10
@@ -225,12 +236,14 @@ def test_t4_02_complex_2801_rest_turn_closure_freeze_m12_and_overlay(
 
     srv = live_server_factory(isolated_root)
     assert qt_browser.open(srv["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for(
         "document.querySelectorAll('#shotOverlay .ar-shop').length >= 3 "
-        "&& document.querySelectorAll('#shotOverlay .ar-rect.occluded').length >= 1 "
-        "&& document.getElementById('memSummaryBar').textContent.includes('已冻结')",
+        "&& document.querySelectorAll('#shotOverlay .ar-rect.occluded').length >= 1",
         timeout_sec=8.0,
     )
+    assert qt_browser.click("#dtabShadow")
+    qt_browser.wait_for("document.getElementById('memSummaryBar').textContent.includes('已冻结')")
     summary_txt = qt_browser.eval_js("document.getElementById('memSummaryBar').textContent")
     assert "24" in summary_txt
     assert "炎:9" in summary_txt
@@ -295,6 +308,7 @@ def test_t4_03_uncertain_detail_confirm_safe_dismiss_and_ui_sync(
 
     srv = live_server_factory(isolated_root)
     assert qt_browser.open(srv["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("Boolean(document.querySelector('#shotOverlay .ar-shop.uncertain'))")
 
     dev = FakeScreenDevice(current_image=before_img, on_click_cb=lambda _x, _y, d: setattr(d, "current_image", after_op_img))
@@ -355,8 +369,12 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
     cli = srv["client"]
 
     meta = cli.get("/api/meta").json()
-    v7_models = [m for m in meta["models"] if m.get("exists") and m.get("obs_dim") in (1227, 2119) and m.get("num_actions") == 56]
-    assert v7_models, f"未加载到 V7 或 V8 逐格模型: {meta.get('models')}"
+    assert meta["models"] == [], f"默认列表不应暴露旧专精模型: {meta.get('models')}"
+    wctrl = srv["controller"]
+    kjerag_info = wctrl.inspect_model(v7_root / "models" / "kjerag_v7_grid.onnx")
+    assert kjerag_info["exists"] is True and kjerag_info["obs_dim"] in (1227, 2119) and kjerag_info["num_actions"] == 56
+    assert wctrl._resolve_allowed_model_rel("models/kjerag_v7_grid.onnx") == "models/kjerag_v7_grid.onnx"
+    selection = {"brain": "onnx", "model_path": "models/kjerag_v7_grid.onnx"}
 
     # 初始误记 state: strategy_id=band_bonus, money=1, refresh_cost=2, (2,1)=普通 陈 朝右, 商店全空/已买（确保不会买卡）
     r_init = cli.post(
@@ -369,6 +387,7 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
                 "shop": [{"slot": s, "name": "", "bought": True} for s in range(6)],
                 "shop_replace": True,
             },
+            "predict_config": selection,
             "trigger_predict": True,
         },
     )
@@ -378,15 +397,23 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
     assert act_before not in range(0, 6), f"空商店且 money=1 时不应输出买卡动作: {act_before}"
     assert init_pred["is_v7"] is True
     assert "kjerag_v7_grid.onnx" in init_pred["engine"]
-    assert f"obs={v7_models[0]['obs_dim']}, act=56" in init_pred["engine"]
+    assert f"obs={kjerag_info['obs_dim']}, act=56" in init_pred["engine"]
     assert "V7逐格选位" in init_pred["engine"]
 
     assert qt_browser.open(srv["base_url"] + "/")
     qt_browser.wait_for(
-        "document.getElementById('memBoardGrid').textContent.includes('陈') "
+        "metadataReady "
+        "&& document.getElementById('edMiniBoardGrid').textContent.includes('陈') "
         "&& document.querySelectorAll('#edStrategyId option').length > 16 "
         "&& Boolean(document.getElementById('edShop0Name'))"
     )
+    qt_browser.eval_js(
+        f"(() => {{ availableModels = [{json.dumps(kjerag_info, ensure_ascii=False)}]; "
+        "populateModelOptionsForZone(); })()"
+    )
+    assert qt_browser.set_value("#selModel", "models/kjerag_v7_grid.onnx")
+    assert qt_browser.eval_js("selectedBrainConfig().model_path") == "models/kjerag_v7_grid.onnx"
+    assert qt_browser.click("#dtabEditor")
 
     # 通过真实 #memEditorCard DOM 交互提交全量纠错：money=10, band_kjerag2, (2,1)=镜匠★←, shop[0]=初雪(3金)
     assert qt_browser.set_value("#edMoney", 10)
@@ -404,7 +431,7 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
 
     qt_browser.wait_for(
         "(() => { const p = document.getElementById('memPredictResult'); "
-        "const g = document.getElementById('memBoardGrid'); "
+        "const g = document.getElementById('edMiniBoardGrid'); "
         "const txt = g ? g.textContent : ''; "
         "return Boolean(p && p.style.display !== 'none' && p.textContent.includes('买商店卡位#0') "
         "&& txt.includes('镜匠') && txt.includes('★') && txt.includes('←')); })()"

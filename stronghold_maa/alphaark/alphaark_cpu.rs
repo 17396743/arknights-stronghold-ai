@@ -46,6 +46,11 @@ fn key(v: &Value) -> Result<Key> {
 fn plan_json(p: &Plan) -> Value {
     Value::Array(p.iter().map(|(u,(r,c),d)|json!({"uid":u,"cell":[c-3,12-r],"dir":d.as_str().to_ascii_lowercase()})).collect())
 }
+fn plan_to_rows(p: &Plan) -> Vec<Value> {
+    p.iter()
+        .map(|&(u, (r, c), d)| json!([u, format!("{},{}", r, c), d.as_str()]))
+        .collect()
+}
 fn parse_plan(rows: &[Value]) -> Result<Plan> {
     rows.iter()
         .map(|v| {
@@ -58,6 +63,186 @@ fn parse_plan(rows: &[Value]) -> Result<Plan> {
             Ok((uid, k, Dir::parse(text(&v[2])).ok_or("bad direction")?))
         })
         .collect()
+}
+
+/// 等价干员签名：被 econ_links 关联的干员不参与互换；否则按精确 ID（含精锐区分）与装备 ID 序列匹配。
+fn unit_equiv_sig(p: &Piece, linked_uids: &HashSet<u32>) -> (u32, u16, Vec<u16>) {
+    let lock = if linked_uids.contains(&p.uid) { p.uid } else { 0 };
+    let mut items: Vec<u16> = p.items.iter().map(|x| x.id).collect();
+    items.sort_unstable();
+    (lock, p.id, items)
+}
+
+/// 标准 O(m^3) 精确 Kuhn-Munkres (Hungarian) 最小代价二分匹配。
+/// 输入 m x m 非负代价矩阵，返回 ans[row] = col。
+fn hungarian_min_cost(cost: &[Vec<i32>]) -> Vec<usize> {
+    let n = cost.len();
+    if n == 0 {
+        return vec![];
+    }
+    let inf = i32::MAX / 4;
+    let mut u = vec![0i32; n + 1];
+    let mut v = vec![0i32; n + 1];
+    let mut p = vec![0usize; n + 1];
+    let mut way = vec![0usize; n + 1];
+    for i in 1..=n {
+        p[0] = i;
+        let mut j0 = 0usize;
+        let mut minv = vec![inf; n + 1];
+        let mut used = vec![false; n + 1];
+        loop {
+            used[j0] = true;
+            let i0 = p[j0];
+            let mut delta = inf;
+            let mut j1 = 0usize;
+            for j in 1..=n {
+                if !used[j] {
+                    let cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+                    if cur < minv[j] {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    if minv[j] < delta {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+            }
+            for j in 0..=n {
+                if used[j] {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+            if p[j0] == 0 {
+                break;
+            }
+        }
+        loop {
+            let j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+            if j0 == 0 {
+                break;
+            }
+        }
+    }
+    let mut ans = vec![0usize; n];
+    for j in 1..=n {
+        if p[j] > 0 {
+            ans[p[j] - 1] = j - 1;
+        }
+    }
+    ans
+}
+
+/// 对完全等价（同名、同精锐、同装备、未关联）的干员组做最小移动代价重新指派 UID，彻底消除无收益互换。
+fn canonicalize_plan(
+    plan: &Plan,
+    chosen: &[Piece],
+    cur_pos: &HashMap<u32, (Key, Dir)>,
+    linked_uids: &HashSet<u32>,
+) -> Plan {
+    let mut groups: HashMap<(u32, u16, Vec<u16>), Vec<usize>> = HashMap::new();
+    let by_uid: HashMap<u32, &Piece> = chosen.iter().map(|p| (p.uid, p)).collect();
+    for (idx, &(uid, _, _)) in plan.iter().enumerate() {
+        if let Some(p) = by_uid.get(&uid) {
+            groups
+                .entry(unit_equiv_sig(p, linked_uids))
+                .or_default()
+                .push(idx);
+        }
+    }
+    let mut out = plan.clone();
+    for indices in groups.values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let mut group_uids: Vec<u32> = indices.iter().map(|&i| plan[i].0).collect();
+        group_uids.sort_unstable();
+        let m = group_uids.len();
+        let mut cost = vec![vec![10i32; m]; m];
+        for (ri, &uid) in group_uids.iter().enumerate() {
+            if let Some(&(ck, cd)) = cur_pos.get(&uid) {
+                for (ci, &pidx) in indices.iter().enumerate() {
+                    let (_, tk, td) = plan[pidx];
+                    cost[ri][ci] = if ck == tk && cd == td {
+                        0
+                    } else if ck == tk {
+                        2
+                    } else {
+                        10
+                    };
+                }
+            } else {
+                for ci in 0..m {
+                    cost[ri][ci] = 0;
+                }
+            }
+        }
+        let assign = hungarian_min_cost(&cost);
+        for (ri, &ci) in assign.iter().enumerate() {
+            let pidx = indices[ci];
+            out[pidx].0 = group_uids[ri];
+        }
+    }
+    out
+}
+
+/// 统计方案相对当前实机站位的物理换位代价：(异格移动人数, 原地转向人数, 纯置换环个数)。
+fn plan_move_cost(plan: &Plan, cur_pos: &HashMap<u32, (Key, Dir)>) -> (usize, usize, usize) {
+    let mut moves = 0usize;
+    let mut turns = 0usize;
+    let mut move_edges: HashMap<Key, Key> = HashMap::new();
+    for &(uid, dst, ddir) in plan {
+        if let Some(&(src, sdir)) = cur_pos.get(&uid) {
+            if src != dst {
+                moves += 1;
+                move_edges.insert(src, dst);
+            } else if sdir != ddir {
+                turns += 1;
+            }
+        }
+    }
+    // 每个纯置换环（有向图中出度均为 1 的封闭环）在实机 _reposition 中需要多 1 次中转格拖动。
+    let mut visited: HashSet<Key> = HashSet::new();
+    let mut cycles = 0usize;
+    for &start in move_edges.keys() {
+        if visited.contains(&start) {
+            continue;
+        }
+        let mut chain: HashMap<Key, usize> = HashMap::new();
+        let mut cur = start;
+        while let Some(&nxt) = move_edges.get(&cur) {
+            if visited.contains(&cur) {
+                break;
+            }
+            if let Some(&pos) = chain.get(&cur) {
+                if chain.len() - pos >= 2 {
+                    cycles += 1;
+                }
+                break;
+            }
+            chain.insert(cur, chain.len());
+            cur = nxt;
+            if visited.contains(&cur) {
+                break;
+            }
+            if let Some(&pos) = chain.get(&cur) {
+                if chain.len() - pos >= 2 {
+                    cycles += 1;
+                }
+                break;
+            }
+        }
+        for k in chain.into_keys() {
+            visited.insert(k);
+        }
+    }
+    (moves, turns, cycles)
 }
 
 struct Engine {
@@ -419,7 +604,7 @@ impl Engine {
             benched: &uids(&q["benched"]),
             linked: &uids(&q["linked"]),
         };
-        let cands = match phase {
+        let mut cands = match phase {
             "offer" => g.enumerate_offer(&sh.tabs, &ctx),
             "econ" => g.enumerate_econ(&sh.tabs, &sh.gains, &ctx, &ex),
             "card" => {
@@ -443,6 +628,16 @@ impl Engine {
             }
             _ => return Err("unknown phase".into()),
         };
+        if phase == "econ" && flag(&q["no_link"]) {
+            let filtered: Vec<_> = cands
+                .iter()
+                .filter(|c| !matches!(c.act, Act::Link(_, _)))
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                cands = filtered;
+            }
+        }
         if cands.is_empty() {
             return Err("no legal choices".into());
         }
@@ -491,6 +686,33 @@ impl Engine {
 
     fn layout(&self, q: &Value, g: &mut Game) -> Result<Value> {
         let sh = &self.sh;
+        let move_penalty = q["move_penalty"].as_f64().unwrap_or(0.0).max(0.0);
+        let turn_penalty = q["turn_penalty"].as_f64().unwrap_or(0.0).max(0.0);
+        let cycle_penalty = q["cycle_penalty"].as_f64().unwrap_or(0.0).max(0.0);
+        let include_current = flag(&q["include_current"]);
+        let match_identical = flag(&q["match_identical"]);
+        let incremental_field = flag(&q["incremental_field"]);
+        let has_stable_opts = include_current
+            || match_identical
+            || incremental_field
+            || move_penalty > 0.0
+            || turn_penalty > 0.0
+            || cycle_penalty > 0.0;
+
+        // 在任何上场或启发式覆盖棋盘之前，先抓拍真实当前站位与关联集合。
+        let cur_pos: HashMap<u32, (Key, Dir)> = g
+            .board
+            .v
+            .iter()
+            .filter(|x| x.1.kind == Kind::Chess)
+            .map(|&(k, ref p)| (p.uid, (k, p.dir.unwrap_or(Dir::Right))))
+            .collect();
+        let linked_uids: HashSet<u32> = g
+            .econ_links
+            .iter()
+            .flat_map(|&(a, b)| [a, b])
+            .collect();
+
         let incoming = q["field_uid"].as_u64().map(|u| u as u32);
         let original: HashSet<Key> = g.board.v.iter().map(|x| x.0).collect();
         if let Some(uid) = incoming {
@@ -559,7 +781,7 @@ impl Engine {
                 return Err(why.into());
             }
         }
-        let rows: Vec<Vec<Value>> = if leader {
+        let mut rows: Vec<Vec<Value>> = if leader {
             vec![arr(&reply["plan"]).to_vec()]
         } else {
             arr(&reply["plans"])
@@ -567,10 +789,156 @@ impl Engine {
                 .map(|x| arr(x).to_vec())
                 .collect()
         };
-        let plans: Vec<Plan> = rows.iter().map(|x| parse_plan(x)).collect::<Result<_>>()?;
+        let mut plans: Vec<Plan> = rows.iter().map(|x| parse_plan(x)).collect::<Result<_>>()?;
         if plans.is_empty() {
             return Err("empty set of layouts".into());
         }
+        let dm = g.deploy_map_now();
+
+        // 分支 A：回合中上场（incremental_field），保持现有场上队友原地不动，仅对新上场干员候选空位与朝向打分。
+        if let Some(uid) = incoming {
+            if !leader && incremental_field {
+                let u_piece = g.piece(uid).ok_or("unknown field identity")?.clone();
+                let dm_set: HashSet<Key> = dm.iter().map(|t| t.0).collect();
+                let seed_kd = if let Some(Loc::Board(k)) = g.find(uid) {
+                    let d = g.piece(uid).and_then(|v| v.dir).unwrap_or(Dir::Right);
+                    Some((k, d))
+                } else {
+                    None
+                };
+                let mut seen_cd: HashSet<(Key, &'static str)> = HashSet::new();
+                let mut cands_cd: Vec<(Key, Dir)> = Vec::new();
+                for p in &plans {
+                    if let Some(&(_, k, d)) = p.iter().find(|x| x.0 == uid) {
+                        if !original.contains(&k)
+                            && dm_set.contains(&k)
+                            && g.legal(&u_piece, k.0, k.1, None)
+                            && seen_cd.insert((k, d.as_str()))
+                        {
+                            cands_cd.push((k, d));
+                        }
+                    }
+                }
+                if let Some((k, d)) = seed_kd {
+                    if !original.contains(&k)
+                        && dm_set.contains(&k)
+                        && g.legal(&u_piece, k.0, k.1, None)
+                        && seen_cd.insert((k, d.as_str()))
+                    {
+                        cands_cd.push((k, d));
+                    }
+                }
+                if cands_cd.is_empty() {
+                    'scan: for &(k, _) in &dm {
+                        for d in [Dir::Right, Dir::Down, Dir::Left, Dir::Up] {
+                            if !original.contains(&k)
+                                && dm_set.contains(&k)
+                                && g.legal(&u_piece, k.0, k.1, None)
+                                && seen_cd.insert((k, d.as_str()))
+                            {
+                                cands_cd.push((k, d));
+                                if cands_cd.len() >= 32 {
+                                    break 'scan;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !cands_cd.is_empty() {
+                    let base_existing: Plan = cur_pos
+                        .iter()
+                        .map(|(&u, &(k, d))| (u, k, d))
+                        .collect();
+                    let inc_plans: Vec<Plan> = cands_cd
+                        .iter()
+                        .map(|&(k, d)| {
+                            let mut pl = base_existing.clone();
+                            pl.push((uid, k, d));
+                            pl
+                        })
+                        .collect();
+                    let inc_rows: Vec<Vec<Value>> =
+                        inc_plans.iter().map(|pl| plan_to_rows(pl)).collect();
+                    let inc_vals: Vec<f32> = self
+                        .scorer
+                        .heads(&self.gen, &s, &inc_rows)?
+                        .iter()
+                        .zip(&inc_plans)
+                        .map(|(h, pl)| {
+                            self.scorer
+                                .objective(&h.0, teach::prep_positional(g, pl))
+                        })
+                        .collect();
+                    if inc_vals.len() != inc_plans.len() || !inc_vals.iter().all(|v| v.is_finite())
+                    {
+                        return Err("invalid placement scores".into());
+                    }
+                    let mut best_inc = 0usize;
+                    for i in 1..inc_vals.len() {
+                        if inc_vals[i] > inc_vals[best_inc] {
+                            best_inc = i;
+                        }
+                    }
+                    let (bk, bd) = cands_cd[best_inc];
+                    let out = plan_json(&vec![(uid, bk, bd)]);
+                    return Ok(json!({
+                        "plan": out,
+                        "source": "scorer",
+                        "picked": best_inc,
+                        "scored": inc_vals.len(),
+                        "samples": 16,
+                        "fallback": reply["fallback"],
+                        "scores": inc_vals,
+                        "incremental": true
+                    }));
+                }
+            }
+        }
+
+        // 分支 B/C：普通波回合末或首领波。若开启 include_current，将真实当前棋盘纳入候选列表同台打分。
+        let mut current_idx: Option<usize> = None;
+        if !leader && incoming.is_none() && include_current {
+            let dm_set: HashSet<Key> = dm.iter().map(|t| t.0).collect();
+            let mut cur_cells: HashSet<Key> = HashSet::new();
+            let mut cur_plan: Plan = Vec::with_capacity(chosen.len());
+            let mut cur_ok = true;
+            for c in &chosen {
+                if let Some(&(k, d)) = cur_pos.get(&c.uid) {
+                    if dm_set.contains(&k)
+                        && cur_cells.insert(k)
+                        && g.legal(c, k.0, k.1, None)
+                    {
+                        cur_plan.push((c.uid, k, d));
+                    } else {
+                        cur_ok = false;
+                        break;
+                    }
+                } else {
+                    cur_ok = false;
+                    break;
+                }
+            }
+            if cur_ok && cur_plan.len() == chosen.len() {
+                let mut cur_sig: Vec<(u32, Key, Dir)> = cur_plan.clone();
+                cur_sig.sort_by_key(|x| x.0);
+                for (i, p) in plans.iter().enumerate() {
+                    if p.len() == cur_sig.len() {
+                        let mut psig: Vec<(u32, Key, Dir)> = p.clone();
+                        psig.sort_by_key(|x| x.0);
+                        if psig == cur_sig {
+                            current_idx = Some(i);
+                            break;
+                        }
+                    }
+                }
+                if current_idx.is_none() {
+                    current_idx = Some(plans.len());
+                    rows.push(plan_to_rows(&cur_plan));
+                    plans.push(cur_plan);
+                }
+            }
+        }
+
         let values = if leader {
             vec![0.0]
         } else {
@@ -584,9 +952,13 @@ impl Engine {
         if values.len() != plans.len() || !values.iter().all(|v| v.is_finite()) {
             return Err("invalid placement scores".into());
         }
-        let dm = g.deploy_map_now();
+
+        let mut cand_plans: Vec<Plan> = plans.clone();
+        let mut adj_values: Vec<f32> = values.clone();
+        let mut cand_costs: Vec<(usize, usize, usize)> = vec![(0, 0, 0); plans.len()];
         let mut best: Option<usize> = None;
-        for (i, p) in plans.iter().enumerate() {
+        for i in 0..plans.len() {
+            let p = &plans[i];
             if p.len() != chosen.len()
                 || p.iter().map(|x| x.1).collect::<HashSet<_>>().len() != p.len()
                 || !chosen.iter().all(|c| {
@@ -604,7 +976,39 @@ impl Engine {
                     continue;
                 }
             }
-            if best.map_or(true, |j| values[i] > values[j]) {
+            if match_identical && incoming.is_none() {
+                cand_plans[i] = canonicalize_plan(p, &chosen, &cur_pos, &linked_uids);
+            }
+            if !leader && incoming.is_none() && has_stable_opts {
+                let (nm, nt, nc) = plan_move_cost(&cand_plans[i], &cur_pos);
+                cand_costs[i] = (nm, nt, nc);
+                let penalty = (move_penalty * nm as f64
+                    + turn_penalty * nt as f64
+                    + cycle_penalty * nc as f64) as f32;
+                adj_values[i] = values[i] - penalty;
+                let pick = match best {
+                    None => true,
+                    Some(j) => {
+                        let diff = adj_values[i] - adj_values[j];
+                        if diff > 1e-6 {
+                            true
+                        } else if diff.abs() <= 1e-6 {
+                            let wi = cand_costs[i].0 + cand_costs[i].1 + cand_costs[i].2;
+                            let wj = cand_costs[j].0 + cand_costs[j].1 + cand_costs[j].2;
+                            if wi != wj {
+                                wi < wj
+                            } else {
+                                Some(i) == current_idx && Some(j) != current_idx
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if pick {
+                    best = Some(i);
+                }
+            } else if best.map_or(true, |j| values[i] > values[j]) {
                 best = Some(i);
             }
         }
@@ -614,7 +1018,7 @@ impl Engine {
             "scorer"
         };
         let out = if let Some(i) = best {
-            let mut chosen_plan = plans[i].clone();
+            let mut chosen_plan = cand_plans[i].clone();
             if let Some(uid) = incoming {
                 chosen_plan.retain(|x| x.0 == uid);
             }
@@ -637,10 +1041,28 @@ impl Engine {
         } else {
             return Err("no complete valid layout".into());
         };
-        Ok(
-            json!({"plan":out,"source":source,"picked":best,"scored":if leader{0}else{plans.len()},
-                  "samples":if leader{0}else{16},"fallback":reply["fallback"],"scores":values}),
-        )
+        let mut resp = json!({"plan":out,"source":source,"picked":best,"scored":if leader{0}else{plans.len()},
+                  "samples":if leader{0}else{16},"fallback":reply["fallback"],"scores":values});
+        if !leader && incoming.is_none() && has_stable_opts {
+            let (bm, bt, bc) = best.map(|i| cand_costs[i]).unwrap_or((0, 0, 0));
+            let kept = best.is_some() && (best == current_idx || (bm == 0 && bt == 0));
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("adjusted_scores".into(), json!(adj_values));
+                obj.insert(
+                    "current_score".into(),
+                    current_idx.map_or(Value::Null, |ci| json!(values[ci])),
+                );
+                obj.insert(
+                    "picked_raw_score".into(),
+                    best.map_or(Value::Null, |bi| json!(values[bi])),
+                );
+                obj.insert("moves".into(), json!(bm));
+                obj.insert("turns".into(), json!(bt));
+                obj.insert("cycles".into(), json!(bc));
+                obj.insert("kept_current".into(), json!(kept));
+            }
+        }
+        Ok(resp)
     }
 
     fn request(&self, q: &Value) -> Result<Value> {

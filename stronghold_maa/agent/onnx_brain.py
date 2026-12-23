@@ -29,6 +29,7 @@ from .decision import (
     ASSISTED, DECISION_LABELS, MODEL, DecisionUnavailable, decision_mode as resolve_decision_mode, infer_legal,
 )
 from .preset_store import PRIORITY_WEIGHT, VALID_FACINGS
+from .strategy_catalog import ALL_STRATEGY_IDS
 if TYPE_CHECKING:
     from .vision import LiveScreenState
 
@@ -225,7 +226,7 @@ def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
 
 def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
     """Only ordinary ONNX models have a selectable decision mode."""
-    if brain != "onnx" or model_path in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic"):
+    if brain != "onnx" or model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic"):
         return ASSISTED
     return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)
 
@@ -330,7 +331,10 @@ EXTRA_ACTIVE_STRATEGIES: dict[str, tuple[str, int, str | None, bool, bool]] = {
 }
 
 VALID_STRATEGY_IDS: frozenset[str] = (
-    frozenset(STRAT_META) | frozenset(EXTRA_ACTIVE_STRATEGIES) | BLOODWOLF_SUPPORTED_SET
+    ALL_STRATEGY_IDS
+    | frozenset(STRAT_META)
+    | frozenset(EXTRA_ACTIVE_STRATEGIES)
+    | BLOODWOLF_SUPPORTED_SET
 )
 
 
@@ -1166,9 +1170,10 @@ class OnnxStrongholdBrain:
         return f"RuleTeacher(纯规则引擎·{fac_tag})"
 
     def set_strategy(self, strategy_id: str) -> None:
-        """将实机已选的开局策略同步进影子环境（支持 15 大被动策略、2.8.01 扩展主动策略及血狼多策略扩展）。"""
-        if strategy_id in VALID_STRATEGY_IDS:
-            self.env.strategy_id = strategy_id
+        """将实机已选的开局策略同步进影子环境（放行全部 61 官方策略，未建模策略安全映射为全 0 正交编码）。"""
+        sid = str(strategy_id or "").strip()
+        if sid in VALID_STRATEGY_IDS:
+            self.env.strategy_id = sid
             self.env.in_strategy_pick = False
 
     def sync_closeout_sweep(self, op_names: list[str], cost_paid: int = 0) -> None:

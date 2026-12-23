@@ -7,18 +7,15 @@ from agent.coop_support import (
     COOP_ONNX_DEFAULT_FALLBACKS,
 )
 from agent.onnx_brain import EXTRA_ACTIVE_STRATEGIES
+from .strategy_catalog import STRATEGY_LABELS
 from env import V5_PASSIVE_STRATEGIES
 
-LABELS = {sid: label for sid, label, *_ in V5_PASSIVE_STRATEGIES}
-LABELS.update({sid: info[0] for sid, info in EXTRA_ACTIVE_STRATEGIES.items()})
-# 补充血狼多策略权重支持的官方策略显示名（来自 models/alphaark/data/bands.json，不猜造）
-for _extra_sid, _extra_lbl in (
-    ("band_harold", "人才盲盒(哈洛德)"),
-    ("band_damaztic", "变形同构(变形者集群)"),
-    ("band_bond", "精诚合作(贾维)"),
-    ("band_pepe", "流沙掘金(佩佩)"),
-):
-    LABELS.setdefault(_extra_sid, _extra_lbl)
+# 基于单一策略权威目录覆盖全部 61 官方策略（补齐 band_jesica，band_bond/band_pepe 对齐官方名）
+LABELS: dict[str, str] = dict(STRATEGY_LABELS)
+for _sid, _label, *_ in V5_PASSIVE_STRATEGIES:
+    LABELS.setdefault(_sid, _label)
+for _sid, _info in EXTRA_ACTIVE_STRATEGIES.items():
+    LABELS.setdefault(_sid, _info[0])
 
 # 三种有主动策略优先规则的阵营。在没有该选项时仍按对应模型的推荐排序。
 FIRST_CHOICE = {"炎": "band_closeout", "谢拉格": "band_kjerag2", "阿戈尔": "band_clementia"}

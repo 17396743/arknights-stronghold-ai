@@ -676,6 +676,229 @@ class TestInstalled:
         assert not alphaark_status()["available"]
 
 
+@pytest.mark.skipif(
+    not (__import__("pathlib").Path(__file__).resolve().parents[1] / "models" / "alphaark_stable" / "manifest.json").is_file(),
+    reason="alphaark_stable 未安装",
+)
+class TestAlphaArkStableInstalled:
+    def test_stable_status_and_tamper_guard(self, monkeypatch, tmp_path):
+        from agent.alphaark_runtime import stable_status
+
+        assert stable_status()["available"]
+        monkeypatch.setattr("agent.alphaark_runtime.STABLE_ROOT", tmp_path)
+        assert not stable_status()["available"]
+        (tmp_path / "manifest.json").write_text(
+            '{"api":1,"commit":"393a6cae23bc9e83455260c50568ac8325348459","variant":"stable","sha256":{}}',
+            encoding="utf-8",
+        )
+        assert not stable_status()["available"]
+
+    def test_stable_layout_no_swap_keep_current_bad_board_and_no_link(self):
+        from agent.alphaark_policy import (
+            STABLE_CYCLE_PENALTY,
+            STABLE_MOVE_PENALTY,
+            STABLE_TURN_PENALTY,
+        )
+        from agent.alphaark_runtime import stable_runtime
+
+        tiles = stable_runtime.request("tiles", {"map": "m03"})["tiles"]
+        base_board = [
+            {"uid": 1, "name": "折桠", "elite": False, "cell": [4, 2], "dir": "right", "items": []},
+            {"uid": 2, "name": "折桠", "elite": False, "cell": [6, 3], "dir": "right", "items": []},
+            {"uid": 3, "name": "镜匠", "elite": False, "cell": [5, 2], "dir": "down", "items": []},
+            {"uid": 4, "name": "拉普兰德", "elite": False, "cell": [4, 3], "dir": "right", "items": []},
+            {"uid": 5, "name": "乌啾", "elite": False, "cell": [4, 1], "dir": "down", "items": []},
+            {"uid": 6, "name": "卡达", "elite": False, "cell": [3, 1], "dir": "right", "items": []},
+        ]
+        common = dict(
+            map="m03",
+            band="band_bonus",
+            hp=30,
+            level=2,
+            money=0,
+            upgrade=6,
+            free=0,
+            frozen=False,
+            cap=6,
+            bans=[],
+            layers={},
+            promo=False,
+            bench=[],
+            bag=[],
+            shop=[],
+            tiles=tiles,
+            width=5,
+            refreshes=2,
+            buys=3,
+            sells=0,
+            steps=10,
+            froze=False,
+            fielded=[],
+            benched=[],
+            linked=[],
+            links=[],
+        )
+
+        # 1) 连续回合不变阵容：应快速收敛并连续保持当前站位（且诊断字段齐全）
+        cur = [dict(x) for x in base_board]
+        kept_rounds = 0
+        for rnd in range(4, 11):
+            resp = stable_runtime.request(
+                "layout",
+                {
+                    **common,
+                    "round": rnd,
+                    "seed": 1009 * rnd + 10,
+                    "board": cur,
+                    "include_current": True,
+                    "match_identical": True,
+                    "move_penalty": STABLE_MOVE_PENALTY,
+                    "turn_penalty": STABLE_TURN_PENALTY,
+                    "cycle_penalty": STABLE_CYCLE_PENALTY,
+                },
+            )
+            assert "kept_current" in resp and "current_score" in resp and "picked_raw_score" in resp
+            assert isinstance(resp["current_score"], (int, float))
+            if resp["kept_current"]:
+                kept_rounds += 1
+            pm = {x["uid"]: (tuple(x["cell"]), x["dir"]) for x in resp["plan"]}
+            for u in cur:
+                c, d = pm[u["uid"]]
+                u["cell"] = list(c)
+                u["dir"] = d
+        assert kept_rounds >= 4, f"期望至少 4 回合保持当前站位，实际 {kept_rounds}"
+
+        # 2) 全合法格构成的极差站位：current_score 必须为有限数值且果断换位纠偏
+        bad_board = [
+            {"uid": 1, "name": "折桠", "elite": False, "cell": [0, 3], "dir": "left", "items": []},
+            {"uid": 2, "name": "折桠", "elite": False, "cell": [1, 3], "dir": "left", "items": []},
+            {"uid": 3, "name": "镜匠", "elite": False, "cell": [2, 3], "dir": "left", "items": []},
+            {"uid": 4, "name": "拉普兰德", "elite": False, "cell": [3, 3], "dir": "left", "items": []},
+            {"uid": 5, "name": "乌啾", "elite": False, "cell": [0, 2], "dir": "left", "items": []},
+            {"uid": 6, "name": "卡达", "elite": False, "cell": [1, 2], "dir": "left", "items": []},
+        ]
+        bad_resp = stable_runtime.request(
+            "layout",
+            {
+                **common,
+                "round": 6,
+                "seed": 1009 * 6 + 10,
+                "board": bad_board,
+                "include_current": True,
+                "match_identical": True,
+                "move_penalty": STABLE_MOVE_PENALTY,
+                "turn_penalty": STABLE_TURN_PENALTY,
+                "cycle_penalty": STABLE_CYCLE_PENALTY,
+            },
+        )
+        assert isinstance(bad_resp["current_score"], (int, float))
+        assert bad_resp["kept_current"] is False and bad_resp["moves"] > 0
+
+        # 3) incremental_field：仅返回新上场干员的目标落点，不牵动现有队友
+        inc_resp = stable_runtime.request(
+            "layout",
+            {
+                **common,
+                "round": 5,
+                "cap": 7,
+                "seed": 1009 * 5 + 10,
+                "board": base_board,
+                "bench": [{"uid": 107, "name": "伊桑", "elite": False, "slot": 7, "items": []}],
+                "field_uid": 107,
+                "incremental_field": True,
+                "include_current": True,
+                "match_identical": True,
+            },
+        )
+        assert inc_resp.get("incremental") is True and inc_resp["source"] == "scorer"
+        assert len(inc_resp["plan"]) == 1 and inc_resp["plan"][0]["uid"] == 107
+
+        # 4) 首领波 R14：保留原版贪心，且 match_identical=True 时不会让两名等价干员互换
+        boss_resp = stable_runtime.request(
+            "layout",
+            {**common, "round": 14, "seed": 1009 * 14 + 10, "board": cur, "match_identical": True},
+        )
+        assert boss_resp["samples"] == 0 and len(boss_resp["plan"]) == len(cur)
+
+        # 5) 向后兼容：默认不传稳定参数时，不返回 kept_current 且行为同原版
+        compat_resp = stable_runtime.request(
+            "layout",
+            {**common, "round": 6, "seed": 1009 * 6 + 10, "board": cur},
+        )
+        assert "kept_current" not in compat_resp and compat_resp["samples"] == 16
+
+        # 6) no_link=True 时 rank 候选列表不得出现 link 动作
+        link_board = [
+            {"uid": 1, "name": "华法琳", "elite": False, "cell": [4, 1], "dir": "down", "items": []},
+            {"uid": 2, "name": "空弦", "elite": False, "cell": [5, 1], "dir": "down", "items": []},
+        ]
+        r_with = stable_runtime.request(
+            "rank", {**common, "round": 6, "board": link_board, "no_link": False}
+        )
+        r_without = stable_runtime.request(
+            "rank", {**common, "round": 6, "board": link_board, "no_link": True}
+        )
+        assert all(x.get("kind") != "link" for x in r_without["ranked"])
+        assert len(r_without["ranked"]) <= len(r_with["ranked"])
+
+    def test_stable_identical_units_no_uid_swap_and_brain_wiring(self, game):
+        from agent.alphaark_policy import STABLE_ID, STABLE_LABEL, STABLE_NO_LINK
+        from agent.alphaark_runtime import stable_runtime
+
+        tiles = stable_runtime.request("tiles", {"map": "m03"})["tiles"]
+        eq_board = [
+            {"uid": 1, "name": "折桠", "elite": False, "cell": [4, 2], "dir": "right", "items": []},
+            {"uid": 2, "name": "折桠", "elite": False, "cell": [6, 3], "dir": "right", "items": []},
+            {"uid": 3, "name": "镜匠", "elite": False, "cell": [5, 2], "dir": "down", "items": []},
+        ]
+        # 即使不开启惩罚、不把当前棋盘入池，只要 match_identical=True，
+        # 同名同精锐同装备的折桠也不得出现无收益 UID 互换。
+        base_req = dict(
+            map="m03", band="band_bonus", round=6, seed=1009 * 6 + 10, hp=30, level=2,
+            money=0, upgrade=6, free=0, frozen=False, cap=6, bans=[], layers={}, promo=False,
+            board=eq_board, bench=[], bag=[], shop=[], tiles=tiles, width=5,
+            refreshes=0, buys=0, sells=0, steps=0,
+        )
+        r_raw = stable_runtime.request("layout", base_req)
+        raw_cells = {x["uid"]: tuple(x["cell"]) for x in r_raw["plan"]}
+        # 将两张折桠故意按反 UID 放在 r_raw 的目标格，再调 match_identical=True 验证零互换
+        swapped = [
+            {"uid": 1, "name": "折桠", "elite": False, "cell": list(raw_cells[2]), "dir": "right", "items": []},
+            {"uid": 2, "name": "折桠", "elite": False, "cell": list(raw_cells[1]), "dir": "right", "items": []},
+            {"uid": 3, "name": "镜匠", "elite": False, "cell": list(raw_cells[3]), "dir": "down", "items": []},
+        ]
+        r_canon = stable_runtime.request(
+            "layout",
+            {**base_req, "board": swapped, "match_identical": True, "include_current": False, "move_penalty": 0.0},
+        )
+        canon_cells = {x["uid"]: tuple(x["cell"]) for x in r_canon["plan"]}
+        assert canon_cells[1] == raw_cells[2] and canon_cells[2] == raw_cells[1]
+
+        # 端到端验证 AlphaArkBrain(variant="alphaark_stable") 的参数注入与名称路由
+        o, _, _ = game
+        b = o._get_brain("onnx", STABLE_ID)
+        assert b.variant == STABLE_ID and b.active_engine_name == STABLE_LABEL
+        st = scene(o, b)
+        seat = b.observe(o, st)
+        lay = b.layout(seat)
+        assert "kept_current" in lay and "current_score" in lay
+        if STABLE_NO_LINK:
+            seen_reqs = []
+            orig_req = b.runner.request
+
+            def _spy(op, state=None):
+                seen_reqs.append((op, dict(state or {})))
+                return orig_req(op, state)
+
+            b.runner.request = _spy
+            try:
+                b.decide(seat, st)
+            finally:
+                b.runner.request = orig_req
+            rank_reqs = [q for op, q in seen_reqs if op == "rank"]
+            assert rank_reqs and rank_reqs[0].get("no_link") is True
+
+
 
 def test_checked_equip_drag_to_bench_uses_collapsed_bench_point(demo):
     o, _, _, _, device = demo
@@ -3780,6 +4003,316 @@ def test_board_verify_high_risk_escalates_on_population_mismatch(demo):
     assert "(1,1)" in joined and "(2,1)" in joined
 
 
+def test_unsupported_equipped_item_raises_version_error_and_distinguishes_ocr_garble(demo):
+    """已穿戴装备为 #数字 占位或新版目录装备时抛 AlphaArkUnsupportedEntryError；普通 OCR 乱码仍抛普通 AlphaArkError。"""
+    from agent.alphaark_policy import AlphaArkUnsupportedEntryError, UNSUPPORTED_VERSION_REASON_CODE
+
+    o, b, r, st, _ = demo
+    r.calls.clear()
+
+    # 1) 协议表外占位装备 #999
+    o.board_unit_meta[(3, 3)] = {"name": "拜松", "elite": False, "equips": ["#999"]}
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_info:
+        b.observe(o, st)
+    exc = exc_info.value
+    assert isinstance(exc, AlphaArkError)
+    assert exc.reason_code == UNSUPPORTED_VERSION_REASON_CODE
+    assert exc.entry_kind == "equipment"
+    assert exc.entries == ("#999",)
+    assert "拜松" in str(exc) and "#999" in str(exc) and UNSUPPORTED_VERSION_REASON_CODE in str(exc)
+    assert b.last_decision["reason_code"] == UNSUPPORTED_VERSION_REASON_CODE
+    assert b.last_decision["entry_kind"] == "equipment"
+    assert b.last_decision["unsupported_entries"] == ["#999"]
+    assert not any(op == "rank" for op, _ in r.calls)
+
+    # 2) env.catalog.equipments 已收录的新版本装备，但 AlphaArk 词表 self.gear 未收录
+    o.board_unit_meta[(3, 3)] = {"name": "拜松", "elite": False, "equips": []}
+    cat_copy = copy.copy(b.env.catalog)
+    cat_copy.equipments = dict(b.env.catalog.equipments)
+    sample_eq = next(iter(cat_copy.equipments.values()))
+    cat_copy.equipments["星穹推进器"] = sample_eq
+    b.env.catalog = cat_copy
+    o.live_bench_meta[9] = {"name": "慕斯", "elite": False, "equip_items": [{"name": "星穹推进器", "elite": True}]}
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_info2:
+        b.observe(o, st)
+    exc2 = exc_info2.value
+    assert isinstance(exc2, AlphaArkError)
+    assert exc2.reason_code == UNSUPPORTED_VERSION_REASON_CODE
+    assert exc2.entry_kind == "equipment"
+    assert exc2.entries == ("星穹推进器",)
+    assert "慕斯" in str(exc2) and "星穹推进器" in str(exc2)
+    assert b.last_decision["unsupported_entries"] == ["星穹推进器"]
+
+    # 3) 普通 OCR 乱码仍保持普通 AlphaArkError（非版本表外异常，便于走常规复核）
+    o.live_bench_meta[9] = {"name": "慕斯", "elite": False, "equips": ["乱码装备XYZ"]}
+    with pytest.raises(AlphaArkError, match="无法映射") as exc_info3:
+        b.observe(o, st)
+    assert not isinstance(exc_info3.value, AlphaArkUnsupportedEntryError)
 
 
+def test_unsupported_roster_and_shop_entries_annotate_notes_and_block_all_unknown_shop(demo):
+    """部分表外新卡在 seat.notes 清晰标注版本差异；全部未售商店/晋升卡均为表外新卡时抛 AlphaArkUnsupportedEntryError。"""
+    from agent.alphaark_policy import AlphaArkUnsupportedEntryError, UNSUPPORTED_VERSION_REASON_CODE
+
+    o, b, r, st, _ = demo
+    cat_copy = copy.copy(b.env.catalog)
+    cat_copy.operators = dict(b.env.catalog.operators)
+    cat_copy.equipments = dict(b.env.catalog.equipments)
+    cat_copy.operators["新版本干员阿尔法"] = next(iter(cat_copy.operators.values()))
+    cat_copy.equipments["新版本装备贝塔"] = next(iter(cat_copy.equipments.values()))
+    b.env.catalog = cat_copy
+
+    # 1) 场上/整备/装备袋/商店混合表外条目：保留占位并在 seat.notes 明确区分版本未收录与普通 OCR 待核对
+    o.board_unit_records[(5, 2)] = "#512"
+    o.occupied_board_cells.add((5, 2))
+    o.live_bench_slots = [(8, "新版本干员阿尔法"), (9, "慕斯")]
+    o._last_detected_bench_occ = [8, 9]
+    o._last_detected_equip_occ = [0]
+    o._inspected_equip_cache[0] = DetailPanelReading("#888", "equipment", confidence=1.0)
+    o._equip_inspect_status[0] = "confirmed"
+    st.shop_cards[4] = ShopSlotReading(4, "#777", "operator")
+    b.sync_live_state(st)
+    seat = b.observe(o, st)
+    joined_notes = " | ".join(seat.notes)
+    assert "#512" in joined_notes and "新版本表外占位干员" in joined_notes
+    assert "新版本干员阿尔法" in joined_notes and "新版本干员" in joined_notes
+    assert "#888" in joined_notes and "新版本表外占位装备" in joined_notes
+    assert "#777" in joined_notes and "模型词表未收录" in joined_notes
+    assert (5, 2) in seat.unknown_board
+    assert 8 in seat.state["unknown_bench"]
+    assert 0 in seat.state["unknown_bag"]
+    assert 4 not in seat.slots.values()
+
+    # 2) 普通商店所有未售卡均为新版本表外条目 -> 抛出 AlphaArkUnsupportedEntryError 且不伪造决策
+    r.calls.clear()
+    st.shop_cards = {
+        2: ShopSlotReading(2, "新版本装备贝塔", "equipment"),
+        3: ShopSlotReading(3, "#701", "operator"),
+        5: ShopSlotReading(5, "新版本干员阿尔法", "operator"),
+    }
+    b.sync_live_state(st)
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_shop:
+        b.observe(o, st)
+    assert isinstance(exc_shop.value, AlphaArkError)
+    assert exc_shop.value.reason_code == UNSUPPORTED_VERSION_REASON_CODE
+    assert exc_shop.value.entry_kind == "shop"
+    assert set(exc_shop.value.entries) == {"新版本装备贝塔", "#701", "新版本干员阿尔法"}
+    assert "新版本装备贝塔" in str(exc_shop.value) and "#701" in str(exc_shop.value)
+    assert UNSUPPORTED_VERSION_REASON_CODE in str(exc_shop.value)
+    assert not any(op == "rank" for op, _ in r.calls)
+
+    # 3) 晋升三选一全部为新版本表外条目 -> 抛出 AlphaArkUnsupportedEntryError
+    st_promo = screen(
+        in_promo_pick=True,
+        shop_cards={
+            2: ShopSlotReading(2, "#702", "operator"),
+            3: ShopSlotReading(3, "新版本干员阿尔法", "operator"),
+        },
+    )
+    b.sync_live_state(st_promo)
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_promo:
+        b.observe(o, st_promo)
+    assert exc_promo.value.entry_kind == "shop"
+    assert set(exc_promo.value.entries) == {"#702", "新版本干员阿尔法"}
+    assert b.last_decision["unsupported_detail"]["promo"] is True
+
+
+def test_unsupported_reward_card_raises_version_error_without_heuristic_override(demo):
+    """新版本未知悬赏/战术卡未在 choices/items 命中时抛出带列号与原文本的 AlphaArkUnsupportedEntryError，严禁套用启发式覆盖。"""
+    from agent.alphaark_policy import AlphaArkUnsupportedEntryError, UNSUPPORTED_VERSION_REASON_CODE
+
+    _, b, runner, _, _ = demo
+    runner.request = Mock(side_effect=AssertionError("绝不应在未收录奖励卡上伪造或触发模型推理"))
+
+    bounty_opts = [
+        RewardOptionReading(
+            col_idx=0,
+            label="悬赏·星穹裁决IV",
+            tap_point=(320, 400),
+            score=9999.0,
+            raw_text="悬赏·星穹裁决IV 为自身接下来两场作战添加1只新首领，将其击倒获得6资金",
+        ),
+        RewardOptionReading(
+            col_idx=1,
+            label="悬赏·损伤II",
+            tap_point=(640, 400),
+            score=10.0,
+            raw_text="悬赏·损伤II 为自身接下来两场作战添加1只控潮术师，将其击倒获得2资金",
+        ),
+    ]
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_bounty:
+        b.pick_reward(SimpleNamespace(kind="bounty", options=bounty_opts))
+    eb = exc_bounty.value
+    assert isinstance(eb, AlphaArkError)
+    assert eb.reason_code == UNSUPPORTED_VERSION_REASON_CODE
+    assert eb.entry_kind == "reward"
+    assert eb.entries == ("悬赏·星穹裁决IV",)
+    assert "奖励第 1 列" in str(eb) and "悬赏·星穹裁决IV" in str(eb) and UNSUPPORTED_VERSION_REASON_CODE in str(eb)
+    assert b.last_decision["reason_code"] == UNSUPPORTED_VERSION_REASON_CODE
+    assert b.last_decision["entry_kind"] == "reward"
+    runner.request.assert_not_called()
+
+    tactic_opts = [
+        RewardOptionReading(col_idx=0, label="盟约之币", tap_point=(320, 400), score=10.0, raw_text="盟约之币"),
+        RewardOptionReading(
+            col_idx=1,
+            label="战术·超频协议",
+            tap_point=(640, 400),
+            score=1e6,
+            raw_text="战术·超频协议 全体干员攻速大幅提升",
+        ),
+    ]
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_tactic:
+        b.pick_reward(SimpleNamespace(kind="tactical_reward", options=tactic_opts))
+    et = exc_tactic.value
+    assert isinstance(et, AlphaArkError)
+    assert et.entry_kind == "reward"
+    assert et.entries == ("战术·超频协议",)
+    assert "奖励第 2 列" in str(et) and "战术·超频协议" in str(et)
+    runner.request.assert_not_called()
+
+
+def test_unsupported_new_map_and_act_prefix_generalization(demo):
+    """新版本地图（m13 / act4autochess_m13 / 目录已收录但模型未支持）抛 AlphaArkUnsupportedEntryError；兼容 act\\d+autochess_ 前缀。"""
+    from agent.alphaark_policy import AlphaArkUnsupportedEntryError, Seat, UNSUPPORTED_VERSION_REASON_CODE
+
+    o, b, r, st, _ = demo
+    r.calls.clear()
+
+    # 1) 符合 m\d+ 或带未来活动前缀 act4autochess_m13 的未知新地图
+    for raw_mid in ("m13", "act4autochess_m13"):
+        with pytest.raises(AlphaArkUnsupportedEntryError) as exc_map:
+            b.observe(o, st, map_id=raw_mid)
+        em = exc_map.value
+        assert isinstance(em, AlphaArkError)
+        assert em.reason_code == UNSUPPORTED_VERSION_REASON_CODE
+        assert em.entry_kind == "map"
+        assert em.entries == ("m13",)
+        assert "m13" in str(em) and UNSUPPORTED_VERSION_REASON_CODE in str(em)
+        assert b.last_decision["entry_kind"] == "map"
+
+    # 2) env.catalog.maps 新增了 m14，但 AlphaArk 支持地图集合仍无 m14 -> observe 与 layout 均拦截
+    cat_copy = copy.copy(b.env.catalog)
+    cat_copy.maps = dict(b.env.catalog.maps)
+    cat_copy.maps["m14"] = cat_copy.maps["m10"]
+    b.env.catalog = cat_copy
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_m14:
+        b.observe(o, st, map_id="m14")
+    assert exc_m14.value.entries == ("m14",)
+
+    bad_seat = Seat(state={"map": "act4autochess_m14", "tiles": [[3, 3, False]], "board": []})
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_lay:
+        b.layout(bad_seat)
+    assert exc_lay.value.entry_kind == "map" and exc_lay.value.entries == ("m14",)
+    assert not any(op == "layout" for op, _ in r.calls)
+
+    # 3) 已有地图带未来活动前缀 act4autochess_m10 可平滑归一通过
+    seat_ok = b.observe(o, st, map_id="act4autochess_m10")
+    assert seat_ok.state["map"] == "m10"
+
+    # 4) 非法乱码地图名仍保持普通 AlphaArkError
+    with pytest.raises(AlphaArkError, match="地图与当前版本不匹配") as exc_bad:
+        b.observe(o, st, map_id="invalid_stage_xyz")
+    assert not isinstance(exc_bad.value, AlphaArkUnsupportedEntryError)
+
+
+def test_main_pauses_immediately_on_unsupported_entry_without_auto_reconcile(demo, monkeypatch):
+    """main.py 捕获 AlphaArkUnsupportedEntryError 时绝不盲目触发自动对账重试，立即安全暂停并展示清晰中文原因。"""
+    from agent.alphaark_policy import AlphaArkUnsupportedEntryError, UNSUPPORTED_VERSION_REASON_CODE
+
+    o, b, r, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    o._verify_turn_money = Mock(return_value=5)
+    o._recover_missing_roster = Mock(return_value=False)
+    monkeypatch.setattr("agent.main.ShopChangeDetector.wait_for_stability", lambda capture, *a, **kw: capture())
+
+    o.board_unit_meta[(3, 3)] = {"name": "拜松", "elite": False, "equips": ["#999"]}
+    o._self_heal_alphaark_state = Mock(side_effect=AssertionError("版本未收录条目绝不应触发自动对账重试"))
+
+    probe_err = AlphaArkUnsupportedEntryError("测试表外条目", entry_kind="equipment", entries=("#999",))
+    assert not o._can_auto_reconcile_alphaark(probe_err, {"alphaark_auto_reconcile": True}, 0)
+
+    result = o.execute_rest_turn(
+        None,
+        device,
+        dict(brain="onnx", model_path="alphaark", map_id="m10", strategy_id="band_bonus", auto_ready=False),
+    )
+    o._self_heal_alphaark_state.assert_not_called()
+    assert o.read_manual_control()["paused"] is True
+    assert "#999" in result["reason"]
+    assert "拜松" in result["reason"]
+    assert UNSUPPORTED_VERSION_REASON_CODE in result["reason"]
+
+
+def test_build_ai_memory_snapshot_passes_live_state_to_predict_battle(demo):
+    """混合模式单回合 OCR 兜底快照调用 advisor.predict_battle 时应透传 live_state=self 以吃到实时 enemy_effects。"""
+    o, b, _r, st, _device = demo
+    o._last_live_state = st
+    o._perception_mode = "ocr"
+    o._last_battle_prediction = None
+    captured_kwargs = {}
+
+    class _StubAdvisor:
+        def predict_battle(self, env, board_map, **kwargs):
+            captured_kwargs.update(kwargs)
+            return SimpleNamespace(to_dict=lambda: {"win_prob": 0.75, "expected_hp_loss": 1.0})
+
+        def advise_hand_play(self, *_a, **_kw):
+            return SimpleNamespace(to_dict=lambda: {"summary": "stub"})
+
+    o._get_battle_advisor = Mock(return_value=_StubAdvisor())
+    snap = o.build_ai_memory_snapshot(phase="混合模式OCR兜底")
+    assert captured_kwargs.get("live_state") is o
+    assert snap["battle_prediction"]["win_prob"] == 0.75
+
+
+def test_get_brain_alphaark_variants_propagate_difficulty_mode_to_real_env(tmp_path, monkeypatch):
+    """非 mock 构造层回归：_get_brain 透传 difficulty_mode 至 AlphaArkBrain 父类环境与波次目录，且保持默认单人兼容。"""
+
+    class _MinimalRunner:
+        def request(self, op, state=None):
+            if op == "status":
+                return {}
+            if op == "catalog":
+                return {"operators": [], "items": []}
+            raise AssertionError(f"unexpected runner op: {op!r}")
+
+    fake_runner = _MinimalRunner()
+    for attr in ("runtime", "stable_runtime", "bloodwolf_runtime", "damaztic_runtime"):
+        monkeypatch.setattr(f"agent.alphaark_policy.{attr}", fake_runner)
+
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    variants = ("alphaark", "alphaark_stable", "alphaark_bloodwolf")
+
+    for variant in variants:
+        coop_brain = ctrl._get_brain("onnx", variant, difficulty_mode="mode_multi_abyss")
+        assert isinstance(coop_brain, AlphaArkBrain)
+        assert coop_brain.variant == variant
+        assert coop_brain.env.difficulty_mode == "mode_multi_abyss"
+        assert coop_brain.env.catalog.waves.difficulty_mode == "mode_multi_abyss"
+        assert coop_brain.env.strategy_id == "band_bonus"
+        coop_r14_hp = coop_brain.env.catalog.waves.forecast_wave(14)[1].total_hp
+        assert 6_500_000.0 <= coop_r14_hp <= 7_500_000.0
+
+        solo_brain = ctrl._get_brain("onnx", variant)
+        assert isinstance(solo_brain, AlphaArkBrain)
+        assert solo_brain is not coop_brain
+        assert solo_brain.env.difficulty_mode == "mode_single_20"
+        assert solo_brain.env.catalog.waves.difficulty_mode == "mode_single_20"
+        assert solo_brain.env.strategy_id == "band_bonus"
+        solo_r14_hp = solo_brain.env.catalog.waves.forecast_wave(14)[1].total_hp
+        assert 4_400_000.0 <= solo_r14_hp <= 5_100_000.0
+        assert coop_r14_hp > solo_r14_hp * 1.4
+
+        direct_default = AlphaArkBrain(runner=fake_runner, variant=variant)
+        assert direct_default.env.difficulty_mode == "mode_single_20"
+        assert direct_default.env.catalog.waves.difficulty_mode == "mode_single_20"
+
+        direct_coop = AlphaArkBrain(
+            runner=fake_runner,
+            variant=variant,
+            difficulty_mode="mode_multi_abyss",
+        )
+        assert direct_coop.env.difficulty_mode == "mode_multi_abyss"
+        assert direct_coop.env.catalog.waves.difficulty_mode == "mode_multi_abyss"
 

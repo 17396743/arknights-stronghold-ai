@@ -1,5 +1,6 @@
 """离屏交互回归，使用独立预设与假任务，禁止实际连接设备。"""
 import json
+import os
 import shutil
 import threading
 import time
@@ -30,6 +31,15 @@ def test_layout_mode_switch_and_keyboard(workbench):
         assert page.eval_js("document.documentElement.scrollWidth <= innerWidth")
         assert page.eval_js("byId('btnStart').getBoundingClientRect().bottom <= innerHeight")
     page.view.resize(1380, 900)
+    page.wait_for("innerWidth === 1380 && byId('launchSettings').offsetHeight > 0")
+    assert page.click("[data-for=selStrategy] .cselect-trigger")
+    page.wait_for("""(() => {
+        const box = byId("launchSettings").getBoundingClientRect()
+        const { trigger, menu } = byId("selStrategy")._cselect
+        const rect = menu.getBoundingClientRect()
+        return rect.left >= box.left && rect.right <= box.right && menu.offsetWidth > trigger.offsetWidth
+    })()""")
+    assert page.click("[data-for=selStrategy] .cselect-trigger")
     page.click("[data-for=selBrain] .cselect-trigger")
     page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))")
     page.eval_js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
@@ -61,7 +71,14 @@ def test_rule_engine_selection_recalculation_and_start_without_models(workbench,
     assert page.click("#btnZoneCoop")
     assert page.eval_js("byId('selBrain').value === 'onnx' && !byId('fieldRuleFocus').offsetHeight")
     assert page.click("#btnZoneSolo")
-    assert page.eval_js("selectedBrainConfig()") == {"brain": engine, "model_path": f"{engine}:炎", "focus_faction": "炎"}
+    assert page.eval_js("selectedBrainConfig()") == {
+        "brain": engine,
+        "play_mode": "solo",
+        "zone": "solo",
+        "coop": False,
+        "model_path": f"{engine}:炎",
+        "focus_faction": "炎",
+    }
 
     assert page.click("#dtabEditor")
     assert page.set_value("#edRound", "5")
@@ -70,13 +87,20 @@ def test_rule_engine_selection_recalculation_and_start_without_models(workbench,
     page.wait_for(f"byId('memPredictResult').textContent.includes('{label}')")
     active = ctrl._get_or_create_shadow_controller()._active_brain
     assert (active.brain_mode, active.focus_faction) == (engine, "炎")
+    assert page.click("#tabMain")
 
     assert page.click("[data-mode=dry]")
     assert page.click("#btnStart")
     page.wait_for("!pendingTask && !byId('btnStart').disabled")
     assert len(payloads) == 1
-    assert (payloads[0]["mode"], payloads[0]["brain"], payloads[0]["model_path"], payloads[0]["focus_faction"]) == (
-        "dry", engine, f"{engine}:炎", "炎",
+    assert (
+        payloads[0]["mode"],
+        payloads[0]["play_mode"],
+        payloads[0]["brain"],
+        payloads[0]["model_path"],
+        payloads[0]["focus_faction"],
+    ) == (
+        "dry", "solo", engine, f"{engine}:炎", "炎",
     )
     assert page.set_value("#selRuleFocus", "")
     assert page.eval_js("selectedBrainConfig().model_path") == f"{engine}:auto"
@@ -85,29 +109,204 @@ def test_rule_engine_selection_recalculation_and_start_without_models(workbench,
     assert page.eval_js("selectedBrainConfig().brain === 'onnx' && !selectedBrainConfig().focus_faction")
 
 
-def test_logs_fill_space_after_collapsing_board_without_growing_page(workbench):
-    page, _ = workbench
+def test_logs_are_primary_and_bounded_without_growing_page(workbench):
+    page, ctrl = workbench
     size = """[byId('terminal').clientHeight, byId('terminal').scrollHeight,
-               document.documentElement.scrollHeight, byId('utilityDock').getBoundingClientRect().bottom]"""
-    for width, height in ((1440, 960), (1100, 760)):
+               document.documentElement.scrollHeight, byId('btnStart').getBoundingClientRect().bottom]"""
+    assert page.eval_js("!document.querySelector('#memBoardGrid,#tacticalTwin,#btnToggleMem,#btnViewTwin')")
+    for width, height in ((1440, 960), (1100, 760), (390, 844), (320, 640)):
         page.view.resize(width, height)
         page.pump_events(100)
-        opened = page.eval_js(size)
-        assert page.click("#btnToggleMem")
-        collapsed = page.eval_js(size)
-        assert collapsed[0] > opened[0] + 100
-        assert collapsed[3] >= height - 25
-        page.eval_js("byId('terminal').innerHTML='<div class=log-line>长日志</div>'.repeat(1500)")
+        first = page.eval_js(size)
+        assert first[0] >= height * (0.5 if width > 800 else 0.26)
+        assert first[3] <= height
+        assert first[2] <= height, (width, height, first)
+        assert page.eval_js("document.documentElement.scrollWidth <= innerWidth")
+        if width == 1440:
+            for i in range(850):
+                ctrl.append_log("info", "长日志 " + str(i) + " · " + "连续托管" * 30)
+            page.wait_for("byId('terminal').textContent.includes('长日志 849')")
         filled = page.eval_js(size)
-        assert filled[1] > filled[0] and filled[0] == collapsed[0] and filled[2] == collapsed[2]
+        assert filled[1] > filled[0] and filled[0] == first[0] and filled[2] == first[2]
+        assert page.eval_js("byId('terminal').children.length <= 800")
+        assert page.eval_js("byId('terminal').scrollWidth <= byId('terminal').clientWidth")
+        assert page.click("#btnDetails")
         assert page.click("#dtabModel")
-        assert page.eval_js("byId('dpaneLogs').hidden && byId('dpaneModel').offsetHeight > 0")
-        assert page.click("#dtabLogs")
-        assert page.eval_js(size)[0] == collapsed[0]
-        assert page.click("#btnToggleMem")
+        assert page.eval_js("byId('utilityDock').open && byId('dpaneModel').offsetHeight > 0")
+        assert page.eval_js("Array.from(document.querySelectorAll('#utilityDock .sub-dock-tabs')).every(x => x.scrollWidth <= x.clientWidth + 1)")
+        assert page.click("#utilityDock .icon-btn")
+        assert page.eval_js(size)[0] == first[0]
+
+
+def test_search_highlight_copy_filter_clear_and_restore(workbench):
+    page, ctrl = workbench
+    ctrl.append_log("info", "选择策略 [AlphaArk] P1")
+    ctrl.append_log("warn", "复核 [alphaark] P2")
+    ctrl.append_log("error", "异常 <img src=x onerror=alert(1)>")
+    ctrl.append_log("ok", "[对局结算] 第 1 局 · 模拟完成")
+    page.wait_for("byId('terminal').textContent.includes('[AlphaArk]')")
+    assert not page.eval_js("!!byId('terminal').querySelector('img')")
+    assert page.set_value("#logSearch", "[alphaark]")
+    page.wait_for("byId('terminal').children.length === 2")
+    assert page.eval_js("byId('terminal').querySelectorAll('mark').length") == 2
+    assert page.click("[data-filter=warn]")
+    page.wait_for("byId('terminal').children.length === 1")
+    page.eval_js("""Object.defineProperty(navigator, 'clipboard', { configurable:true,
+                    value:{ writeText: async text => { window.copiedLog = text; }} })""")
+    assert page.click("#copyLogs")
+    page.wait_for("window.copiedLog?.includes('[warn] 复核 [alphaark] P2')")
+    assert "P1" not in page.eval_js("window.copiedLog")
+    assert page.click("#tabPreset")
+    assert page.click("#tabMain")
+    assert page.eval_js("byId('logSearch').value === '[alphaark]' && byId('terminal').children.length === 1")
+    assert page.click("[data-filter=error]")
+    assert page.click(".log-empty button")
+    assert page.click("[data-filter=decision]")
+    assert "P1" in page.eval_js("byId('terminal').innerText")
+    assert page.click("[data-filter=settlement]")
+    assert page.eval_js("byId('terminal').children.length === 1 && byId('terminal').innerText.includes('模拟完成')")
+    assert page.click("[data-filter=all]")
+    assert page.click("#btnDockClearLogs")
+    assert "已清屏" in page.eval_js("byId('terminal').innerText")
+    assert any("P2" in x["text"] for x in ctrl.get_status()["logs"])
+    ctrl.append_log("ok", "清屏后的消息")
+    page.wait_for("byId('terminal').innerText.includes('清屏后的消息')")
+    assert "P1" not in page.eval_js("byId('terminal').innerText")
+    assert page.click("#restoreLogs")
+    assert "P1" in page.eval_js("byId('terminal').innerText")
+
+
+def test_scroll_pauses_follow_and_preserves_position_across_pages(workbench):
+    page, ctrl = workbench
+    for i in range(60):
+        ctrl.append_log("info", "上一局策略 " + str(i))
+    page.wait_for("byId('terminal').textContent.includes('上一局策略 59')")
+    page.wait_for("byId('terminal').scrollTop > 50")
+    page.eval_js("byId('terminal').scrollTop = 41")
+    page.wait_for("byId('logFollow').getAttribute('aria-pressed') === 'false'")
+    assert page.click("#dtabEditor")
+    ctrl.append_log("info", "下一局")
+    page.wait_for("byId('terminal').textContent.includes('下一局')")
+    assert page.click("#tabMain")
+    page.wait_for("byId('jumpToLatest')?.textContent.includes('1 条')")
+    assert abs(page.eval_js("byId('terminal').scrollTop") - 41) <= 1
+    assert page.click("#jumpToLatest")
+    page.wait_for("byId('terminal').scrollTop > 50 && !byId('jumpToLatest')")
+    assert page.eval_js("byId('logFollow').getAttribute('aria-pressed')") == "true"
+
+
+def test_paused_logs_preserve_visible_row_while_old_entries_roll_off(workbench):
+    page, ctrl = workbench
+    for i in range(800):
+        ctrl.append_log("info", f"消息 {i}")
+        if i == 399:
+            # The server trims back to 600 on overflow. Deliver more than one batch.
+            page.wait_for("byId('terminal').textContent.includes('消息 399')")
+    page.wait_for("byId('terminal').children.length === 800 && byId('terminal').scrollTop > 0")
+    page.eval_js("""(() => {
+        const el = byId('terminal')
+        window.readingRow = el.children[50]
+        el.scrollTop = window.readingRow.offsetTop - 18
+    })()""")
+    page.wait_for("!!byId('jumpToLatest')")
+    pos = "window.readingRow.getBoundingClientRect().top"
+    initial = page.eval_js(pos)
+    for i in range(5):
+        ctrl.append_log("info", f"新消息 {i}")
+    page.wait_for("byId('jumpToLatest')?.textContent.includes('5 条')")
+    assert abs(page.eval_js(pos) - initial) <= 1
+
+
+def test_screenshot_is_fetched_only_while_viewing_and_old_frames_cannot_be_targeted(workbench):
+    page, ctrl = workbench
+    ctrl.debug_img.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(MAA_ROOT / "ui" / "assets" / "exusiai_idle.png", ctrl.debug_img)
+    requests = "performance.getEntriesByType('resource').filter(x => x.name.includes('/api/screenshot?')).length"
+    page.wait_for("latestAvailableShotTs > 0")
+    assert page.eval_js(requests) == 0
+    assert page.click("#btnViewShot")
+    page.wait_for("lastShotTs > 0 && byId('shotImg').naturalWidth > 0")
+    assert page.eval_js(requests) == 1
+    assert page.set_value("#chkShotAutoStream", False)
+    assert page.click("#btnAimEquip")
+    assert page.eval_js("aimEquipMode")
+    ts = time.time() + 3
+    os.utime(ctrl.debug_img, (ts, ts))
+    page.wait_for("lastShotTs < latestAvailableShotTs && !aimEquipMode")
+    assert page.click("#btnAimEquip")
+    assert not page.eval_js("aimEquipMode")
+    assert page.click("#utilityDock .icon-btn")
+    old = page.eval_js("latestAvailableShotTs")
+    os.utime(ctrl.debug_img, (ts + 3, ts + 3))
+    page.wait_for(f"latestAvailableShotTs > {old}")
+    assert page.eval_js(requests) == 1
+    assert page.click("#btnViewShot")
+    page.wait_for("lastShotTs === latestAvailableShotTs")
+    assert page.eval_js(requests) == 2
+
+
+def test_one_off_capture_preserves_repeat_and_manual_strategy(workbench, monkeypatch):
+    page, ctrl = workbench
+    assert page.click("[data-mode=auto]")
+    assert page.set_value("#selStrategy", "band_amiya")
+    assert page.set_value("#chkLockStrategy", True)
+    assert page.set_value("#chkAutoNext", False)
+    original_selection = page.eval_js("selectedBrainConfig()")
+    original_status = ctrl.get_status
+    received = []
+
+    def status(*args, **kwargs):
+        return dict(original_status(*args, **kwargs), status="running", config={
+            "mode": "check", "auto_next": True, "play_mode": "solo",
+            "brain": "astra", "model_path": "astra:炎", "focus_faction": "炎",
+        })
+
+    monkeypatch.setattr(ctrl, "get_status", status)
+    page.wait_for("lastTaskMode === 'check' && byId('chkAutoNext').disabled")
+    assert not page.eval_js("byId('chkAutoNext').checked")
+    assert page.eval_js("selectedBrainConfig()") == original_selection
     page.view.resize(390, 844)
-    page.pump_events(100)
-    assert 370 <= page.eval_js(size)[0] <= 390
+    page.wait_for("innerWidth === 390 && byId('toggleSetup').offsetHeight > 0")
+    assert page.click("#toggleSetup")
+    assert page.eval_js("!byId('topStop').hidden && !byId('topStop').disabled")
+    assert page.click("#toggleSetup")
+    assert page.eval_js("byId('topStop').hidden && !byId('btnStop').disabled")
+    monkeypatch.setattr(ctrl, "get_status", original_status)
+    page.wait_for("!byId('btnStart').disabled")
+
+    def record_start(payload):
+        received.append(payload)
+        return False, "离线拦截"
+
+    monkeypatch.setattr(ctrl, "start_task", record_start)
+    for repeat in (False, True):
+        assert page.set_value("#chkAutoNext", repeat)
+        assert page.click("#btnStart")
+        page.wait_for("!byId('btnStart').disabled")
+        assert received[-1]["auto_next"] is repeat
+        assert received[-1]["mode"] == "auto"
+        assert received[-1]["strategy_id"] == "band_amiya"
+        assert received[-1]["lock_strategy"] is True
+
+
+def test_navigation_keeps_drafts_and_is_not_a_task(workbench):
+    page, ctrl = workbench
+    assert page.click("#btnRoiEditor")
+    page.wait_for("byId('roiEditorDialog').open && byId('roiNodeCountHint').textContent !== '静帧预览'")
+    page.eval_js("(() => {roiState.dirty = true; window.testRoi = roiState; window.previewId = roiRequestId})()")
+    assert page.click("#dtabEditor")
+    assert page.set_value("#edRound", 7)
+    page.eval_js("history.back()")
+    page.wait_for("activeMainTab === 'calibration' && location.hash === '#calibration'")
+    assert page.eval_js("roiState === window.testRoi && roiState.dirty && roiRequestId === window.previewId")
+    page.eval_js("history.forward()")
+    page.wait_for("activeMainTab === 'editor' && byId('edRound').value === '7'")
+    assert page.eval_js("byId('edMiniBoardGrid').children.length === 28")
+    assert page.click("#tabPreset")
+    assert page.eval_js("byId('presetBoardGrid').children.length === 28")
+    assert page.click("#tabMain")
+    assert ctrl.get_status()["status"] == "idle"
+    assert page.eval_js("!byId('shotImg').hasAttribute('src')")
 
 
 def test_start_once_and_reconnect(workbench, monkeypatch):
@@ -162,10 +361,18 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
     assert page.click("#deviceList .adb-instance:nth-child(2)")
     assert page.eval_js("byId('adbAddress').value") == "emulator-5556"
     assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert page.click("#btnViewShot")
     assert page.click("#btnCapture")
     page.wait_for("!byId('btnCapture').disabled")
+    assert page.click("#utilityDock .icon-btn")
     assert received == [
-        {"mode": "check", "device": "adb-generic", "adb_address": "emulator-5556", "reset_memory": False}
+        {
+            "mode": "check",
+            "device": "adb-generic",
+            "adb_address": "emulator-5556",
+            "reset_memory": False,
+            "play_mode": "solo",
+        }
     ]
 
     assert page.click("#openSettings")
@@ -174,7 +381,7 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
     assert page.click("#settingsDialog [aria-label='关闭设置']")
     assert page.click("#btnStart")
     page.wait_for("!pendingTask && !byId('btnStart').disabled")
-    assert (received[1]["mode"], received[1]["device"]) == ("dry", "adb-generic")
+    assert (received[1]["mode"], received[1]["device"], received[1]["play_mode"]) == ("dry", "adb-generic", "solo")
     assert received[1]["adb_address"] == "62001"
 
     for channel in ("auto", "adb", "win32"):
@@ -183,11 +390,16 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
         assert page.set_value("#selDevice", channel)
         page.wait_for("byId('genericAdbField').hidden && !document.querySelector('.adb-instance')")
         assert page.click("#settingsDialog [aria-label='关闭设置']")
+        assert page.click("#btnViewShot")
         assert page.click("#btnCapture")
         page.wait_for("!byId('btnCapture').disabled")
+        assert page.click("#utilityDock .icon-btn")
         assert page.click("#btnStart")
         page.wait_for("!pendingTask && !byId('btnStart').disabled")
-        assert [(p["mode"], p["device"]) for p in received] == [("check", channel), ("dry", channel)]
+        assert [(p["mode"], p["device"], p["play_mode"]) for p in received] == [
+            ("check", channel, "solo"),
+            ("dry", channel, "solo"),
+        ]
         assert all(not p.get("adb_address") for p in received)
 
 
@@ -230,8 +442,10 @@ def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(w
     assert page.click("[data-for=selLdTouch] .cselect-trigger")
     assert page.click("[data-for=selLdTouch] [data-value=maatouch]")
     assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert page.click("#btnViewShot")
     assert page.click("#btnCapture")
     page.wait_for("!byId('btnCapture').disabled")
+    assert page.click("#utilityDock .icon-btn")
     assert page.click("#btnRoiEditor")
     assert page.click("#btnRoiGrab")
     page.wait_for("!byId('btnRoiGrab').disabled")
@@ -313,13 +527,14 @@ def test_preview_sparse_and_empty_frames(workbench):
         "equip_slots": [{"slot": 4, "name": "坚守盾牌"}],
     }
     ctrl.ai_state_file.write_text(json.dumps(state), encoding="utf-8")
+    assert page.click("#btnDetails")
     page.wait_for("byId('memShopGrid').children[5].textContent.includes('镜匠')")
     assert page.eval_js("byId('previewInfo').textContent.includes('17 金') && byId('kpiMoney').textContent.includes('19 金')")
     assert page.eval_js("byId('memBenchGrid').children[8].textContent.includes('伊桑')")
     assert page.eval_js("byId('memEquipGrid').children[4].textContent.includes('坚守盾牌')")
     ctrl.ai_state_file.write_text(json.dumps({"ts": 11, "board": {}}), encoding="utf-8")
     page.wait_for("byId('previewInfo').hidden && document.querySelectorAll('.stock .empty').length === 21")
-    assert page.eval_js("byId('mapHealth').textContent") == ""
+    assert page.eval_js("byId('kpiHp').textContent") == "-"
 
 
 def test_quick_reserve_placement_and_save(workbench):
@@ -337,22 +552,25 @@ def test_quick_reserve_placement_and_save(workbench):
     assert ctrl.get_status()["status"] == "idle"
 
 
-def test_unconfirmed_legacy_map_does_not_leak_into_board_or_editor(workbench):
+def test_unconfirmed_legacy_map_does_not_leak_into_details_or_editor(workbench):
     page, ctrl = workbench
     # 旧版影子账本会把沙漠图编号写进未锁定的快照。
     state = {"ts": 30, "match": {"map_id": "m02", "map_locked": False}, "ocr": {"round": 1},
              "board": {"cells": [{"col": 2, "row": 2, "terrain_kind": "route", "planned_unit": "卡达"}]}}
     ctrl.ai_state_file.write_text(json.dumps(state), encoding="utf-8")
-    page.wait_for("byId('mapState').textContent === '未锁定'")
-    assert page.eval_js("byId('stageMapLabel').textContent === '等待识别地图' && !byId('edMapId').value")
-    assert page.eval_js("document.querySelectorAll('#memBoardGrid .t-unknown').length === 28")
-    assert page.eval_js("!document.querySelector('#twinRouteSvg path,#memBoardGrid .has-plan')")
+    assert page.click("#btnDetails")
+    page.wait_for("byId('memSummaryBar').textContent.includes('待识别')")
+    assert page.eval_js("!byId('memSummaryBar').textContent.includes('m02') && !byId('edMapId').value")
+    assert page.eval_js("!byId('currentRoster').textContent.includes('卡达')")
     state.update(ts=31, match={"map_id": "m11", "map_locked": True}, board={"cells": []})
     ctrl.ai_state_file.write_text(json.dumps(state), encoding="utf-8")
-    page.wait_for("byId('stageMapLabel').textContent.includes('雪原（冰面）')")
-    assert page.eval_js("byId('mapState').textContent === '已锁定' && !!document.querySelector('#twinRouteSvg path')")
-    assert page.eval_js("""document.querySelector('#memBoardGrid [data-xy="1,2"]').classList.contains('t-high')
-                       && document.querySelector('#memBoardGrid [data-xy="2,2"]').classList.contains('t-obstacle')""")
+    page.wait_for("byId('memSummaryBar').textContent.includes('雪原（冰面）')")
+    assert page.eval_js("byId('memSummaryBar').textContent.includes('已锁')")
+    assert page.click("#utilityDock .icon-btn")
+    assert page.click("#dtabEditor")
+    assert page.click("button[onclick='loadMemoryToEditor(true)']")
+    assert page.eval_js("""document.querySelector('#edMiniBoardGrid [data-xy="1,2"]').classList.contains('t-high')
+                       && document.querySelector('#edMiniBoardGrid [data-xy="2,2"]').classList.contains('t-obstacle')""")
 
 
 def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
@@ -367,12 +585,18 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
     page.eval_js("""(() => {
         availableModels = [
           {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
+          {id:"pivot_solo", display_name:PIVOT_MODEL_META.pivot_solo.display_name, exists:true},
+          {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
+        ];
+        coopModels = [
+          {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
           {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
         ];
         setBrainZone("solo", "models/test.onnx");
     })()""")
     get_config = lambda: page.eval_js("selectedBrainConfig()")
     assert get_config()["decision_mode"] == "model"
+    assert (get_config()["play_mode"], get_config()["zone"], get_config()["coop"]) == ("solo", "solo", False)
     assert page.eval_js("document.body.classList.contains('decision-model-raw')")
     assert page.eval_js("document.querySelector('[data-mode=auto] small').textContent") == "异常时暂停"
     assert page.set_value("#selModel", "pivot_solo")
@@ -383,7 +607,7 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
     assert page.set_value("#selDecisionMode", "assisted")
     assert page.click("#btnStart")
     page.wait_for("!byId('btnStart').disabled")
-    assert starts[-1]["decision_mode"] == "assisted"
+    assert starts[-1]["decision_mode"] == "assisted" and starts[-1]["play_mode"] == "solo"
     assert page.set_value("#selBrain", "astra")
     assert "decision_mode" not in get_config()
     assert page.set_value("#selBrain", "onnx")
@@ -391,15 +615,54 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
     assert page.set_value("#selDecisionMode", "model")
     assert page.click("#btnStart")
     page.wait_for("!byId('btnStart').disabled")
-    assert starts[-1]["decision_mode"] == "model"
+    assert starts[-1]["decision_mode"] == "model" and starts[-1]["play_mode"] == "solo"
+
+    # alphaark-only 隐藏模型与分区切换控件并锁定 alphaark，但非 soloPackage 下仍允许联机模式
     page.eval_js("""(() => {
         document.body.classList.add("alphaark-only");
         setBrainZone("coop","pivot_coop");
     })()""")
     config = get_config()
-    assert config["zone"] == "solo" and config["model_path"] == "alphaark"
+    assert (config["play_mode"], config["zone"], config["coop"], config["model_path"]) == (
+        "coop", "coop", True, "alphaark",
+    )
     assert "decision_mode" not in config
+    assert isinstance(config.get("strategy_fallbacks"), list) and len(config["strategy_fallbacks"]) >= 1
     assert page.eval_js("!byId('fieldDecisionMode').offsetWidth && !byId('brainZoneSwitch').offsetWidth")
+
+    # data-solo-package="true"（单人独立包）才把联机请求强制钳回 solo
+    index_html = ctrl.ui_dir / "index.html"
+    html_src = index_html.read_text(encoding="utf-8")
+    assert "<body>" in html_src
+    index_html.write_text(
+        html_src.replace("<body>", '<body data-solo-package="true">', 1),
+        encoding="utf-8",
+    )
+    base_url = page.view.url().toString().split("?", 1)[0]
+    assert page.open(base_url + "?solo_pkg=1")
+    page.wait_for("connected && metadataReady && soloPackage === true && !byId('btnStart').disabled")
+    page.eval_js("""(() => {
+        availableModels = [
+          {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
+          {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
+        ];
+        coopModels = [...availableModels];
+        setBrainZone("coop", "models/test.onnx");
+    })()""")
+    solo_pkg_cfg = get_config()
+    assert (solo_pkg_cfg["play_mode"], solo_pkg_cfg["zone"], solo_pkg_cfg["coop"], solo_pkg_cfg["model_path"]) == (
+        "solo", "solo", False, "models/test.onnx",
+    )
+    assert "strategy_fallbacks" not in solo_pkg_cfg
+    page.eval_js("""(() => {
+        document.body.classList.add("alphaark-only");
+        setBrainZone("coop", "pivot_coop");
+    })()""")
+    solo_aa_cfg = get_config()
+    assert (solo_aa_cfg["play_mode"], solo_aa_cfg["zone"], solo_aa_cfg["coop"], solo_aa_cfg["model_path"]) == (
+        "solo", "solo", False, "alphaark",
+    )
+    assert "decision_mode" not in solo_aa_cfg and "strategy_fallbacks" not in solo_aa_cfg
 
 
 def test_classic_calibration_frozen_frame_pixel_preview_and_cancel(workbench, monkeypatch):

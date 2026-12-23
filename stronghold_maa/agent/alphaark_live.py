@@ -6,6 +6,7 @@ from typing import Any
 
 from .alphaark_policy import AlphaArkBrain, Choice, Seat
 from .alphaark_runtime import AlphaArkError
+from .board_swap import select_next_board_reposition_move
 from .main import (
     TARGET_ITEMS, _BoardDeployment, _CardChangedBeforeTouch, _ShopPurchase, _safe_print,
 )
@@ -1036,7 +1037,24 @@ class AlphaArkTurn:
     def _reposition(self, seat):
         """Follow the original layout. A vacant legal buffer can break a cycle or turn a unit."""
         layout = self.brain.layout(seat)
-        _safe_print(f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组")
+        if "kept_current" in layout or "current_score" in layout:
+            cur_s = layout.get("current_score")
+            pick_s = layout.get("picked_raw_score")
+            cur_txt = f"{float(cur_s):.3f}" if isinstance(cur_s, (int, float)) else "-"
+            pick_txt = f"{float(pick_s):.3f}" if isinstance(pick_s, (int, float)) else "-"
+            if layout.get("kept_current"):
+                _safe_print(
+                    f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组"
+                    f" | 保持当前站位 (current={cur_txt}, picked={pick_txt})"
+                )
+            else:
+                _safe_print(
+                    f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组"
+                    f" | 净提升换位 mv={layout.get('moves', 0)} tn={layout.get('turns', 0)} cy={layout.get('cycles', 0)}"
+                    f" (current={cur_txt}, picked={pick_txt})"
+                )
+        else:
+            _safe_print(f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组")
         targets = {x["uid"]: (tuple(x["cell"]), x["dir"]) for x in layout["plan"]}
         pos = {uid: tuple(seat.identity(uid)["cell"]) for uid in targets}
         pending = {uid for uid, (cell, face) in targets.items()
@@ -1047,28 +1065,44 @@ class AlphaArkTurn:
         self._snapshot("AlphaArk · 换位计划")
         dep, o = self._deployment(), self.owner
         legal = {(c, r) for c, r, _ in seat.state["tiles"]}
-        destinations = {cell for cell, _ in targets.values()}
+        cur_dirs = {uid: str(seat.identity(uid)["dir"]) for uid in targets}
+        brain_env = getattr(self.brain, "env", None)
+        has_map = getattr(brain_env, "map_data", None) is not None and getattr(brain_env, "catalog", None) is not None
+
+        def _can_stand(u, cell):
+            if not has_map:
+                return cell == targets[u][0]
+            return bool(o._operator_tile_allowed(self.brain, seat.identity(u)["name"], cell))
+
         buffered = set()
         while pending:
             self.check()
-            occupied = set(pos.values()) | set(o.occupied_board_cells) | set(o.summon_board_cells)
-            moves = [(u, targets[u][0]) for u in sorted(pending) if targets[u][0] not in occupied]
-            if moves:
-                uid, dest = moves[0]
-                pending.remove(uid)
-            else:
-                free = legal - occupied - destinations - dep.visual_blocks()
-                move = next(((u, cell) for u in sorted(pending - buffered) for cell in sorted(free)
-                             if o._operator_tile_allowed(self.brain, seat.identity(u)["name"], cell)), None)
-                if not move:
-                    missing = "、".join(seat.identity(u)["name"] for u in sorted(pending))
-                    note = f"「{missing}」缺少换位空格，保留原位和朝向"
-                    self._placement_notes.append(note)
-                    _safe_print(f"  [AlphaArk] {note}")
-                    break
-                uid, dest = move
+            occupied_extra = set(o.occupied_board_cells) | set(o.summon_board_cells)
+            step = select_next_board_reposition_move(
+                pos,
+                targets,
+                pending,
+                buffered,
+                occupied_extra,
+                legal,
+                _can_stand,
+                cur_dirs=cur_dirs,
+                visual_blocks=dep.visual_blocks(),
+                allow_in_place_turn=False,
+            )
+            if step is None:
+                missing = "、".join(seat.identity(u)["name"] for u in sorted(pending))
+                note = f"「{missing}」缺少换位空格，保留原位和朝向"
+                self._placement_notes.append(note)
+                _safe_print(f"  [AlphaArk] {note}")
+                break
+            uid, dest, direction = step.unit_key, step.dest_cell, step.dest_dir
+            if step.is_final:
+                pending.discard(uid)
+                buffered.discard(uid)
+            elif step.is_buffer:
                 buffered.add(uid)
-            p, source, direction = seat.identity(uid), pos[uid], targets[uid][1]
+            p, source = seat.identity(uid), pos[uid]
             if o.board_unit_records.get(source) != p["name"]:
                 raise AlphaArkError("换位前原格与计划不一致")
             landed, _, _ = dep.place(None, p["name"], dest, direction, source=source)
@@ -1115,6 +1149,7 @@ class AlphaArkTurn:
                 self._full_equip_targets.discard(src_uid)
                 self._full_equip_targets.add(board_uid_fn(landed))
             pos[uid] = landed
+            cur_dirs[uid] = direction
             # 一次规划可能需要多次换位，包括中转格。每次实落后立刻保存，
             # 后续某一步停止时，工作台仍能呈现已核实的站位。
             self._snapshot(f"AlphaArk · 换位确认「{p['name']}」{source} → {landed} {direction}")

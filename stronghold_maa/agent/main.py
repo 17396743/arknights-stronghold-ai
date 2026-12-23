@@ -32,6 +32,7 @@ if str(_PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(_PROJECT_DIR))
 
 from agent.actions import COOP_ACTION_TIMINGS, LDPlayerTouchError, NativeMaaActions
+from agent.board_swap import select_next_board_reposition_move
 from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
@@ -51,9 +52,11 @@ from agent.onnx_brain import (
     DEFAULT_AVOID_COVENANTS,
     RULE_BRAIN_MODES,
     RULE_MODEL_PREFIXES,
+    VALID_STRATEGY_IDS,
     OnnxStrongholdBrain,
     resolve_data_dir,
 )
+from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
 from agent.coop_support import (
@@ -360,15 +363,7 @@ _MODEL_FACTION_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("叙拉古", ("siracusa", "叙拉古")),
 )
 
-ACTIVE_STRATEGY_DISPLAY: dict[str, str] = {
-    "band_closeout": "打包速递(拜松)",
-    "band_kjerag2": "不融信念(耶拉)",
-    "band_clementia": "崇高牺牲(克莱门莎)",
-    "band_harold": "人才盲盒(哈洛德)",
-    "band_damaztic": "变形同构(变形者集群)",
-    "band_bond": "精诚合作(贾维)",
-    "band_pepe": "流沙掘金(佩佩)",
-}
+ACTIVE_STRATEGY_DISPLAY: dict[str, str] = dict(STRATEGY_LABELS)
 
 # 6 阶『变形同构体』搭配另一件装备赋予额外盟约的官方对照表（注意：单独佩戴以下装备无任何转职效果，必须同穿『变形同构体』才激活！）
 ISOMORPH_EQUIP_NAME = "变形同构体"
@@ -1755,6 +1750,40 @@ class StrongholdAgentController:
         self._match_alphaark_handoff_model: str | None = None
         self._match_alphaark_handoff_reason: str = ""
         self._locked_runtime_cfg: dict[str, Any] | None = None
+        self._perception_mode: str = "ocr"
+        self._packet_bridge: Any = None
+        self._packet_status: dict[str, Any] | None = None
+        self._packet_trace: dict[str, Any] | None = None
+        self._last_battle_prediction: dict[str, Any] | None = None
+        self._last_hand_advice: dict[str, Any] | None = None
+        self._exusiai_mood: str = "idle"
+        self._battle_advisor: Any = None
+        self._advisor_advice_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+    def _get_battle_advisor(self) -> Any:
+        if self._battle_advisor is None:
+            try:
+                from agent.battle_advisor import BattleAdvisor
+
+                self._battle_advisor = BattleAdvisor()
+            except Exception:
+                return None
+        return self._battle_advisor
+
+    def _build_board_advisor_mapping(self) -> dict[tuple[int, int], dict[str, Any]]:
+        out: dict[tuple[int, int], dict[str, Any]] = {}
+        for cell, nm in self.board_unit_records.items():
+            if not nm:
+                continue
+            meta = self.board_unit_meta.get(cell) or {}
+            eq_src = meta.get("equip_items") or meta.get("equips") or ()
+            out[(int(cell[0]), int(cell[1]))] = {
+                "name": str(nm),
+                "elite": bool(meta.get("elite", False)),
+                "facing": str(meta.get("facing") or "right"),
+                "equips": list(eq_src),
+            }
+        return out
 
     def set_play_mode(self, play_mode: Any) -> str:
         """设置控制器当前对局模式（'solo' 或 'coop'）；单人默认保持 'solo'。"""
@@ -1974,13 +2003,13 @@ class StrongholdAgentController:
             strat_id = str(getattr(brain.env, "strategy_id", "") or "")
         else:
             strat_id = self.match_strategy_id or (str(getattr(brain.env, "strategy_id", "") or "") if brain is not None else "")
-        from agent.strategy_preferences import LABELS as STRATEGY_LABELS
-
-        strat_name = (
-            ACTIVE_STRATEGY_DISPLAY.get(strat_id)
-            or STRATEGY_LABELS.get(strat_id)
-            or (STRAT_META[strat_id][1] if strat_id in STRAT_META else strat_id)
-        )
+        strat_name = format_strategy_label(strat_id, data_dir=self.data_dir) if strat_id else ""
+        if strat_id and strat_name == strat_id:
+            strat_name = (
+                ACTIVE_STRATEGY_DISPLAY.get(strat_id)
+                or STRATEGY_LABELS.get(strat_id)
+                or (STRAT_META[strat_id][1] if strat_id in STRAT_META else strat_id)
+            )
 
         banned_core = sorted(brain._match_banned_core) if ("banned_core" in locked_fields and brain is not None) else sorted(self.match_banned_core)
         banned_add = sorted(brain._match_banned_add) if ("banned_add" in locked_fields and brain is not None) else sorted(self.match_banned_add)
@@ -2703,6 +2732,138 @@ class StrongholdAgentController:
             )
         )
 
+        perception_mode = str(getattr(self, "_perception_mode", "ocr") or "ocr")
+        packet_status = (
+            dict(self._packet_status)
+            if isinstance(getattr(self, "_packet_status", None), dict)
+            else None
+        )
+        packet_trace = (
+            dict(self._packet_trace)
+            if isinstance(getattr(self, "_packet_trace", None), dict)
+            else None
+        )
+        battle_prediction: dict[str, Any] | None = (
+            dict(self._last_battle_prediction)
+            if isinstance(getattr(self, "_last_battle_prediction", None), dict)
+            else None
+        )
+        hand_advice: dict[str, Any] | None = (
+            dict(self._last_hand_advice)
+            if isinstance(getattr(self, "_last_hand_advice", None), dict)
+            else None
+        )
+        exusiai_mood = str(getattr(self, "_exusiai_mood", "idle") or "idle")
+
+        if perception_mode != "packet_fast" and not unrecognized_check and brain is not None:
+            raw_wave_key = getattr(st, "wave_enemy_key", None) if st is not None else None
+            wave_key = raw_wave_key.strip() if isinstance(raw_wave_key, str) and raw_wave_key.strip() else None
+            try:
+                advisor = self._get_battle_advisor()
+            except Exception:
+                advisor = None
+            if advisor is not None and hasattr(brain, "env") and hasattr(getattr(brain.env, "catalog", None), "waves"):
+                if battle_prediction is None and (self.board_unit_records or wave_key):
+                    try:
+                        board_map = self._build_board_advisor_mapping()
+                        if board_map:
+                            pred_obj = advisor.predict_battle(
+                                brain.env,
+                                board_map,
+                                wave_enemy_key=wave_key,
+                                hp=ocr_hp,
+                                round_num=ocr_round,
+                                live_state=self,
+                            )
+                            battle_prediction = pred_obj.to_dict()
+                    except Exception:
+                        pass
+                if (
+                    hand_advice is None
+                    and st is not None
+                    and getattr(st, "is_rest_phase", False) is True
+                    and ocr_round is not None
+                ):
+                    try:
+                        shop_fp = tuple(
+                            (int(it["slot"]), str(it.get("name") or ""), bool(it.get("bought", False)))
+                            for it in shop_items
+                        )
+                        board_fp = tuple(
+                            sorted(
+                                (
+                                    int(c[0]),
+                                    int(c[1]),
+                                    str(n),
+                                    bool((self.board_unit_meta.get(c) or {}).get("elite", False)),
+                                    str((self.board_unit_meta.get(c) or {}).get("facing") or ""),
+                                    tuple(str(eq) for eq in ((self.board_unit_meta.get(c) or {}).get("equips") or ())),
+                                )
+                                for c, n in self.board_unit_records.items()
+                            )
+                        )
+                        bench_fp = tuple(
+                            (
+                                int(s),
+                                str(n),
+                                bool((self.live_bench_meta.get(int(s)) or {}).get("elite", False)),
+                                tuple(str(eq) for eq in ((self.live_bench_meta.get(int(s)) or {}).get("equips") or ())),
+                            )
+                            for s, n in self.live_bench_slots
+                        )
+                        equip_slots_fp = tuple(
+                            (
+                                int(it["slot"]),
+                                str(it.get("name") or ""),
+                                bool(it.get("occupied", False)),
+                                str(it.get("equip_role") or "any"),
+                            )
+                            for it in equip_items
+                        )
+                        equip_cache_fp = tuple(
+                            (
+                                int(es),
+                                str(rd.name),
+                                int(getattr(rd, "elite", 0) or 0),
+                                str(getattr(rd, "equip_role", "any") or "any"),
+                            )
+                            for es, rd in sorted(self._inspected_equip_cache.items())
+                            if rd is not None
+                        )
+                        adv_fp = (
+                            id(brain),
+                            str(map_data.map_id),
+                            int(ocr_round),
+                            ocr_money,
+                            ocr_level,
+                            ocr_hp,
+                            shop_fp,
+                            board_fp,
+                            bench_fp,
+                            equip_slots_fp,
+                            equip_cache_fp,
+                        )
+                        cached_adv = getattr(self, "_advisor_advice_cache", None)
+                        if cached_adv is not None and cached_adv[0] == adv_fp:
+                            hand_advice = dict(cached_adv[1])
+                        else:
+                            adv_obj = advisor.advise_hand_play(brain, self, st)
+                            hand_advice = adv_obj.to_dict()
+                            self._advisor_advice_cache = (adv_fp, dict(hand_advice))
+                    except Exception:
+                        pass
+            try:
+                from agent.battle_advisor import compute_exusiai_mood
+
+                exusiai_mood = compute_exusiai_mood(
+                    battle_prediction,
+                    round_num=int(ocr_round or 1),
+                    is_battle=bool(getattr(st, "is_battle", False)),
+                    has_units=bool(self.board_unit_records),
+                )
+            except Exception:
+                exusiai_mood = "battle" if getattr(st, "is_battle", False) else "idle"
+
         return {
             "ts": round(time.time(), 3),
             "updated_at": time.strftime("%H:%M:%S"),
@@ -2710,6 +2871,12 @@ class StrongholdAgentController:
             "decision": dict(getattr(brain, "last_decision", {})),
             "patch_version": "2.8.01",
             "is_v7": bool(brain.is_v7_tile_model) if brain is not None else False,
+            "perception_mode": perception_mode,
+            "packet_status": packet_status,
+            "packet_trace": packet_trace,
+            "battle_prediction": battle_prediction,
+            "hand_advice": hand_advice,
+            "exusiai_mood": exusiai_mood,
             "match": {
                 "decision_mode": (getattr(brain, "decision_mode", None)
                                   if getattr(brain, "brain_mode", None) == "onnx"
@@ -3543,8 +3710,11 @@ class StrongholdAgentController:
         将前端手动纠错或 memory_override.json 传入的记忆补丁原子写入控制器与影子大脑，
         立即刷新 debug/ai_memory_state.json，并加锁防同回合旧 OCR 冲刷。
         """
-        from env import GameCatalog, STRAT_META
-        from agent.onnx_brain import EXTRA_ACTIVE_STRATEGIES
+        from env import GameCatalog
+
+        self._last_battle_prediction = None
+        self._last_hand_advice = None
+        self._advisor_advice_cache = None
 
         ref_brain = self._active_brain or (next(iter(self._brains.values())) if self._brains else None)
         catalog = ref_brain.env.catalog if ref_brain is not None else GameCatalog.load(self.data_dir)
@@ -3620,11 +3790,7 @@ class StrongholdAgentController:
             if sid == "":
                 self.match_strategy_id = None
                 self._override_locked_fields.add("strategy_id")
-            elif (
-                sid in STRAT_META
-                or sid in EXTRA_ACTIVE_STRATEGIES
-                or sid in BLOODWOLF_SUPPORTED_SET
-            ):
+            elif sid in VALID_STRATEGY_IDS:
                 self.match_strategy_id = sid
                 self._override_locked_fields.add("strategy_id")
 
@@ -7811,7 +7977,7 @@ class StrongholdAgentController:
                             self._pause_control()
                             _safe_print(f"[手动纠正 · 立刻穿装已暂停] {exc}")
                             return {"paused": True, "executed": executed, "clicked_ready": clicked_ready, "error": str(exc)}
-                    is_alpha_mc = eff_model_path in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic")
+                    is_alpha_mc = eff_model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic")
                     can_reuse_active = False
                     if self._active_brain is not None:
                         if is_alpha_mc:
@@ -8098,7 +8264,7 @@ class StrongholdAgentController:
             avail_opts = [o for o in cur_reading.options if o.col_idx not in excluded_cols and getattr(o, "available", True)]
             if not avail_opts:
                 return None
-            if eff_model_path in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic"):
+            if eff_model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic"):
                 from agent.alphaark_runtime import AlphaArkError
                 from dataclasses import replace
 
@@ -8261,10 +8427,14 @@ class StrongholdAgentController:
             return False
 
     def detect_and_store_bans(self, context: Any, image: Any, *, force: bool = False) -> tuple[bool, set[str], set[str]]:
-        # 已进入正式对局或本局确认页已扫过 Ban 表后，采用 6 秒低频节流，既避免反复命中饿死后续点击节点，又能兼顾连开下一局！
+        # 已正式开局（进入 R1 及之后回合）本局禁用盟约不会再变化：非强制轮询直接 0 次 OCR 跳过，
+        # 既杜绝联防/战斗期任何误判覆盖 Ban 表，也省去局内周期性 OCR；结算/新开局 reset_match_state() 会归零恢复，
+        # 开局确认信息页 confirm_info 则显式传 force=True 强制读取。
+        if not force and self._last_turn_round >= 1:
+            return False, set(), set()
         now = time.monotonic()
         last_ban_ts = getattr(self, "_last_ban_scan_ts", 0.0)
-        if not force and (self._last_turn_round >= 1 or self._ban_hit_once) and (now - last_ban_ts) < 6.0:
+        if not force and self._ban_hit_once and (now - last_ban_ts) < 6.0:
             return False, set(), set()
         self._last_ban_scan_ts = now
         self._save_live_preview(image, min_interval=2.0)
@@ -8322,7 +8492,7 @@ class StrongholdAgentController:
         model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
         cfg_strategy = str(cfg.get("strategy_id") or "").strip()
         lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
-        is_alphaark_orig = model_path == "alphaark"
+        is_alphaark_orig = model_path in ("alphaark", "alphaark_stable")
         is_alphaark_bw = model_path == "alphaark_bloodwolf"
         is_alphaark_dm = model_path == "alphaark_damaztic"
         is_alphaark = is_alphaark_orig or is_alphaark_bw or is_alphaark_dm
@@ -8578,6 +8748,8 @@ class StrongholdAgentController:
                 if picked is not None:
                     score_v = 10.0
             if picked is None:
+                if not pool:
+                    raise DecisionUnavailable("没有可用策略候选，未重复点击禁用项")
                 cand_ids_p = [c.strategy_id for c in pool]
                 best_id_p, score_v = brain.predict_opening_strategy(cand_ids_p, preferred_ids=preferred_ids)
                 picked = next((c for c in pool if c.strategy_id == best_id_p), pool[0])
@@ -8781,9 +8953,17 @@ class StrongholdAgentController:
                     except TypeError:
                         res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=prefer_expanded)
                 else:
-                    res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=prefer_expanded)
-                    if not res:
-                        res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=not prefer_expanded)
+                    try:
+                        res = self.vision.scan_strategy_grid_portraits(
+                            frame_img,
+                            detail_expanded=prefer_expanded,
+                            auto_layout=True,
+                            detect_taken=False,
+                        )
+                    except TypeError:
+                        res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=prefer_expanded)
+                        if not res:
+                            res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=not prefer_expanded)
                 if is_coop:
                     for _ci in res or ():
                         if getattr(_ci, "taken", False):
@@ -8808,146 +8988,330 @@ class StrongholdAgentController:
             scroll_stab_poll = COOP_SCROLL_STABILITY_POLL_SEC if is_coop else 0.08
             strat_click_wait_ms = COOP_PICK_CLICK_WAIT_MS if is_coop else 500
             strat_confirm_wait_ms = COOP_PICK_CONFIRM_WAIT_MS if is_coop else 800
-            max_scroll_pages = 6 if is_coop else 5
+            if is_coop:
+                if cd_sec is None:
+                    max_scroll_pages = 10
+                elif cd_sec <= 2:
+                    max_scroll_pages = 0
+                elif cd_sec <= 5:
+                    max_scroll_pages = 2
+                elif cd_sec <= 8:
+                    max_scroll_pages = 4
+                elif cd_sec <= 12:
+                    max_scroll_pages = 6
+                elif cd_sec <= 16:
+                    max_scroll_pages = 8
+                else:
+                    max_scroll_pages = 10
+            else:
+                max_scroll_pages = 10
+
+            pick_start_ts = time.monotonic()
+            down_scrolls_done = 0
+            up_scrolls_done = 0
+            reached_bottom = False
+            reached_top = False
+            tight_coop_budget = bool(is_coop and cd_sec is not None and cd_sec < 18)
+
+            def _coop_scroll_budget_exhausted() -> bool:
+                if not is_coop or cd_sec is None:
+                    return False
+                # 预留至少 2.5 秒用于点击头像、详情核验与确认选择，防止联机选策倒计时耗尽
+                return (float(cd_sec) - (time.monotonic() - pick_start_ts)) <= 2.5
+
+            def _can_scroll_dir(direction: str) -> bool:
+                if max_scroll_pages <= 0 or _coop_scroll_budget_exhausted():
+                    return False
+                if tight_coop_budget and scrolls_done >= max_scroll_pages:
+                    return False
+                if direction == "down":
+                    return (not reached_bottom) and (down_scrolls_done < max_scroll_pages)
+                return (not reached_top) and (up_scrolls_done < max_scroll_pages)
+
+            def _calc_scroll_x(default_ratio: float = 0.72) -> int:
+                if cur_page_cands:
+                    return int(round(sum(c.tap_point[0] for c in cur_page_cands) / len(cur_page_cands)))
+                return int(round(w * default_ratio))
+
+            def _do_scroll_step(
+                direction: str,
+                *,
+                prefer_expanded: bool,
+                label: str,
+                count_as_scan: bool = True,
+            ) -> tuple[list[Any], set[str]]:
+                nonlocal cur_page_cands, cur_page_idx, scrolls_done, down_scrolls_done, up_scrolls_done
+                sx = _calc_scroll_x(0.62 if prefer_expanded else 0.72)
+                if direction == "down":
+                    y_from = int(round(h * 0.78))
+                    y_to = int(round(h * 0.24 if is_coop else h * 0.28))
+                else:
+                    y_from = int(round(h * 0.24 if is_coop else h * 0.28))
+                    y_to = int(round(h * 0.78))
+                actor.drag_with_hold(
+                    PixelPoint(sx, y_from),
+                    PixelPoint(sx, y_to),
+                    hold_start_ms=40 if urgent_scroll else (50 if is_coop else 60),
+                    move_ms=210 if urgent_scroll else (240 if is_coop else 320),
+                    hold_end_ms=55 if urgent_scroll else (70 if is_coop else 100),
+                    steps=6,
+                    label=label,
+                )
+                if count_as_scan:
+                    scrolls_done += 1
+                    if direction == "down":
+                        down_scrolls_done += 1
+                    else:
+                        up_scrolls_done += 1
+                cur_page_idx += 1 if direction == "down" else -1
+                actor._sleep(scroll_wait_ms)
+                sc_img = ShopChangeDetector.wait_for_stability(
+                    lambda: controller.post_screencap().wait().get(),
+                    timeout_sec=scroll_stab_timeout,
+                    threshold=2.0,
+                    poll_interval_sec=scroll_stab_poll,
+                )
+                self._save_live_preview(sc_img, min_interval=0.0)
+                nxt = _scan_grid_compat(sc_img, prefer_expanded=prefer_expanded)
+                nxt_ids = {c.strategy_id for c in nxt}
+                if nxt:
+                    cur_page_cands = nxt
+                    for c_n in nxt:
+                        all_by_id[c_n.strategy_id] = (cur_page_idx, c_n)
+                return nxt, nxt_ids
 
             if not dry_run and not _has_fast_targets():
                 prev_ids_set = {c.strategy_id for c in cur_page_cands}
-                scroll_x = (
-                    int(round(sum(c.tap_point[0] for c in cur_page_cands) / len(cur_page_cands)))
-                    if cur_page_cands
-                    else int(round(w * 0.72))
-                )
-                for s_i in range(max_scroll_pages):
-                    actor.drag_with_hold(
-                        PixelPoint(scroll_x, int(round(h * 0.78))),
-                        PixelPoint(scroll_x, int(round(h * 0.24 if is_coop else h * 0.28))),
-                        hold_start_ms=40 if urgent_scroll else (50 if is_coop else 60),
-                        move_ms=210 if urgent_scroll else (240 if is_coop else 320),
-                        hold_end_ms=55 if urgent_scroll else (70 if is_coop else 100),
-                        steps=6,
-                        label=f"策略栏下翻#{s_i + 1}",
+                while _can_scroll_dir("down"):
+                    _nxt_cands, nxt_ids_set = _do_scroll_step(
+                        "down",
+                        prefer_expanded=False,
+                        label=f"策略栏下翻#{down_scrolls_done + 1}",
                     )
-                    scrolls_done += 1
-                    cur_page_idx += 1
-                    actor._sleep(scroll_wait_ms)
-                    sc_img = ShopChangeDetector.wait_for_stability(
-                        lambda: controller.post_screencap().wait().get(),
-                        timeout_sec=scroll_stab_timeout,
-                        threshold=2.0,
-                        poll_interval_sec=scroll_stab_poll,
-                    )
-                    self._save_live_preview(sc_img, min_interval=0.0)
-                    nxt_cands = _scan_grid_compat(sc_img, prefer_expanded=False)
-                    nxt_ids_set = {c.strategy_id for c in nxt_cands}
-                    if nxt_cands:
-                        cur_page_cands = nxt_cands
-                        for c_n in nxt_cands:
-                            all_by_id[c_n.strategy_id] = (cur_page_idx, c_n)
                     if _has_fast_targets():
                         break
                     if nxt_ids_set and nxt_ids_set == prev_ids_set:
+                        reached_bottom = True
                         break
                     prev_ids_set = nxt_ids_set
+                else:
+                    if down_scrolls_done >= max_scroll_pages:
+                        reached_bottom = True
+
+                # 若单向下翻到底后目标策略仍未找到（如初始未置顶或上轮停在底部），向上翻回顶补扫（同样带页面集合不变早停）
+                if (
+                    not _has_fast_targets()
+                    and (down_scrolls_done > 0 or reached_bottom)
+                    and _can_scroll_dir("up")
+                ):
+                    prev_up_ids = {c.strategy_id for c in cur_page_cands}
+                    while _can_scroll_dir("up"):
+                        _up_cands, up_ids_set = _do_scroll_step(
+                            "up",
+                            prefer_expanded=False,
+                            label=f"策略栏回顶补扫#{up_scrolls_done + 1}",
+                        )
+                        if _has_fast_targets():
+                            break
+                        if up_ids_set and up_ids_set == prev_up_ids:
+                            reached_top = True
+                            break
+                        prev_up_ids = up_ids_set
+                    else:
+                        if up_scrolls_done >= max_scroll_pages:
+                            reached_top = True
 
             all_pool = [item[1] for item in all_by_id.values()]
             self._last_strategy_cands = [f"{c.name}({c.strategy_id})" for c in all_pool]
 
             tried_in_call: set[str] = set()
-            max_pick_tries = 1 if dry_run else (6 if is_coop else 3)
+            max_pick_tries = 1 if dry_run else 6
             confirmed_pick = False
             for pick_try in range(max_pick_tries):
                 avail_pool = [
                     c for c in all_pool
                     if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
                 ]
-                # 联机快停补翻：若首屏高顺位（如复奏）被队友抢走，且下一顺位（如阿米娅）尚未扫描到，立即按需向下补翻扫描
-                if is_coop and not dry_run and coop_priority and scrolls_done < max_scroll_pages:
-                    rem_prio_now = [
-                        sid for sid in coop_priority
-                        if sid not in self._unavailable_strategies and sid not in tried_in_call
-                    ]
-                    top_need = rem_prio_now[0] if rem_prio_now else ""
-                    avail_ids_now = {c.strategy_id for c in avail_pool}
-                    if top_need and top_need not in avail_ids_now:
-                        prev_ids_more = {c.strategy_id for c in cur_page_cands}
-                        scroll_x_more = (
-                            int(round(sum(c.tap_point[0] for c in cur_page_cands) / len(cur_page_cands)))
-                            if cur_page_cands
-                            else int(round(w * 0.62))
+                avail_ids_now = {c.strategy_id for c in avail_pool}
+                # 快停按需补扫（联机与单人通用）：高顺位/首屏目标不可用或当前无可用候选时，按需继续下翻（及必要时回顶）补扫
+                need_more_scan = False
+                top_need = ""
+                need_fast_only = False
+                if not dry_run:
+                    if is_coop and coop_priority:
+                        rem_prio_now = [
+                            sid for sid in coop_priority
+                            if sid not in self._unavailable_strategies and sid not in tried_in_call
+                        ]
+                        top_need = rem_prio_now[0] if rem_prio_now else ""
+                        if top_need and top_need not in avail_ids_now:
+                            need_more_scan = True
+                    elif not is_coop:
+                        if lock_strategy and explicit_strategy:
+                            top_need = (
+                                explicit_strategy
+                                if (
+                                    explicit_strategy not in self._unavailable_strategies
+                                    and explicit_strategy not in tried_in_call
+                                )
+                                else ""
+                            )
+                            need_more_scan = bool(top_need and top_need not in avail_ids_now)
+                        elif explicit_strategy:
+                            top_need = (
+                                explicit_strategy
+                                if (
+                                    explicit_strategy not in self._unavailable_strategies
+                                    and explicit_strategy not in tried_in_call
+                                )
+                                else ""
+                            )
+                            need_more_scan = bool(
+                                (top_need and top_need not in avail_ids_now)
+                                or (not avail_pool and self._is_force_continue())
+                            )
+                        elif is_alphaark_dm:
+                            top_need = (
+                                "band_damaztic"
+                                if (
+                                    "band_damaztic" not in self._unavailable_strategies
+                                    and "band_damaztic" not in tried_in_call
+                                )
+                                else ""
+                            )
+                            need_more_scan = bool(
+                                (top_need and top_need not in avail_ids_now)
+                                or (not avail_pool and self._is_force_continue())
+                            )
+                        elif is_alphaark_orig or is_alphaark_bw:
+                            top_need = (
+                                "band_bonus"
+                                if (
+                                    "band_bonus" not in self._unavailable_strategies
+                                    and "band_bonus" not in tried_in_call
+                                )
+                                else ""
+                            )
+                            need_more_scan = bool((top_need and top_need not in avail_ids_now) or not avail_pool)
+                        elif preferred_ids:
+                            rem_pref_now = [
+                                sid for sid in preferred_ids
+                                if sid not in self._unavailable_strategies and sid not in tried_in_call
+                            ]
+                            top_need = rem_pref_now[0] if rem_pref_now else ""
+                            if (top_need and top_need not in avail_ids_now) or not avail_pool:
+                                need_more_scan = True
+                        elif model_only:
+                            from env import STRAT_META
+                            if not avail_pool or not avail_ids_now.intersection(STRAT_META):
+                                need_more_scan = True
+                        else:
+                            rem_fast_now = fast_targets - self._unavailable_strategies - tried_in_call
+                            if not avail_pool:
+                                need_more_scan = True
+                            elif rem_fast_now and not (avail_ids_now & rem_fast_now):
+                                need_more_scan = True
+                                need_fast_only = True
+
+                def _more_scan_satisfied() -> bool:
+                    if top_need:
+                        return top_need in avail_ids_now
+                    if model_only and not explicit_strategy and not is_coop:
+                        from env import STRAT_META
+                        return bool(avail_ids_now.intersection(STRAT_META))
+                    if need_fast_only:
+                        rem_f = fast_targets - self._unavailable_strategies - tried_in_call
+                        return bool(avail_ids_now & rem_f)
+                    return bool(avail_pool)
+
+                if need_more_scan and (_can_scroll_dir("down") or _can_scroll_dir("up")):
+                    prefer_exp_more = (pick_try > 0) or (confirm_pt is not None)
+                    prev_ids_more = {c.strategy_id for c in cur_page_cands}
+                    while _can_scroll_dir("down") and not _more_scan_satisfied():
+                        nxt_more, nxt_ids_more = _do_scroll_step(
+                            "down",
+                            prefer_expanded=prefer_exp_more,
+                            label=f"策略栏补翻#{scrolls_done + 1}",
                         )
-                        prefer_exp_more = (pick_try > 0) or (confirm_pt is not None)
-                        while scrolls_done < max_scroll_pages:
-                            actor.drag_with_hold(
-                                PixelPoint(scroll_x_more, int(round(h * 0.78))),
-                                PixelPoint(scroll_x_more, int(round(h * 0.24))),
-                                hold_start_ms=40 if urgent_scroll else 50,
-                                move_ms=210 if urgent_scroll else 240,
-                                hold_end_ms=55 if urgent_scroll else 70,
-                                steps=6,
-                                label=f"策略栏补翻#{scrolls_done + 1}",
+                        if nxt_more:
+                            all_pool = [item[1] for item in all_by_id.values()]
+                            avail_pool = [
+                                c for c in all_pool
+                                if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
+                            ]
+                            avail_ids_now = {c.strategy_id for c in avail_pool}
+                        if _more_scan_satisfied():
+                            break
+                        if nxt_ids_more and nxt_ids_more == prev_ids_more:
+                            reached_bottom = True
+                            break
+                        prev_ids_more = nxt_ids_more
+                    else:
+                        if down_scrolls_done >= max_scroll_pages:
+                            reached_bottom = True
+
+                    if (not _more_scan_satisfied()) and _can_scroll_dir("up"):
+                        prev_up_more = {c.strategy_id for c in cur_page_cands}
+                        while _can_scroll_dir("up") and not _more_scan_satisfied():
+                            nxt_up, nxt_up_ids = _do_scroll_step(
+                                "up",
+                                prefer_expanded=prefer_exp_more,
+                                label=f"策略栏回顶补扫#{up_scrolls_done + 1}",
                             )
-                            scrolls_done += 1
-                            cur_page_idx += 1
-                            actor._sleep(scroll_wait_ms)
-                            sc_more = ShopChangeDetector.wait_for_stability(
-                                lambda: controller.post_screencap().wait().get(),
-                                timeout_sec=scroll_stab_timeout,
-                                threshold=2.0,
-                                poll_interval_sec=scroll_stab_poll,
-                            )
-                            self._save_live_preview(sc_more, min_interval=0.0)
-                            nxt_more = _scan_grid_compat(sc_more, prefer_expanded=prefer_exp_more)
-                            nxt_ids_more = {c.strategy_id for c in nxt_more}
-                            if nxt_more:
-                                cur_page_cands = nxt_more
-                                for c_m in nxt_more:
-                                    all_by_id[c_m.strategy_id] = (cur_page_idx, c_m)
+                            if nxt_up:
                                 all_pool = [item[1] for item in all_by_id.values()]
                                 avail_pool = [
                                     c for c in all_pool
                                     if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
                                 ]
                                 avail_ids_now = {c.strategy_id for c in avail_pool}
-                            if top_need in avail_ids_now or (nxt_ids_more and nxt_ids_more == prev_ids_more):
+                            if _more_scan_satisfied():
                                 break
-                            prev_ids_more = nxt_ids_more
-                chosen_cand, val = _pick_from_pool(avail_pool if (model_only or is_coop) else avail_pool or all_pool)
+                            if nxt_up_ids and nxt_up_ids == prev_up_more:
+                                reached_top = True
+                                break
+                            prev_up_more = nxt_up_ids
+                        else:
+                            if up_scrolls_done >= max_scroll_pages:
+                                reached_top = True
+
+                if not avail_pool and not (
+                    (lock_strategy and explicit_strategy)
+                    or (is_coop and restrict_coop)
+                    or explicit_strategy
+                    or is_alphaark
+                    or model_only
+                ):
+                    _safe_print("[StrongholdMAA 自动选策] 当前已扫描候选均不可选/未解锁，停止重复点击禁用项")
+                    break
+                chosen_cand, val = _pick_from_pool(avail_pool)
                 tried_in_call.add(chosen_cand.strategy_id)
 
-                # 若目标策略不在当前可见屏，平滑向上翻回对应屏并重扫获取最新精确圆心
+                # 若目标策略不在当前可见屏，按记录页码方向平滑翻回对应屏并重扫获取最新精确圆心
                 cur_hit = next((c for c in cur_page_cands if c.strategy_id == chosen_cand.strategy_id), None)
-                if cur_hit is None and not dry_run and cur_page_idx > 0:
-                    target_pg = all_by_id.get(chosen_cand.strategy_id, (0, chosen_cand))[0]
-                    scroll_x = (
-                        int(round(sum(c.tap_point[0] for c in cur_page_cands) / len(cur_page_cands)))
-                        if cur_page_cands
-                        else int(round(w * 0.62))
-                    )
-                    prefer_expanded = (pick_try > 0) or (confirm_pt is not None)
-                    for back_i in range(max(1, cur_page_idx - target_pg + 2)):
-                        actor.drag_with_hold(
-                            PixelPoint(scroll_x, int(round(h * 0.28))),
-                            PixelPoint(scroll_x, int(round(h * 0.78))),
-                            hold_start_ms=50 if is_coop else 60,
-                            move_ms=260 if is_coop else 320,
-                            hold_end_ms=70 if is_coop else 100,
-                            steps=6,
-                            label=f"策略栏回翻#{back_i + 1}",
-                        )
-                        cur_page_idx = max(0, cur_page_idx - 1)
-                        actor._sleep(scroll_wait_ms)
-                        bk_img = ShopChangeDetector.wait_for_stability(
-                            lambda: controller.post_screencap().wait().get(),
-                            timeout_sec=scroll_stab_timeout,
-                            threshold=2.0,
-                            poll_interval_sec=scroll_stab_poll,
-                        )
-                        bk_cands = _scan_grid_compat(bk_img, prefer_expanded=prefer_expanded)
-                        if bk_cands:
-                            cur_page_cands = bk_cands
-                            cur_hit = next((c for c in cur_page_cands if c.strategy_id == chosen_cand.strategy_id), None)
-                            if cur_hit is not None:
+                if cur_hit is None and not dry_run and chosen_cand.strategy_id in all_by_id:
+                    target_pg = all_by_id[chosen_cand.strategy_id][0]
+                    if target_pg != cur_page_idx:
+                        nav_dir = "up" if target_pg < cur_page_idx else "down"
+                        prefer_expanded = (pick_try > 0) or (confirm_pt is not None)
+                        prev_nav_ids = {c.strategy_id for c in cur_page_cands}
+                        nav_steps = max(1, abs(cur_page_idx - target_pg) + 2)
+                        for nav_i in range(nav_steps):
+                            if _coop_scroll_budget_exhausted():
                                 break
+                            bk_cands, bk_ids = _do_scroll_step(
+                                nav_dir,
+                                prefer_expanded=prefer_expanded,
+                                label=f"策略栏{'回翻' if nav_dir == 'up' else '下翻定位'}#{nav_i + 1}",
+                                count_as_scan=False,
+                            )
+                            if bk_cands:
+                                cur_hit = next((c for c in cur_page_cands if c.strategy_id == chosen_cand.strategy_id), None)
+                                if cur_hit is not None:
+                                    break
+                            if bk_ids and bk_ids == prev_nav_ids:
+                                break
+                            prev_nav_ids = bk_ids
 
                 if cur_hit is not None:
                     chosen_cand = cur_hit
@@ -9106,8 +9470,11 @@ class StrongholdAgentController:
                 confirmed_pick = True
                 break
 
-            if is_coop and not confirmed_pick and not dry_run:
-                _safe_print("[联机选策] 本轮备选均未确认实选，保持等待下一帧复核")
+            if not confirmed_pick and not dry_run:
+                if is_coop:
+                    _safe_print("[联机选策] 本轮备选均未确认实选，保持等待下一帧复核")
+                else:
+                    _safe_print("[StrongholdMAA 自动选策] 本轮可用候选均未确认实选，未重复点击禁用项")
                 return {
                     "picked": None,
                     "picked_name": "",
@@ -9395,6 +9762,12 @@ class StrongholdAgentController:
         self._last_reward_info = None
         self._last_live_state = None
         self._last_posture = "blue_turtle"
+        self._packet_status = None
+        self._packet_trace = None
+        self._last_battle_prediction = None
+        self._last_hand_advice = None
+        self._exusiai_mood = "idle"
+        self._advisor_advice_cache = None
         for br in self._brains.values():
             br.reset_for_new_match()
 
@@ -10063,89 +10436,191 @@ class StrongholdAgentController:
         max_moves: int = 8,
         place_fn: Callable | None = None,
     ) -> tuple[int, bool]:
-        """首领回合全员前压：把已在场的干员按 boss_push 规划逐个拖到前压目标格。"""
-        targets: dict[str, list[tuple[int, int, str]]] = {}
+        """首领回合全员前压：参考 AlphaArk 中转空位破环逻辑，先将挡位干员挪到空位再完成交换。"""
+        targets_by_name: dict[str, list[tuple[int, int, str]]] = {}
         exact_plan = self._uses_live_placement(brain)
-        target_elites = {}
+        target_elites: dict[tuple[int, int], bool | None] = {}
         for pu in planned:
-            targets.setdefault(pu.unit.name, []).append((pu.col, pu.row, pu.facing))
+            targets_by_name.setdefault(pu.unit.name, []).append((pu.col, pu.row, pu.facing))
             if exact_plan:
-                target_elites[pu.col, pu.row] = pu.unit.elite
+                target_elites[(pu.col, pu.row)] = pu.unit.elite
 
-        pending: list[tuple[tuple[int, int], str, bool | None]] = []
-        for cell, nm in list(self.board_unit_records.items()):
-            cands = targets.get(nm) or []
+        unit_names: dict[int, str] = {}
+        unit_elites: dict[int, bool | None] = {}
+        pos: dict[int, tuple[int, int]] = {}
+        cur_dirs: dict[int, str] = {}
+        pinned_units: set[int] = set()
+        unmatched: list[tuple[int, tuple[int, int], str, bool | None]] = []
+
+        for idx, (cell, nm) in enumerate(list(self.board_unit_records.items())):
             meta = self.board_unit_meta.get(cell, {}) if exact_plan else {}
             elite = meta.get("elite") if meta.get("name", nm) == nm else None
             if not isinstance(elite, bool):
                 elite = None
-            match_idx = next((i for i, (tc, tr, _tf) in enumerate(cands)
-                              if (tc, tr) == cell and (elite is None or target_elites[cell] == elite)), None)
+            raw_meta = self.board_unit_meta.get(cell, {})
+            pos[idx] = cell
+            unit_names[idx] = nm
+            unit_elites[idx] = elite
+            cur_dirs[idx] = str(raw_meta.get("facing") or "right")
+            cands = targets_by_name.get(nm) or []
+            match_idx = next(
+                (
+                    i for i, (tc, tr, _tf) in enumerate(cands)
+                    if (tc, tr) == cell and (elite is None or target_elites.get(cell) == elite)
+                ),
+                None,
+            )
             if match_idx is not None:
                 cands.pop(match_idx)
+                pinned_units.add(idx)
             else:
-                pending.append((cell, nm, elite))
+                unmatched.append((idx, cell, nm, elite))
 
         # 同名干员按已确认的精锐状态配对，未识别星级的最后取剩余目标。
-        pending.sort(key=lambda item: item[2] is None)
-        moves = 0
-        for _pass in range(2):
-            progressed = False
-            for cell, nm, elite in list(pending):
-                cands = targets.get(nm) or []
+        unmatched.sort(key=lambda item: item[3] is None)
+        occupied_extra_base = (set(self.occupied_board_cells) - set(pos.values())) | set(self.summon_board_cells)
+        occupied_all_base = set(pos.values()) | occupied_extra_base
+
+        targets: dict[int, tuple[tuple[int, int], str]] = {}
+        pending: set[int] = set()
+        for idx, _cell, nm, elite in unmatched:
+            cands = targets_by_name.get(nm) or []
+            # 优先匹配当前空目标格减少不必要让格；无空目标时再允许匹配被可移动干员占据的合法目标格
+            chosen_tgt = next(
+                (
+                    (tc, tr, tf)
+                    for (tc, tr, tf) in cands
+                    if (elite is None or target_elites.get((tc, tr)) == elite)
+                    and (tc, tr) not in occupied_all_base
+                    and self._operator_tile_allowed(brain, nm, (tc, tr))
+                ),
+                None,
+            )
+            if chosen_tgt is None:
                 chosen_tgt = next(
                     (
                         (tc, tr, tf)
                         for (tc, tr, tf) in cands
-                        if (elite is None or target_elites[tc, tr] == elite)
-                        and (tc, tr) not in self.board_unit_records and (tc, tr) not in self.occupied_board_cells
-                        and (tc, tr) not in self.summon_board_cells and self._operator_tile_allowed(brain, nm, (tc, tr))
+                        if (elite is None or target_elites.get((tc, tr)) == elite)
+                        and (tc, tr) not in occupied_extra_base
+                        and self._operator_tile_allowed(brain, nm, (tc, tr))
                     ),
                     None,
                 )
-                if chosen_tgt is None:
-                    continue
-                tc, tr, tf = chosen_tgt
-                fc, fr = cell
-                _safe_print(f"    -> [首领前压] {nm} ({fc},{fr}) -> ({tc},{tr}) 朝向={tf}")
-                if place_fn is not None:
-                    landed, _, _ = place_fn(None, nm, (tc, tr), tf, source=cell)
-                    if landed is None:
-                        pending.remove((cell, nm, elite))
-                        continue
-                    tc, tr = landed
-                else:
-                    actor.move_board_unit(fc, fr, tc, tr, shop_expanded=shop_expanded, unit_name=nm)
-                    if not dry_run and rescan_fn is not None:
-                        shop_expanded, _ = rescan_fn(last_deploy=(tc, tr, tf))
-                self.board_unit_records.pop(cell, None)
-                self.occupied_board_cells.discard(cell)
-                old_meta = self.board_unit_meta.pop(cell, None)
-                self.board_unit_records[(tc, tr)] = nm
-                self.occupied_board_cells.add((tc, tr))
-                self._set_board_unit_meta(
-                    (tc, tr),
-                    nm,
-                    elite=(old_meta.get("elite") if old_meta else None),
-                    facing=tf,
-                    equips=(list(old_meta.get("equips") or []) if old_meta else []),
-                    equip_items=(list(old_meta.get("equip_items") or []) if (old_meta and old_meta.get("equip_items") is not None) else None),
-                    source="boss_push",
-                    confidence=float(old_meta.get("confidence", 1.0)) if old_meta else 1.0,
-                    uncertain=bool(old_meta.get("uncertain", False)) if old_meta else False,
-                    inspect_status=str(old_meta.get("inspect_status", "none")) if old_meta else "none",
-                )
-                if not dry_run:
-                    self._mark_board_cell_operated(cell, "", op_kind="vacate", round_num=self._last_turn_round)
-                    self._mark_board_cell_operated((tc, tr), nm, op_kind="boss_push", round_num=self._last_turn_round)
-                cands.remove(chosen_tgt)
-                pending.remove((cell, nm, elite))
-                moves += 1
-                progressed = True
-                if moves >= max_moves:
-                    break
-            if moves >= max_moves or not progressed:
+            if chosen_tgt is None:
+                continue
+            tc, tr, tf = chosen_tgt
+            cands.remove(chosen_tgt)
+            targets[idx] = ((tc, tr), tf)
+            pending.add(idx)
+
+        legal_tiles: set[tuple[int, int]] = set()
+        map_data = getattr(getattr(brain, "env", None), "map_data", None)
+        raw_tiles = getattr(map_data, "tiles", None)
+        if isinstance(raw_tiles, dict):
+            for cell_key, tile_obj in raw_tiles.items():
+                if (
+                    isinstance(cell_key, tuple)
+                    and len(cell_key) == 2
+                    and 0 <= cell_key[0] < 7
+                    and 0 <= cell_key[1] < 4
+                    and getattr(tile_obj, "deployable", True)
+                ):
+                    legal_tiles.add((int(cell_key[0]), int(cell_key[1])))
+
+        vblocks: set[tuple[int, int]] = set()
+        place_owner = getattr(place_fn, "__self__", None) if place_fn is not None else None
+        vb_fn = getattr(place_owner, "visual_blocks", None)
+        if callable(vb_fn):
+            try:
+                vblocks = {tuple(c) for c in vb_fn()}
+            except Exception:
+                vblocks = set()
+
+        def _can_stand(uid: int, dest_cell: tuple[int, int]) -> bool:
+            return bool(self._operator_tile_allowed(brain, unit_names[uid], dest_cell))
+
+        moves = 0
+        buffered: set[int] = set()
+        while pending and moves < max_moves:
+            occupied_extra = (set(self.occupied_board_cells) - set(pos.values())) | set(self.summon_board_cells)
+            step = select_next_board_reposition_move(
+                pos,
+                targets,
+                pending,
+                buffered,
+                occupied_extra,
+                legal_tiles,
+                _can_stand,
+                cur_dirs=cur_dirs,
+                pinned_units=pinned_units,
+                visual_blocks=vblocks,
+                allow_in_place_turn=False,
+                remaining_budget=max_moves - moves,
+            )
+            if step is None:
                 break
+
+            uid = step.unit_key
+            cell = pos[uid]
+            nm = unit_names[uid]
+            fc, fr = cell
+            tc, tr = step.dest_cell
+            tf = step.dest_dir
+            if step.is_buffer:
+                if step.unblocked_for is not None:
+                    target_nm = unit_names.get(step.unblocked_for, "")
+                    _safe_print(
+                        f"    -> [首领前压·换位让格] {nm} ({fc},{fr}) -> 临时空位({tc},{tr})（为 {target_nm} 让格）"
+                    )
+                else:
+                    _safe_print(f"    -> [首领前压·换位让格] {nm} ({fc},{fr}) -> 临时空位({tc},{tr})")
+            else:
+                _safe_print(f"    -> [首领前压] {nm} ({fc},{fr}) -> ({tc},{tr}) 朝向={tf}")
+
+            if place_fn is not None:
+                landed, _, _ = place_fn(None, nm, (tc, tr), tf, source=cell)
+                if landed is None:
+                    pending.discard(uid)
+                    buffered.discard(uid)
+                    continue
+                tc, tr = landed
+            else:
+                actor.move_board_unit(fc, fr, tc, tr, shop_expanded=shop_expanded, unit_name=nm)
+                if not dry_run and rescan_fn is not None:
+                    shop_expanded, _ = rescan_fn(last_deploy=(tc, tr, tf))
+
+            self.board_unit_records.pop(cell, None)
+            self.occupied_board_cells.discard(cell)
+            old_meta = self.board_unit_meta.pop(cell, None)
+            self.board_unit_records[(tc, tr)] = nm
+            self.occupied_board_cells.add((tc, tr))
+            self._set_board_unit_meta(
+                (tc, tr),
+                nm,
+                elite=(old_meta.get("elite") if old_meta else None),
+                facing=tf,
+                equips=(list(old_meta.get("equips") or []) if old_meta else []),
+                equip_items=(list(old_meta.get("equip_items") or []) if (old_meta and old_meta.get("equip_items") is not None) else None),
+                source="boss_push",
+                confidence=float(old_meta.get("confidence", 1.0)) if old_meta else 1.0,
+                uncertain=bool(old_meta.get("uncertain", False)) if old_meta else False,
+                inspect_status=str(old_meta.get("inspect_status", "none")) if old_meta else "none",
+            )
+            if not dry_run:
+                self._mark_board_cell_operated(cell, "", op_kind="vacate", round_num=self._last_turn_round)
+                self._mark_board_cell_operated((tc, tr), nm, op_kind="boss_push", round_num=self._last_turn_round)
+            pos[uid] = (tc, tr)
+            cur_dirs[uid] = tf
+            if step.is_buffer and (tc, tr) == cell:
+                pending.discard(uid)
+                buffered.discard(uid)
+            elif step.is_final:
+                pending.discard(uid)
+                buffered.discard(uid)
+            elif step.is_buffer:
+                buffered.add(uid)
+            moves += 1
         return moves, shop_expanded
 
     @staticmethod
@@ -10392,8 +10867,8 @@ class StrongholdAgentController:
     ) -> OnnxStrongholdBrain:
         norm_mode = self._normalize_brain_mode(mode)
         if "alphaark" in str(model_path).lower() and (
-                model_path not in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic") or norm_mode != "onnx" or focus_faction):
-            raise ValueError("AlphaArk 只能通过模型标识 alphaark / alphaark_bloodwolf / alphaark_damaztic 运行，不能搭配阵营脚本")
+                model_path not in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic") or norm_mode != "onnx" or focus_faction):
+            raise ValueError("AlphaArk 只能通过模型标识 alphaark / alphaark_stable / alphaark_bloodwolf / alphaark_damaztic 运行，不能搭配阵营脚本")
         is_rule = norm_mode in RULE_BRAIN_MODES
         model_path = self._effective_model_path(norm_mode, model_path, focus_faction)
         eff_focus = self._infer_model_focus_faction(model_path, focus_faction) if is_rule else None
@@ -10401,9 +10876,13 @@ class StrongholdAgentController:
         eff_diff = str(difficulty_mode or "").strip() if not is_rule else ""
         key = (norm_mode, "" if is_rule else model_path, eff_focus or "", selected_mode, eff_diff)
         if key not in self._brains:
-            if model_path in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic"):
+            if model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic"):
                 from agent.alphaark_policy import AlphaArkBrain
-                br = AlphaArkBrain(data_dir=self.data_dir, variant=model_path)
+                br = AlphaArkBrain(
+                    data_dir=self.data_dir,
+                    variant=model_path,
+                    difficulty_mode=eff_diff or None,
+                )
             else:
                 br = OnnxStrongholdBrain(
                     decision_mode=selected_mode,
@@ -10839,6 +11318,8 @@ class StrongholdAgentController:
         "晋升界面提示满员",
         "奖励第",
         "已离开原休整回合",
+        "unsupported_version_entry",
+        "模型词表未收录",
     )
 
     def _round_log_tag(self, st: Any) -> Any:
@@ -10900,6 +11381,8 @@ class StrongholdAgentController:
                 return False
         mc = self.read_manual_control()
         if mc["paused"] or mc["pending_commands"] or not mc.get("click_inspect_uncertain", True):
+            return False
+        if getattr(exc, "reason_code", None) == "unsupported_version_entry":
             return False
         msg = str(exc)
         if any(token in msg for token in self._ALPHAARK_HARD_BLOCK_REASONS):
@@ -11402,6 +11885,39 @@ class StrongholdAgentController:
         is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
         self._save_live_preview(image, min_interval=COOP_PREVIEW_MIN_INTERVAL_SEC if is_coop else 1.2)
         self.load_pending_memory_override()
+        bridge = getattr(self, "_packet_bridge", None)
+        if bridge is not None:
+            if image is not None and getattr(image, "shape", None) is not None and len(image.shape) >= 2:
+                if hasattr(bridge, "set_screen_size"):
+                    bridge.set_screen_size(int(image.shape[1]), int(image.shape[0]))
+            if image is not None and hasattr(bridge, "clear_stale_ready_if_visible"):
+                bridge.clear_stale_ready_if_visible(image, self.vision)
+            pkt_ready, _pkt_reason = bridge.is_rest_turn_ready()
+            if pkt_ready:
+                rd = bridge.pf.state.round_num
+                if hasattr(bridge, "check_client_ui_gate") and image is not None:
+                    ui_ok, ui_reason = bridge.check_client_ui_gate(image, self.vision)
+                    if not ui_ok:
+                        return False, {
+                            "round": rd,
+                            "is_rest_phase": False,
+                            "is_ready": False,
+                            "source": "packet_fast_wait_ui",
+                            "reason": ui_reason,
+                        }
+                return True, {
+                    "round": rd,
+                    "is_rest_phase": True,
+                    "is_ready": False,
+                    "source": "packet_fast",
+                }
+            if bridge.is_in_battle():
+                return False, {
+                    "round": bridge.pf.state.round_num,
+                    "is_rest_phase": False,
+                    "is_ready": True,
+                    "source": "packet_fast",
+                }
         st = self.vision.read_state(context, image, read_shop=False)
         self._remember_observed_round(st)
         hit = bool(st.is_rest_phase and not st.is_ready)
@@ -11456,11 +11972,28 @@ class StrongholdAgentController:
         if st.round_num is not None:
             self._maybe_unlock_override_on_round(st.round_num, brain)
         locked_chk = set(self._override_locked_fields) | set(getattr(brain, "_override_locked_fields", ()))
-        if strategy_id and strategy_id != "auto" and "strategy_id" not in locked_chk:
+        has_explicit_sid = bool(strategy_id and str(strategy_id).strip().lower() not in ("", "auto", "default"))
+        if has_explicit_sid and "strategy_id" not in locked_chk:
+            eff_sid = str(strategy_id).strip()
             if brain is not None:
-                brain.set_strategy(strategy_id)
-            if brain is None or brain.env.strategy_id == strategy_id:
-                self.match_strategy_id = strategy_id
+                brain.set_strategy(eff_sid)
+            if brain is None or brain.env.strategy_id == eff_sid:
+                self.match_strategy_id = eff_sid
+        elif (not has_explicit_sid) and (not self.match_strategy_id) and ("strategy_id" not in locked_chk):
+            if hasattr(self.vision, "read_active_strategy_portrait"):
+                try:
+                    det_sid, det_ssc, det_smg = self.vision.read_active_strategy_portrait(image, ui_scale=ui_scale)
+                except Exception:
+                    det_sid, det_ssc, det_smg = None, 0.0, 0.0
+                if det_sid:
+                    if brain is not None:
+                        brain.set_strategy(det_sid)
+                    if brain is None or brain.env.strategy_id == det_sid:
+                        self.match_strategy_id = det_sid
+                    s_nm = format_strategy_label(det_sid, data_dir=self.data_dir)
+                    _safe_print(
+                        f"  [画面自检·自动识策] 已识别右上角策略头像：「{s_nm}」({det_sid} | 相似度={det_ssc:.2f}, 分差={det_smg:.2f})"
+                    )
         # 自检也需将本帧同步到已初始化的大脑，否则初始空商店会覆盖 OCR 在售状态。
         if brain is not None and (st.is_rest_phase or st.shop_expanded or st.in_promo_pick):
             brain.sync_live_state(st)
@@ -11783,15 +12316,81 @@ class StrongholdAgentController:
             return "?"
         return int(self._last_observed_ocr_round) if self._last_observed_ocr_round else None
 
+    def _reset_match_flow_guards(self) -> None:
+        """确认进入有效休整回合后，解除上局结算去重与开局流程重试计数。"""
+        self._match_settled = False
+        self._strategy_attempts = 0
+        self._flow_last_step = ""
+        self._flow_repeat = 0
+
     @_guarded_action
     def execute_rest_turn(self, context: Any, controller: Any, raw_param: Any) -> dict[str, Any]:
         cfg = self._parse_param(raw_param)
+        dry_run = bool(cfg.get("dry_run", False))
         self._verify_locked_runtime_cfg(
             cfg,
             action_name="Stronghold_ExecuteRestTurn",
-            dry_run=bool(cfg.get("dry_run", False)),
+            dry_run=dry_run,
         )
-        alphaark = cfg.get("model_path") in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic")
+        bridge = getattr(self, "_packet_bridge", None)
+        if bridge is not None:
+            pkt_ready, pkt_reason = bridge.is_rest_turn_ready()
+            if pkt_ready:
+                res = bridge.execute_rest_turn(controller, cfg)
+                round_valid = True
+                if isinstance(res, dict) and "round" in res:
+                    rd_raw = res.get("round")
+                    try:
+                        round_valid = rd_raw is not None and not isinstance(rd_raw, bool) and int(rd_raw) > 0
+                    except (TypeError, ValueError):
+                        round_valid = False
+                pf_state = getattr(getattr(bridge, "pf", None), "state", None)
+                if pf_state is not None:
+                    try:
+                        pf_round_val = int(getattr(pf_state, "round_num", None) or 0)
+                    except (TypeError, ValueError):
+                        pf_round_val = 0
+                    state_confirmed = (
+                        pf_round_val > 0
+                        and bool(getattr(pf_state, "roster_known", True))
+                        and bool(
+                            (isinstance(res, dict) and (res.get("ready_clicked") or res.get("actions")))
+                            or getattr(pf_state, "is_rest_phase", False)
+                            or getattr(pf_state, "in_promo_pick", False)
+                        )
+                    )
+                else:
+                    state_confirmed = not (
+                        isinstance(res, dict)
+                        and "actions" in res
+                        and not res.get("actions")
+                        and res.get("ready_clicked") is False
+                        and "round" not in res
+                        and int(self._last_turn_round or 0) <= 0
+                    )
+                if (
+                    isinstance(res, dict)
+                    and bool(res)
+                    and bool(res.get("ok", True))
+                    and round_valid
+                    and state_confirmed
+                    and not res.get("degraded")
+                    and not res.get("degraded_reason")
+                    and not res.get("observe_aborted")
+                    and not res.get("paused")
+                    and not (not dry_run and self.read_manual_control()["paused"])
+                ):
+                    self._reset_match_flow_guards()
+                return res
+            _safe_print(
+                f"⚠️ [抓包暂不可用 · 当回合自动回退 OCR 兜底] {pkt_reason}；待抓包同步完整名册或恢复后下回合自动切回纯抓包快速模式"
+            )
+            with bridge.suspend_projection_for_ocr():
+                return self._execute_rest_turn_ocr_body(context, controller, cfg)
+        return self._execute_rest_turn_ocr_body(context, controller, cfg)
+
+    def _execute_rest_turn_ocr_body(self, context: Any, controller: Any, cfg: dict[str, Any]) -> dict[str, Any]:
+        alphaark = cfg.get("model_path") in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic")
         model_only = route_decision_mode(
             self._normalize_brain_mode(cfg.get("brain")), str(cfg.get("model_path") or ""), cfg.get("decision_mode"),
         ) == MODEL
@@ -11808,8 +12407,17 @@ class StrongholdAgentController:
             except Exception as exc:
                 if self.read_manual_control()["paused"]:
                     raise
+                is_unsupported_entry = getattr(exc, "reason_code", None) == "unsupported_version_entry"
                 if not isinstance(exc, _AutoInputStopped):
-                    _safe_print(f"[{engine}] {traceback.format_exc()}")
+                    if is_unsupported_entry:
+                        _safe_print(f"[{engine} · 版本未收录条目停手] {exc}")
+                    else:
+                        _safe_print(f"[{engine}] {traceback.format_exc()}")
+                if is_unsupported_entry:
+                    try:
+                        self._save_ai_memory_snapshot(phase=f"{engine} · 版本未收录条目停手", min_interval=0.0)
+                    except Exception:
+                        pass
                 if self._is_force_continue():
                     return self._handle_force_continue_turn_error(
                         context, controller, cfg, engine=engine, reason=str(exc)
@@ -12320,10 +12928,7 @@ class StrongholdAgentController:
             raise DecisionUnavailable("未加载 ONNX 模型，已停止本回合，未改用规则")
         brain.begin_rest_turn()
         self.load_pending_memory_override()
-        self._match_settled = False
-        self._strategy_attempts = 0
-        self._flow_last_step = ""
-        self._flow_repeat = 0
+        self._reset_match_flow_guards()
         locked_init = set(getattr(brain, "_override_locked_fields", ()) or ()) | set(self._override_locked_fields)
         startup_map = None if self._matches_finished > 0 else cfg.get("map_id")
         cfg_map = self._manual_map_id or startup_map or self.match_map_id
@@ -13463,6 +14068,7 @@ class StrongholdAgentController:
                             exc_str = str(exc)
                             if (
                                 self.read_manual_control()["paused"]
+                                or getattr(exc, "reason_code", None) == "unsupported_version_entry"
                                 or any(tok in exc_str for tok in ("人工接管", "已离开", "切换阶段", "未取得画面"))
                             ):
                                 raise
@@ -13502,6 +14108,12 @@ class StrongholdAgentController:
                     result = alpha.step(actor, st, image, locked_after_sync, blocked_actions,
                                         eff_map_sync, _same_rest, preview=dry_run)
                 except (alpha_error_cls, _AutoInputStopped) as exc:
+                    if not dry_run and getattr(exc, "reason_code", None) == "unsupported_version_entry":
+                        _safe_print(
+                            f"  [AlphaArk 版本表外条目停手] R{self._round_log_tag(st)} "
+                            f"模型词表未收录该条目，跳过自动对账重试，直接转人工接管：{exc}"
+                        )
+                        raise
                     step_round_tok = self._state_round_token(st)
                     if not dry_run and not self._allow_same_exc_reconcile(exc, step_round_tok):
                         _safe_print(
@@ -15232,6 +15844,7 @@ class StrongholdAgentController:
                     shop_expanded=cur_shop_expanded,
                     dry_run=dry_run,
                     rescan_fn=(None if dry_run else deployment.scan),
+                    max_moves=max(12, len(self.board_unit_records) * 3),
                     place_fn=deployment.place,
                 )
                 self._boss_push_done_round = boss_rnd

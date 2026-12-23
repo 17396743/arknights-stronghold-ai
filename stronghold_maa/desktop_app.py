@@ -12,8 +12,12 @@ StrongholdMAA V7 独立 Windows 桌面应用外壳（desktop_app.py）
 from __future__ import annotations
 
 import argparse
+import atexit
+import ctypes
+from ctypes import wintypes
 import errno
 import os
+import subprocess
 import sys
 import threading
 import urllib.request
@@ -59,7 +63,176 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--headless", action="store_true", help="无头自检模式：启动并验证服务与组件后立即安全退出")
     parser.add_argument("--no-auto-open", action="store_true", help="不弹出外部系统浏览器（桌面窗口仍内嵌加载控制台）")
     parser.add_argument("--software-gpu", action="store_true", help="强制禁用 QtWebEngine GPU 合成（纯软件渲染，核显占用彻底归零）")
+    parser.add_argument("--overlay", action="store_true", help="随桌面控制台一并启动棋盘透明悬浮窗（无头模式忽略）")
     return parser
+
+
+def is_overlay_available() -> bool:
+    """安全探测当前环境是否支持棋盘透明悬浮窗（无 PySide6 时返回 False，绝不崩溃）。"""
+    try:
+        import overlay_window
+        return bool(overlay_window.overlay_available())
+    except Exception:
+        return False
+
+
+class _JobObjectExtendedLimitInformation(ctypes.Structure):
+    class _BasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    _fields_ = [
+        ("BasicLimitInformation", _BasicLimitInformation),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class OverlayProcessManager:
+    """受控管理独立透明悬浮窗子进程，支持 Windows JobObject 与确定性退场回收。"""
+
+    def __init__(self, root_dir: Path | None = None, *, popen_fn: Any = None) -> None:
+        self._root = Path(root_dir) if root_dir is not None else _ROOT
+        self._popen = popen_fn or subprocess.Popen
+        self._lock = threading.Lock()
+        self._proc: Any = None
+        self._job_handle: int = 0
+        self._last_error: str = ""
+
+    @property
+    def available(self) -> bool:
+        return is_overlay_available()
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
+
+    def _attach_kill_on_close_job(self, proc: Any) -> None:
+        if sys.platform != "win32":
+            return
+        handle = getattr(proc, "_handle", None)
+        if not handle:
+            return
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            job = int(k32.CreateJobObjectW(None, None) or 0)
+            if not job:
+                return
+            info = _JobObjectExtendedLimitInformation()
+            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000, JobObjectExtendedLimitInformation = 9
+            info.BasicLimitInformation.LimitFlags = 0x2000
+            ok = bool(k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)))
+            if ok and bool(k32.AssignProcessToJobObject(job, int(handle))):
+                self._job_handle = job
+            else:
+                k32.CloseHandle(job)
+        except Exception:
+            pass
+
+    def _close_job_handle(self) -> None:
+        job = self._job_handle
+        self._job_handle = 0
+        if job and sys.platform == "win32":
+            try:
+                ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+            except Exception:
+                pass
+
+    def start(
+        self,
+        api_url: str,
+        *,
+        offset_x: int = 0,
+        offset_y: int = 0,
+        target_filter: str = "",
+        headless: bool = False,
+    ) -> bool:
+        if headless or not self.available:
+            self._last_error = "无头模式或缺少 PySide6，已跳过启动悬浮窗"
+            return False
+        script = self._root / "overlay_window.py"
+        if not script.is_file():
+            self._last_error = f"缺少悬浮窗脚本：{script}"
+            return False
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return True
+            cmd = [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(script),
+                "--api",
+                str(api_url).rstrip("/"),
+                "--offset-x",
+                str(int(offset_x)),
+                "--offset-y",
+                str(int(offset_y)),
+            ]
+            if target_filter:
+                cmd.extend(["--target-filter", str(target_filter)])
+            kwargs: dict[str, Any] = {
+                "cwd": str(self._root),
+                "stdin": subprocess.DEVNULL,
+            }
+            if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = int(subprocess.CREATE_NO_WINDOW)
+            try:
+                proc = self._popen(cmd, **kwargs)
+            except Exception as exc:
+                self._last_error = f"启动悬浮窗失败：{exc}"
+                return False
+            self._proc = proc
+            self._last_error = ""
+            self._attach_kill_on_close_job(proc)
+            return True
+
+    def stop(self, timeout: float = 2.5) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=timeout)
+                    except Exception:
+                        proc.kill()
+                        try:
+                            proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        self._close_job_handle()
 
 
 def _shutdown_server_safely(server: Any, srv_thread: threading.Thread | None = None) -> None:
@@ -109,12 +282,13 @@ def _run_headless_check(server: Any, host: str, actual_port: int, srv_thread: th
 
     connect_host = _connect_host_for_bind(host)
     base_url = f"http://{connect_host}:{actual_port}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(f"{base_url}/api/meta", timeout=15.0) as resp:
+        with opener.open(f"{base_url}/api/meta", timeout=15.0) as resp:
             if resp.status != 200:
                 print(f"内嵌服务健康检查失败：/api/meta 返回状态码 {resp.status}", file=sys.stderr, flush=True)
                 return 1
-        with urllib.request.urlopen(f"{base_url}/", timeout=15.0) as resp_html:
+        with opener.open(f"{base_url}/", timeout=15.0) as resp_html:
             if resp_html.status != 200:
                 print(f"内嵌服务健康检查失败：/ 返回状态码 {resp_html.status}", file=sys.stderr, flush=True)
                 return 1
@@ -180,17 +354,38 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     connect_host = _connect_host_for_bind(args.host)
     url = f"http://{connect_host}:{actual_port}/"
+    overlay_mgr = OverlayProcessManager(root_dir=_ROOT)
+    atexit.register(overlay_mgr.stop)
 
     class _StrongholdMainWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
             self._cleaned_up = False
             self._page_frozen = False
+            self.overlay_manager = overlay_mgr
             self.setWindowTitle("PRTS // 卫戍协议 V7 实机战术控制台 · StrongholdMAA")
             self.resize(1380, 900)
             self.view = QWebEngineView(self)
             self.setCentralWidget(self.view)
             self.view.load(QUrl(url))
+
+        def start_overlay(self, *, offset_x: int = 0, offset_y: int = 0, target_filter: str = "") -> bool:
+            return self.overlay_manager.start(
+                url,
+                offset_x=offset_x,
+                offset_y=offset_y,
+                target_filter=target_filter,
+                headless=bool(args.headless),
+            )
+
+        def stop_overlay(self) -> None:
+            self.overlay_manager.stop()
+
+        def toggle_overlay(self) -> bool:
+            if self.overlay_manager.running:
+                self.stop_overlay()
+                return False
+            return self.start_overlay()
 
         def _set_page_frozen(self, frozen: bool) -> None:
             """最小化/隐藏时冻结 QtWebEngine 渲染生命周期（不影响后台 HTTP 服务与 run_live 托管）。"""
@@ -238,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
             if self._cleaned_up:
                 return
             self._cleaned_up = True
+            self.overlay_manager.stop()
             _shutdown_server_safely(server, srv_thread)
             try:
                 if getattr(self, "view", None) is not None:
@@ -259,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
 
     win = _StrongholdMainWindow()
     win.show()
+    if getattr(args, "overlay", False):
+        win.start_overlay()
 
     try:
         rc = int(app.exec())

@@ -128,9 +128,20 @@ def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root
     assert line, f"未输出 OUT_JSON:\n{res.stdout}\n{res.stderr}"
     out = json.loads(line.split("OUT_JSON:", 1)[1])
     assert "timeout_stage" not in out, f"T3-01 探针超时: {out}"
+    ensure_maa_import_paths()
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+
     meta = out["meta"]
     assert meta["default_avoid"] == []
-    assert any(m.get("obs_dim") == 1227 for m in meta["models"])
+    onnx_models = [m for m in meta["models"] if not m.get("virtual")]
+    assert len(onnx_models) >= 1
+    assert all(
+        m.get("exists")
+        and m.get("name") in UNIVERSAL_ONNX_FILENAMES
+        and (m.get("obs_dim"), m.get("num_actions")) == (2119, 56)
+        for m in onnx_models
+    )
+    assert all(m.get("id") in UNIVERSAL_ALPHAARK_IDS for m in meta["models"] if m.get("virtual"))
     dom = out["dom"]
     assert dom["initSel"] == []
     assert dom["initCnt"] == "未禁用任何阵营"
@@ -457,6 +468,7 @@ def test_t3_07_f7_x_f8_inspect_before_and_after_updates_overlay(live_server: dic
     }
     (dbg / "ai_memory_state.json").write_text(json.dumps(snap_before, ensure_ascii=False), encoding="utf-8")
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for(
         "Boolean(document.querySelector('#shotOverlay .ar-shop.uncertain')) "
         "&& Boolean(document.querySelector('#shotOverlay .ar-rect.uncertain'))"
@@ -487,21 +499,25 @@ def test_t3_07_f7_x_f8_inspect_before_and_after_updates_overlay(live_server: dic
     assert qt_browser.console_errors == []
 
 
-def test_t3_08_f8_x_f9_manual_board_edit_updates_overlay_and_grid(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T3-08 (F8×F9): POST /api/ai-memory 修改场上干员星级/朝向后，#shotOverlay(.ar-rect.confirmed) 与棋盘网格同步刷新。"""
+def test_t3_08_f8_x_f9_manual_board_edit_updates_overlay_and_roster(live_server: dict[str, Any], qt_browser: Any) -> None:
+    """T3-08 (F8×F9): POST /api/ai-memory 修改场上干员星级/朝向后，#shotOverlay(.ar-rect.confirmed) 与局内记录同步刷新。"""
     dbg = live_server["root_dir"] / "debug"
     img, _ = build_scene_frame_and_boxes(SceneSpec())
     write_png_file(dbg / "last_self_check.png", img)
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
 
     resp = live_server["client"].post(
         "/api/ai-memory",
         {"patch": {"ocr": {"round": 5, "money": 8}, "board": [{"col": 2, "row": 1, "name": "镜匠", "elite": True, "facing": "left"}]}},
     )
     assert resp.status_code == 200
-    qt_browser.wait_for("document.getElementById('memBoardGrid').textContent.includes('镜匠')", timeout_sec=8.0)
+
     qt_browser.wait_for("Boolean(document.querySelector('#shotOverlay .ar-rect.confirmed'))", timeout_sec=8.0)
     ov_txt = qt_browser.eval_js("document.getElementById('shotOverlay').textContent")
+    assert qt_browser.click("#dtabShadow")
+    qt_browser.wait_for("document.getElementById('currentRoster').textContent.includes('镜匠')", timeout_sec=8.0)
+    assert "←" in qt_browser.eval_js("document.getElementById('currentRoster').textContent")
     assert "镜匠" in ov_txt and ("★" in ov_txt or "精锐" in ov_txt) and "←" in ov_txt
     assert qt_browser.console_errors == []
 
@@ -514,6 +530,7 @@ def test_t3_09_f4_x_f9_v7_model_repredicts_from_overridden_strategy_and_money(
     v7_root = make_isolated_root(models_mode="subset", subset_models=("kjerag_v7_grid.onnx",))
     srv = live_server_factory(v7_root)
     cli = srv["client"]
+    predict_cfg = {"brain": "onnx", "model_path": "models/kjerag_v7_grid.onnx"}
     shop_payload = [
         {"slot": 0, "name": "耶拉", "kind": "operator", "cost": 3, "bought": False},
     ] + [{"slot": s, "name": "", "bought": True} for s in range(1, 6)]
@@ -527,6 +544,7 @@ def test_t3_09_f4_x_f9_v7_model_repredicts_from_overridden_strategy_and_money(
                 "shop": shop_payload,
                 "shop_replace": True,
             },
+            "predict_config": predict_cfg,
             "trigger_predict": True,
         },
     )
@@ -547,6 +565,7 @@ def test_t3_09_f4_x_f9_v7_model_repredicts_from_overridden_strategy_and_money(
                 "shop": shop_payload,
                 "shop_replace": True,
             },
+            "predict_config": predict_cfg,
             "trigger_predict": True,
         },
     )
@@ -572,11 +591,17 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
     """T3-10 (F2×F9): 通过 QWebEngineView DOM #memEditorCard 提交记忆覆盖并联动 #chkAutoNext=false 启动互不冲刷。"""
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for(
-        "document.querySelectorAll('#selStrategy option').length > 16 "
+        "metadataReady "
+        "&& document.querySelectorAll('#selStrategy option').length > 16 "
         "&& document.querySelectorAll('#edStrategyId option').length > 16 "
-        "&& document.querySelectorAll('#edMapId option').length > 5"
+        "&& document.querySelectorAll('#edMapId option').length > 5 "
+        "&& Boolean(document.querySelector('#selModel option[value=\"models/solo20_junge_tiny3.onnx\"]'))"
     )
 
+    assert qt_browser.set_value("#selBrain", "onnx")
+    assert qt_browser.set_value("#selModel", "models/solo20_junge_tiny3.onnx")
+    assert qt_browser.set_value("#chkAutoNext", False)
+    assert qt_browser.click("#dtabEditor")
     assert qt_browser.set_value("#edRound", 6)
     assert qt_browser.set_value("#edMoney", 15)
     assert qt_browser.set_value("#edLevel", 3)
@@ -594,13 +619,14 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
 
     qt_browser.wait_for(
         "document.getElementById('memPredictResult').style.display !== 'none' "
-        "&& document.getElementById('memBoardGrid').textContent.includes('镜匠')",
+        "&& document.getElementById('edMiniBoardGrid').textContent.includes('镜匠')",
         timeout_sec=8.0,
     )
     pred_txt = qt_browser.eval_js("document.getElementById('memPredictResult').textContent")
-    board_txt = qt_browser.eval_js("document.getElementById('memBoardGrid').textContent")
-    assert "即时决策重算完成" in pred_txt and ("ONNX(" in pred_txt or "Rule" in pred_txt)
+    board_txt = qt_browser.eval_js("document.getElementById('edMiniBoardGrid').textContent")
+    assert "即时决策重算完成" in pred_txt and "ONNX(solo20_junge_tiny3.onnx" in pred_txt
     assert "镜匠" in board_txt and "★" in board_txt and "←" in board_txt
+    assert qt_browser.eval_js("document.getElementById('chkAutoNext').checked") is False
 
     dbg = live_server["root_dir"] / "debug"
     assert (dbg / "ai_memory_state.json").is_file()
@@ -612,9 +638,10 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
     assert any(c.get("name") == "镜匠" and c.get("col") == 2 and c.get("row") == 1 for c in disk_mem["board"]["cells"])
     assert any(s.get("slot") == 0 and s.get("name") == "烈夏" for s in disk_ovr.get("shop") or [])
 
+    assert qt_browser.click("#tabMain")
     assert qt_browser.click("#modeGrid .mode-opt[data-mode='dry']")
     assert qt_browser.set_value("#selBrain", "nana")
-    assert qt_browser.set_value("#chkAutoNext", False)
+    assert qt_browser.eval_js("document.getElementById('chkAutoNext').checked") is False
     # 保留手工覆盖由独立的重置开关控制，与自动连开无关。
     assert qt_browser.set_value("#chkResetMemoryOnStart", False)
     assert qt_browser.click("#btnStart")
