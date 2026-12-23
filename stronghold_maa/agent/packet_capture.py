@@ -2910,6 +2910,10 @@ def probe_live_capture_environment(
         "capturer_path": str(cap_exe) if cap_exe is not None else "",
         "capturer_version": version_line,
         "npcap_ready": bool(npcap_ready),
+        # The policy alone does not mean that a physical adapter is available.
+        "npcap_standard_access": bool(
+            npcap_ready and best_npcap_physical and best_npcap_physical["up"] and npcap_allows_standard_access()
+        ),
         "etw_ready": bool(etw_ready),
         "is_admin": bool(is_admin),
         "recommended_backend": recommended_backend,

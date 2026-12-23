@@ -189,6 +189,7 @@ function selectPacketLivePreset(src, opts) {
   const srcInp = byId("inpPacketSource");
   if (srcInp && srcInp.value && selectedPacketEngine !== "node") srcInp.value = "";
   syncPacketPresetUI();
+  if (latestPacketProbe && !packetProbeInFlight) renderPacketProbeCard(latestPacketProbe);
   if (!opts || !opts.skipSave) savePerceptionPrefs();
   if (!opts || !opts.silent) {
     const labelMap = {
@@ -202,6 +203,7 @@ function selectPacketLivePreset(src, opts) {
 
 function onPacketCustomSourceInput() {
   syncPacketPresetUI();
+  if (latestPacketProbe && !packetProbeInFlight) renderPacketProbeCard(latestPacketProbe);
   savePerceptionPrefs();
 }
 
@@ -209,6 +211,23 @@ function formatPacketPortsLabel(portsSpec) {
   const raw = String(portsSpec || "6000-6009,6100-6109").trim();
   if (!raw) return "TCP 6000–6009 / 6100–6109";
   return "TCP " + raw.replace(/-/g, "–").replace(/\s*,\s*/g, " / ");
+}
+
+function packetAccessHint(probe) {
+  const src = resolveEffectivePacketSource();
+  if (!probe || !PACKET_LIVE_PRESETS.has(src)) return "";
+  if (src === "live://npcap" && probe.npcap_ready === false) return "未检测到 Npcap，可切换 ETW 或 OCR";
+  if (src === "live://etw" && probe.etw_ready === false) return "ETW 不可用，请切换监听源或 OCR";
+  if (probe.is_admin !== false) return "";
+  if (src === "live://npcap") {
+    return probe.npcap_standard_access
+      ? "Npcap 允许普通权限启动"
+      : "Npcap 启动时可能需要管理员授权";
+  }
+  if (src === "live://etw") return "ETW 需要管理员授权";
+  return probe.npcap_standard_access
+    ? "自动模式需要授权，选 Npcap 可用普通权限"
+    : "自动模式启动时可能需要管理员授权";
 }
 
 function renderPacketProbeCard(probe, stateHint) {
@@ -231,14 +250,20 @@ function renderPacketProbeCard(probe, stateHint) {
     return;
   }
 
+  const access = packetAccessHint(probe);
+  const src = resolveEffectivePacketSource();
+  const unavailable = (src === "live://npcap" && probe?.npcap_ready === false)
+    || (src === "live://etw" && probe?.etw_ready === false);
   if (selectedPacketEngine === "node") {
     const node = probe?.node;
-    card.className = "packet-probe-card" + (node?.available ? " is-ok" : " is-warn");
+    card.className = "packet-probe-card" + (node?.available && !unavailable ? " is-ok" : " is-warn");
     badgeEl.textContent = node?.available ? "Node.js · 组件齐全" : "Node.js · 组件未就绪";
     sumEl.textContent = node?.available
-      ? "仅用于实机，数据过期时自动回退 OCR"
+      ? (access || "仅用于实机，数据过期时自动回退 OCR")
       : (node?.message || "请检查组件或切回原生后端");
-    sumEl.title = node?.message || sumEl.textContent;
+    sumEl.title = node?.available
+      ? [node.message, access, "数据过期时自动回退 OCR"].filter(Boolean).join(" · ")
+      : sumEl.textContent;
     return;
   }
 
@@ -300,6 +325,11 @@ function renderPacketProbeCard(probe, stateHint) {
     }
   }
 
+  if (capturerReady && access && src !== "live://auto") {
+    if (unavailable) tone = "is-warn";
+    summaryTxt = access;
+  }
+
   card.className = "packet-probe-card " + tone;
   badgeEl.textContent = badgeTxt;
   sumEl.textContent = summaryTxt;
@@ -313,7 +343,7 @@ function renderPacketProbeCard(probe, stateHint) {
   if (emuDetected) detailParts.push(`模拟器：${emuName || "已识别"}`);
   if (tunDetected) detailParts.push(`TUN/代理：${tunName || "已识别"}`);
   if (adapters.length) detailParts.push(`网卡数：${adapters.length}`);
-  if (probe.is_admin === false) detailParts.push("非管理员运行时启动将自动弹窗 UAC 提权");
+  if (access) detailParts.push(access);
   sumEl.title = detailParts.join(" · ");
 
   const btnEtw = byId("btnPktEtw");

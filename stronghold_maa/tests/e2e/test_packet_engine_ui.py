@@ -9,6 +9,7 @@ def test_node_engine_opt_in_restore_and_missing_components(tmp_path, live_server
     server = live_server_factory(tmp_path)
     ctrl = server["controller"]
     probe = {"ok": True, "capturer_ready": True, "etw_ready": True,
+             "is_admin": False, "npcap_ready": True, "npcap_standard_access": True,
              "node": {"available": True, "message": "组件齐全"}}
     monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
     monkeypatch.setattr(ctrl, "probe_packet_capture", lambda **_: probe)
@@ -24,9 +25,23 @@ def test_node_engine_opt_in_restore_and_missing_components(tmp_path, live_server
     assert browser.eval_js("selectedPacketEngine === 'native' && byId('packetSourceRow').hidden")
     assert browser.click("#btnPerceptPacket")
     assert browser.click("#btnPktEtw")
+    wait("byId('packetProbeSummary').textContent.includes('ETW 需要管理员授权')")
+    assert browser.click("#btnPktNpc")
+    wait("byId('packetProbeSummary').textContent.includes('普通权限')")
+    assert browser.click("#btnPktEtw")
     assert browser.set_value("#inpPacketSource", "replay://offline.jsonl")
+    assert browser.eval_js("!byId('packetProbeSummary').title.includes('管理员授权')")
     assert browser.click('[data-packet-engine="node"]')
     wait("byId('packetProbeBadge').textContent.includes('组件齐全')")
+    wait("byId('packetProbeSummary').textContent.includes('ETW 需要管理员授权')")
+    assert browser.click("#btnPktNpc")
+    wait("byId('packetProbeSummary').textContent.includes('普通权限')")
+    assert browser.eval_js("resolveEffectivePacketSource() === 'live://npcap'")
+    probe.update(npcap_ready=False, npcap_standard_access=False)
+    assert browser.click("#btnProbeRefresh")
+    wait("byId('packetProbeCard').classList.contains('is-warn') && byId('packetProbeSummary').textContent.includes('未检测到 Npcap')")
+    assert browser.click("#btnPktEtw")
+    wait("byId('packetProbeSummary').textContent.includes('ETW 需要管理员授权')")
     assert browser.eval_js("byId('packetAdvancedFold').hidden && resolveEffectivePacketSource() === 'live://etw'")
     assert browser.eval_js("byId('packetEngineSwitch').scrollWidth <= byId('packetEngineSwitch').clientWidth")
     assert browser.open(server["base_url"] + "/")

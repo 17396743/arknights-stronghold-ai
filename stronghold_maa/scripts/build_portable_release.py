@@ -906,23 +906,27 @@ def _customize_full_experience(stage_root: Path) -> None:
     )
     (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
 
-    guide = """# 卫戍协议实机助手 V8.3 · 全内容桌面体验版（Windows x64 绿色便携）
+    guide = """# 卫戍协议实机助手 V8.3 · Windows x64 桌面体验版
 
-本压缩包为**全功能开箱即用绿色便携桌面体验版**，完整内置隔离版 Python 运行时、完整 **PySide6 + QtWebEngine 独立桌面客户端**、**棋盘透明鼠标穿透悬浮窗**、**纯被动本地旁路抓包快速模式**（免 Npcap / 原生 Windows ETW 零驱动捕获）、**AI 战斗预测与玩家手操辅助建议**、**能天使主题与 Q 版透明立绘 UI**、**全 61 策略头像自动选策**、**AlphaArk 三大高胜率模型 + 3 款 V8 3M 通用 ONNX + 2 套纯规则脚本**，以及本地日志回放台。无需安装 Python、Rust、CUDA 或 Wireshark，解压即可运行。
+**本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
 
-> **本工具免费提供**，无需购买激活码或加入付费群。请对照项目发布页核验下载包的 SHA-256。
+## 启动
 
-## 一、快速上手（3 步开玩）
+1. 完整解压到本地可写的目录。包内已带 Python 和桌面运行环境。
+2. 首次使用可先运行 `离线自检.bat`。它只检查本地模型、桌面组件及抓包环境，不会操作游戏。
+3. 双击 `启动桌面端控制台.bat`，在「开局配置」里选设备。先运行「画面自检」，确认设备和游戏画面正确后再开局。喜欢用浏览器可以运行 `启动实机控制台.bat`。
 
-1. **完整解压压缩包**：请务必先完整解压到本地可写短路径（例如 `D:\\Games\\StrongholdAI`），**切勿**在压缩软件预览窗口中直接双击 `.bat`。
-2. **可选离线自检**：双击 **`离线自检.bat`**，一键离线校验 AlphaArk 引擎与权重哈希、PySide6 桌面端/悬浮窗组件、纯被动抓包安全审计与原生抓包器状态（不连接游戏、不发送触控）。
-3. **选择启动入口**
-   - **`启动桌面端控制台(管理员·抓包推荐).bat`（推荐首选）**：启动时仅弹窗提权一次，直接进入独立桌面窗口；后续开启「抓包快速模式（ETW 零驱动捕获）」全程**免重复 UAC 弹窗**。
-   - **`启动桌面端控制台.bat`**：普通权限启动独立桌面端窗口（适合 OCR 模式或已安装 Npcap 的环境）。
-   - **`启动实机控制台.bat`**：浏览器版控制台（默认 `http://127.0.0.1:8765/`，端口冲突自动换口）。
-   - **`启动棋盘透明悬浮窗.bat`**：也可直接在桌面端/控制台顶部开关一键启动透明悬浮窗。
-   - **`启动日志可视化演示.bat`**：本地对局复盘演示台（默认 `http://127.0.0.1:8785/`）。
+## 选择感知模式
 
+| 用途 | 操作 |
+| --- | --- |
+| 只用画面识别 | 普通启动并选「OCR 识图」，无需抓包权限。 |
+| 已安装 Npcap | 选「抓包加速」→「Npcap」。显示「允许普通权限启动」时可直接试用。 |
+| 使用 Windows ETW | 运行 `启动桌面端控制台(管理员·抓包推荐).bat` 并确认系统授权，再选「ETW 全网卡」。 |
+| 数据过期或通道异常 | 查看日志和「重检」结果，检查网卡和权限，必要时切回 OCR。 |
+
+「抓包加速」默认使用原生后端。「自动」可能请求管理员授权。仅在已获授权的设备上使用。后台数据可能先于画面到达，休整切场时会等待商店显示。
+{node_note}
 ### 作战台
 
 选择单人或联机模式、开局策略和地图后，按需开启「自动连打」，再启动自动托管。连打沿用上局策略。手选策略后还可勾选锁定，不可用时暂停。
@@ -931,22 +935,9 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 点顶部「悬浮窗」查看棋盘，点日志下方「实机画面」「人工接管」「局内详情」打开相应工具。「预设」「校准」「纠错」各自独立成页。
 
-## 二、本次 V8.3 全内容体验版核心新特性
+悬浮窗支持 `Ctrl+Shift+O` 显隐和 `Ctrl+Shift+L` 切换鼠标穿透。在「人工接管」中可以查看暂停原因。建议保留默认安全暂停，确认画面后再继续。
 
-1. **纯被动本地旁路抓包快速模式（零局内 OCR / 零点击查名）**
-   - 内置轻量原生抓包器 `stronghold_maa/bin/stronghold_cap.exe`（Windows 原生 ETW 零驱动与 Npcap 双后端，**100% 纯被动旁路只读监听**，不注入进程、不拦截修改任何网络包）。
-   - 支持 **全自动托管（抓包快速 + 局外/选策/悬赏/结算混合托管）** 与 **手操旁路辅助（零触控实时预测与摆位建议）**，并完整保留经典 OCR 识图模式随时切换。
-   - 适配 MuMu 12（自动保留 IPC 高速截屏并走 MaaTouch/Minitouch 避开静默吞触控）、雷电 9 与 PC 官服窗口，已集成首领战镜头右移半格零 OCR 校准、满整备含召唤物顺延校验、宽白菱形定朝向滑距与红色取消键自愈等多项实机加固。
-2. **棋盘透明悬浮窗（出怪路线 · 手操建议 · 能天使 Q 版 HUD）**
-   - 基于 Win32 透明鼠标穿透层，直接贴合 PC 官服或模拟器棋盘渲染：**本波出怪路径折线、AI 胜率/伤害预测、手操建议贝塞尔箭头与朝向扇形、能天使 Q 版动态心情卡片**，全程不妨碍正常手动拖拽操作。
-   - 全局快捷键：**`Ctrl+Shift+O`** 一键显隐悬浮窗，**`Ctrl+Shift+L`** 切换鼠标完全穿透 / 解锁拖拽微调。
-3. **能天使主题与实时战局推演**
-   - 控制台全面焕新为能天使红金战术主题与透明抠图 Q 版头像，实时展示抓包置信度、战前胜率/漏怪预测与手操下一步推荐。
-4. **默认安全护栏策略**
-   - **「关闭安全遮罩 · 遇障强制继续」默认保持关闭（未勾选）**。在日志下方打开「人工接管」，可核对暂停原因、继续运行或手动处理卡点。
-   - OCR 模式下默认开启「仅高危格回核·提速」，随时可取消勾选切回全量逐格核验。
-
-## 三、内置全系列 AI 模型（下拉框一键切换）
+## 内置模型
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `v0.3.0` + 摆位评分 `v0.1.0`，已解除复奏锁定并支持全 61 策略。
 2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：100% 保留原版 4 组权重零改动，256 局配对盲测 R14 99.61% / R15 98.83%，全对局无效拖拽减少约 81.8%。
@@ -954,7 +945,7 @@ def _customize_full_experience(stage_root: Path) -> None:
 4. **3 款最新 V8 3M 通用 ONNX 模型**：`solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`。
 5. **2 套纯规则零权重脚本**：**奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**。
 
-## 四、开源出处、隐私与非商业声明
+## 开源出处、隐私与非商业声明
 
 - **上游 AI 引擎与权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
@@ -962,6 +953,15 @@ def _customize_full_experience(stage_root: Path) -> None:
   - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包随附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip`、`alphaark_stable/stable-engine-patch-source.zip` 与 `alphaark_bloodwolf/multiband-engine-patch-source.zip`；原生只读抓包器源码位于 `stronghold_maa/native/stronghold_cap/ak-cap.c`（参考开源项目 [arknights-live](https://github.com/c-x-b/arknights-live) 的只读捕获与悬浮窗理念）；其余上游依赖源码与声明见 `stronghold_maa/models/alphaark/licenses/`。
   - 所有本地服务仅监听本机回环地址 `127.0.0.1`，绝不上传截图、日志或账号信息；本版本未经任何原作者或游戏官方背书，游戏素材版权归原权利人所有。
 """
+    node_note = ""
+    if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file():
+        node_note = """
+**本地试用包**已附带可选的抓包组件和数据。仅供本地验证，请勿直接上传发布。
+装有 Node.js 20 或更高版本时，可在「抓包加速」选「Node.js · 实验」，再选「Npcap」或「ETW 全网卡」。
+组件齐全只表示找到了本地文件，实际接入以对局日志为准。切换后端在下次启动任务时生效。
+自定义源和离线回放请用原生后端。组件来源及许可见 `stronghold_maa/packet_sidecar/NOTICE.md`。
+"""
+    guide = guide.replace("{node_note}", node_note)
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 

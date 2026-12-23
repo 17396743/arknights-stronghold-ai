@@ -1036,7 +1036,8 @@ def test_ws_split_frame_across_chunks_and_http_upgrade_plus_ws_in_same_buffer() 
     assert msgs_u[0]["payload"]["round"] == 9
 
 
-def test_probe_live_capture_environment_tun_emulator_and_physical_selection(tmp_path: Path) -> None:
+def test_probe_live_capture_environment_tun_emulator_and_physical_selection(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("agent.packet_capture.npcap_allows_standard_access", lambda: True)
     fake_cap = tmp_path / "stronghold_cap.exe"
     fake_cap.write_bytes(b"MZ")
 
@@ -1072,6 +1073,7 @@ def test_probe_live_capture_environment_tun_emulator_and_physical_selection(tmp_
     assert probe_tun["ok"] is True
     assert probe_tun["capturer_ready"] is True
     assert probe_tun["npcap_ready"] is True
+    assert probe_tun["npcap_standard_access"] is False  # Only loopback was enumerated.
     assert probe_tun["etw_ready"] is True
     assert probe_tun["is_admin"] is False
     assert probe_tun["tun_detected"] is True
@@ -1122,6 +1124,7 @@ def test_probe_live_capture_environment_tun_emulator_and_physical_selection(tmp_
     assert probe_phys["ok"] is True
     assert probe_phys["tun_detected"] is False
     assert probe_phys["emulator_detected"] is False
+    assert probe_phys["npcap_standard_access"] is True
     assert probe_phys["recommended_backend"] == "npcap"
     assert probe_phys["recommended_source"] == "live://npcap"
     assert probe_phys["recommended_if"] == "\\Device\\NPF_{WLAN-GUID}"
