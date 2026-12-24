@@ -32,8 +32,8 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-v0.3.0-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
-FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3-FullExperience-Portable"
-FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3-FullExperience-Portable-win64.zip"
+FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.1-FullExperience-Portable"
+FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 # 精确运行时第三方包闭包（通过 AST 静态扫描验证，基础便携版零 PyTorch / 零 PySide6）
@@ -734,7 +734,7 @@ def _customize_alphaark(stage_root: Path) -> None:
 
 def _customize_full_experience(stage_root: Path) -> None:
     """
-    V8.3 全内容桌面体验版：
+    V8.3.1 全内容桌面体验版：
       - 保留「关闭安全遮罩 · 遇障强制继续」默认关闭（force_continue=False，保留安全暂停护栏）；
       - 默认开启「仅高危格回核·提速」（board_verify_mode=high_risk，用于 OCR 模式提速）；
       - 内置独立桌面端窗口（PySide6 + WebEngine）、棋盘透明悬浮窗（出怪路线 + 建议箭头 + 能天使 HUD）、
@@ -905,7 +905,7 @@ def _customize_full_experience(stage_root: Path) -> None:
     )
     (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
 
-    guide = """# 卫戍协议实机助手 V8.3 · Windows x64 桌面体验版
+    guide = """# 卫戍协议实机助手 V8.3.1 · Windows x64 桌面体验版
 
 **本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
 
@@ -1665,7 +1665,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
-    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
+    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3.1 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
     args = parser.parse_args(argv)
     if args.local_node and (not args.full_experience or not args.out_zip):

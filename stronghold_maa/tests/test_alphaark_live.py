@@ -2067,7 +2067,6 @@ def test_full_equip_target_blocks_subsequent_permanent_items_but_allows_consumab
         b.last_decision = {"rank": 1, "logit": 0.0, "reason": "test"}
         return SimpleNamespace(kind="link", label="test", raw={"source": 1, "target": 2})
 
-    t._verify_previous = Mock()
     t._resolve_unread = Mock(return_value=False)
     t._snapshot = Mock()
     t.check = Mock()

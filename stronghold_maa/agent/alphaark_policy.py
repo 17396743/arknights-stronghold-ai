@@ -90,6 +90,15 @@ _ACT_AUTOCHESS_PREFIX_RE = re.compile(r"^act\d+autochess_", re.IGNORECASE)
 _MAP_ID_CANDIDATE_RE = re.compile(r"^m\d+$", re.IGNORECASE)
 
 
+class AlphaArkPriceMismatch(AlphaArkError):
+    reason_code = "shop_price_conflict"
+
+    def __init__(self, slot, name, observed, expected):
+        super().__init__(f"「{name}」画面价格 {observed} 与模型价格 {expected} 不一致，请核实后再购买")
+        self.slot = slot
+        self.expected = expected
+
+
 class AlphaArkUnsupportedEntryError(AlphaArkError):
     """新版本表外未知条目异常（模型词表未收录，重拍无法恢复，应直接清晰提示人工接管）。"""
 
@@ -950,8 +959,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if price < 0 or price > q["money"]:
                 return "余额不足"
             if kind == "buy" and card.price is not None and int(card.price) != price:
-                raise AlphaArkError(
-                    f"「{card.name}」画面价格 {card.price} 与模型价格 {price} 不一致，请核实后再购买")
+                raise AlphaArkPriceMismatch(pos, card.name, card.price, price)
             verb = "免费领取" if q["promo"] else "购买"
             return Choice(kind, f"{verb} #{pos}「{card.name}」({price}金)", row, slot=pos)
         if kind == "refresh":
@@ -995,6 +1003,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             eq, tgt = seat.identity(row["item"]), seat.identity(row["target"])
             if not auto_equip or "equip_bag" in locked or ({"board"} if "cell" in tgt else {"bench"}) & locked:
                 return "穿装关闭或目标已锁定"
+            if (eq["slot"], None) in rejected_equips:
+                return f"装备 #{eq['slot']} 本回合消耗情况不明，暂不重复使用"
             if (eq["slot"], row["target"]) in rejected_equips:
                 return f"装备 #{eq['slot']} 对「{tgt['name']}」已拒收（目标可能满装），跳过"
             loc = str(tgt["cell"]) if "cell" in tgt else f"整备 #{tgt['slot']}"
