@@ -207,8 +207,7 @@ class StrongholdGeometry:
         self._manual_roi_cfg: dict[str, Any] | None = None
         # 自动黑边检测缓存：(frame_w, frame_h, vx, vy, vw, vh)
         self._auto_vp_cache: tuple[int, int, int, int, int, int] | None = None
-        self._shifted_hand_frame: tuple[int, int] | None = None
-        self._mirrored_board_frame: tuple[int, int] | None = None
+        self.set_board_layout(0, 0)
 
     def get_roi_config(self) -> dict[str, Any]:
         if self._manual_roi_cfg is not None:
@@ -220,15 +219,13 @@ class StrongholdGeometry:
     def set_roi_config(self, raw_cfg: dict[str, Any] | None) -> dict[str, Any]:
         """在内存中覆盖 ROI 配置（传入 None 则恢复跟随磁盘 presets/roi_overrides.json）。"""
         if raw_cfg is None:
-            self._shifted_hand_frame = None
-            self._mirrored_board_frame = None
+            self.set_board_layout(0, 0)
             self._manual_roi_cfg = None
             return self.get_roi_config()
         norm, err = normalize_and_validate_roi_config(raw_cfg)
         if err is not None or norm is None:
             raise ValueError(err or "非法 ROI 配置")
-        self._shifted_hand_frame = None
-        self._mirrored_board_frame = None
+        self.set_board_layout(0, 0)
         self._manual_roi_cfg = norm
         return norm
 
@@ -239,13 +236,56 @@ class StrongholdGeometry:
         w = max(1, min(fw - x, int(vw)))
         h = max(1, min(fh - y, int(vh)))
         self._auto_vp_cache = (fw, fh, x, y, w, h)
-        self._shifted_hand_frame = None
-        self._mirrored_board_frame = None
+        self.set_board_layout(0, 0)
 
     def clear_active_viewport(self) -> None:
         self._auto_vp_cache = None
-        self._shifted_hand_frame = None
-        self._mirrored_board_frame = None
+        self.set_board_layout(0, 0)
+
+    def set_board_layout(self, w: int, h: int, *, mirrored: bool = False, shifted: bool = False) -> None:
+        """Apply the layout to this frame size only. The reserve never flips."""
+        self._mirrored_board_frame = (w, h) if mirrored else None
+        self._shifted_hand_frame = (w, h) if shifted and not mirrored else None
+        self._right_goal_frame: tuple[int, int, str] | None = None
+
+    def overlay_right_goal(self, w: int, h: int) -> str:
+        """A visual clue for the overlay only. Never use the combat camera for input."""
+        frame = self._right_goal_frame
+        return frame[2] if frame and frame[:2] == (w, h) else ""
+
+    @staticmethod
+    def detect_right_goal(image: np.ndarray, vx: int, vy: int, vw: int, vh: int) -> str:
+        """Locate the cyan goal on the right even if the boss health bar is hidden."""
+        if image.ndim != 3 or image.shape[2] < 3 or image.dtype != np.uint8 or vw < 320 or vh < 180:
+            return ""
+        sx, sy = BoardHomography.aspect_scale(vw, vh)
+        # Aligned top and bottom edges distinguish the gate from floating effects,
+        # health bars and the blue gadget ABOVE the final tile on the city map.
+        for view, cx, top, bottom, span in (
+            ("battle", 0.695, 0.537, 0.668, 0.080),
+            ("expanded", 0.590, 0.403, 0.492, 0.058),
+        ):
+            mid = vx + round((0.5 + (cx - 0.5) * sx) * vw)
+            radius = round(span * vw * sx)
+            padding = 0.035
+            y0 = vy + round((0.5 + (top - 0.5 - padding) * sy) * vh)
+            y1 = vy + round((0.5 + (bottom - 0.5 + padding) * sy) * vh)
+            patch = image[y0:y1, mid - radius:mid + radius, :3]
+            if not patch.size:
+                continue
+            mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (85, 70, 182), (112, 255, 255))
+            edge = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, max(4, radius // 3)), np.uint8))
+            rows = np.count_nonzero(edge, axis=1)
+            peaks = np.flatnonzero((rows >= radius * 0.59) & (rows <= radius * 1.32))
+            if len(peaks) < 2:
+                continue
+            gap = (bottom - top) * sy * vh
+            if not (0.86 * gap <= peaks[-1] - peaks[0] <= 1.21 * gap) or len(peaks) > gap * 0.32:
+                continue
+            xa, xb = (float(np.flatnonzero(edge[y]).mean()) for y in (peaks[0], peaks[-1]))
+            if abs(xa - xb) < 0.35 * radius and abs((xa + xb) / 2 - radius) < 0.51 * radius:
+                return view
+        return ""
 
     def bench_shifted_right(self, w: int, h: int) -> bool:
         """当前展开态镜头是否右移半格，导致第 9 格右半边被冻结按钮遮挡。"""
@@ -385,8 +425,7 @@ class StrongholdGeometry:
 
     def update_viewport_from_image(self, image: Any, *, k: float = 1.0) -> tuple[int, int, int, int]:
         """从实机截图刷新自动黑边视口缓存，并返回最终生效的 (vx, vy, vw, vh)。"""
-        self._shifted_hand_frame = None
-        self._mirrored_board_frame = None
+        self.set_board_layout(0, 0)
         if not isinstance(image, np.ndarray) or image.ndim < 2 or not image.size:
             return (0, 0, 1280, 720)
         h, w = image.shape[:2]
@@ -399,6 +438,9 @@ class StrongholdGeometry:
             if det is not None:
                 self.set_active_viewport(w, h, *det)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
+        goal = self.detect_right_goal(image, vx, vy, vw, vh)
+        if goal:
+            self._right_goal_frame = (w, h, goal)
         if self._board_mirrored_left_boss(image, vx, vy, vw, vh):
             # 联机首领战右侧镜像棋盘：Boss 在左侧、整备区保持原位不右移、棋盘与装备区绕 x=2.0 水平镜像
             self._mirrored_board_frame = (w, h)

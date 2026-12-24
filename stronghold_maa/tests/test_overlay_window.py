@@ -290,6 +290,95 @@ class TestOverlayWindow(unittest.TestCase):
         finally:
             win.close()
 
+    def test_right_boss_camera_flips_routes_and_scales_with_window(self) -> None:
+        win = StrongholdOverlayWindow(win32_backend=_MockWin32Backend(), enable_timers=False)
+        self.addCleanup(win.close)
+        win.set_overlay_state({
+            "match": {"map_id": "m05", "play_mode": "coop"},
+            "ocr": {"round": 14, "board_mirrored": True, "is_battle": True, "shop_expanded": True},
+        })
+        for w, h in ((1248, 702), (1920, 1080), (960, 540)):
+            self.assertFalse(win._apply_view_layout(w, h))
+            for route in win.projector.map_routes["m05"]:
+                path = win.projector.project_route_polyline(route["cells"], w, h, shop_expanded=False)
+                self.assertLess(path[0][0], path[-1][0])
+                self.assertAlmostEqual(path[-1][0] / w, 0.685, delta=0.008)
+                self.assertAlmostEqual(path[-1][1] / h, 0.650, delta=0.008)
+            # Direction and cell outline share the same projection as route lines.
+            quad = win.projector.project_board_cell_quad(2, 1, w, h, shop_expanded=False)
+            self.assertGreater(quad[0][0], quad[1][0])
+        win.set_overlay_state({"round": 1, "map_id": "m05", "board_mirrored": True})
+        win._apply_view_layout(960, 540)
+        self.assertFalse(win.projector.geometry.board_mirrored(960, 540))
+
+    def test_boss_prep_mirrors_board_and_equipment_but_never_shop_or_reserve(self) -> None:
+        win = StrongholdOverlayWindow(win32_backend=_MockWin32Backend(), enable_timers=False)
+        self.addCleanup(win.close)
+        proj = win.projector
+
+        def point(kind):
+            return proj.resolve_source_point(kind, 0, (1, 2), 1280, 720, shop_expanded=True)
+
+        normal = {key: point(key) for key in ("board", "equip", "shop", "bench")}
+        win.set_overlay_state({"map_id": "m05", "round": 14, "board_mirrored": True,
+                               "shop_expanded": True, "bench_shifted_right": True})
+        self.assertTrue(win._apply_view_layout(1280, 720))
+        for key in ("board", "equip"):
+            self.assertGreater(point(key)[0], normal[key][0])
+        for key in ("shop", "bench"):
+            self.assertEqual(point(key), normal[key])
+        win.set_overlay_state({"round": 15, "map_id": "m05", "bench_shifted_right": True, "shop_expanded": True})
+        win._apply_view_layout(1280, 720)
+        self.assertFalse(proj.geometry.board_mirrored(1280, 720))
+        self.assertTrue(proj.geometry.bench_shifted_right(1280, 720))
+        self.assertGreater(point("board")[0], normal["board"][0])
+        self.assertGreater(point("bench")[0], normal["bench"][0])
+
+    def test_packet_boss_sample_requires_a_visible_foreground_game(self) -> None:
+        from unittest.mock import Mock
+
+        api = Mock()
+        api.GetForegroundWindow.return_value = 45
+        api.IsWindow.return_value = api.IsChild.return_value = True
+        backend = SystemWin32Backend(user32=api)
+        target = overlay_window.TargetWindowMatch(
+            45, 46, "emulator_child", "雷电模拟器", "LDPlayer", True, False, (0, 0, 1248, 702)
+        )
+        with patch.object(backend, "_read_title_and_class", return_value=("文本编辑器", "Qt5156QWindowIcon")):
+            self.assertFalse(backend.is_foreground_game(target))
+        with patch.object(backend, "_read_title_and_class", return_value=(target.title, target.class_name)):
+            self.assertTrue(backend.is_foreground_game(target))
+            api.GetForegroundWindow.return_value = 123
+            self.assertFalse(backend.is_foreground_game(target))
+            api.GetForegroundWindow.return_value = 45
+            api.IsChild.return_value = False
+            self.assertFalse(backend.is_foreground_game(target))
+
+    def test_packet_boss_side_sample_manual_override_and_reset(self) -> None:
+        win = StrongholdOverlayWindow(win32_backend=_MockWin32Backend(), enable_timers=False)
+        self.addCleanup(win.close)
+        state = {"map_id": "m05", "play_mode": "coop", "round": 14, "perception_mode": "packet_fast"}
+        with patch.object(win, "_sample_boss_view", return_value="battle") as sample:
+            win.set_overlay_state(state)
+            sample.assert_not_called()
+            win.show()
+            win.set_overlay_state(dict(state, play_mode="solo"))
+            win.set_overlay_state(dict(state, round=12))
+            sample.assert_not_called()
+            win.set_overlay_state(state)
+            win.set_overlay_state(state)
+            sample.assert_called_once()
+            win._apply_view_layout(1280, 720)
+            self.assertTrue(win.projector.geometry.board_mirrored(1280, 720))
+            win._cycle_side()
+            win._cycle_side()
+            win._apply_view_layout(1280, 720)
+            self.assertFalse(win.projector.geometry.board_mirrored(1280, 720))
+            win.set_overlay_state({"map_id": "m05", "round": 1})
+            win._apply_view_layout(1280, 720)
+            self.assertEqual(win._side_choice, "auto")
+            self.assertFalse(win.projector.geometry.bench_shifted_right(1280, 720))
+
     def test_http_poll_cold_start_and_full_render_routes_arrows_hud(self) -> None:
         payload_box: dict[str, object] = {"data": default_overlay_state()}
 

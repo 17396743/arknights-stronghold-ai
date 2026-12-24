@@ -3291,6 +3291,8 @@ class StrongholdAgentController:
             except Exception:
                 exusiai_mood = "battle" if getattr(st, "is_battle", False) else "idle"
 
+        boss_view = st is not None and ocr_round in (14, 15)
+        right_goal = self.geo.overlay_right_goal(w, h) if boss_view else ""
         return {
             "ts": round(time.time(), 3),
             "updated_at": time.strftime("%H:%M:%S"),
@@ -3343,6 +3345,9 @@ class StrongholdAgentController:
                 "phase": phase_str,
                 "is_question_round": bool(getattr(st, "is_question_round", False)),
                 "shop_expanded": shop_exp,
+                "is_battle": bool(getattr(st, "is_battle", False)) or right_goal == "battle",
+                "board_mirrored": boss_view and (bool(right_goal) or self.geo.board_mirrored(w, h)),
+                "bench_shifted_right": boss_view and not right_goal and self.geo.bench_shifted_right(w, h),
                 "shop_theme": eff_theme if st is not None and shop_exp else None,
                 "shop_capacity": getattr(st, "shop_capacity", None),
                 "in_promo_pick": bool(getattr(st, "in_promo_pick", False)),

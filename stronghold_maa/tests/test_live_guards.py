@@ -56,6 +56,30 @@ def game(tmp_path, monkeypatch):
     return ctrl, brain, fake
 
 
+def test_right_boss_goal_snapshot_reaches_overlay_without_changing_input(game):
+    ctrl, _, _ = game
+    ctrl._play_mode = "coop"
+    ctrl.match_map_id = "m05"
+    ctrl._last_live_state = LiveScreenState(width=1280, height=720, round_num=14, shop_expanded=False)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[384:389, 838:941] = (252, 206, 90)
+    frame[478:484, 846:954] = (252, 206, 90)
+    ctrl.geo.update_viewport_from_image(frame)
+    assert ctrl.geo.overlay_right_goal(1280, 720) == "battle"
+    assert not ctrl.geo.board_mirrored(1280, 720)
+    snap = ctrl.build_ai_memory_snapshot()
+    web = Mock(_current_cfg={}, _meta_cache={})
+    web.get_ai_memory_state.return_value = snap
+    state = StrongholdWebController.get_overlay_state(web)
+    assert state["round"] == 14 and state["play_mode"] == "coop"
+    assert state["board_mirrored"] and state["is_battle"] and not state["bench_shifted_right"]
+    ctrl._last_live_state.round_num = 1
+    assert not ctrl.build_ai_memory_snapshot()["ocr"]["board_mirrored"]
+    frame[478:484] = 0
+    ctrl.geo.update_viewport_from_image(frame)
+    assert not ctrl.geo.overlay_right_goal(1280, 720)
+
+
 def _deploy_session(game, monkeypatch, slots, remaining):
     ctrl, brain, fake = game
     brain.predict_action = Mock(return_value=(ACT_END_TURTLE, 1.0))
