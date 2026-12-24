@@ -95,6 +95,18 @@
 
 维护前端时参阅[前端构建与验证](frontend/README.md)。直接运行桌面端或浏览器版无需安装 Node.js。
 
+### 战斗推演校准与回归
+
+- 战斗推演会在每回合开战前冻结当前阵型的预测结果，并在战报到达后按回合写入 `debug/battle_calibration.jsonl`，记录预测漏怪/胜率与实战漏怪/击杀/掉血，用于事后统计偏差、Brier 分数和按波次来源分组的表现。路径可以用环境变量 `SH_BATTLE_CALIBRATION_PATH` 改到别处，设为 `0`、`off` 或 `disabled` 可关闭落盘。
+- 在 `stronghold_maa` 目录下执行 `python -X utf8 -m agent.battle_calibration` 查看统计；有真实样本前不会报告准确率结论。
+- 真实录包回归基线可把 pcap、pcapng 或 jsonl 录包重新回放，在每个完整回合开战时用当前推演预测，并与战报中的真实结果配对：
+  ```powershell
+  cd stronghold_maa
+  python -X utf8 -m agent.battle_sim_regression debug/live_capture --seeds 3 --write-baseline debug/battle_sim_baseline.json
+  python -X utf8 -m agent.battle_sim_regression debug/live_capture --seeds 3 --compare debug/battle_sim_baseline.json
+  ```
+  基线按录包 SHA-256 和回合号对应，对比会列出预测指标与真实战报的差异；改动波次匹配、战斗推演或兵种规则后重新生成基线，再比较时就能看出哪些回合的结果发生变化。缺少开战或战报的录制会在输出里给出提示，不会算作完整回合。
+
 <a id="astra"></a>
 ### gpt6.3Astra规则脚本
 

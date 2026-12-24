@@ -11,6 +11,8 @@ from .coop_support import COOP_SKIP_REPOSITION_REMAINING_SEC, coop_turn_prep_lim
 DEFAULT_LAYOUT_SEARCH_EVALS = 400
 DEFAULT_LAYOUT_SEARCH_SECONDS = 10.0
 DEFAULT_LAYOUT_SEARCH_ROUNDS = 2
+DEFAULT_LAYOUT_VALIDATION_SEEDS = 3
+DEFAULT_LAYOUT_VALIDATION_TOP_K = 3
 COOP_LAYOUT_SECONDS = 1.0
 COOP_LAYOUT_EVALS = 40
 LEVEL_LABELS = {"auto": "自动", "fast": "快速", "balanced": "均衡", "deep": "深入"}
@@ -101,6 +103,17 @@ def prediction_score(pred: Any) -> tuple[float, float, float, float, float, floa
 
 def prediction_metrics(pred: Any) -> dict[str, Any]:
     boss_hp, kill_ratio = _outcome_averages(pred)
+    ci_low = getattr(pred, "win_prob_ci_low", None)
+    ci_high = getattr(pred, "win_prob_ci_high", None)
+    assumptions = [str(item) for item in (getattr(pred, "assumptions", ()) or ())]
+    top_leaks = [
+        item.to_dict() if hasattr(item, "to_dict") else dict(item)
+        for item in (getattr(pred, "top_leaks", ()) or ())
+    ]
+    operator_risks = [
+        item.to_dict() if hasattr(item, "to_dict") else dict(item)
+        for item in (getattr(pred, "operator_risks", ()) or ())
+    ]
     return {
         "win_prob": round(float(getattr(pred, "win_prob", 0.0) or 0.0), 4),
         "expected_leaks": round(float(getattr(pred, "expected_leaks", 0.0) or 0.0), 4),
@@ -109,6 +122,16 @@ def prediction_metrics(pred: Any) -> dict[str, Any]:
         "operator_deaths": round(float(getattr(pred, "expected_operator_deaths", 0.0) or 0.0), 4),
         "kill_ratio": round(kill_ratio, 4),
         "sim_basis": str(getattr(pred, "sim_basis", "") or ""),
+        "wave_match": str(getattr(pred, "wave_match", "") or ""),
+        "seed_count": int(getattr(pred, "seed_count", 1) or 1),
+        "win_prob_ci": (
+            [round(float(ci_low), 4), round(float(ci_high), 4)]
+            if ci_low is not None and ci_high is not None
+            else None
+        ),
+        "assumptions": assumptions,
+        "top_leaks": top_leaks,
+        "operator_risks": operator_risks,
     }
 
 
@@ -206,6 +229,9 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
         head += f"，{label}档上限 {meta['eval_limit']} 次"
     if isinstance(meta.get("elapsed_ms"), int):
         head += f"，推演用时 {meta['elapsed_ms']} 毫秒"
+    validation = meta.get("validation") if isinstance(meta.get("validation"), Mapping) else None
+    if validation and validation.get("seed_count"):
+        head += f"，终选 {int(validation.get('seed_count') or 1)} 种子复核"
     steps = []
     if current is not None:
         steps.append("当前阵 " + _fmt(current))
@@ -214,4 +240,8 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     if first is not None and first != picked:
         steps.append("首轮最优 " + _fmt(first))
     steps.append("最终 " + _fmt(picked))
-    return f"{head}；{' → '.join(steps)}；{action}"
+    note = f"{head}；{' → '.join(steps)}；{action}"
+    assumptions = picked.get("assumptions") if isinstance(picked, Mapping) else None
+    if isinstance(assumptions, list) and assumptions:
+        note += "；假设：" + "；".join(str(item) for item in assumptions[:2])
+    return note

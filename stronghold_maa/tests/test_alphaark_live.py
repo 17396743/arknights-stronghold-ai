@@ -437,6 +437,7 @@ def test_layout_reranks_candidates_with_battle_simulation(demo, monkeypatch):
 
     o, b, r, st, _ = demo
     st.wave_enemy_key = "enemy_demo"
+    st.wave_enemies = [{"id": "enemy_demo", "count": 3}]
     seat = b.observe(o, st)
     base, flipped, alt_dir = _layout_candidates(seat)
     r.plan = copy.deepcopy(base)
@@ -465,6 +466,7 @@ def test_layout_reranks_candidates_with_battle_simulation(demo, monkeypatch):
     assert layout["sim_rerank"]["picked"]["expected_leaks"] == 0.0
     assert b.last_layout_rerank == layout["sim_rerank"]
     assert len(calls) == 2 and all(c["wave_enemy_key"] == "enemy_demo" for c in calls)
+    assert all(c.get("wave_enemies") == [{"id": "enemy_demo", "count": 3}] for c in calls)
     assert all(c["round_num"] == 2 for c in calls)
     note = format_layout_rerank_note(layout)
     assert "换用候选 #2" in note and "漏怪" in note
@@ -505,6 +507,71 @@ def test_layout_rerank_prefers_current_board_when_no_candidate_better(demo, monk
     assert meta["picked_candidate"] == 3
     assert meta["original_engine_index"] is None
     assert len(calls) == 3
+
+
+def test_layout_rerank_validates_top_candidates_with_multiple_seeds(demo, monkeypatch):
+    from agent.alphaark_sim_rerank import format_layout_rerank_note
+    from agent.battle_advisor import BattleAdvisor, BattlePrediction, WaveOutcome
+
+    o, b, r, st, _ = demo
+    st.wave_enemy_key = "enemy_demo"
+    st.wave_enemies = [{"id": "enemy_demo", "count": 2}]
+    seat = b.observe(o, st)
+    base, flipped, alt_dir = _layout_candidates(seat)
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+    calls = []
+
+    def fake_predict(self, env, placed, **kwargs):
+        seeds = int(kwargs.get("seed_count", 1) or 1)
+        calls.append(seeds)
+        all_flipped = all(p.facing == alt_dir for p in placed)
+        if seeds > 1 and all_flipped:
+            win, leaks, hp_loss = 2.0 / 3.0, 0.67, 0.67
+        elif seeds > 1:
+            win, leaks, hp_loss = 0.0, 2.0, 2.0
+        else:
+            win = 0.0
+            leaks = 2.0 if all_flipped else 1.0
+            hp_loss = 2.0 if all_flipped else 1.0
+        return BattlePrediction(
+            round_num=2,
+            win_prob=win,
+            expected_hp_loss=hp_loss,
+            projected_hp_after=18.0,
+            projected_clear_prob=win,
+            combat_power_score=80.0,
+            key_threats=[],
+            wave_outcomes=[WaveOutcome(
+                enemy_key="enemy_demo", enemy_name="演示敌人",
+                leaks=int(leaks), hp_damage=int(hp_loss), killed=9 if leaks < 1 else 8,
+                total_enemies=10, flying_leaks=0, boss_hp_remaining=0.0, duration_sec=30.0,
+                operator_deaths=0, samples=seeds, clear_rate=win,
+            )],
+            sim_basis="exact_wave",
+            expected_leaks=leaks,
+            expected_operator_deaths=0.0,
+            wave_match="enemy_counts",
+            seed_count=seeds,
+            win_prob_ci_low=0.05 if seeds > 1 else None,
+            win_prob_ci_high=0.9 if seeds > 1 else None,
+        )
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"] == flipped
+    meta = layout["sim_rerank"]
+    assert meta["changed"] is True
+    assert meta["validation"]["seed_count"] == 3
+    assert meta["validation"]["selected_changed"] is True
+    assert meta["picked"]["seed_count"] == 3
+    assert meta["picked"]["win_prob"] == 0.6667
+    assert any(seeds == 3 for seeds in calls)
+    note = format_layout_rerank_note(layout)
+    assert "终选 3 种子复核" in note
 
 
 def test_layout_rerank_recombines_candidate_placements_with_local_search(demo, monkeypatch):

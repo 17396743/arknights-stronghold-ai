@@ -217,6 +217,7 @@ class LiveScreenState:
     theme: str = "terminal"
     shop_slot_visuals: dict[int, dict[str, Any]] = field(default_factory=dict)
     wave_enemy_key: str | None = None  # 可选外部出怪预览；未知时由大脑按候选波次估算
+    wave_enemies: list[dict[str, Any]] = field(default_factory=list)  # 抓包提供的当前回合真实波次（敌人 ID/数量）
     refresh_button_center: tuple[int, int] | None = None
     freeze_button_center: tuple[int, int] | None = None
     shop_capacity: int | None = None  # 实测商品栏总格数，包含已售和刚解锁的空槽

@@ -31,6 +31,7 @@ from typing import Any, Callable
 from .actions import AutoInputStopped, InputChannelError
 from .board_swap import select_next_board_reposition_move
 from .alphaark_sim_rerank import format_layout_rerank_note
+from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt
 from .packet_capture import (
@@ -175,6 +176,7 @@ class PacketMatchState:
     covenant_layers: dict[str, int] = field(default_factory=dict)
     covenant_layers_known: bool = False
     wave_enemy_key: str | None = None
+    wave_enemies: list[dict[str, Any]] = field(default_factory=list)
     enemy_effects: list[str] = field(default_factory=list)
     enemy_buff_summary: dict[str, Any] = field(default_factory=dict)
 
@@ -233,6 +235,7 @@ class PacketMatchState:
         self.covenant_layers.clear()
         self.covenant_layers_known = True
         self.wave_enemy_key = None
+        self.wave_enemies.clear()
         self.enemy_effects.clear()
         self.enemy_buff_summary.clear()
         self.shop_cards.clear()
@@ -445,6 +448,27 @@ class PacketMatchState:
                 self.strategy_update_seq += 1
         if "wave_enemy_key" in p and p["wave_enemy_key"] is not None:
             self.wave_enemy_key = str(p["wave_enemy_key"]).strip() or None
+        if "wave_enemies" in p:
+            raw_wave = p.get("wave_enemies")
+            if isinstance(raw_wave, (list, tuple)):
+                parsed_wave: list[dict[str, Any]] = []
+                for item in raw_wave:
+                    if not isinstance(item, dict):
+                        continue
+                    eid = str(item.get("id") or item.get("enemy") or "").strip()
+                    try:
+                        cnt = int(item.get("count") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if not eid or cnt <= 0:
+                        continue
+                    row = dict(item)
+                    row["id"] = eid
+                    row["count"] = cnt
+                    parsed_wave.append(row)
+                self.wave_enemies = parsed_wave
+            elif raw_wave is None:
+                self.wave_enemies = []
         if isinstance(p.get("banned_core"), (list, tuple, set)):
             self.banned_core = {str(x).strip() for x in p["banned_core"] if str(x).strip()}
             self.banned_core_known = True
@@ -531,6 +555,8 @@ class PacketMatchState:
             and clamped_incoming is not None
             and clamped_incoming != prev_round
         ):
+            self.wave_enemy_key = None
+            self.wave_enemies.clear()
             self.enemy_effects.clear()
             self.enemy_buff_summary.clear()
 
@@ -716,6 +742,7 @@ class PacketMatchState:
             theme=self.theme,
             shop_slot_visuals=shop_visuals,
             wave_enemy_key=self.wave_enemy_key,
+            wave_enemies=list(self.wave_enemies),
             refresh_button_center=refresh_center,
             freeze_button_center=freeze_center,
             shop_capacity=self.shop_capacity,
@@ -784,6 +811,7 @@ class PacketFastController:
         self.last_prediction: Any = None
         self.last_advice: Any = None
         self.last_live_state: LiveScreenState | None = None
+        self._calibration_ledger = BattleCalibrationLedger.from_env()
         self._announced_status: set[str] = set()
         self._settled_round: int | None = None
         self._held_shop_actions: dict[int, tuple[int, int | None]] = {}
@@ -1080,6 +1108,7 @@ class PacketFastController:
                         brain.env,
                         placed,
                         wave_enemy_key=st.wave_enemy_key,
+                        wave_enemies=st.wave_enemies,
                         enemy_effects=list(self.state.enemy_effects) if self.state.enemy_effects else None,
                         enemy_buff_summary=dict(self.state.enemy_buff_summary) if self.state.enemy_buff_summary else None,
                         live_state=self.state,
@@ -1099,6 +1128,46 @@ class PacketFastController:
                 self.last_advice = None
         if updated or self.last_prediction is not None or self.last_advice is not None:
             self.trace.advisor_updates += 1
+
+    def _update_battle_calibration(self, st: LiveScreenState, *, refresh_advisor: bool) -> None:
+        """战斗开始前冻结最终预测，战报到达后写回真实结果；失败时静默，不影响主流程。"""
+        ledger = getattr(self, "_calibration_ledger", None)
+        if ledger is None:
+            return
+        try:
+            epoch = int(getattr(self.state, "match_epoch", 0) or 0)
+            digest = calibration_state_digest(self.state)
+            last_result = getattr(self.state, "last_battle_result", None)
+            if isinstance(last_result, dict):
+                ledger.settle(match_epoch=epoch, result=last_result)
+            round_num = getattr(st, "round_num", None)
+            if bool(getattr(st, "is_battle", False)):
+                if round_num is not None:
+                    ledger.freeze(match_epoch=epoch, round_num=int(round_num), state_digest=digest)
+                return
+            if (
+                refresh_advisor
+                and self.last_prediction is not None
+                and round_num is not None
+                and bool(getattr(st, "is_rest_phase", False) or getattr(st, "in_promo_pick", False))
+            ):
+                meta = {
+                    "perception_mode": "packet_fast",
+                    "engine": str(getattr(self.brain, "active_engine_name", type(self.brain).__name__) if self.brain is not None else ""),
+                    "is_alphaark": bool(getattr(self.brain, "is_alphaark", False)),
+                    "map_id": str(getattr(self.state, "map_id", "") or ""),
+                    "hp": getattr(self.state, "hp", None),
+                    "wave_enemy_key": getattr(self.state, "wave_enemy_key", None),
+                }
+                ledger.observe_prediction(
+                    match_epoch=epoch,
+                    round_num=int(round_num),
+                    state_digest=digest,
+                    prediction=self.last_prediction,
+                    meta=meta,
+                )
+        except Exception:
+            pass
 
     def _compute_mood(self, st: LiveScreenState) -> str:
         try:
@@ -1396,6 +1465,7 @@ class PacketFastController:
                 eff_owner._save_ai_memory_snapshot(phase=phase or "抓包同步", min_interval=0.0)
                 self.trace.snapshots_saved += 1
 
+        self._update_battle_calibration(st, refresh_advisor=refresh_advisor)
         return st
 
     def _emit_capturer_ready_if_needed(

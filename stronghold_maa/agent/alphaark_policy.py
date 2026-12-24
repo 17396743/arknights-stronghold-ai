@@ -33,6 +33,8 @@ from .alphaark_sim_rerank import (
     DEFAULT_LAYOUT_SEARCH_EVALS,
     DEFAULT_LAYOUT_SEARCH_ROUNDS,
     DEFAULT_LAYOUT_SEARCH_SECONDS,
+    DEFAULT_LAYOUT_VALIDATION_SEEDS,
+    DEFAULT_LAYOUT_VALIDATION_TOP_K,
     LayoutControl,
     prediction_metrics,
     prediction_score,
@@ -188,6 +190,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.battle_sim_search_evals = DEFAULT_LAYOUT_SEARCH_EVALS
         self.battle_sim_search_seconds = DEFAULT_LAYOUT_SEARCH_SECONDS
         self.battle_sim_search_rounds = DEFAULT_LAYOUT_SEARCH_ROUNDS
+        self.battle_sim_validation_seeds = DEFAULT_LAYOUT_VALIDATION_SEEDS
+        self.battle_sim_validation_top_k = DEFAULT_LAYOUT_VALIDATION_TOP_K
         self.last_layout_rerank: dict[str, Any] | None = None
         self._layout_live_context: dict[str, Any] = {}
         self.enable_lookahead_placement = False
@@ -878,6 +882,22 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         e = self.env
         raw_wave_key = getattr(st, "wave_enemy_key", None)
         wave_key = raw_wave_key.strip() if isinstance(raw_wave_key, str) and raw_wave_key.strip() else None
+        raw_wave_enemies = getattr(st, "wave_enemies", None) or ()
+        wave_enemies: list[dict[str, Any]] = []
+        if isinstance(raw_wave_enemies, (list, tuple)):
+            for item in raw_wave_enemies:
+                if not isinstance(item, dict):
+                    continue
+                eid = str(item.get("id") or item.get("enemy") or "").strip()
+                try:
+                    cnt = int(item.get("count") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if eid and cnt > 0:
+                    row = dict(item)
+                    row["id"] = eid
+                    row["count"] = cnt
+                    wave_enemies.append(row)
         raw_effects = getattr(owner, "enemy_effects", None) or ()
         if isinstance(raw_effects, str):
             raw_effects = (raw_effects,)
@@ -892,6 +912,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             buff_summary = None
         self._layout_live_context = {
             "wave_enemy_key": wave_key,
+            "wave_enemies": wave_enemies,
             "enemy_effects": effect_ids,
             "enemy_buff_summary": buff_summary,
         }
@@ -970,7 +991,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("候选摆位结果缺少干员")
         return tuple(placed)
 
-    def _predict_layout_candidate(self, placed, q):
+    def _predict_layout_candidate(self, placed, q, seed_count: int = 1):
         advisor = getattr(self, "_battle_advisor", None)
         if advisor is None:
             from .battle_advisor import BattleAdvisor
@@ -985,7 +1006,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             "wave_enemy_key": live.get("wave_enemy_key") or None,
             "round_num": round_num,
             "hp": hp,
+            "seed_count": int(seed_count),
         }
+        if live.get("wave_enemies"):
+            kwargs["wave_enemies"] = live["wave_enemies"]
         effects = live.get("enemy_effects") or ()
         if effects:
             kwargs["enemy_effects"] = effects
@@ -1492,9 +1516,32 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if entry["score"] > max_entry["score"]:
                 max_entry = entry
         pre_search = baseline_eval if max_entry["score"] <= baseline_eval["score"] else max_entry
+        validation_meta: dict[str, Any] | None = None
+        try:
+            validation_seeds = max(
+                1,
+                min(30, int(getattr(self, "battle_sim_validation_seeds", DEFAULT_LAYOUT_VALIDATION_SEEDS))),
+            )
+        except (TypeError, ValueError):
+            validation_seeds = 1
+        try:
+            validation_top_k = max(
+                1,
+                int(getattr(self, "battle_sim_validation_top_k", DEFAULT_LAYOUT_VALIDATION_TOP_K)),
+            )
+        except (TypeError, ValueError):
+            validation_top_k = 1
+        validation_reserved_evals = 0
+        if (
+            validation_seeds > 1
+            and str(pre_search["metrics"].get("wave_match") or "") == "enemy_counts"
+        ):
+            validation_reserved_evals = validation_top_k * validation_seeds
         search_meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
         chosen = pre_search
         first_search_entry = pre_search
+        search_entries: list[dict[str, Any]] = []
+        pool: list[dict[str, Any]] = list(evaluated)
         candidates_total = len(evaluated)
         search_rounds = 0
         recursive_rounds = 0
@@ -1502,7 +1549,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         recursion_error = ""
         initial_evals = candidate_evals
         search_enabled = budget_evals > 0
-        budget_evals = eval_limit - candidate_evals
+        budget_evals = max(0, eval_limit - candidate_evals - validation_reserved_evals)
         budget_seconds = search_deadline - time.monotonic()
         if search_enabled and budget_evals > 0 and budget_seconds > 0.0:
             try:
@@ -1701,6 +1748,77 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             search_meta["reason"] = "eval_limit"
         if control.interrupted():
             return {"used": False, "reason": "interrupted"}
+        if validation_seeds > 1 and str(chosen["metrics"].get("wave_match") or "") == "enemy_counts":
+            by_sig: dict[str, dict[str, Any]] = {}
+            for entry in pool:
+                sig = entry.get("sig")
+                if sig and sig not in by_sig:
+                    by_sig[sig] = entry
+            ranked = sorted(by_sig.values(), key=lambda e: e.get("score", ()), reverse=True)
+            selected_entries: list[dict[str, Any]] = []
+            selected_sigs: set[str] = set()
+            for entry in [baseline_eval, chosen, *ranked]:
+                sig = entry.get("sig")
+                if not sig or sig in selected_sigs:
+                    continue
+                selected_sigs.add(sig)
+                selected_entries.append(entry)
+                if len(selected_entries) >= validation_top_k:
+                    break
+            validated: list[dict[str, Any]] = []
+            validation_errors = 0
+            validation_evals = 0
+            for entry in selected_entries:
+                if control.interrupted():
+                    return {"used": False, "reason": "interrupted"}
+                if time.monotonic() >= search_deadline:
+                    break
+                if validation_evals + validation_seeds > validation_reserved_evals:
+                    break
+                validation_evals += validation_seeds
+                try:
+                    placed = entry.get("placed")
+                    if placed is None:
+                        placed = self._layout_candidate_placed(
+                            seat, entry["plan"], mp, expected, allowed, unit_cache
+                        )
+                    pred = self._predict_layout_candidate(
+                        placed, seat.state, seed_count=validation_seeds
+                    )
+                    validated.append({
+                        **entry,
+                        "placed": placed,
+                        "score": prediction_score(pred),
+                        "metrics": prediction_metrics(pred),
+                    })
+                except Exception:
+                    validation_errors += 1
+            validated_by_sig = {v["sig"]: v for v in validated}
+            baseline_validated = validated_by_sig.get(baseline_eval["sig"])
+            chosen_validated = validated_by_sig.get(chosen["sig"])
+            if baseline_validated is not None and chosen_validated is not None:
+                effective_counts = [int(v["metrics"].get("seed_count", 1) or 1) for v in validated]
+                if max(effective_counts) > 1:
+                    previous_chosen = chosen
+                    best = max(validated, key=lambda e: e["score"])
+                    final_chosen = best if best["score"] > baseline_validated["score"] else baseline_validated
+                    chosen = final_chosen
+                    baseline_eval = baseline_validated
+                    if current_eval is not None and current_eval["sig"] in validated_by_sig:
+                        current_eval = validated_by_sig[current_eval["sig"]]
+                    search_meta["improved"] = bool(chosen["score"] > baseline_eval["score"])
+                    validation_meta = {
+                        "seed_count": max(effective_counts),
+                        "top_k": validation_top_k,
+                        "evals": validation_evals,
+                        "before": previous_chosen["metrics"],
+                        "selected_candidate": chosen["ordinal"],
+                        "selected_changed": chosen["sig"] != previous_chosen["sig"],
+                        "candidates": [
+                            {"ordinal": v["ordinal"], "metrics": v["metrics"]} for v in validated
+                        ],
+                        "errors": validation_errors,
+                    }
         baseline_source = "current_board" if baseline_entry.get("current_board") else "engine_picked"
         picked_source = (
             "local_search" if chosen.get("source") == "local_search"
@@ -1742,6 +1860,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 result["picked_engine_batch"] = chosen.get("engine_batch")
         if current_eval is not None:
             result["current"] = current_eval["metrics"]
+        if validation_meta is not None:
+            result["validation"] = validation_meta
         return result
 
     def layout(self, seat, incoming: int | None = None):

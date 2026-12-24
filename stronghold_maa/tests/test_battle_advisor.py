@@ -92,6 +92,8 @@ def test_predict_battle_exact_wave_and_ensemble_and_threats(tmp_path: Path) -> N
     )
     assert isinstance(pred_empty, BattlePrediction)
     assert pred_empty.sim_basis == "exact_wave"
+    assert pred_empty.wave_match == "primary_key"
+    assert pred_empty.seed_count == 1
     assert pred_empty.round_num == fly_round
     assert 0.0 <= pred_empty.win_prob <= 1.0
     assert 0.0 <= pred_empty.projected_clear_prob <= 1.0
@@ -136,11 +138,132 @@ def test_predict_battle_exact_wave_and_ensemble_and_threats(tmp_path: Path) -> N
     pred_ens = advisor.predict_battle(brain.env, placed_strong, wave_enemy_key=None, round_num=6, hp=25, max_hp=25)
     assert pred_ens.sim_basis == "round_forecast_ensemble"
     assert 1 <= len(pred_ens.wave_outcomes) <= 4
+    assert pred_ens.assumptions
     d = pred_ens.to_dict()
     assert d["sim_basis"] == "round_forecast_ensemble"
     assert "expected_leaks" in d and "expected_operator_deaths" in d
+    assert "assumptions" in d and "top_leaks" in d and "operator_risks" in d
     assert all("operator_deaths" in w.to_dict() for w in pred_ens.wave_outcomes)
     assert asdict(pred_ens)["round_num"] == 6
+
+
+def test_predict_battle_matches_real_wave_by_enemy_counts_and_falls_back(tmp_path: Path) -> None:
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "frame.png")
+    brain = ctrl._get_brain("rule", "rule:auto")
+    brain.set_map("m10")
+    advisor = BattleAdvisor()
+    round_num = 8
+    groups = brain.env.catalog.waves.groups_by_round[round_num]
+
+    def wave_enemies(acts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        totals: dict[str, int] = {}
+        for act in acts:
+            totals[str(act["enemy"])] = totals.get(str(act["enemy"]), 0) + int(act["count"])
+        return [{"id": key, "count": count} for key, count in totals.items()]
+
+    first_weight, first_acts, first_boss = groups[0]
+    first_enemies = wave_enemies(first_acts)
+    pred_exact = advisor.predict_battle(
+        brain.env,
+        (),
+        wave_enemy_key=first_acts[0]["enemy"],
+        wave_enemies=first_enemies,
+        round_num=round_num,
+        hp=25,
+        max_hp=25,
+    )
+    assert pred_exact.sim_basis == "exact_wave"
+    assert pred_exact.wave_match == "enemy_counts"
+    assert len(pred_exact.wave_outcomes) == 1
+    assert pred_exact.seed_count == 3
+    assert pred_exact.wave_outcomes[0].samples == 3
+    assert pred_exact.win_prob_ci_low is not None and pred_exact.win_prob_ci_high is not None
+    assert pred_exact.assumptions == ()
+    assert pred_exact.top_leaks
+    assert sum(item.expected_leaks for item in pred_exact.top_leaks) <= pred_exact.expected_leaks + 1e-6
+    assert pred_exact.operator_risks == ()
+    pred_single = advisor.predict_battle(
+        brain.env,
+        (),
+        wave_enemy_key=first_acts[0]["enemy"],
+        wave_enemies=first_enemies,
+        round_num=round_num,
+        hp=25,
+        max_hp=25,
+        seed_count=1,
+    )
+    assert pred_single.seed_count == 1 and pred_single.win_prob_ci_low is None
+
+    # 换一组真实波次后不能被同一缓存键命中，并应解析到另一组波次。
+    first_total = sum(int(act["count"]) for act in first_acts)
+    second_acts = next(
+        acts
+        for _w, acts, _boss in groups[1:]
+        if wave_enemies(acts) != first_enemies
+        and sum(int(act["count"]) for act in acts) != first_total
+    )
+    pred_second = advisor.predict_battle(
+        brain.env,
+        (),
+        wave_enemy_key=first_acts[0]["enemy"],
+        wave_enemies=wave_enemies(second_acts),
+        round_num=round_num,
+        hp=25,
+        max_hp=25,
+    )
+    assert pred_second.wave_match == "enemy_counts"
+    assert len(pred_second.wave_outcomes) == 1
+    assert pred_second != pred_exact
+
+    # 数量对不上时不能硬套真实波次，回退到旧的“主力敌人键”匹配逻辑。
+    pred_fallback = advisor.predict_battle(
+        brain.env,
+        (),
+        wave_enemy_key=first_acts[0]["enemy"],
+        wave_enemies=[{"id": "enemy_1007_slime", "count": 999}],
+        round_num=round_num,
+        hp=25,
+        max_hp=25,
+    )
+    assert pred_fallback.wave_match in ("primary_key", "round_ensemble")
+    assert pred_fallback.sim_basis in ("exact_wave", "round_forecast_ensemble")
+    assert pred_fallback.assumptions
+
+
+def test_predict_battle_operator_death_diagnostics_match_expected_deaths(tmp_path: Path) -> None:
+    from env import UnitInst
+
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "frame.png")
+    brain = ctrl._get_brain("rule", "rule:auto")
+    brain.set_map("m10")
+    advisor = BattleAdvisor()
+    round_num = 8
+    groups = brain.env.catalog.waves.groups_by_round[round_num]
+    _weight, acts, _boss = groups[0]
+    totals: dict[str, int] = {}
+    for act in acts:
+        totals[str(act["enemy"])] = totals.get(str(act["enemy"]), 0) + int(act["count"])
+    wave_enemies = [{"id": key, "count": count} for key, count in totals.items()]
+    specs = []
+    for name in ("折光", "霜叶"):
+        op = brain.env.catalog.operators.get(name)
+        if op is not None:
+            specs.append(UnitInst(op, elite=False).to_combat_spec())
+    assert specs
+    placed = TacticalPlacer.place(
+        brain.env.map_data, specs, posture="balanced", has_flying=True
+    ).placed
+    pred = advisor.predict_battle(
+        brain.env,
+        placed,
+        wave_enemies=wave_enemies,
+        round_num=round_num,
+        hp=25,
+        max_hp=25,
+    )
+    assert pred.operator_risks
+    assert abs(sum(item.expected_deaths for item in pred.operator_risks) - pred.expected_operator_deaths) <= 0.01
+    assert all(0.0 <= item.death_rate <= 1.0 for item in pred.operator_risks)
 
 
 def test_predict_battle_boss_frontline_and_lru_cache_speed(tmp_path: Path) -> None:
