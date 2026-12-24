@@ -36,6 +36,7 @@ class Step:
 class AlphaArkTurn:
     def __init__(self, owner, brain: AlphaArkBrain, context, controller, scale, actions):
         self.owner, self.brain = owner, brain
+        self.turn_started_mono = time.monotonic()
         self.context, self.controller = context, controller
         self.k, self.actions = scale, actions
         self.actor = None
@@ -1376,6 +1377,8 @@ class AlphaArkTurn:
 
     def _reposition(self, seat):
         """Follow the original layout. A vacant legal buffer can break a cycle or turn a unit."""
+        if isinstance(seat, Seat):
+            seat.layout_control.turn_started = self.turn_started_mono
         layout = self.brain.layout(seat)
         rerank_note = format_layout_rerank_note(layout)
         if rerank_note:

@@ -2642,6 +2642,50 @@ def test_alphaark_final_reposition_board_packet_fast_swaps_and_reaims(tmp_path: 
     assert len(drag_calls) == 1 and drag_calls[0]["via"] is not None, "收起态原地改朝向必须带 via 绕行点触发拖拽"
     assert len(aim_calls) == 1
 
+@pytest.mark.parametrize("change", [
+    {"round": 3}, {"is_battle": True, "is_rest_phase": False}, {"is_ready": True},
+    {"units": [{"col": 2, "row": 1, "name": "折桠", "facing": "right"}]},
+    {"map_id": "m03"}, {},
+])
+def test_alphaark_packet_rechecks_board_after_simulation(tmp_path, change):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    payload = {"round": 2, "money": 0, "level": 1, "hp": 25, "map_id": "m01",
+               "is_rest_phase": True, "roster_known": True,
+               "units": [{"col": 1, "row": 1, "name": "折桠", "facing": "right"}]}
+    events = [
+        PacketEvent(seq=1, ts=1.0, kind="round_sync", payload={"round": 1}),
+        PacketEvent(seq=3, ts=3.0, kind="round_sync", payload={**payload, **change}),
+    ]
+    source = SimpleNamespace(
+        poll_events=lambda timeout: events,
+        status=lambda: PacketIngestStatus(state="listening", source_kind="passive_sniffer"),
+    )
+    seat = SimpleNamespace(state={"round": 2, "board": [{"uid": 1, "cell": [1, 1], "dir": "right"}]})
+    brain = SimpleNamespace(
+        is_alphaark=True, observe=lambda owner, st: seat,
+        layout=lambda seat: {"plan": [], "sim_rerank": {"used": True}},
+    )
+    actor = Mock()
+    pf = PacketFastController(source, owner=_make_controller(tmp_path), brain=brain, actor=actor)
+    pf._consume_events([PacketEvent(seq=2, ts=2.0, kind="round_sync", payload=payload)])
+    first_start = pf.state.round_started_mono
+    _, ok, paused = pf._reposition_alphaark_board_packet_fast(
+        pf.state.to_live_screen_state(), [], dry_run=False, ack_retries=0, pause_on_timeout=False,
+        stop_event=None, on_status=None,
+    )
+    assert ok is (not change)
+    assert not paused
+    assert pf.trace.degraded_reason == ("phase_changed" if change else "")
+    assert not actor.method_calls
+    assert pf.state.last_seq == 3
+    if not change:
+        assert pf.state.round_started_mono == first_start
+    else:
+        assert not pf._alphaark_layout_seen
+
+
 def test_alphaark_final_reposition_is_idempotent_for_same_board(tmp_path: Path) -> None:
     """回归测试：外层等待/暂停循环重复进入休整回合时，同一棋盘的终局站位只能规划并执行一次。"""
     from types import SimpleNamespace

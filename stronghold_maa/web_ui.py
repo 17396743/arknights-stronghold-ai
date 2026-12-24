@@ -693,6 +693,7 @@ class StrongholdWebController:
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
             "click_inspect_uncertain": True,
+            "battle_sim_rerank": True,
             "board_verify_mode": "full",
             "equip_priority_ops": [],
             "pending_commands": [],
@@ -716,6 +717,7 @@ class StrongholdWebController:
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
+                    state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
                     state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
                     pri = raw.get("equip_priority_ops")
@@ -744,6 +746,7 @@ class StrongholdWebController:
                 "auto_pick_reward",
                 "auto_pick_strategy",
                 "click_inspect_uncertain",
+                "battle_sim_rerank",
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
@@ -779,6 +782,8 @@ class StrongholdWebController:
             self.append_log("info", f"🃏 2/3 开局自动识图选策略：{'已开启' if st['auto_pick_strategy'] else '已关闭（改为手选）'}")
         elif "click_inspect_uncertain" in patch:
             self.append_log("info", f"🔍 识别不清时点击详情栏查名：{'已开启' if st['click_inspect_uncertain'] else '已关闭'}")
+        elif "battle_sim_rerank" in patch:
+            self.append_log("info", "AlphaArk 原版战斗推演摆位" + ("已开启" if st["battle_sim_rerank"] else "已关闭"))
         elif "board_verify_mode" in patch:
             self.append_log(
                 "info",

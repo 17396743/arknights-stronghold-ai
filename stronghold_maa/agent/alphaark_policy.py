@@ -33,6 +33,8 @@ from .alphaark_sim_rerank import (
     DEFAULT_LAYOUT_SEARCH_EVALS,
     DEFAULT_LAYOUT_SEARCH_ROUNDS,
     DEFAULT_LAYOUT_SEARCH_SECONDS,
+    COOP_LAYOUT_EVALS,
+    LayoutControl,
     prediction_metrics,
     prediction_score,
 )
@@ -134,6 +136,7 @@ class Seat:
     pieces: dict[int, dict] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     unknown_board: set[tuple[int, int]] = field(default_factory=set)
+    layout_control: LayoutControl = field(default_factory=LayoutControl, repr=False, compare=False)
 
     def identity(self, uid: int) -> dict:
         if uid not in self.pieces:
@@ -908,6 +911,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
         seat = Seat(q)
+        seat.layout_control = LayoutControl(
+            read_control=getattr(owner, "read_manual_control", None),
+            is_coop=(getattr(e, "difficulty_mode", "") == "mode_multi_abyss"
+                     or getattr(owner, "_play_mode", "") == "coop"),
+        )
         self._read_roster(seat, owner, locked)
         self._read_shop(seat, st)
         q.update(froze=self.froze, fielded=sorted(self.fielded), benched=sorted(self.benched),
@@ -1113,6 +1121,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             except Exception:
                 return None
             if sig in tried_sigs:
+                return None
+            if seat.layout_control.interrupted():
+                reason = "interrupted"
+                stop = True
                 return None
             if time.monotonic() >= deadline:
                 reason = "time_limit"
@@ -1336,10 +1348,30 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             meta["error"] = first_error[:200]
         return best, search_entries, meta
 
-    def _rerank_layout_candidates(self, seat, reply, mp):
+    def _rerank_layout_candidates(self, seat, reply, mp, *, started):
         raw_candidates = reply.get("candidates")
         if not isinstance(raw_candidates, list) or not raw_candidates:
             return {"used": False, "reason": "no_candidates"}
+        control = seat.layout_control
+        if control.interrupted(force=True):
+            return {"used": False, "reason": "disabled"}
+        try:
+            budget_evals = int(getattr(self, "battle_sim_search_evals", DEFAULT_LAYOUT_SEARCH_EVALS))
+            budget_seconds = float(getattr(self, "battle_sim_search_seconds", DEFAULT_LAYOUT_SEARCH_SECONDS))
+        except (TypeError, ValueError):
+            budget_evals, budget_seconds = 0, 0.0
+        if budget_seconds <= 0:
+            return {"used": False, "reason": "disabled"}
+        # Start the clock before the first prediction. Zero local-search steps
+        # still allows the original candidate comparison.
+        search_deadline = control.deadline(seat.state.get("round"), started, budget_seconds)
+        if time.monotonic() >= search_deadline:
+            reserve = control.is_coop and control.turn_started is not None and search_deadline <= started
+            return {"used": False, "reason": "coop_reserve" if reserve else "engine_time"}
+        eval_limit = budget_evals if budget_evals > 0 else DEFAULT_LAYOUT_SEARCH_EVALS
+        if control.is_coop:
+            eval_limit = min(eval_limit, COOP_LAYOUT_EVALS)
+        candidate_evals = 0
         original_plan = reply.get("plan")
         try:
             original_sig = self._layout_plan_signature(original_plan or ())
@@ -1402,11 +1434,19 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         evaluated = []
         errors = 0
         first_error = ""
-        for entry in entries:
+        # Score the actual board first even if it was appended after 16 plans.
+        # Keep the original ordinal order in diagnostics and tie breaking.
+        order = {e["sig"]: i for i, e in enumerate(entries)}
+        for entry in sorted(entries, key=lambda e: (e is not baseline_entry, e is not original_entry)):
+            if control.interrupted():
+                return {"used": False, "reason": "interrupted"}
+            if candidate_evals >= eval_limit or time.monotonic() >= search_deadline:
+                break
             try:
                 placed = self._layout_candidate_placed(
                     seat, entry["plan"], mp, expected, allowed, unit_cache
                 )
+                candidate_evals += 1
                 pred = self._predict_layout_candidate(placed, seat.state)
             except Exception as exc:
                 errors += 1
@@ -1419,7 +1459,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 "score": prediction_score(pred),
                 "metrics": prediction_metrics(pred),
             })
+        evaluated.sort(key=lambda entry: order[entry["sig"]])
         if len(evaluated) < 2:
+            if (evaluated and evaluated[0].get("current_board") and len(entries) > 1
+                    and (candidate_evals >= eval_limit or time.monotonic() >= search_deadline)):
+                # There was no time to prove any move better than the live board.
+                reply["plan"] = current_plan
+                reply["picked"] = None
+                return {"used": False, "reason": "current_only"}
             result: dict[str, Any] = {
                 "used": False,
                 "reason": "prediction_failed" if errors else "not_enough_candidates",
@@ -1443,11 +1490,6 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if entry["score"] > max_entry["score"]:
                 max_entry = entry
         pre_search = baseline_eval if max_entry["score"] <= baseline_eval["score"] else max_entry
-        try:
-            budget_evals = int(getattr(self, "battle_sim_search_evals", DEFAULT_LAYOUT_SEARCH_EVALS))
-            budget_seconds = float(getattr(self, "battle_sim_search_seconds", DEFAULT_LAYOUT_SEARCH_SECONDS))
-        except (TypeError, ValueError):
-            budget_evals, budget_seconds = 0, 0.0
         search_meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
         chosen = pre_search
         first_search_entry = pre_search
@@ -1456,8 +1498,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         recursive_rounds = 0
         recursion_stop = ""
         recursion_error = ""
-        if budget_evals > 0 and budget_seconds > 0.0:
-            search_deadline = time.monotonic() + budget_seconds
+        initial_evals = candidate_evals
+        search_enabled = budget_evals > 0
+        budget_evals = eval_limit - candidate_evals
+        budget_seconds = search_deadline - time.monotonic()
+        if search_enabled and budget_evals > 0 and budget_seconds > 0.0:
             try:
                 chosen, search_entries, search_meta = self._search_layout_candidates(
                     seat, evaluated, pre_search,
@@ -1485,6 +1530,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 base_seed = int((seat.state or {}).get("seed") or 0)
             except (TypeError, ValueError):
                 base_seed = 0
+            if control.is_coop:
+                max_rounds = 1  # Avoid a second blocking engine call in a timed turn.
             last_round_meta = search_meta
             total_search_evals = int(search_meta.get("evals", 0) or 0)
             while (
@@ -1494,6 +1541,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             ):
                 remaining_evals = budget_evals - total_search_evals
                 remaining_seconds = search_deadline - time.monotonic()
+                if control.interrupted():
+                    return {"used": False, "reason": "interrupted"}
                 if remaining_evals <= 0 or remaining_seconds <= 0.25:
                     recursion_stop = "no_budget"
                     break
@@ -1538,6 +1587,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 fresh_errors = 0
                 fresh_first_error = ""
                 for pos, raw in enumerate(raw_fresh):
+                    if control.interrupted():
+                        return {"used": False, "reason": "interrupted"}
+                    if time.monotonic() >= search_deadline or total_search_evals >= budget_evals:
+                        break
                     if not isinstance(raw, dict) or not isinstance(raw.get("plan"), list):
                         continue
                     try:
@@ -1551,6 +1604,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         placed = self._layout_candidate_placed(
                             seat, raw["plan"], mp, expected, allowed, unit_cache
                         )
+                        budget_evals -= 1
+                        candidate_evals += 1
                         pred = self._predict_layout_candidate(placed, seat.state)
                     except Exception as exc:
                         fresh_errors += 1
@@ -1587,14 +1642,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 candidates_total += len(fresh_entries)
                 remaining_evals = budget_evals - total_search_evals
                 remaining_seconds = search_deadline - time.monotonic()
-                if remaining_evals <= 0 or remaining_seconds <= 0.0:
-                    recursion_stop = "no_budget"
-                    break
                 previous_best = chosen
                 round_start = previous_best
                 for entry in fresh_entries:
                     if entry["score"] > round_start["score"]:
                         round_start = entry
+                if remaining_evals <= 0 or remaining_seconds <= 0.0:
+                    chosen = round_start
+                    recursion_stop = "no_budget"
+                    break
                 recursive_rounds = next_batch
                 try:
                     chosen, round_search_entries, round_meta = self._search_layout_candidates(
@@ -1637,6 +1693,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if recursion_error:
                     aggregated["recursive_error"] = recursion_error[:200]
                 search_meta = aggregated
+        elif budget_seconds <= 0.0:
+            search_meta["reason"] = "time_limit"
+        elif search_enabled and budget_evals <= 0:
+            search_meta["reason"] = "eval_limit"
+        if control.interrupted():
+            return {"used": False, "reason": "interrupted"}
         baseline_source = "current_board" if baseline_entry.get("current_board") else "engine_picked"
         picked_source = (
             "local_search" if chosen.get("source") == "local_search"
@@ -1653,6 +1715,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         result = {
             "used": True,
             "candidates": candidates_total,
+            "initial_evals": initial_evals,
+            "candidate_evals": candidate_evals,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
             "current_included": current_eval is not None,
             "baseline_source": baseline_source,
             "original_candidate": baseline_eval["ordinal"],
@@ -1695,6 +1760,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 match_identical=True,
                 incremental_field=True,
             )
+        started = time.monotonic()
         reply = self.runner.request("layout", q)
         expected = {incoming} if incoming is not None else {p["uid"] for p in q["board"]}
         occupied = {tuple(p["cell"]) for p in q["board"]} if incoming is not None else set()
@@ -1703,7 +1769,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_layout_rerank = None
         if incoming is None and self.variant == ID and self.enable_battle_sim_rerank:
             try:
-                meta = self._rerank_layout_candidates(seat, reply, mp)
+                meta = self._rerank_layout_candidates(seat, reply, mp, started=started)
             except Exception as exc:
                 meta = {
                     "used": False,

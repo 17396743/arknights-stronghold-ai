@@ -282,6 +282,116 @@ def _fake_battle_prediction_values(*, win=0.0, leaks=2.0, hp_loss=2.0, killed=8,
     )
 
 
+def _timed_layout(demo, monkeypatch, *, coop=False):
+    o, brain, runner, st, _ = demo
+    if coop:
+        o._play_mode = "coop"
+    ctl = {"battle_sim_rerank": True}
+    monkeypatch.setattr(o, "read_manual_control", lambda: dict(ctl))
+    seat = brain.observe(o, st)
+    current, flipped, _ = _layout_candidates(seat)
+    runner.plan = flipped
+    runner.candidates = [dict(index=0, plan=flipped, picked=True)]
+    return brain, runner, seat, current, ctl
+
+
+def test_layout_legacy_engine_skips_simulation(demo, monkeypatch):
+    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch)
+    runner.candidates.clear()
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: pytest.fail("old runner"))
+    result = brain.layout(seat)
+    assert result["plan"] == runner.plan
+    assert result["sim_rerank"] == {"used": False, "reason": "no_candidates"}
+
+
+def test_layout_toggle_is_read_at_decision_time(demo, monkeypatch):
+    brain, runner, seat, current, ctl = _timed_layout(demo, monkeypatch)
+    predict = Mock(return_value=_fake_battle_prediction(good=True))
+    monkeypatch.setattr(brain, "_predict_layout_candidate", predict)
+    ctl["battle_sim_rerank"] = False
+    off = brain.layout(seat)
+    assert not off["sim_rerank"]["used"] and off["plan"] == runner.plan
+    predict.assert_not_called()
+    ctl["battle_sim_rerank"] = True
+    on = brain.layout(seat)
+    assert on["sim_rerank"]["used"] and on["plan"] == current
+    assert predict.call_count == 2
+
+
+def test_layout_coop_reserves_ready_time(demo, monkeypatch):
+    import time
+    from agent.coop_support import coop_turn_prep_limit_sec
+    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch, coop=True)
+    assert seat.layout_control.is_coop
+    seat.layout_control.turn_started = time.monotonic() - coop_turn_prep_limit_sec(seat.state["round"]) + 9
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: pytest.fail("out of prep time"))
+    result = brain.layout(seat)
+    assert result["sim_rerank"]["reason"] == "coop_reserve"
+    assert result["plan"] == runner.plan
+
+
+@pytest.mark.parametrize("coop,seconds", [(False, 10.0), (True, 1.0)])
+def test_layout_clock_includes_initial_scoring(demo, monkeypatch, coop, seconds):
+    from agent import alphaark_sim_rerank, alphaark_policy
+    brain, runner, seat, current, _ = _timed_layout(demo, monkeypatch, coop=coop)
+    calls = []
+    now = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(alphaark_sim_rerank, "time", clock)
+    monkeypatch.setattr(alphaark_policy, "time", clock)
+
+    def slow_prediction(placed, state):
+        calls.append(placed)
+        now[0] += seconds + 0.01
+        return _fake_battle_prediction(good=False)
+
+    monkeypatch.setattr(brain, "_predict_layout_candidate", slow_prediction)
+    result = brain.layout(seat)
+    assert len(calls) == 1
+    assert result["plan"] == current and result["plan"] != runner.plan
+    assert result["sim_rerank"]["reason"] == "current_only"
+
+
+def test_layout_coop_clock_includes_native_generation(demo, monkeypatch):
+    from agent import alphaark_policy, alphaark_sim_rerank
+    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch, coop=True)
+    now = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(alphaark_sim_rerank, "time", clock)
+    monkeypatch.setattr(alphaark_policy, "time", clock)
+    request = runner.request
+
+    def delayed_engine(*args, **kwargs):
+        now[0] += 1.02
+        return request(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "request", delayed_engine)
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: pytest.fail("no time left"))
+    result = brain.layout(seat)
+    assert result["plan"] == runner.plan
+    assert result["sim_rerank"]["reason"] == "engine_time"
+
+
+def test_layout_coop_limits_search_and_does_not_resample(demo, monkeypatch):
+    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch, coop=True)
+    predict = Mock(return_value=_fake_battle_prediction(good=False))
+    monkeypatch.setattr(brain, "_predict_layout_candidate", predict)
+    result = brain.layout(seat)
+    assert result["sim_rerank"]["used"]
+    assert 2 <= predict.call_count <= 40
+    assert runner._layout_requests == 1
+
+
+def test_layout_responds_to_stop_during_search(demo, monkeypatch):
+    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch)
+    predict = Mock(return_value=_fake_battle_prediction(good=False))
+    monkeypatch.setattr(brain, "_predict_layout_candidate", predict)
+    seat.layout_control.stopped = lambda: predict.call_count >= 3
+    result = brain.layout(seat)
+    assert result["sim_rerank"]["reason"] == "interrupted"
+    assert result["plan"] == runner.plan and predict.call_count == 3
+
+
 def test_layout_reranks_candidates_with_battle_simulation(demo, monkeypatch):
     from agent.alphaark_sim_rerank import format_layout_rerank_note
     from agent.battle_advisor import BattleAdvisor
@@ -309,6 +419,7 @@ def test_layout_reranks_candidates_with_battle_simulation(demo, monkeypatch):
     assert layout["sim_rerank"]["used"] is True
     assert layout["sim_rerank"]["changed"] is True
     assert layout["sim_rerank"]["candidates"] == 2
+    assert "推演用时" in format_layout_rerank_note(layout)
     assert layout["sim_rerank"]["original_candidate"] == 1
     assert layout["sim_rerank"]["picked_candidate"] == 2
     assert layout["sim_rerank"]["original"]["expected_leaks"] == 2.0
@@ -619,7 +730,9 @@ def test_layout_rerank_recurses_with_fresh_loop_candidates(demo, monkeypatch):
     assert meta["search"]["improved"] is True
     assert meta["search"]["recursive_stop"] == "perfect"
     assert len(search_budgets) == 2
-    assert search_budgets[0] == {"max_evals": 400, "max_seconds": 10.0}
+    assert meta["initial_evals"] == meta["candidate_evals"] - 1
+    assert search_budgets[0]["max_evals"] == 400 - meta["initial_evals"]
+    assert 0.0 < search_budgets[0]["max_seconds"] <= 10.0
     assert 0 < search_budgets[1]["max_evals"] < 400
     assert 0.0 < search_budgets[1]["max_seconds"] <= 10.0
     layout_states = [state for op, state in r.calls if op == "layout"]

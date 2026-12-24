@@ -22,6 +22,28 @@ def workbench(tmp_path, live_server_factory, qt_browser, monkeypatch):
     assert not qt_browser.console_errors
 
 
+def test_alphaark_battle_sim_setting_survives_reload(workbench):
+    page, controller = workbench
+    assert page.click("#openSettings")
+    page.wait_for("byId('settingsDialog').open && byId('chkBattleSimRerank').checked")
+    assert page.click("#chkBattleSimRerank")
+    page.wait_for("!byId('chkBattleSimRerank').checked")
+    # Wait for the POST to reach the controller, not only the browser's native checkbox update.
+    deadline = time.monotonic() + 5
+    while controller.get_manual_control()["battle_sim_rerank"] and time.monotonic() < deadline:
+        page.pump_events(50)
+    assert not controller.get_manual_control()["battle_sim_rerank"]
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && !byId('chkBattleSimRerank').checked")
+    assert page.click("#openSettings")
+    page.wait_for("byId('settingsDialog').open")
+    assert page.click("#chkBattleSimRerank")
+    deadline = time.monotonic() + 5
+    while not controller.get_manual_control()["battle_sim_rerank"] and time.monotonic() < deadline:
+        page.pump_events(50)
+    assert controller.get_manual_control()["battle_sim_rerank"]
+
+
 def test_license_and_source_in_settings(workbench):
     page, _ = workbench
     assert not page.eval_js("byId('settingsDialog').open")

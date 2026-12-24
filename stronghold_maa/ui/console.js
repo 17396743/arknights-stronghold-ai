@@ -618,6 +618,7 @@ function applyManualState(mc) {
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
+  setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
   setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");
   const inp = byId("inpEquipPriority");
   if (inp && document.activeElement !== inp && !equipPrioritySynced) {

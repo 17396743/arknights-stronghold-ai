@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import threading
 import time
@@ -193,6 +194,7 @@ class PacketMatchState:
     strategy_update_seq: int = 0
     banned_core_seq: int = 0
     banned_add_seq: int = 0
+    round_started_mono: float | None = field(default=None, repr=False, compare=False)
 
     def reset_for_new_match(self) -> None:
         """新一局开始（msg=300、开局前禁池 802/prematch 或回合由 >=2 回落至 R1）时清空上一局局内与跨局状态，
@@ -200,6 +202,7 @@ class PacketMatchState:
         并将 roster_known 复位为 False 以保持名册缺失保护。"""
         self.match_epoch += 1
         self.round_num = None
+        self.round_started_mono = None
         self.is_rest_phase = False
         self.is_ready = False
         self.is_battle = False
@@ -381,6 +384,8 @@ class PacketMatchState:
                 if rv is not None:
                     clamped_r = max(1, min(15, rv))
                     if allow_round_regress or self.round_num is None or clamped_r >= self.round_num:
+                        if clamped_r != self.round_num:
+                            self.round_started_mono = time.monotonic()
                         self.round_num = clamped_r
                     break
         for bname, attr in (
@@ -2792,8 +2797,12 @@ class PacketFastController:
                 # 本回合这个棋盘（含位置/朝向/装备）已经规划过；等待人工就绪等外层循环
                 # 再次进入时直接跳过，避免模型在几套近优站位间反复换位。
                 return st, True, False
+            control = getattr(seat, "layout_control", None)
+            if control is not None:
+                control.turn_started = self.state.round_started_mono
+                control.stopped = stop_event.is_set if stop_event is not None else None
+            before = deepcopy((self.state.board_units, self.state.summon_board_cells, self.state.map_id))
             layout = self.brain.layout(seat)
-            seen.add(board_sig)
             rerank_note = format_layout_rerank_note(layout)
             if rerank_note and on_status is not None:
                 on_status(rerank_note)
@@ -2810,6 +2819,32 @@ class PacketFastController:
                 on_status(f"[抓包摆位跳过] AlphaArk 终局站位规划未触发: {exc}")
             return st, True, False
 
+        # The packet reader can queue a phase transition or manual board edit
+        # while the simulator is busy. Never drag or ready using the old board.
+        rerank = layout.get("sim_rerank") or {}
+        if rerank and rerank.get("reason") != "no_candidates":
+            if stop_event is not None and stop_event.is_set():
+                return st, True, False
+            try:
+                for ev in self.source.poll_events(timeout=0.0):
+                    if ev.seq > self.state.last_seq:
+                        self._consume_events([ev])
+                if self._check_source_unreadable() is not None:
+                    return st, False, False
+            except Exception as exc:
+                self.trace.degraded_reason = "phase_changed"
+                if on_status is not None:
+                    on_status(f"[抓包摆位] 推演后无法核对局面，未执行换位或就绪（{exc}）")
+                return st, False, False
+            state = self.state
+            if ((state.match_epoch, state.round_num) != turn or not state.is_rest_phase
+                    or state.is_ready or state.is_battle or state.in_promo_pick
+                    or before != (state.board_units, state.summon_board_cells, state.map_id)):
+                self.trace.degraded_reason = "phase_changed"
+                if on_status is not None:
+                    on_status("[抓包摆位] 推演期间局面已变化，取消当前计划并重新读盘")
+                return st, False, False
+        seen.add(board_sig)
         plan = list(layout.get("plan") or ())
         if not plan:
             return st, True, False

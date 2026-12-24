@@ -1,12 +1,57 @@
 """Current-round battle-simulation scoring helpers for AlphaArk layout candidates."""
 from __future__ import annotations
 
-from typing import Any, Mapping
+from dataclasses import dataclass, field
+import time
+from typing import Any, Callable, Mapping
+
+from .coop_support import COOP_SKIP_REPOSITION_REMAINING_SEC, coop_turn_prep_limit_sec
 
 
 DEFAULT_LAYOUT_SEARCH_EVALS = 400
 DEFAULT_LAYOUT_SEARCH_SECONDS = 10.0
 DEFAULT_LAYOUT_SEARCH_ROUNDS = 2
+COOP_LAYOUT_SECONDS = 1.0
+COOP_LAYOUT_EVALS = 40
+
+
+@dataclass
+class LayoutControl:
+    """Per-observation controls. Never send callbacks or timestamps to the runner."""
+
+    read_control: Callable[[], Mapping[str, Any]] | None = None
+    is_coop: bool = False
+    turn_started: float | None = None
+    stopped: Callable[[], bool] | None = None
+    _next_check: float = field(default=0.0, init=False)
+    _interrupted: bool = field(default=False, init=False)
+
+    def interrupted(self, *, force: bool = False) -> bool:
+        if self.stopped is not None and self.stopped():
+            return True
+        if self.read_control is None:
+            return False
+        now = time.monotonic()
+        if force or now >= self._next_check:
+            self._next_check = now + 0.1
+            control = self.read_control()
+            self._interrupted = bool(
+                control.get("paused") or control.get("pending_commands")
+                or control.get("battle_sim_rerank", True) is not True
+            )
+        return self._interrupted
+
+    def deadline(self, round_num: int, started: float, seconds: float) -> float:
+        # Include the initial engine request. Stop starting new predictions a
+        # little early because a combat already running cannot be interrupted.
+        budget = min(COOP_LAYOUT_SECONDS, seconds) if self.is_coop else seconds
+        limit = started + budget - min(0.1, budget * 0.1)
+        if not self.is_coop:
+            return limit
+        if self.turn_started is not None:
+            reserve_at = self.turn_started + coop_turn_prep_limit_sec(round_num) - COOP_SKIP_REPOSITION_REMAINING_SEC
+            limit = min(limit, reserve_at)
+        return limit
 
 
 def _outcome_averages(pred: Any) -> tuple[float, float]:
@@ -59,7 +104,13 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
         return ""
     if not meta.get("used"):
         reason = str(meta.get("reason") or "").strip()
-        if reason and reason != "no_candidates":
+        if reason == "current_only":
+            return "[AlphaArk 战斗推演] 推演预算已用完，保留当前阵型"
+        if reason == "engine_time":
+            return "[AlphaArk 战斗推演] 生成候选已用完推演预算，沿用引擎摆位"
+        if reason == "coop_reserve":
+            return "[AlphaArk 战斗推演] 联机整备时间不足，跳过推演并预留就绪时间"
+        if reason and reason not in {"no_candidates", "disabled", "interrupted"}:
             detail = str(meta.get("error") or "").strip()
             suffix = f"（{detail[:160]}）" if detail else ""
             return f"[AlphaArk 战斗推演] 重排未启用：{reason}{suffix}"
@@ -133,6 +184,8 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
         head += f"，局部搜索 {search_evals} 次"
         if search_rounds > 1:
             head += f"（{search_rounds} 轮）"
+    if isinstance(meta.get("elapsed_ms"), int):
+        head += f"，推演用时 {meta['elapsed_ms']} 毫秒"
     steps = []
     if current is not None:
         steps.append("当前阵 " + _fmt(current))

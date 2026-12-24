@@ -1980,6 +1980,7 @@ class StrongholdAgentController:
         "auto_pick_reward": True,
         "auto_pick_strategy": True,
         "click_inspect_uncertain": True,
+        "battle_sim_rerank": True,
         "board_verify_mode": BOARD_VERIFY_MODE_FULL,
         "equip_priority_ops": [],
         "pending_commands": [],
@@ -7183,6 +7184,7 @@ class StrongholdAgentController:
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
+                    state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
@@ -14051,6 +14053,7 @@ class StrongholdAgentController:
             from agent.alphaark_live import AlphaArkTurn
             from agent.alphaark_runtime import AlphaArkError
             alpha = AlphaArkTurn(self, brain, context, controller, ui_scale, actions_taken)
+            alpha.turn_started_mono = turn_started_mono
             alpha_error_cls = AlphaArkError
             raw_max_act = cfg.get("max_actions_per_round")
             if raw_max_act is None or int(raw_max_act) == 28:
