@@ -33,7 +33,6 @@ from .alphaark_sim_rerank import (
     DEFAULT_LAYOUT_SEARCH_EVALS,
     DEFAULT_LAYOUT_SEARCH_ROUNDS,
     DEFAULT_LAYOUT_SEARCH_SECONDS,
-    COOP_LAYOUT_EVALS,
     LayoutControl,
     prediction_metrics,
     prediction_score,
@@ -1373,8 +1372,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             reserve = control.is_coop and control.turn_started is not None and search_deadline <= started
             return {"used": False, "reason": "coop_reserve" if reserve else "engine_time"}
         eval_limit = budget_evals if budget_evals > 0 else DEFAULT_LAYOUT_SEARCH_EVALS
-        if control.is_coop:
-            eval_limit = min(eval_limit, COOP_LAYOUT_EVALS)
+        eval_limit = min(eval_limit, control.search_limits()[0])
         candidate_evals = 0
         original_plan = reply.get("plan")
         try:
@@ -1721,6 +1719,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             "candidates": candidates_total,
             "initial_evals": initial_evals,
             "candidate_evals": candidate_evals,
+            "level": control.level,
+            "eval_limit": eval_limit,
             "elapsed_ms": round((time.monotonic() - started) * 1000),
             "current_included": current_eval is not None,
             "baseline_source": baseline_source,

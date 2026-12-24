@@ -318,10 +318,49 @@ def test_layout_toggle_is_read_at_decision_time(demo, monkeypatch):
     assert predict.call_count == 2
 
 
-def test_layout_coop_reserves_ready_time(demo, monkeypatch):
+@pytest.mark.parametrize("coop,level,eval_limit,seconds", [
+    (False, "auto", 400, 10), (True, "auto", 40, 1), (False, "fast", 40, 1),
+    (True, "balanced", 160, 4), (False, "balanced", 160, 4), (True, "deep", 400, 10),
+    (True, "unknown", 40, 1),
+])
+def test_layout_levels_bound_initial_and_local_predictions(demo, monkeypatch, coop, level, eval_limit, seconds):
+    from agent import alphaark_policy, alphaark_sim_rerank
+    brain, runner, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=coop)
+    seat.layout_control.turn_started = 100.0
+    ctl["battle_sim_level"] = level
+    clock = SimpleNamespace(monotonic=lambda: 100.0)
+    monkeypatch.setattr(alphaark_sim_rerank, "time", clock)
+    monkeypatch.setattr(alphaark_policy, "time", clock)
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: _fake_battle_prediction(good=False))
+    budgets = []
+
+    def search(seat, evaluated, best, **limits):
+        budgets.append(limits)
+        return best, [], {"used": True, "evals": 0, "reason": "time_limit"}
+
+    monkeypatch.setattr(brain, "_search_layout_candidates", search)
+    result = brain.layout(seat)
+    meta = result["sim_rerank"]
+    assert meta["eval_limit"] == eval_limit
+    assert len(budgets) == 1 and runner._layout_requests == 1
+    assert budgets[0]["max_evals"] + meta["candidate_evals"] == eval_limit
+    assert seconds - 0.2 < budgets[0]["max_seconds"] <= seconds
+    assert f"上限 {eval_limit} 次" in alphaark_sim_rerank.format_layout_rerank_note(result)
+
+
+def test_layout_deep_coop_without_turn_clock_uses_short_budget(demo, monkeypatch):
+    brain, _, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=True)
+    ctl["battle_sim_level"] = "deep"
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: _fake_battle_prediction(good=True))
+    assert brain.layout(seat)["sim_rerank"]["eval_limit"] == 40
+
+
+@pytest.mark.parametrize("level", ["auto", "deep"])
+def test_layout_coop_reserves_ready_time(demo, monkeypatch, level):
     import time
     from agent.coop_support import coop_turn_prep_limit_sec
-    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch, coop=True)
+    brain, runner, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=True)
+    ctl["battle_sim_level"] = level
     assert seat.layout_control.is_coop
     seat.layout_control.turn_started = time.monotonic() - coop_turn_prep_limit_sec(seat.state["round"]) + 9
     monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: pytest.fail("out of prep time"))

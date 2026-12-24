@@ -633,6 +633,16 @@ function applyManualState(mc) {
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
   setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
+  const simLevel = byId("selBattleSimLevel");
+  if (simLevel) {
+    const level = mc.battle_sim_level || "auto";
+    const disabled = mc.battle_sim_rerank === false;
+    if (simLevel.value !== level || simLevel.disabled !== disabled) {
+      simLevel.value = level;
+      simLevel.disabled = disabled;
+      syncCustomSelect(simLevel);
+    }
+  }
   setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");
   const inp = byId("inpEquipPriority");
   if (inp && document.activeElement !== inp && !equipPrioritySynced) {

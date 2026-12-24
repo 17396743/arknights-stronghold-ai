@@ -13,6 +13,11 @@ DEFAULT_LAYOUT_SEARCH_SECONDS = 10.0
 DEFAULT_LAYOUT_SEARCH_ROUNDS = 2
 COOP_LAYOUT_SECONDS = 1.0
 COOP_LAYOUT_EVALS = 40
+LEVEL_LABELS = {"auto": "自动", "fast": "快速", "balanced": "均衡", "deep": "深入"}
+
+
+def normalize_battle_sim_level(value: Any) -> str:
+    return value if isinstance(value, str) and value in LEVEL_LABELS else "auto"
 
 
 @dataclass
@@ -23,6 +28,7 @@ class LayoutControl:
     is_coop: bool = False
     turn_started: float | None = None
     stopped: Callable[[], bool] | None = None
+    level: str = field(default="auto", init=False)
     _next_check: float = field(default=0.0, init=False)
     _interrupted: bool = field(default=False, init=False)
 
@@ -35,16 +41,27 @@ class LayoutControl:
         if force or now >= self._next_check:
             self._next_check = now + 0.1
             control = self.read_control()
+            if force:
+                # Freeze the budget for this layout only. Pause/disable still take effect mid-search.
+                self.level = normalize_battle_sim_level(control.get("battle_sim_level"))
             self._interrupted = bool(
                 control.get("paused") or control.get("pending_commands")
                 or control.get("battle_sim_rerank", True) is not True
             )
         return self._interrupted
 
+    def search_limits(self) -> tuple[int, float]:
+        # Without a reliable round clock keep the short cooperative budget.
+        if self.level == "fast" or (self.is_coop and (self.level == "auto" or self.turn_started is None)):
+            return COOP_LAYOUT_EVALS, COOP_LAYOUT_SECONDS
+        if self.level == "balanced":
+            return 160, 4.0
+        return DEFAULT_LAYOUT_SEARCH_EVALS, DEFAULT_LAYOUT_SEARCH_SECONDS
+
     def deadline(self, round_num: int, started: float, seconds: float) -> float:
         # Include the initial engine request. Stop starting new predictions a
         # little early because a combat already running cannot be interrupted.
-        budget = min(COOP_LAYOUT_SECONDS, seconds) if self.is_coop else seconds
+        budget = min(self.search_limits()[1], seconds)
         limit = started + budget - min(0.1, budget * 0.1)
         if not self.is_coop:
             return limit
@@ -184,6 +201,9 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
         head += f"，局部搜索 {search_evals} 次"
         if search_rounds > 1:
             head += f"（{search_rounds} 轮）"
+    if isinstance(meta.get("eval_limit"), int):
+        label = LEVEL_LABELS[normalize_battle_sim_level(meta.get("level"))]
+        head += f"，{label}档上限 {meta['eval_limit']} 次"
     if isinstance(meta.get("elapsed_ms"), int):
         head += f"，推演用时 {meta['elapsed_ms']} 毫秒"
     steps = []

@@ -1002,12 +1002,19 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             root = _prepare_temp_root(td)
             ctrl = StrongholdWebController(root_dir=root)
             self.assertIs(ctrl.get_manual_control()["battle_sim_rerank"], True)
+            self.assertEqual(ctrl.get_manual_control()["battle_sim_level"], "auto")
+            for level in ("fast", "balanced", "deep"):
+                self.assertEqual(ctrl.update_manual_control({"battle_sim_level": level})[2]["battle_sim_level"], level)
             ok, _, state = ctrl.update_manual_control({"battle_sim_rerank": False})
             self.assertTrue(ok)
             self.assertIs(state["battle_sim_rerank"], False)
             ctrl.update_manual_control({"board_verify_mode": "high_risk"})
             self.assertIs(ctrl.get_manual_control()["battle_sim_rerank"], False)
             self.assertTrue(ctrl.update_manual_control({"battle_sim_rerank": True})[2]["battle_sim_rerank"])
+            self.assertEqual(ctrl.get_manual_control()["battle_sim_level"], "deep")
+            for invalid in (None, "max", 1, [], {}):
+                ctrl.update_manual_control({"battle_sim_level": invalid})
+                self.assertEqual(ctrl.get_manual_control()["battle_sim_level"], "auto")
         ui = Path(__file__).resolve().parents[1] / "ui"
         self.assertIn('id="chkBattleSimRerank"', (ui / "index.html").read_text(encoding="utf-8"))
         self.assertIn('setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);',

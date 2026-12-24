@@ -62,6 +62,7 @@ from agent.onnx_brain import (
 from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
+from agent.alphaark_sim_rerank import normalize_battle_sim_level
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_MAX_AUTO_HEALS,
@@ -1991,6 +1992,7 @@ class StrongholdAgentController:
         "auto_pick_strategy": True,
         "click_inspect_uncertain": True,
         "battle_sim_rerank": True,
+        "battle_sim_level": "auto",
         "board_verify_mode": BOARD_VERIFY_MODE_FULL,
         "equip_priority_ops": [],
         "pending_commands": [],
@@ -7214,6 +7216,7 @@ class StrongholdAgentController:
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
+                    state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
                     state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
