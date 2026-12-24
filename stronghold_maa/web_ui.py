@@ -423,11 +423,11 @@ ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
 ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
 ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
-ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 v0.3.1 / 摆位 v0.2.0 / 评分 v0.1.0"
+ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DESC = (
-    "原版 AlphaArk 经济决策（v0.3.1）与站位生成（v0.2.0）+ 评分（v0.1.0），支持单人 20 难与联机通用。"
+    "原版 AlphaArk 经济决策（v0.3.2）与站位生成（v0.2.0）+ 评分（v0.1.0），支持单人 20 难与联机通用。"
     "已解除复奏锁定，默认优先「二重奏(复奏)」(band_bonus)，也可自由指定或锁定任意策略，"
     "未出现或被抢时由原版权重直接按顺位顺延运行。"
 )
@@ -1534,7 +1534,7 @@ class StrongholdWebController:
             "alphaark": {
                 "available": True,
                 "error": "",
-                "economy_version": "v0.3.1",
+                "economy_version": "v0.3.2",
                 "placement_version": "v0.2.0",
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": bonus_label,
@@ -1818,7 +1818,7 @@ class StrongholdWebController:
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,
-                "economy_version": "v0.3.1",
+                "economy_version": "v0.3.2",
                 "placement_version": "v0.2.0",
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),

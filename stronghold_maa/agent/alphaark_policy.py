@@ -30,7 +30,7 @@ from .onnx_brain import (
 ID = "alphaark"
 BLOODWOLF_ID = "alphaark_bloodwolf"
 DAMAZTIC_ID = "alphaark_damaztic"
-LABEL = "AlphaArk · 经济 v0.3.1 / 摆位 v0.2.0 / 评分 v0.1.0"
+LABEL = "AlphaArk · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
 BAND = "band_bonus"
@@ -702,6 +702,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("上场或撤回来源不匹配")
         if kind == "equip":
             eq, tgt = seat.identity(row["item"]), seat.identity(row["target"])
+            if eq["name"] == "投机骰子":
+                return "投机骰子会替换当前策略，已禁止装备"
             if not auto_equip or "equip_bag" in locked or ({"board"} if "cell" in tgt else {"bench"}) & locked:
                 return "穿装关闭或目标已锁定"
             if (eq["slot"], row["target"]) in rejected_equips:

@@ -23,10 +23,10 @@ class DemoRunner:
     def request(self, op, state=None):
         self.calls.append((op, copy.deepcopy(state)))
         if op == "status":
-            return {"econ": "0.3.1", "placement": "0.2.0", "scorer": "0.1.0"}
+            return {"econ": "0.3.2", "placement": "0.2.0", "scorer": "0.1.0"}
         if op == "catalog":
             return {"operators": ["拜松", "霜叶", "慕斯", "深靛", "角峰", "伊桑"],
-                    "items": ["盟约之币", "简易通讯机", "维式重锤", "人事部记录"]}
+                    "items": ["盟约之币", "简易通讯机", "维式重锤", "人事部记录", "投机骰子"]}
         if op == "layout":
             return dict(plan=self.plan, source="scorer", scored=2, samples=16)
         if op in ("rank", "card"):
@@ -180,6 +180,17 @@ def test_masks_are_only_applied_after_original_order(demo):
     assert b.decide(s, st, auto_equip=False).kind == "sell"
     assert b.decide(s, st, locked={"bench", "equip_bag"}).kind == "end"
     assert b.last_decision["rank"] == 3
+
+
+def test_dice_item_is_never_equipped(demo):
+    o, b, r, st, _ = demo
+    o._last_detected_equip_occ = [0]
+    o._inspected_equip_cache[0] = DetailPanelReading("投机骰子", "equipment")
+    s = b.observe(o, st)
+    r.rows = [dict(kind="equip", item=300, target=225), dict(kind="sell", uid=109), dict(kind="end")]
+    choice = b.decide(s, st)
+    assert choice.kind == "sell"
+    assert b.last_decision["rank"] == 2
 
 
 def test_layout_exact_uid_cell_and_facing(demo):
@@ -657,6 +668,21 @@ class TestInstalled:
         with pytest.raises(AlphaArkError):
             b.pick_reward(SimpleNamespace(kind="tactical_reward", options=opts))
 
+    def test_engine_equip_ban_skips_dice_but_keeps_other_gear(self, game):
+        o, _, _ = game
+        b = o._get_brain("onnx", "alphaark")
+        seat = {
+            "api": 1, "op": "rank", "round": 2, "level": 1, "money": 10, "hp": 30,
+            "board": [dict(uid=1, name="拜松", cell=[3, 0], dir="right", items=[], elite=False)],
+            "bench": [],
+            "bag": [dict(uid=2, name="投机骰子", slot=0, elite=False),
+                    dict(uid=3, name="盟约之币", slot=1, elite=False)],
+            "shop": [], "tiles": [], "bans": [], "layers": {},
+        }
+        ranked = b.runner.request("rank", seat)["ranked"]
+        equips = [row for row in ranked if row["kind"] == "equip"]
+        assert equips and all(row["item"] == 3 for row in equips)
+
     def test_serial_concurrent_protocol_and_integrity(self, monkeypatch, tmp_path):
         assert alphaark_status()["available"]
         run = AlphaArkRuntime()
@@ -666,7 +692,7 @@ class TestInstalled:
             assert all(len(row["tiles"]) == (19 if i % 2 == 0 else 24) for i, row in enumerate(rows))
             with pytest.raises(AlphaArkError, match="duplicate slot"):
                 run.request("rank", {"bench": [dict(name="拜松", uid=i, slot=3) for i in (101, 102)]})
-            assert run.request("status")["econ"] == "0.3.1"
+            assert run.request("status")["econ"] == "0.3.2"
         finally:
             run.close()
         assert run._proc is None

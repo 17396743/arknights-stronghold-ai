@@ -925,7 +925,7 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
 
         def _req(op, state=None):
             if op == "status":
-                return {"econ": "0.3.1", "placement": "0.2.0", "scorer": "0.1.0"}
+                return {"econ": "0.3.2", "placement": "0.2.0", "scorer": "0.1.0"}
             if op == "catalog":
                 return {"operators": [], "items": []}
             if op == "card":

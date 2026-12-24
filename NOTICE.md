@@ -13,7 +13,7 @@
 
 ## 上游与第三方项目
 
-- **Archettto / AlphaArk**（https://github.com/Archettto/alpha-ark ，固定 commit `48cda56acf9d1679130f1b853212dd436e85515c`）：提供游戏引擎、候选生成、经济决策网络、站位生成器与评分器。代码按 GPL-3.0-or-later 提供；原模型权重与评测报告按 CC BY-NC 4.0 提供。本仓库包含其 Windows CPU 适配源码 `stronghold_maa/alphaark/alphaark_cpu.rs` 及基于其引擎的修改代码。
+- **Archettto / AlphaArk**（https://github.com/Archettto/alpha-ark ，固定 commit `7fe74d65d6de1d714be5e34b2bdf54d84c04758b`，v0.3.2）：提供游戏引擎、候选生成、经济决策网络、站位生成器与评分器。代码按 GPL-3.0-or-later 提供；原模型权重与评测报告按 CC BY-NC 4.0 提供。本仓库包含其 Windows CPU 适配源码 `stronghold_maa/alphaark/alphaark_cpu.rs` 及基于其引擎的修改代码。
 - **sganggs / Stronghold-Protocol**（https://github.com/sganggs/Stronghold-Protocol ，固定 commit `3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa`）：提供卫戍协议规则实现与数据格式，代码按 GPL-3.0-or-later 提供；其仓库中的游戏数据与素材同样归原权利人所有。
 - **c-x-b / arknights-live**（https://github.com/c-x-b/arknights-live ，v0.2.8）：`stronghold_maa/packet_sidecar` 抓包模块的改编与集成来源，遵循 GPL-3.0-or-later；详见 `stronghold_maa/packet_sidecar/NOTICE.md` 与 `stronghold_maa/packet_sidecar/LICENSE`。
 - **MaaFramework / MaaAgentBinary / MaaTouch / PP-OCRv4（PaddleOCR）/ ONNX Runtime / PySide6** 等第三方组件：各自保留上游许可证；绿色便携包内随附对应许可文本与源码附件。

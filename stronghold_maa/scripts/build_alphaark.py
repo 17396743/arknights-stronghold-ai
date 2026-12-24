@@ -1,6 +1,6 @@
 """Build the independent, stdin-only CPU runner and stage its exact source and weights.
 
-Requires an AlphaArk 48cda56 checkout, v0.3.1 assets, the V3_1_1 data tree
+Requires an AlphaArk 7fe74d6 checkout, v0.3.2 assets, the V3_1_1 data tree
 and a locked Windows GNU Rust toolchain. No installation or networking.
 """
 from __future__ import annotations
@@ -15,10 +15,10 @@ import subprocess
 import zipfile
 
 MAA = Path(__file__).resolve().parents[1]
-PIN = "48cda56acf9d1679130f1b853212dd436e85515c"
+PIN = "7fe74d65d6de1d714be5e34b2bdf54d84c04758b"
 ASSETS = {
-    "econ-v0.3.1": "bb2f8abaf42d01757da0d2415dad76da78fa77188a2cc0dfcc4f9372c853b82d",
-    "econ-v0.3.1.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "econ-v0.3.2": "2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c",
+    "econ-v0.3.2.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
     "placement-v0.2.0.genrs": "f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a",
     "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
 }
@@ -45,7 +45,7 @@ def prepare(src: Path, work: Path):
     assert tree["sha"] == PIN and not tree["truncated"]
     blobs = {x["path"]: x["sha"] for x in tree["tree"] if x["type"] == "blob"}
     for fn in sorted((ark / "engine").rglob("*")):
-        if not fn.is_file() or fn.suffix not in (".rs", ".toml", ".lock"):
+        if not fn.is_file() or fn.suffix not in (".rs", ".toml", ".lock", ".json"):
             continue
         data = fn.read_bytes()
         name = fn.relative_to(ark).as_posix()
@@ -89,10 +89,10 @@ def build(work: Path, lib_only: bool):
     vars.update(
         PATH=os.pathsep.join(map(str, (tool, gcc.parent, Path(os.environ["WINDIR"]) / "System32", os.environ["WINDIR"]))),
         CARGO_HOME=str(work / "home"), CARGO_TARGET_DIR=str(work / "target"), CARGO_NET_OFFLINE="true",
-        CARGO_PROFILE_RELEASE_DEBUG="0", CARGO_PROFILE_RELEASE_STRIP="symbols",
-        CARGO_PROFILE_RELEASE_LTO="off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="32",
         TEMP=str(work), TMP=str(work), CC=str(gcc), AR=str(gcc.with_name("ar.exe")),
-        RUSTFLAGS=f"-C link-self-contained=yes --remap-path-prefix={work}=.")
+        # v0.3.2 must keep the default release profile (LTO=fat, codegen-units=1,
+        # debug=1): builds with LTO off / codegen-units=32 crash with 0xC00000FD.
+        RUSTFLAGS=f"--remap-path-prefix={work}=.")
     goal = ["--lib"] if lib_only else ["--bin", "alphaark_cpu"]
     subprocess.run([str(tool / "cargo.exe"), "build", "--release", "--frozen", "--jobs", "5", *goal],
                    cwd=work / "engine", env=vars, stdin=subprocess.DEVNULL, check=True,
@@ -136,10 +136,12 @@ def install(src: Path, work: Path, dst: Path):
             z.write(dst / name, name)
         z.write(Path(__file__), "build_alphaark.py")
         z.writestr("BUILD.txt", (
-            "AlphaArk " + PIN + " with the included Windows offline adapter (2026-12-16).\n"
-            "Use cargo +stable-x86_64-pc-windows-gnu build --release --frozen --manifest-path engine/Cargo.toml "
-            "--bin alphaark_cpu from this extracted directory with a MinGW C toolchain.\n"
-            "Set RUSTFLAGS=-C link-self-contained=yes and CARGO_PROFILE_RELEASE_LTO=off.\n"
+            "AlphaArk " + PIN + " (v0.3.2) with the included Windows offline adapter (updated 2026-12-24).\n"
+            "Requires cargo/rustc 1.100.1 and a MinGW-w64 gcc toolchain; crates are vendored in vendor/.\n"
+            "Build from engine/ with: cargo build --release --frozen --offline --bin alphaark_cpu\n"
+            "Keep the default release profile (LTO = fat, codegen-units = 1, debug = 1): builds of v0.3.2\n"
+            "with LTO off or codegen-units = 32 can crash with 0xC00000FD at startup.\n"
+            "Set RUSTFLAGS=--remap-path-prefix=<extract-dir>=. to keep local build paths out of the binary.\n"
             "The binary reads its models and runtime data from the bundled models/alphaark folder.\n"))
     put(dst / srczip.name, srczip.read_bytes())
     hashes = {name: sha(path) for name, path in sorted(files.items())}

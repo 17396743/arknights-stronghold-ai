@@ -15,13 +15,13 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
 BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloodwolf"
 DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaztic"
-COMMIT = "48cda56acf9d1679130f1b853212dd436e85515c"
-VERSION = {"econ": "0.3.1", "placement": "0.2.0", "scorer": "0.1.0"}
+COMMIT = "7fe74d65d6de1d714be5e34b2bdf54d84c04758b"
+VERSION = {"econ": "0.3.2", "placement": "0.2.0", "scorer": "0.1.0"}
 LEGACY_COMMIT = "393a6cae23bc9e83455260c50568ac8325348459"
 LEGACY_VERSION = {"econ": "0.3.0", "placement": "0.1.0", "scorer": "0.1.0"}
 WEIGHTS = {
-    "econ-v0.3.1": "bb2f8abaf42d01757da0d2415dad76da78fa77188a2cc0dfcc4f9372c853b82d",
-    "econ-v0.3.1.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "econ-v0.3.2": "2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c",
+    "econ-v0.3.2.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
     "placement-v0.2.0.genrs": "f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a",
     "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
 }
