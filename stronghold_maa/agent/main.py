@@ -1160,12 +1160,8 @@ class _BoardDeployment:
                 if not self.same_rest(state) or (
                         state.round_num and self.round_num and state.round_num != self.round_num):
                     raise _AutoInputStopped("部署遮罩期间已切换阶段，取消补滑")
-            comp_key = (last_deploy[0], last_deploy[1]) if last_deploy is not None else None
-            now_comp = time.monotonic()
-            last_comp = getattr(self, "_facing_comp_cache", {})
-            if facing and comp_key is not None and now_comp - last_comp.get(comp_key, 0.0) < 8.0:
-                _safe_print(f"    [朝向补滑跳过] ({comp_key[0]},{comp_key[1]}) 8 秒内已补滑过一次，避免重复操作耗时")
-                facing = False
+            # place() only passes last_deploy to the first scan after a drag. Fade-out
+            # frames below never re-arm it. A later drag can reuse the same buffer.
             if facing and last_deploy is not None and self._packet_facing_confirmed(last_deploy):
                 _safe_print(f"    [朝向已确认] 抓包棋盘 {last_deploy[:2]} 已是「{last_deploy[2]}」朝向，跳过补滑")
                 facing = False
@@ -1173,9 +1169,6 @@ class _BoardDeployment:
                     overlay = False
             if facing:
                 lc, lr, lf = last_deploy
-                if not hasattr(self, "_facing_comp_cache"):
-                    self._facing_comp_cache = {}
-                self._facing_comp_cache[(lc, lr)] = time.monotonic()
                 _p0, aim_pt = self.geo.facing_aim_segment(lc, lr, lf, self.actor.w, self.actor.h)
                 _safe_print(f"    [朝向补滑] 检测到仍停留在选朝向态（已识别方向提示），原地补滑朝向 {lf}...")
                 self.actor.aim_on_tile(
@@ -2038,6 +2031,8 @@ class StrongholdAgentController:
         self._match_strategy_committed: bool = False
         self._alpha_same_exc_round: int | str | None = None
         self._alpha_pending_shop: tuple | None = None
+        self._alpha_refresh_handoff: tuple | None = None
+        self._alpha_skip_refresh_round: int | str | None = None
         self._alpha_price_recheck: tuple | None = None
         self._alpha_uncertain_items: set[tuple[int | str | None, int, str]] = set()
         self._alpha_same_exc_msg: str = ""
@@ -7093,6 +7088,9 @@ class StrongholdAgentController:
             state = self.read_manual_control()
             state["paused"] = True
             self._write_manual_control(state)
+            # Only an actual takeover, not automatic error recovery, can retire
+            # an unchanged paid refresh after a fresh, stable recheck.
+            self._alpha_refresh_handoff = self._alpha_pending_shop
 
     def _is_force_continue(self) -> bool:
         """检查是否已开启「关闭安全遮罩 · 遇障强制继续」且当前未被用户主动手动暂停。"""
@@ -10595,6 +10593,8 @@ class StrongholdAgentController:
         self._last_equip_replace_dismissed = False
         self._alpha_same_exc_round = None
         self._alpha_pending_shop = None
+        self._alpha_refresh_handoff = None
+        self._alpha_skip_refresh_round = None
         self._alpha_price_recheck = None
         self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""

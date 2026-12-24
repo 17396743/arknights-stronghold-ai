@@ -954,7 +954,8 @@ def test_alphaark_packet_fast_executes_field_equip_bench_sell_link_and_blocks_sp
     assert res_stall["trace"]["actions_executed"] == 0
 
 
-def test_onnx_rule_packet_fast_runs_deployment_stage_before_ready(tmp_path: Path) -> None:
+@pytest.mark.parametrize("wrong_cell", [False, True])
+def test_onnx_rule_packet_fast_runs_deployment_stage_before_ready(tmp_path: Path, wrong_cell: bool) -> None:
     ev_init = PacketEvent(
         seq=1,
         ts=1.0,
@@ -972,16 +973,21 @@ def test_onnx_rule_packet_fast_runs_deployment_stage_before_ready(tmp_path: Path
             "bench": [{"slot": 1, "name": "慕斯", "elite": False}],
         },
     )
-    ev_deploy_ack = PacketEvent(
-        seq=2,
-        ts=1.1,
-        kind="action_ack",
-        payload={
-            "action": "deploy",
-            "units": [{"col": 2, "row": 0, "name": "慕斯", "elite": False, "facing": "right"}],
-            "bench": [],
-        },
-    )
+    # Echo the actual planner target. A fixed (2, 0) in the former fixture
+    # acknowledged a different cell even when the planner selected (0, 3).
+    deployment: list[PacketEvent] = []
+
+    class DeployActor(_DummyActor):
+        def deploy_from_bench(self, bench_idx, col, row, facing, **kwargs):
+            super().deploy_from_bench(bench_idx, col, row, facing, **kwargs)
+            actual_col = (col + 1) % 7 if wrong_cell else col
+            deployment.append(PacketEvent(
+                seq=2, ts=1.1, kind="action_ack",
+                payload={"action": "deploy", "bench": [], "units": [
+                    {"col": actual_col, "row": row, "name": "慕斯", "elite": False, "facing": facing},
+                ]},
+            ))
+
     ev_ready_ack = PacketEvent(
         seq=3,
         ts=1.2,
@@ -989,13 +995,17 @@ def test_onnx_rule_packet_fast_runs_deployment_stage_before_ready(tmp_path: Path
         payload={"action": "ready", "is_ready": True, "is_rest_phase": False},
     )
 
-    src = _ScriptedPacketSource([[ev_init], [ev_deploy_ack], [ev_ready_ack]])
+    src = _ScriptedPacketSource([[ev_init], deployment, [ev_ready_ack]])
     owner = _make_controller(tmp_path)
     brain = OnnxStrongholdBrain(brain_mode="rule", model_path=None, data_dir=owner.data_dir)
-    actor = _DummyActor()
+    actor = DeployActor()
     pfc = PacketFastController(src, owner=owner, brain=brain, actor=actor, ack_timeout_sec=0.3, poll_interval_sec=0.01)
 
     res = pfc.execute_rest_turn_packet_fast({"dry_run": False, "auto_ready": True})
+    if wrong_cell:
+        assert res["degraded"] and not res["ready_clicked"]
+        assert [call[0] for call in actor.calls] == ["deploy_from_bench"]
+        return
     assert res["ok"] is True
     assert res["ready_clicked"] is True
     call_kinds = [c[0] for c in actor.calls]
@@ -4029,6 +4039,7 @@ def test_r14_facing_aim_clears_wide_diamond_and_cancels_stuck_red_x(tmp_path: Pa
 
     # 4) _wait_ack_with_retry 在 facing_target=(3, 2, "right") 重试清遮罩时，必须排除白菱形邻域格 (4, 1)/(5, 1)
     dismiss_safe_occ.clear()
+    pfc.state.round_num, pfc.state.is_rest_phase = st.round_num, st.is_rest_phase
     pfc.ack_timeout_sec = 0.05
     pfc.poll_interval_sec = 0.01
     pfc._probe_live_frame_ui = lambda: (False, False)

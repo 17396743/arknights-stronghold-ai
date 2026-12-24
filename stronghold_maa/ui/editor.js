@@ -1035,6 +1035,8 @@ async function submitMemoryOverride(triggerPredict) {
       showToast(`覆盖失败：${data.error || res.status}`);
       return;
     }
+    // 忽略保存前已发出的轮询，避免旧的空快照清掉刚返回的重算结果。
+    statusEpoch++;
     setMemEditorDirty(false);
     edBoardTouched = false;
     edBenchTouched = false;
@@ -1095,6 +1097,7 @@ async function clearMemoryOverride() {
       showToast(`解锁失败：${data.error || res.status}`);
       return;
     }
+    statusEpoch++;
     edBoardTouched = false;
     edBenchTouched = false;
     edEquipTouched = false;

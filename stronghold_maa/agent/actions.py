@@ -427,6 +427,10 @@ class NativeMaaActions:
         pt = self.select_shop_card(slot, shop_expanded=shop_expanded, card_name=card_name, tap_point=tap_point)
         if pt is None:
             return
+        if self.win32_seize:
+            # Match the OCR purchase path. Leaving the cursor over the selected
+            # card can keep a detail panel open across the following deploy.
+            self.move_cursor_off_shop()
         wait_ms = (
             int(confirm_wait_ms)
             if confirm_wait_ms is not None

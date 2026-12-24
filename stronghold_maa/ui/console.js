@@ -223,6 +223,7 @@ async function resetMemoryNow() {
       showToast(`重置记忆失败：${data.message || res.status}`);
       return;
     }
+    statusEpoch++;
     clearAiMemoryView(true);
     showToast("已清空上次 AI 记忆与手动覆盖（预设阵容不受影响）");
     pollStatus();
