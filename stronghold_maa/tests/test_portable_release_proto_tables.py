@@ -456,3 +456,50 @@ def test_local_node_fails_closed_before_staging_partial_assets(tmp_path: Path) -
     with pytest.raises(FileNotFoundError, match="versions.json"):
         bpr._stage_local_node(src, dst)
     assert not dst.exists()
+
+
+def test_portable_licenses_and_editable_frontend(tmp_path: Path) -> None:
+    repo = MAA_ROOT.parent
+    stage = tmp_path / "stage" / bpr.PACKAGE_DIR_NAME
+    guide = stage / "使用说明.md"
+    _write_bytes(guide, b"# Portable\n")
+    nested = stage / "stronghold_maa" / "models" / "alphaark" / "LICENSE"
+    _write_bytes(nested, b"upstream license\n")
+    bpr._stage_licenses_and_sources(repo, stage)
+    assert nested.read_bytes() == b"upstream license\n"
+    assert guide.read_text(encoding="utf-8").startswith("# Portable\n")
+    assert "AGPL-3.0-only" in guide.read_text(encoding="utf-8")
+    assert "CC BY-NC 4.0" in (stage / "NOTICE.md").read_text(encoding="utf-8")
+
+    assets = {f.relative_to(MAA_ROOT / "frontend").as_posix()
+              for f in (MAA_ROOT / "frontend/src").rglob("*")
+              if f.is_file() and f.suffix in {".ts", ".vue", ".css"}}
+    assert assets and assets <= set(bpr._FRONTEND_SOURCE)
+    out = tmp_path / "portable.zip"
+    bpr._pack_zip_and_sha256(stage.parent, out)
+    bpr.audit_release_zip(out)
+    with zipfile.ZipFile(out) as zf:
+        prefix = bpr.PACKAGE_DIR_NAME + "/"
+        for name in ("LICENSE", "NOTICE.md", "LICENSES/GPL-3.0.txt"):
+            assert zf.read(prefix + name) == (repo / name).read_bytes()
+        assert b"GNU AFFERO GENERAL PUBLIC LICENSE" in zf.read(prefix + "LICENSE")
+        assert b"GNU GENERAL PUBLIC LICENSE" in zf.read(prefix + "LICENSES/GPL-3.0.txt")
+        for name in bpr._FRONTEND_SOURCE:
+            rel = "stronghold_maa/frontend/" + name
+            assert zf.read(prefix + rel) == (repo / rel).read_bytes()
+        assert not any("node_modules/" in name for name in zf.namelist())
+
+
+def test_missing_project_license_stops_packaging(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="LICENSE"):
+        bpr._stage_licenses_and_sources(tmp_path / "empty", tmp_path / "stage")
+
+
+@pytest.mark.parametrize("name", ["LICENSE", "frontend/src/store.ts", "frontend/src/Icon.vue"])
+def test_source_and_license_privacy_audit(tmp_path: Path, name: str) -> None:
+    out = tmp_path / "invalid.zip"
+    with zipfile.ZipFile(out, "w") as zf:
+        zf.writestr(f"{bpr.PACKAGE_DIR_NAME}/{name}", b"model_source.local")
+    with pytest.raises(SystemExit) as exc:
+        bpr.audit_release_zip(out)
+    assert exc.value.code == 2

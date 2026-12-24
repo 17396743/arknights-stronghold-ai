@@ -1,27 +1,28 @@
-# NOTICE / 版权与开源声明
+# Arknights Stronghold AI 许可与署名
 
-## 非官方作品
+## 项目原创代码
 
-本项目是玩家自制的非官方同人工具，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方没有任何关系，未获其授权或认可。
-《明日方舟》及「卫戍协议」相关的名称、角色、立绘、文本、音频、贴图、模型与游戏数据，版权归原权利人所有。
+Copyright © 2026 Arknights Stronghold AI contributors
 
-## 组件许可与署名
+自本版本起，项目权利人有权独立授权的原创程序代码（包括自动化脚本、Web 前端、桌面端和训练代码）采用 **GNU Affero General Public License, version 3 only**（`AGPL-3.0-only`）。完整条款见 [LICENSE](LICENSE)。本声明不改变先前版本已授予的权利。
 
-- [YifanHere 的 PR #16](https://github.com/bluenight258/arknights-stronghold-ai/pull/16) 提供了 Node.js 辅助程序、Python 适配与多项实机修复。保留该贡献随附的 [GPL-3.0-or-later 许可文本](stronghold_maa/packet_sidecar/LICENSE)。本次集成修改了后端选择、生命周期、快照有效性和模型版本兼容逻辑。
-- AlphaArk 及 Stronghold-Protocol 的引擎代码见 [AlphaArk 许可](stronghold_maa/alphaark/LICENSE) 与[上游声明](upstream-NOTICE.md)。AlphaArk 原版模型权重和评测报告适用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)，请勿用于商业用途。
-- 游戏数据及由其生成的数据表、头像、图片等素材由各自权利人保留权利。
-- 以上记录各组件的来源和随附声明。本次合并未对仓库内其他原创代码另行作出统一授权。对外分发组合程序前需核对适用的许可及对应源码。
+- 在许可条件下可以使用、修改、收费和再分发。本项目免费提供，无需购买激活码。此提醒不限制协议允许的收费行为。
+- 分发修改版时应保留适用的版权及许可声明，注明修改和日期。分发可执行形式时须按第 6 条向接收者提供对应源码，包括必要的构建和安装脚本。
+- 修改后如允许用户通过网络远程交互，须按第 13 条向所有此类用户显著提供免费获取该运行版本对应源码的途径。
+- 与 GPLv3 代码组合时，各部分保留各自许可。第 13 条规定的网络交互要求适用于组合程序。接收者不能据此在两种许可间任选。
 
-## 上游与第三方项目
+## 另有许可的组件
 
-- **Archettto / AlphaArk**（https://github.com/Archettto/alpha-ark ，新版提交 48cda56，兼容旧版 393a6ca）：提供游戏引擎、候选生成、经济决策网络、站位生成器与评分器。代码按 GPL-3.0-or-later 提供；原模型权重与评测报告按 CC BY-NC 4.0 提供。本仓库包含其 Windows CPU 适配源码 `stronghold_maa/alphaark/alphaark_cpu.rs` 及基于其引擎的修改代码。
-- **sganggs / Stronghold-Protocol**（https://github.com/sganggs/Stronghold-Protocol ，固定 commit `3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa`）：提供卫戍协议规则实现与数据格式，代码按 GPL-3.0-or-later 提供；其仓库中的游戏数据与素材同样归原权利人所有。
-- **c-x-b / arknights-live**（https://github.com/c-x-b/arknights-live ，v0.2.8）：`stronghold_maa/packet_sidecar` 抓包模块的改编与集成来源，遵循 GPL-3.0-or-later；详见 `stronghold_maa/packet_sidecar/NOTICE.md` 与 `stronghold_maa/packet_sidecar/LICENSE`。
-- **MaaFramework / MaaAgentBinary / MaaTouch / PP-OCRv4（PaddleOCR）/ ONNX Runtime / PySide6** 等第三方组件：各自保留上游许可证；绿色便携包内随附对应许可文本与源码附件。
-- 干员、装备、地图及识别参考数据来自 **StrongholdAssistant、ASP Assistant、ArknightsGameData** 等社区项目，保留其上游声明与许可；角色图片与游戏数据受原权利人权利约束。
+下列代码和资源依各自的许可及权利声明使用。混合文件中的上游贡献保留原许可。根目录的 AGPL 不替代这些许可，也不对 GPL 代码附加非商业限制。[GPLv3 全文](LICENSES/GPL-3.0.txt) 随附。
 
-## 使用限制与免责
+- [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark) 和 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) 的引擎、规则实现及相关衍生代码按 `GPL-3.0-or-later` 提供。AlphaArk 原模型权重及评测报告按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 提供，未经另行授权不得商用。其他模型以各自随附的声明为准。
+- [c-x-b / arknights-live](https://github.com/c-x-b/arknights-live) 提供抓包与解析逻辑。原生采集器 `stronghold_maa/native/stronghold_cap/ak-cap.c` 及基于上游实现的 `stronghold_maa/agent/stronghold_proto.py` 等代码保留 `GPL-3.0-or-later`。
+- YifanHere 在 PR #16 中贡献的 Node.js 辅助程序、Python 适配及实机修复保留 `GPL-3.0-or-later`。其中 `stronghold_maa/packet_sidecar` 基于 arknights-live v0.2.8。集成时调整了后端选择、生命周期、快照有效性和模型版本兼容逻辑。详情见该组件随附的 LICENSE 和 NOTICE.md。
+- Vue、Pinia、MaaFramework、MaaAgentBinary、MaaTouch、PP-OCRv4、ONNX Runtime、PySide6 等组件保留各自许可。请一并保留适用的依赖和生成文件中的许可声明。
+- 干员、装备、地图及识别参考数据来自 StrongholdAssistant、ASP Assistant、ArknightsGameData 等社区项目。游戏数据、生成的数据表、角色、图片、文字、音频及其他素材归各自权利人所有，不在上述软件授权范围内。
 
-- 本项目仅供个人学习、强化学习算法研究与技术交流使用；原模型权重（CC BY-NC 4.0）及上游声明禁止商业使用。
-- 本项目按「现状」提供，不提供任何明示或默示担保，使用风险自负；请遵守游戏及相关平台的服务条款。
-- 权利人如认为本项目侵犯其合法权益，请通过 Issue 联系，我们会立即处理。
+## 非官方作品与免责
+
+本项目是玩家制作的非官方工具，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方无隶属关系，未获其授权或背书。请遵守游戏和相关平台的服务条款。
+
+程序按现状提供。在适用法律允许的范围内不提供担保。权利人如有疑问，可通过项目 Issue 联系维护者。

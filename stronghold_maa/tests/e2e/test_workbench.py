@@ -22,6 +22,28 @@ def workbench(tmp_path, live_server_factory, qt_browser, monkeypatch):
     assert not qt_browser.console_errors
 
 
+def test_license_and_source_in_settings(workbench):
+    page, _ = workbench
+    assert not page.eval_js("byId('settingsDialog').open")
+    assert page.click("#openSettings")
+    page.wait_for("byId('settingsDialog').open")
+    assert page.eval_js("""(() => {
+        const entry = [...document.querySelectorAll('#settingsDialog summary')]
+            .find(el => el.textContent.includes('许可与源码'))
+        if (!entry) return false
+        entry.click()
+        const text = entry.closest('details').innerText
+        return ['AGPLv3', '免费', 'NOTICE.md', 'stronghold_maa/frontend', 'CC BY-NC 4.0']
+            .every(item => text.includes(item))
+    })()""")
+    for width in (1366, 390):
+        page.view.resize(width, 844)
+        page.wait_for(f"innerWidth === {width}")
+        assert page.eval_js("byId('settingsDialog').scrollWidth <= byId('settingsDialog').clientWidth + 1")
+    assert page.click("#settingsDialog [aria-label='关闭设置']")
+    assert not page.eval_js("byId('settingsDialog').open")
+
+
 def test_layout_mode_switch_and_keyboard(workbench):
     page, _ = workbench
     assert page.eval_js("new Set([...document.querySelectorAll('[id]')].map(x=>x.id)).size === document.querySelectorAll('[id]').length")

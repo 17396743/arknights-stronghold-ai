@@ -1,6 +1,6 @@
 # Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.2 (2.8.01) · AlphaArk 高胜率实机工作台与 RL 训练框架
 
-> **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。
+> **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
 > 基于 **AlphaArk 引擎实机适配 + PPO 强化学习 + 规则专家引擎 + MaaFramework + PySide6** 构建的《明日方舟》「卫戍协议：盟约」单人/联机实机全自动托管工作台与离线仿真训练框架，支持 **2.8.01（V3_1_1）** 版本数据。
 
@@ -38,8 +38,8 @@
 - **原始项目与推理权重出处**：**[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（固定基于 commit [`393a6cae23bc9e83455260c50568ac8325348459`](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)，原始推理权重来自 **[AlphaArk v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)**），提供了核心游戏引擎、候选动作生成、经济决策网络、站位生成器与站位评分算法。
 - **上游仿真规则与 V3_1_1 数据出处**：**[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)**（搭配 AlphaArk 固定的 V3_1_1 数据补丁）。
 - **许可证与非商业约定**：
-  - AlphaArk 与 Stronghold-Protocol 的引擎代码按 **GPL-3.0-or-later** 提供；本仓库与绿色便携包均随附对应的修改后 Rust 源码包（`AlphaArk-source.zip` 及多策略扩展补丁源码）、`LICENSE`、`NOTICE.md`、`upstream-LICENSE` 与 `upstream-NOTICE.md`。
-  - AlphaArk 原版模型权重（`econ-v0.3.0`、`placement-v0.1.0.genrs`、`placement-scorer-v0.1.0.bin` 等）及其评测报告采用 **[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** 许可：**仅限个人免费学习与研究交流，严禁售卖、搭售、付费分发或用于任何商业/收费服务**，转发请完整保留原作者署名、许可证与两份 NOTICE。
+  - AlphaArk 与 Stronghold-Protocol 的引擎代码按 **GPL-3.0-or-later** 提供；含该引擎的便携包随附对应的修改后 Rust 源码包（`AlphaArk-source.zip` 及多策略扩展补丁源码）、`LICENSE`、`NOTICE.md`、`upstream-LICENSE` 与 `upstream-NOTICE.md`。
+  - AlphaArk 原版模型权重（`econ-v0.3.0`、`placement-v0.1.0.genrs`、`placement-scorer-v0.1.0.bin` 等）及其评测报告采用 **[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** 许可。未经另行授权不得商用，包括将权重搭售或用于收费服务。转发时请保留原作者署名、许可和随附声明。
   - 本实机适配由社区制作，未经 AlphaArk 原作者或游戏官方背书；游戏角色、立绘、文本与静态数据的权利归原权利人所有。
 
 ---
@@ -172,9 +172,15 @@ python -X utf8 stronghold_maa/run_live.py --mode check --perception-mode packet_
 
 ## 许可证与声明
 
-- AlphaArk、Stronghold-Protocol 与 arknights-live 组件随附各自的许可文本和署名。AlphaArk 原版权重及评测报告使用 CC BY-NC 4.0。游戏数据和素材的权利由各自权利人保留。
-- 完整声明见 [NOTICE.md](NOTICE.md) 与 [upstream-NOTICE.md](upstream-NOTICE.md)；抓包模块另有 [stronghold_maa/packet_sidecar/NOTICE.md](stronghold_maa/packet_sidecar/NOTICE.md) 与 [LICENSE](stronghold_maa/packet_sidecar/LICENSE)。
-- 本项目是非官方同人作品，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方没有任何关系，未获其授权或认可。
+项目原创程序代码采用 [GNU AGPLv3](LICENSE)（`AGPL-3.0-only`）。分发可执行程序时须依协议提供对应源码。修改后提供远程交互服务时，所有远程用户都应能从显著入口免费获取运行版本的对应源码。
+
+项目发布页提供的版本永久免费。AGPL 允许合规收费，AlphaArk 原模型权重和评测报告另受 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 限制。请勿将含这些权重的安装包用于未经授权的商业转售。
+
+已有独立许可的代码、依赖、模型及游戏素材保留原有条款。GPLv3 与 AGPLv3 可以组合使用，各部分仍遵守各自许可。详见 [许可与署名](NOTICE.md) 和 [GPLv3 正文](LICENSES/GPL-3.0.txt)。
+
+感谢 [YifanHere 的 PR #16](https://github.com/bluenight258/arknights-stronghold-ai/pull/16)。该贡献及其改编的抓包组件保留 GPL-3.0-or-later。另见 [抓包模块说明](stronghold_maa/packet_sidecar/NOTICE.md)、[AlphaArk 说明](stronghold_maa/alphaark/NOTICE.md) 与 [上游声明](upstream-NOTICE.md)。
+
+网页构建步骤见[前端说明](stronghold_maa/frontend/README.md)。原生采集器的[对应源码](stronghold_maa/native/stronghold_cap/ak-cap.c)及编译参数随仓库提供。 可选 Node.js 后端的源码与依赖版本见[独立构建说明](stronghold_maa/packet_sidecar/README.md)。
 
 ## 致谢与声明
 
@@ -182,4 +188,4 @@ python -X utf8 stronghold_maa/run_live.py --mode check --perception-mode packet_
 - **抓包 sidecar 上游**：致谢 **[c-x-b / arknights-live](https://github.com/c-x-b/arknights-live)**（v0.2.8，GPL-3.0-or-later）；
 - **实机底层与识别**：基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework)、[MaaAgentBinary](https://github.com/MaaXYZ/MaaAgentBinary) 与 PP-OCRv4（Apache License 2.0）；
 - **静态游戏数据参考**：2.8.01 静态游戏数据参考自上游社区项目（StrongholdAssistant / ASP Assistant / ArknightsGameData），本仓库不包含任何第三方完整仓库副本；
-- 项目作者有权单独许可的原创内容仅供个人免费学习与强化学习算法研究交流，禁止商业用途。各第三方组件及已有单独授权的内容依其许可使用，以上说明不对 GPL 覆盖的内容增加限制。请遵守游戏及相关平台服务条款。
+- 本项目是非官方同人工具，未经游戏官方背书。请遵守游戏及相关平台服务条款。

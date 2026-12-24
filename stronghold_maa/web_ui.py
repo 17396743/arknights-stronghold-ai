@@ -660,7 +660,7 @@ class StrongholdWebController:
         self._get_debug_cache_mb(force=True)
         self.append_log(
             "system",
-            f"作战台已就绪。本工具免费，无需付费激活。{_RELEASE_HINT}",
+            f"作战台已就绪。本工具免费，无需付费激活。许可与源码见设置。{_RELEASE_HINT}",
         )
 
     def _default_manual_control(self) -> dict[str, Any]:

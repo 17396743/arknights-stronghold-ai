@@ -1,5 +1,6 @@
 {
   "name": "stronghold-console",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "version": "1.0.0",

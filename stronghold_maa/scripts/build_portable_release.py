@@ -218,7 +218,7 @@ FORBIDDEN_ONNX_BYTES: tuple[bytes, ...] = (
 TEXT_AUDIT_EXTS: frozenset[str] = frozenset({
     ".py", ".js", ".mjs", ".cjs", ".html", ".css", ".json", ".txt", ".md",
     ".bat", ".cmd", ".ps1", ".pth", ".cfg", ".ini", ".toml", ".yaml", ".yml",
-    ".c", ".h",
+    ".c", ".h", ".ts", ".vue",
 })
 
 
@@ -333,8 +333,7 @@ def _stage_project_files(
         _copy_file(maa_src / "overlay_window.py", maa_dst / "overlay_window.py")
         _copy_file(maa_src / "bin" / "stronghold_cap.exe", maa_dst / "bin" / "stronghold_cap.exe")
         cap_c = maa_src / "native" / "stronghold_cap" / "ak-cap.c"
-        if cap_c.is_file():
-            _copy_file(cap_c, maa_dst / "native" / "stronghold_cap" / "ak-cap.c")
+        _copy_file(cap_c, maa_dst / "native" / "stronghold_cap" / "ak-cap.c")
         proto_src_dir = maa_src / "data" / "stronghold_proto"
         proto_dst_dir = maa_dst / "data" / "stronghold_proto"
         for proto_name in STRONGHOLD_PROTO_RUNTIME_FILES:
@@ -570,7 +569,7 @@ def _stage_alphaark_variant(
         "## 上游出处与许可说明\n\n"
         "- 上游引擎与基础架构来自 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。\n"
         f"- 引擎代码按 GPL-3.0-or-later 提供：上游基线源码见 `../alphaark/AlphaArk-source.zip`，衍生引擎与本地 CPU 适配补丁源码见同目录 `{patch_zip_name}`。\n"
-        "- 摆位生成器与评分器保留 AlphaArk 原版权重（CC BY-NC 4.0），本分发仅供个人免费学习研究，禁止商业使用，请保留同目录 `LICENSE`、`NOTICE.md`、`upstream-LICENSE`、`upstream-NOTICE.md`。\n"
+        "- 摆位生成器与评分器保留 AlphaArk 原版权重（CC BY-NC 4.0），这些权重未经另行授权不得商用，请保留同目录 `LICENSE`、`NOTICE.md`、`upstream-LICENSE`、`upstream-NOTICE.md`。\n"
     )
     (dst / "README.md").write_text(variant_readme, encoding="utf-8", newline="\n")
 
@@ -686,7 +685,7 @@ def _customize_complete(stage_root: Path) -> None:
 - **上游 AI 引擎与原模型权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（原始推理权重来自 [AlphaArk v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）。
 - **上游仿真规则与 V3_1_1 数据出处**：[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
-  - 本版本仅限个人免费学习与研究交流。AlphaArk 原模型权重与评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**严禁售卖、搭售、付费分发或商业使用**。
+  - AlphaArk 原模型权重与评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**未经另行授权不得商用这些权重或以收费方式分发**。
   - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包已随包附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip` 及变体目录 `stronghold_maa/models/alphaark_bloodwolf/multiband-engine-patch-source.zip`，同时保留 `MaaFramework`、`MaaTouch`、`StrongholdAssistant` 等上游源码与声明文件（见 `stronghold_maa/models/alphaark/licenses/` 与 `README.md`）。
   - 本版本未经原作者或游戏官方背书，所有 Web 服务仅监听本机回环 `127.0.0.1`，绝不上传截图、日志或账号信息。游戏相关素材与数据归原权利人所有。
 """
@@ -726,7 +725,7 @@ def _customize_alphaark(stage_root: Path) -> None:
 
 实际识别与触控可能失败，不能保证胜率。使用前请确认游戏及所在平台的规则，自行决定是否运行。引擎不会自动切换到其他策略。模型不可用时请完整重新解压，识别不到地图时可手工指定。请勿公开含账号信息的截图或日志。
 
-本版本供个人免费学习交流。[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的原模型权重未经修改，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 提供，禁止售卖、付费分发及商业使用。修改过的推理引擎使用 GPL-3.0-or-later，附有对应源码。请保留全部原作者声明、许可和源码。本项目未经原作者或游戏官方背书。游戏相关素材与数据不在上述授权范围内，转发前请另行确认使用权。
+[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的原模型权重未经修改，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 提供，禁止售卖、付费分发及商业使用。修改过的推理引擎使用 GPL-3.0-or-later，附有对应源码。请保留全部原作者声明、许可和源码。本项目未经原作者或游戏官方背书。游戏相关素材与数据不在上述授权范围内，转发前请另行确认使用权。
 
 详细适配说明、来源链接、声明和对应源码包见 stronghold_maa/models/alphaark/README.md 及其同目录文件。
 """
@@ -949,7 +948,7 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 - **上游 AI 引擎与权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
-  - 本版本仅限个人免费学习与研究交流。AlphaArk 原模型权重采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**严禁售卖、搭售、付费分发或商业使用**。
+  - AlphaArk 原模型权重采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**未经另行授权不得商用这些权重或以收费方式分发**。
   - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包随附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip`、`alphaark_stable/stable-engine-patch-source.zip` 与 `alphaark_bloodwolf/multiband-engine-patch-source.zip`；原生只读抓包器源码位于 `stronghold_maa/native/stronghold_cap/ak-cap.c`（参考开源项目 [arknights-live](https://github.com/c-x-b/arknights-live) 的只读捕获与悬浮窗理念）；其余上游依赖源码与声明见 `stronghold_maa/models/alphaark/licenses/`。
   - 所有本地服务仅监听本机回环地址 `127.0.0.1`，绝不上传截图、日志或账号信息；本版本未经任何原作者或游戏官方背书，游戏素材版权归原权利人所有。
 """
@@ -1464,6 +1463,37 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
     (stage_root / "使用说明.md").write_text(readme, encoding="utf-8", newline="\n")
 
 
+# Keep editable sources beside the generated workbench files. Do not copy
+# node_modules, development settings, local builds or other unlisted files.
+_FRONTEND_SOURCE = (
+    "README.md", "package.json", "package-lock.json", "tsconfig.json", "vite.config.mjs",
+    "src/Icon.vue", "src/LogConsole.vue", "src/LogLine.vue", "src/SessionStatus.vue",
+    "src/index.ts", "src/logs.ts", "src/status.ts", "src/store.ts", "src/workbench.css",
+    "tests/logs.test.mjs",
+)
+
+
+def _stage_licenses_and_sources(repo_root: Path, stage_root: Path) -> None:
+    """在各版本说明生成后，统一附上许可、署名和作战台源码。"""
+    for name in ("LICENSE", "NOTICE.md", "LICENSES/GPL-3.0.txt"):
+        _copy_file(repo_root / name, stage_root / name)
+    frontend = Path("stronghold_maa/frontend")
+    for name in _FRONTEND_SOURCE:
+        _copy_file(repo_root / frontend / name, stage_root / frontend / name)
+
+    with (stage_root / "使用说明.md").open("a", encoding="utf-8", newline="\n") as guide:
+        guide.write(
+            "\n## 许可与源码\n\n"
+            "本工具免费提供，无需付费激活。项目原创代码采用 [AGPL-3.0-only](LICENSE)。"
+            "上游 GPL 代码保留[原许可](LICENSES/GPL-3.0.txt)。"
+            "AlphaArk 原版模型权重和评测报告另受 CC BY-NC 4.0 限制，未经授权不得商用。"
+            "详见[许可与署名](NOTICE.md)。\n\n"
+            "程序目录内含 Python 源码。可编辑的网页组件和构建步骤见"
+            "[作战台前端](stronghold_maa/frontend/README.md)。"
+            "分发可执行文件时须按适用许可提供该版本的对应源码和必要的构建脚本。\n"
+        )
+
+
 def _pack_zip_and_sha256(stage_parent: Path, out_zip: Path, package: str = PACKAGE_DIR_NAME) -> tuple[int, str]:
     print(f"[5/5] 正在压缩生成便携包：{out_zip.name} ...", flush=True)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -1565,7 +1595,7 @@ def audit_release_zip(
             is_dist_meta = ".dist-info/" in name
 
             # 2. 文本与元数据内容红线检查
-            if suffix in TEXT_AUDIT_EXTS or is_dist_meta:
+            if suffix in TEXT_AUDIT_EXTS or is_dist_meta or Path(name).name == "LICENSE":
                 scanned_text += 1
                 raw = zf.read(info)
                 txt = raw.decode("utf-8", errors="ignore")
@@ -1687,6 +1717,7 @@ def main(argv: list[str] | None = None) -> int:
             _customize_complete(stage_root)
         elif args.alphaark:
             _customize_alphaark(stage_root)
+        _stage_licenses_and_sources(repo_root, stage_root)
         file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
         if not args.skip_audit:
             audit_release_zip(out_zip, package, allow_desktop=bool(args.full_experience))
