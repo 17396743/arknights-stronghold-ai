@@ -11,9 +11,10 @@ from .board_swap import select_next_board_reposition_move
 from .main import (
     TARGET_ITEMS, _BoardDeployment, _CardChangedBeforeTouch, _ShopPurchase, _safe_print,
 )
-from .onnx_brain import ACT_BUY_START
+from .onnx_brain import ACT_BUY_START, ACT_REFRESH
 from .vision import DetailPanelReading
 
+_NO_REFRESH_DEBIT = "刷新后未确认扣款，已阻止重复刷新"
 _EQUIP_REJECTED = object()
 _BOARD_IDENTITY_CONSUMABLES: frozenset[str] = frozenset({"拟态物质", "博士投影"})
 
@@ -460,10 +461,38 @@ class AlphaArkTurn:
         if free and st.money < balance:
             return "免费刷新后检测到扣款，请核对"
         if not free and st.money >= balance:
-            return "刷新后未确认扣款，已阻止重复刷新"
+            return _NO_REFRESH_DEBIT
         if not moved and not (visible and free and st.free_refreshes < free and not packet_mode):
             return "刷新后商品未更新，已阻止重复操作"
         return None
+
+    def _stable_refresh_candidate(self, st, *, handed_back):
+        """Only a complete, readable shop can retire an ambiguous paid roll.
+        Never book a debit. All subsequent rolls in this round will be blocked.
+        """
+        balance, free, old = self._pending_refresh
+        if (free or not balance or st.money != balance or st.free_refreshes or st.refresh_cost == 0
+                or st.upgrade_pending or st.uncertain_shop_slots or not st.level):
+            return None
+        capacity = st.shop_capacity or (4 if st.level == 1 else 5 if st.level < 4 else 6)
+        if capacity not in (4, 5, 6):
+            return None
+        slots = set(range(6 - capacity, 6))
+        sold = set(st.sold_shop_slots) | {i for i, c in st.shop_cards.items() if c.bought}
+        visible = {i: (c.kind, c.name) for i, c in st.shop_cards.items()
+                   if c.name and not c.uncertain and not c.bought}
+        if len(visible) < 2 or sold & visible.keys() or sold | visible.keys() != slots:
+            return None
+        known = {i: (kind, name) for i, kind, name, bought in old if name and not bought}
+        changed = sum(known[i] != visible[i] for i in known.keys() & visible.keys())
+        if not handed_back and changed < 2:
+            return None
+        return (st.money, st.level, st.refresh_cost, self._shop_sig(st), tuple(sorted(sold)))
+
+    def _clear_shop_action(self):
+        self._pending_refresh, self._pending_freeze = None, False
+        self.owner._alpha_pending_shop = None
+        self.owner._alpha_refresh_handoff = None
 
     def verify_shop_action(self, actor, st, img):
         """Settle a pending click before OCR recovery, preserving the matching screenshot."""
@@ -478,13 +507,15 @@ class AlphaArkTurn:
             # Only a known, different rest round can retire the old guard.
             if (recorded is not None and expected is not None and recorded != expected
                     and st.is_rest_phase and not st.is_ready and not st.is_battle):
-                self._pending_refresh, self._pending_freeze = None, False
-                o._alpha_pending_shop = None
+                self._clear_shop_action()
             else:
                 expected = recorded
         if self._pending_refresh or self._pending_freeze:
             action = "刷新" if self._pending_refresh else "冻结"
             retries = 8 if packet_mode else (3 if self.actor is not None else 0)
+            handed_back = pending is not None and getattr(o, "_alpha_refresh_handoff", None) is pending
+            stable, consecutive = None, 0
+            balances = []
             for attempt in range(retries + 1):
                 if st is not None and (st.is_battle or st.is_ready or token(st) not in (None, expected)):
                     raise _UnconfirmedShopAction(f"{action}复核时回合或阶段已变化，停止操作")
@@ -496,10 +527,29 @@ class AlphaArkTurn:
                 else:
                     err = self._shop_receipt_error(st, packet_mode=packet_mode)
                 if not err:
-                    self._pending_refresh, self._pending_freeze = None, False
-                    o._alpha_pending_shop = None
+                    self._clear_shop_action()
                     break
+                if self._pending_refresh:
+                    balances.append(getattr(st, "money", None))
+                # A missing/obscured frame always breaks the streak. Count only
+                # newly captured frames, never the initial cached observation.
+                if attempt and img is not None and err == _NO_REFRESH_DEBIT and not packet_mode:
+                    view = self._stable_refresh_candidate(st, handed_back=handed_back)
+                    consecutive = (consecutive + 1 if view == stable else 1) if view else 0
+                    stable = view
+                else:
+                    stable, consecutive = None, 0
                 if attempt == retries:
+                    if self._pending_refresh:
+                        balance, free, _ = self._pending_refresh
+                        _safe_print(f"  [刷新复核] R{expected} 原余额={balance} 免费次数={free} "
+                                    f"复读余额={balances} 连续稳定帧={consecutive} 交还={handed_back}")
+                    if consecutive >= 3 and pending is not None:
+                        o._check_auto_input()
+                        o._alpha_skip_refresh_round = expected
+                        self._clear_shop_action()
+                        _safe_print(f"  [刷新保护] R{expected} 未确认扣款，按稳定画面继续，本回合不再刷新")
+                        break
                     raise _UnconfirmedShopAction(err)
                 time.sleep(0.20 if packet_mode else 0.14)
                 try:
@@ -618,8 +668,11 @@ class AlphaArkTurn:
                 item = seat.identity(row["uid"])
                 if (round_id, item["slot"], item["name"]) in o._alpha_uncertain_items:
                     effective_rejected.add((item["slot"], None))
+        held_round = getattr(o, "_alpha_skip_refresh_round", None)
+        skip_refresh = held_round is not None and o._state_round_token(st) in (None, held_round)
+        decision_blocked = set(blocked) | {ACT_REFRESH} if skip_refresh else blocked
         try:
-            choice = brain.decide(seat, st, locked=locked, blocked=blocked,
+            choice = brain.decide(seat, st, locked=locked, blocked=decision_blocked,
                                   auto_equip=o.read_manual_control()["auto_equip"],
                                   rejected_equips=effective_rejected)
         except AlphaArkPriceMismatch as exc:
@@ -664,6 +717,8 @@ class AlphaArkTurn:
             return self._purchase(choice, img, blocked)
         step = Step()
         if choice.kind == "refresh":
+            if skip_refresh:
+                raise _UnconfirmedShopAction("本回合有未确认的刷新，已阻止重复扣款")
             self.current()
             self._pending_refresh = (st.money, seat.state["free"], self._shop_sig(st))
             self._remember_shop_action()

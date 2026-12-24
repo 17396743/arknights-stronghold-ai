@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, NoReturn
@@ -92,6 +92,7 @@ from agent.vision import (
     ShopChangeDetector,
     ShopSlotReading,
     StrongholdVision,
+    promo_columns,
 )
 
 
@@ -499,6 +500,7 @@ class _ShopPurchase:
                                             else owner._last_detected_equip_occ))
         if self.operator and self._packet_base is not None:
             self.before_slots = frozenset(self._packet_base["bench"].keys())
+        self.before_hand = self._bench_area(before)
         self.committed = False
         self.equipment_locked = "equip_bag" in locked
         self.recorded_equip_slot: int | None = None
@@ -515,6 +517,13 @@ class _ShopPurchase:
                 s in self.before_slots and rd.name == card.name and rd.kind == "equipment" and rd.elite != 1
                 for s, rd in owner._inspected_equip_cache.items() if rd is not None
             )
+
+    def _bench_area(self, frame):
+        """Read the geometry just used by _slots. A boss camera can shift it by half a tile."""
+        if not (self.live and self.operator and self.visible) or self._packet_base is not None:
+            return None
+        h, w = frame.shape[:2]
+        return self.owner.geo.roi_hand_area(w, h, self.k)
 
     def _slots(self, frame) -> frozenset[int]:
         if self.operator:
@@ -701,6 +710,42 @@ class _ShopPurchase:
                 return frame
         raise _CardChangedBeforeTouch(f"{self.label} 选卡前卡面已变化，取消触控")
 
+    def _verify_ocr_reward(self, frame, *, confirming: bool) -> None:
+        """A reward can disappear between the decision, selection and confirmation."""
+        if not self.state.in_promo_pick or getattr(self, "_packet_base", None) is not None:
+            return
+        card = self.card
+        with self.vision.same_frame_ocr(self.context, frame):
+            view = self.vision.read_state(self.context, frame, read_shop=True, k=self.k)
+        self._check_shopping()
+        fresh = view.shop_cards.get(card.slot)
+        reason = getattr(view, "shop_layout_conflict", "")
+        if (not view.is_rest_phase or view.is_ready or view.is_battle
+                or view.round_num != self.state.round_num or view.is_question_round != self.state.is_question_round):
+            raise _AutoInputStopped(f"{self.label} 免费选牌阶段已变化，未继续触控")
+        if (card.slot not in (3, 4, 5) or self.price != 0 or card.price not in (None, 0)
+                or any(not c.bought and c.price not in (0, None) for c in view.shop_cards.values())):
+            reason = "免费选牌位置或价格不符"
+        elif not view.in_promo_pick and not (fresh and fresh.price == 0):
+            reason = "未确认仍在免费选牌"
+        elif fresh and fresh.name:
+            if fresh.bought or (fresh.name, fresh.kind) != (card.name, card.kind):
+                reason = "免费选牌商品已变化"
+            elif fresh.tap_point and card.tap_point:
+                # Use the measured bounds when present, including custom calibration.
+                box = self.vision._purchase_card_rect(frame, fresh, self.k)
+                x, y = card.tap_point
+                if box is None or not (box.x <= x < box.x + box.w and box.y <= y < box.y + box.h):
+                    reason = "免费选牌位置已变化"
+        elif not confirming:
+            reason = "未读到原免费商品"
+        elif not self.vision._has_free_pick_prices(frame):
+            reason = "确认按钮遮住卡名且未看清免费价签"
+        if reason:
+            if confirming:
+                raise _AutoInputStopped(f"{self.label} {reason}，未确认购买")
+            raise _CardChangedBeforeTouch(f"{self.label} {reason}，取消选卡")
+
     def _select_and_confirm(self) -> None:
         card = self.card
         expanded = self.state.in_promo_pick or self.state.shop_expanded
@@ -727,6 +772,7 @@ class _ShopPurchase:
                     raise _CardChangedBeforeTouch(f"{self.label} 选卡前卡面已变化，取消触控")
                 frame = self._recheck_card_face()
             self._check_phase(frame, before_touch=True)
+            self._verify_ocr_reward(frame, confirming=False)
             selected = self.actor.select_shop_card(
                 card.slot, shop_expanded=expanded, card_name=card.name, tap_point=card.tap_point,
             )
@@ -763,6 +809,7 @@ class _ShopPurchase:
             if point is None:
                 break
             self._check_phase(fresh, before_touch=True)
+            self._verify_ocr_reward(fresh, confirming=True)
             self.confirm_clicked = True
             self.actor.click(point, f"确认购买{self.label}")
             _safe_print(f"  [确认付款] {self.label} 按钮=({point.x},{point.y})")
@@ -802,6 +849,9 @@ class _ShopPurchase:
             slot = located[0] if located else None
             return _PurchaseReceipt(debit is True or (debit is None and slot is not None), debit, slot)
         occupied = self._slots(frame)
+        if self._bench_area(frame) != self.before_hand:
+            _safe_print(f"  [整备复核 {attempt}] {self.label} 整备区位置变化，暂不认定新增格")
+            return _PurchaseReceipt(debit=debit, occupied=occupied)
         added = occupied - self.before_slots
         if self.operator and self.owner.live_bench_summon_slots:
             added_non_summon = added - set(self.owner.live_bench_summon_slots)
@@ -899,6 +949,7 @@ class _ShopPurchase:
             raise _AutoInputStopped("购买跨帧核对时画面变化，不沿用旧卡")
         if (state.money == self.balance and not self.vision.has_detail_panel(frame)
                 and not self._changed(frame) and self._slots(frame) == self.before_slots
+                and self._bench_area(frame) == self.before_hand
                 and not self.vision.purchase_card_vacated(self.before, frame, self.card)):
             return None
         result = self._observe(frame, 4)
@@ -1160,12 +1211,8 @@ class _BoardDeployment:
                 if not self.same_rest(state) or (
                         state.round_num and self.round_num and state.round_num != self.round_num):
                     raise _AutoInputStopped("部署遮罩期间已切换阶段，取消补滑")
-            comp_key = (last_deploy[0], last_deploy[1]) if last_deploy is not None else None
-            now_comp = time.monotonic()
-            last_comp = getattr(self, "_facing_comp_cache", {})
-            if facing and comp_key is not None and now_comp - last_comp.get(comp_key, 0.0) < 8.0:
-                _safe_print(f"    [朝向补滑跳过] ({comp_key[0]},{comp_key[1]}) 8 秒内已补滑过一次，避免重复操作耗时")
-                facing = False
+            # place() only passes last_deploy to the first scan after a drag. Fade-out
+            # frames below never re-arm it. A later drag can reuse the same buffer.
             if facing and last_deploy is not None and self._packet_facing_confirmed(last_deploy):
                 _safe_print(f"    [朝向已确认] 抓包棋盘 {last_deploy[:2]} 已是「{last_deploy[2]}」朝向，跳过补滑")
                 facing = False
@@ -1173,9 +1220,6 @@ class _BoardDeployment:
                     overlay = False
             if facing:
                 lc, lr, lf = last_deploy
-                if not hasattr(self, "_facing_comp_cache"):
-                    self._facing_comp_cache = {}
-                self._facing_comp_cache[(lc, lr)] = time.monotonic()
                 _p0, aim_pt = self.geo.facing_aim_segment(lc, lr, lf, self.actor.w, self.actor.h)
                 _safe_print(f"    [朝向补滑] 检测到仍停留在选朝向态（已识别方向提示），原地补滑朝向 {lf}...")
                 self.actor.aim_on_tile(
@@ -2038,6 +2082,8 @@ class StrongholdAgentController:
         self._match_strategy_committed: bool = False
         self._alpha_same_exc_round: int | str | None = None
         self._alpha_pending_shop: tuple | None = None
+        self._alpha_refresh_handoff: tuple | None = None
+        self._alpha_skip_refresh_round: int | str | None = None
         self._alpha_price_recheck: tuple | None = None
         self._alpha_uncertain_items: set[tuple[int | str | None, int, str]] = set()
         self._alpha_same_exc_msg: str = ""
@@ -7093,6 +7139,9 @@ class StrongholdAgentController:
             state = self.read_manual_control()
             state["paused"] = True
             self._write_manual_control(state)
+            # Only an actual takeover, not automatic error recovery, can retire
+            # an unchanged paid refresh after a fresh, stable recheck.
+            self._alpha_refresh_handoff = self._alpha_pending_shop
 
     def _is_force_continue(self) -> bool:
         """检查是否已开启「关闭安全遮罩 · 遇障强制继续」且当前未被用户主动手动暂停。"""
@@ -10595,6 +10644,8 @@ class StrongholdAgentController:
         self._last_equip_replace_dismissed = False
         self._alpha_same_exc_round = None
         self._alpha_pending_shop = None
+        self._alpha_refresh_handoff = None
+        self._alpha_skip_refresh_round = None
         self._alpha_price_recheck = None
         self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""
@@ -13223,6 +13274,55 @@ class StrongholdAgentController:
                 return PixelPoint(x, y), normalized
         return PixelPoint(rect.center.x, round(rect.y + rect.h * 0.64)), normalized
 
+    def _restore_ocr_promo(self, st, cards: list[ShopSlotReading], ui_scale: float) -> bool:
+        """A partial OCR read may have holes. Keep the original physical tap and bounds."""
+        if any(c.tap_point is None or c.price not in (0, None) for c in cards):
+            return False
+        if len(cards) < 3 and not any(c.price == 0 for c in cards):
+            return False
+        w, h = st.width, st.height
+        boxes = {s: self.geo.shop_card_rect(s, w, h, ui_scale, st.theme or "terminal") for s in (3, 4, 5)}
+        slots = promo_columns([c.tap_point for c in cards], boxes)
+        if slots is None:
+            return False
+        restored = {}
+        for slot, card in zip(slots, cards):
+            if card.slot in boxes and slot != card.slot:
+                return False
+            bounds = card.norm_rect if slot == card.slot and card.norm_rect else boxes[slot].to_norm_rect(w, h)
+            restored[slot] = replace(card, slot=slot, norm_rect=bounds, price=0)
+        st.in_promo_pick = True
+        st.shop_capacity = st.refresh_cost = None
+        st.sold_shop_slots = []
+        st.shop_cards = restored
+        st.uncertain_shop_slots = [s for s, c in restored.items() if c.uncertain]
+        st.shop_slot_visuals = {
+            s: dict(slot=s, name=c.name, kind=c.kind, confidence=round(float(c.confidence), 4),
+                    uncertain=bool(c.uncertain), inspect_status=c.inspect_status, norm_rect=c.norm_rect)
+            for s, c in restored.items()
+        }
+        return True
+
+    def _recheck_ocr_shop(self, context, actor, capture, state, frame, ui_scale):
+        """Wait for a reward transition without selecting a card or spending gold."""
+        original = self._state_round_token(state)
+        for attempt in range(1, 4):
+            self._check_auto_input()
+            actor._sleep(200)
+            self._check_auto_input()
+            image = capture()
+            if image is None or image.shape[:2] != frame.shape[:2]:
+                raise _AutoInputStopped("选牌复核画面异常，停止触控")
+            fresh = self.vision.read_state(context, image, read_shop=True, k=ui_scale)
+            if (not fresh.is_rest_phase or fresh.is_battle or fresh.is_ready
+                    or original is None or self._state_round_token(fresh) != original):
+                raise _AutoInputStopped("选牌复核时回合或阶段变化，停止触控")
+            if not getattr(fresh, "shop_layout_conflict", ""):
+                _safe_print(f"  [卡位复核] R{original} 第 {attempt} 帧已恢复，按最新画面重新决策")
+                return fresh, image
+            state = fresh
+        self._pause_for_verification(f"{state.shop_layout_conflict}，未选择或确认商品", require_takeover=True)
+
     @staticmethod
     def _shop_price(brain, slot: int, card: ShopSlotReading | None, *, promo: bool) -> int | None:
         if promo:
@@ -13985,6 +14085,19 @@ class StrongholdAgentController:
         def _capture_frame():
             return controller.post_screencap().wait().get()
 
+        def _read_step_shop(frame):
+            # First read, delayed round recognition and reopening the shop must agree.
+            nonlocal ui_scale
+            state = self.read_live_state(context, frame, read_shop=True, k=ui_scale)
+            if not dry_run and getattr(state, "shop_layout_conflict", ""):
+                _safe_print(f"  [卡位复核] {state.shop_layout_conflict}，等待画面稳定，未点击")
+                state, frame = self._recheck_ocr_shop(context, actor, _capture_frame, state, frame, ui_scale)
+            if getattr(state, "classic_ui_scale", None):
+                actor.k = ui_scale = state.classic_ui_scale
+                if alpha is not None:
+                    alpha.k = ui_scale
+            return state, frame
+
         def _handoff_pending() -> bool:
             control = self.read_manual_control()
             return bool(control["paused"] or control["pending_commands"])
@@ -14098,7 +14211,7 @@ class StrongholdAgentController:
                     before_input=self._check_auto_input,
                 )
 
-            st = self.read_live_state(context, image, read_shop=True, k=ui_scale)
+            st, image = _read_step_shop(image)
             if (
                 context is not None
                 and not dry_run
@@ -14133,15 +14246,13 @@ class StrongholdAgentController:
                     image = _capture_frame()
                     if image is None or image.shape[:2] != (last_h, last_w):
                         raise _AutoInputStopped("回合复查截图异常，停止触控")
-                    st = self.read_live_state(context, image, read_shop=True, k=ui_scale)
+                    st, image = _read_step_shop(image)
                     if not st.is_rest_phase or st.is_ready or st.is_battle or st.round_num or st.is_question_round:
                         break
                 else:
                     self._pause_for_verification("未读到回合号，未操作商店或就绪，请人工接管", require_takeover=True)
             if not st.is_rest_phase or st.is_ready or st.is_battle:
                 break
-            if getattr(st, "classic_ui_scale", None):
-                actor.k = ui_scale = st.classic_ui_scale
             # 同一次休整中，数字回合和终局不能互换。沿用已确认的恢复锁，停止后续交易。
             if (self._unattended and entered_valid_rest
                     and self._last_observed_question_round != bool(st.is_question_round)):
@@ -14379,7 +14490,7 @@ class StrongholdAgentController:
                     if image is None or not getattr(image, "size", 0) or image.shape[:2] != (last_h, last_w):
                         raise _AutoInputStopped("商店复查截图异常，停止触控")
                     self._save_live_preview(image, min_interval=0.8)
-                    st = self.read_live_state(context, image, read_shop=True, k=ui_scale)
+                    st, image = _read_step_shop(image)
                     retry_round = self._state_round_token(st)
                     if (not st.is_rest_phase or st.is_ready or st.is_battle or
                             (original_round is not None and original_round != retry_round)):
@@ -14948,55 +15059,9 @@ class StrongholdAgentController:
                     }
                     new_cards_cnt = sum(1 for c in cur_unbought if c.name not in prev_shop_names)
                     need_new = 2 if len(cur_unbought) >= 2 else 1
-                    if len(tiers_c) == 1 and next(iter(tiers_c)) >= 2 and new_cards_cnt >= need_new:
-                        st.in_promo_pick = True
-                        reindexed_cards: dict[int, ShopSlotReading] = {}
-                        reindexed_vis: dict[int, dict[str, Any]] = {}
-                        for idx_c, old_c in enumerate(cur_unbought[:3]):
-                            p_slot = 3 + idx_c
-                            # 重新编号后必须按新槽位重算点击点与卡面矩形，不能沿用旧槽位坐标（否则点空/复核误判）
-                            tap_pt_c, norm_rect_c = old_c.tap_point, old_c.norm_rect
-                            try:
-                                _pt_c = self.geo.shop_card_tap(
-                                    p_slot, image.shape[1], image.shape[0], ui_scale,
-                                    getattr(st, "theme", None) or "terminal",
-                                )
-                                tap_pt_c = (int(_pt_c.x), int(_pt_c.y))
-                                norm_rect_c = list(self.geo.shop_card_norm_rect(
-                                    p_slot, image.shape[1], image.shape[0], ui_scale,
-                                    getattr(st, "theme", None) or "terminal",
-                                ))
-                            except Exception:
-                                pass
-                            reindexed_cards[p_slot] = ShopSlotReading(
-                                slot=p_slot,
-                                name=old_c.name,
-                                kind="operator",
-                                bought=False,
-                                tap_point=tap_pt_c,
-                                price=0,
-                                confidence=old_c.confidence,
-                                norm_rect=norm_rect_c,
-                                uncertain=old_c.uncertain,
-                                inspect_status=old_c.inspect_status,
-                            )
-                            reindexed_vis[p_slot] = {
-                                "slot": p_slot,
-                                "name": old_c.name,
-                                "kind": "operator",
-                                "confidence": round(float(old_c.confidence), 4),
-                                "uncertain": bool(old_c.uncertain),
-                                "inspect_status": old_c.inspect_status,
-                                "norm_rect": old_c.norm_rect,
-                            }
-                        st.shop_cards = reindexed_cards
-                        st.shop_slot_visuals = reindexed_vis
-                        st.uncertain_shop_slots = [
-                            p_s for p_s, p_c in reindexed_cards.items() if p_c.uncertain
-                        ]
-                        _safe_print(
-                            f"  [晋升识别·跨步补证] 检测到买牌后商店突变为 {len(reindexed_cards)} 张无价同阶干员，已自动锁定为 0 金免费三选一！"
-                        )
+                    if (len(tiers_c) == 1 and next(iter(tiers_c)) >= 2 and new_cards_cnt >= need_new
+                            and self._restore_ocr_promo(st, cur_unbought, ui_scale)):
+                        _safe_print(f"  [晋升识别·跨步补证] 已按画面保留免费选牌位置 {sorted(st.shop_cards)}")
 
             if not dry_run and "money" not in locked_now:
                 if not st.in_promo_pick:

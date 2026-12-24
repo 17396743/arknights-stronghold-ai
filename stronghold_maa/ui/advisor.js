@@ -197,7 +197,10 @@ function selectPacketLivePreset(src, opts) {
       "live://etw": "ETW 全网卡",
       "live://npcap": "Npcap",
     };
-    showToast(`实机抓包模式已切换为「${labelMap[normalized] || normalized}」`);
+    const selected = labelMap[normalized] || normalized;
+    const deferred = packetTaskState === "running" || packetTaskState === "ocr";
+    showToast(deferred ? "下次启动将使用「" + selected + "」，当前任务不变"
+      : packetStartIssue() || "已选择「" + selected + "」");
   }
 }
 
@@ -230,6 +233,29 @@ function packetAccessHint(probe) {
     : "自动模式启动时可能需要管理员授权";
 }
 
+function packetStartIssue(probe = latestPacketProbe) {
+  if (currentPerceptionMode !== "packet_fast" || selectedPacketEngine !== "native"
+      || probe?.ok !== true || probe.capturer_ready !== true) return "";
+  const src = resolveEffectivePacketSource().toLowerCase();
+  if (src === "live://npcap" && probe.npcap_ready === false) {
+    return probe.etw_ready ? "未检测到 Npcap，请选「自动」或 OCR" : "未检测到 Npcap，请切换 OCR";
+  }
+  if (src === "live://etw" && probe.etw_ready === false) {
+    return probe.npcap_ready ? "ETW 不可用，请选 Npcap 或 OCR" : "ETW 不可用，请切换 OCR";
+  }
+  return "";
+}
+
+async function copyNpcapPage() {
+  const url = byId("btnNpcapHelp").title;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast("已复制 Npcap 官网地址，安装后请点「重检」");
+  } catch (_) {
+    showToast("Npcap 官网 " + url);
+  }
+}
+
 function renderPacketProbeCard(probe, stateHint) {
   const card = byId("packetProbeCard");
   const badgeEl = byId("packetProbeBadge");
@@ -242,6 +268,31 @@ function renderPacketProbeCard(probe, stateHint) {
     btnRefresh.textContent = stateHint === "loading" ? "检测中" : "重检";
   }
 
+  const help = byId("btnNpcapHelp");
+  const issue = packetStartIssue(probe);
+  const noNpcap = Boolean(issue) && resolveEffectivePacketSource().toLowerCase() === "live://npcap";
+  if (help) help.hidden = !noNpcap;
+  if (typeof syncControls === "function") syncControls();
+  if (probe?.ok === false && selectedPacketEngine === "native") {
+    card.className = "packet-probe-card is-warn";
+    badgeEl.textContent = "抓包环境自检失败";
+    sumEl.textContent = "驱动状态未知，请点「重检」或切换 OCR";
+    sumEl.title = String(probe.error || sumEl.textContent);
+    return;
+  }
+  if (issue && stateHint !== "loading") {
+    card.className = "packet-probe-card is-warn";
+    badgeEl.textContent = noNpcap ? "未检测到 Npcap 驱动" : "ETW 全网卡不可用";
+    sumEl.textContent = noNpcap && probe.etw_ready
+      ? (probe.is_admin ? "选「自动」可用 ETW，无需安装驱动" : "选「自动」可用 ETW，需管理员授权")
+      : issue;
+    sumEl.title = issue + (noNpcap ? "。如需 Npcap，请自行安装后点「重检」。" : "");
+    const etw = byId("btnPktEtw");
+    const npc = byId("btnPktNpc");
+    if (etw) etw.classList.toggle("is-rec", Boolean(probe.etw_ready));
+    if (npc) npc.classList.toggle("is-rec", Boolean(probe.npcap_ready));
+    return;
+  }
   if (stateHint === "loading") {
     card.className = "packet-probe-card";
     badgeEl.textContent = "自动监听 · TCP 6000–6009 / 6100–6109";
@@ -487,19 +538,9 @@ function setPerceptionMode(mode, opts) {
   const row = byId("packetSourceRow");
   if (row) row.hidden = next !== "packet_fast";
 
-  const badge = byId("topPerceptionBadge");
-  if (badge) {
-    badge.textContent = next === "packet_fast" ? "感知: 抓包快速" : "感知: OCR 识图";
-    badge.classList.toggle("is-packet", next === "packet_fast");
-    badge.classList.remove("is-warn");
-  }
-
-  const statusBar = byId("packetStatusBar");
-  if (statusBar && next !== "packet_fast") {
-    statusBar.hidden = true;
-  } else if (statusBar && next === "packet_fast") {
+  renderPacketStatus(currentPacketStatus);
+  if (next === "packet_fast") {
     syncPacketPresetUI();
-    renderPacketStatus(currentPacketStatus);
     probePacketEnvironment(false);
   }
 
@@ -515,7 +556,7 @@ function setPerceptionMode(mode, opts) {
       showToast("当前任务继续运行，下次启动使用" + (next === "ocr" ? " OCR 识图" : "抓包加速"));
     } else {
       showToast(next === "packet_fast"
-        ? "已切换至「抓包快速模式」（免填端口自动监听，支持 MuMu12 与 PC 官服）"
+        ? packetStartIssue() || "已选择抓包加速"
         : "已切换至「OCR 识图模式」");
     }
   }
@@ -547,7 +588,8 @@ function renderPacketStatus(pkt) {
         : baseMsg));
 
   bar.className = "packet-status-bar" + (cls ? " " + cls : "");
-  const currentMsg = pkt?.source_kind === "node" && st === "active_plaintext" ? "Node.js · " + msg : msg;
+  const currentMsg = st === "npcap_unavailable" && pkt?.last_error ? String(pkt.last_error)
+    : pkt?.source_kind === "node" && st === "active_plaintext" ? "Node.js · " + msg : msg;
   txtEl.textContent = currentMsg;
   txtEl.title = currentMsg;
 
@@ -566,9 +608,15 @@ function renderPacketStatus(pkt) {
     fbBtn.hidden = bar.hidden || !needFallback;
     fbBtn.textContent = packetTaskState === "running" ? "下次用 OCR" : "切回 OCR";
   }
-  if (badge && currentPerceptionMode === "packet_fast") {
-    badge.classList.toggle("is-warn", needFallback);
-    badge.classList.toggle("is-packet", !needFallback);
+  if (badge) {
+    // The selected preset configures the next launch. The badge describes the running task.
+    const packet = packetTaskState === "running" ||
+      (packetTaskState !== "ocr" && currentPerceptionMode === "packet_fast");
+    const fallback = st === "node_fallback" || st === "node_waiting";
+    badge.textContent = !packet ? "感知: OCR 识图" : fallback ? "感知: OCR 兜底"
+      : needFallback ? "感知: 抓包受限" : "感知: 抓包快速";
+    badge.classList.toggle("is-warn", packet && needFallback);
+    badge.classList.toggle("is-packet", packet && !needFallback && !fallback);
   }
 }
 

@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from .board_swap import select_next_board_reposition_move
 from .geometry import PixelPoint, shop_upgrade_center
+from .packet_receipts import PendingReceipt
 from .packet_capture import (
     PacketEvent,
     PacketIngestStatus,
@@ -778,8 +779,10 @@ class PacketFastController:
         self.last_live_state: LiveScreenState | None = None
         self._announced_status: set[str] = set()
         self._settled_round: int | None = None
+        self._held_shop_actions: dict[int, tuple[int, int | None]] = {}
         self._viewport_synced_round: int | None = None
         self._last_probe_cancel_btn: tuple[int, int] | None = None
+        self._win32_bench_frame: tuple[float, Any] | None = None
         self._projected_state_id: int = id(self.state)
         self._projected_match_epoch: int = 0
         self._projected_round: int | None = None
@@ -1158,6 +1161,7 @@ class PacketFastController:
             self._viewport_synced_round = None
             self._last_probe_cancel_btn = None
         if new_match_projected or round_changed:
+            self._win32_bench_frame = None
             self.last_prediction = None
             self.last_advice = None
         elif not has_board:
@@ -1434,8 +1438,7 @@ class PacketFastController:
             if not self.state.roster_known and "missing_roster_hint" not in announced:
                 announced.add("missing_roster_hint")
                 on_status(
-                    "[初始化提示] 当前为回合中途接入，暂未收到干员名册（摆位包仅含实体编号 #30 等）；"
-                    "请在游戏内买/刷/卖一次或进入下一回合自动补齐干员名，完整初始化（含地图与开局禁池）请在进局前点击「开始」"
+                    "[初始化提示] 暂未收到干员名册，正在等待同步。买卖、刷新或切换回合时会自动更新。"
                 )
             elif (
                 self.state.roster_known
@@ -1445,8 +1448,7 @@ class PacketFastController:
             ):
                 announced.add("missing_map_hint")
                 on_status(
-                    "[初始化提示] 干员与商店已同步，但中途接入错过了开局地图帧（s2c:300）；"
-                    "下局进局前启动抓包即可自动识别完整地图与出怪路线"
+                    "[初始化提示] 干员与商店已同步，地图仍待同步，可能错过了开局地图帧（s2c:300）。"
                 )
 
     # ── 生命周期 ①：check / dry（单次校验或离线回放演练 · 零触控） ──────────────────
@@ -1638,30 +1640,55 @@ class PacketFastController:
                 pass
         return {"paused": False, "pause_before_ready": False, "pending_commands": [], "auto_equip": True}
 
-    def _wait_for_ack_or_delta(self, prev_seq: int) -> bool:
+    def _wait_for_ack_or_delta(
+        self, prev_seq: int, receipt: PendingReceipt | None = None, *,
+        stop_event: threading.Event | None = None, timeout: float | None = None,
+    ) -> bool:
+        """Use the same correlation rules during the initial wait, aiming and retries.
+
+        A bounded auxiliary poll (including timeout=0) never increments the
+        timeout counter. In particular, a deferred ready dialog is not a failure.
         """
-        抓包快速模式下，执行手势后不截屏/不 OCR 复核，仅等待对端回传 `action_ack`
-        或下一条状态增量事件。超时 `ack_timeout_sec` 或遇加密流立即停手返回 False。
-        """
-        deadline = time.monotonic() + self.ack_timeout_sec
+        receipt = receipt or PendingReceipt(self.state, "")
+        deadline = time.monotonic() + (self.ack_timeout_sec if timeout is None else timeout)
         while True:
+            if stop_event is not None and stop_event.is_set():
+                self.trace.degraded_reason = "manual_paused"
+                return False
             events = self.source.poll_events(timeout=0.0)
-            unreadable = self._check_source_unreadable()
-            if unreadable is not None:
+            if self._check_source_unreadable() is not None:
                 return False
-            if events:
-                self._consume_events(events)
-                if any(ev.kind == "action_ack" or ev.seq > prev_seq for ev in events):
-                    return True
+            matched = False
+            for ev in events:
+                # A replayed packet must not rewrite the current board either.
+                if ev.seq <= max(prev_seq, self.state.last_seq):
+                    continue
+                self._consume_events([ev])
+                if receipt.matches(ev, self.state):
+                    matched = True
+            if events and receipt.interrupted(self.state):
+                self.trace.degraded_reason = "phase_changed"
+                return False
+            if matched and not receipt.rejected:
+                if self.trace.degraded_reason == "ack_timeout":
+                    self.trace.degraded_reason = ""
+                return True
             if self.source.is_eof():
-                # 离线回放结束但若在执行前尚未收到后续 ack，视为超时停手保护
                 return False
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                self.trace.ack_timeouts += 1
-                self.trace.degraded_reason = "ack_timeout"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if timeout is None:
+                    self.trace.ack_timeouts += 1
+                    self.trace.degraded_reason = "ack_timeout"
                 return False
-            time.sleep(min(self.poll_interval_sec, rem))
+            time.sleep(min(self.poll_interval_sec, remaining))
+
+    def _retry_interrupted(self, stop_event: threading.Event | None) -> bool:
+        control = self._read_manual_control_safe()
+        if (stop_event is not None and stop_event.is_set()) or control.get("paused") or control.get("pending_commands"):
+            self.trace.degraded_reason = "manual_paused"
+            return True
+        return self.trace.degraded_reason not in ("", "ack_timeout")
 
     def _pick_equip_target_cell(self, action: int) -> tuple[int, int] | None:
         if not self.state.board_units:
@@ -1749,58 +1776,55 @@ class PacketFastController:
             return has_bench and (col, row) not in self.state.board_units and (col, row) not in self.state.summon_board_cells
         return False
 
-    def _execute_onnx_action(self, action: int, st: LiveScreenState, *, dry_run: bool) -> bool:
+    def _execute_onnx_action(self, action: int, st: LiveScreenState, *, dry_run: bool) -> PendingReceipt | None:
         if dry_run or self.actor is None:
-            return True
+            return None
         geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
         w, h = st.width, st.height
         if ACT_BUY_START <= action < ACT_BUY_START + SHOP_SLOTS:
             slot = action - ACT_BUY_START
             self._buy_shop_card_safe(slot, st, geo)
-            return True
+            return PendingReceipt(self.state, "buy", slot=slot)
         if ACT_SELL_START <= action < ACT_SELL_START + 10:
             idx = action - ACT_SELL_START
             bench_slots = sorted(self.state.bench_units.keys())
             if idx < len(bench_slots):
                 self.actor.sell_bench_unit(bench_slots[idx], shop_expanded=bool(st.shop_expanded))
-                return True
-            return False
+                return PendingReceipt(self.state, "sell", slot=bench_slots[idx])
+            return None
         if action == ACT_UPGRADE:
             self.actor.upgrade_shop(shop_expanded=bool(st.shop_expanded), upgrade_center=st.upgrade_button_center)
-            return True
+            return PendingReceipt(self.state, "upgrade")
         if action == ACT_REFRESH:
             self.actor.refresh_shop(shop_expanded=bool(st.shop_expanded), button_center=st.refresh_button_center)
-            return True
+            return PendingReceipt(self.state, "refresh")
         if action == ACT_FREEZE:
             self.actor.toggle_freeze(shop_expanded=bool(st.shop_expanded), button_center=st.freeze_button_center)
-            return True
+            return PendingReceipt(self.state, "freeze")
         if action in (ACT_EQUIP_DPS, ACT_EQUIP_TANK):
             eq_slots = sorted(self.state.equip_bag.keys())
             cell = self._pick_equip_target_cell(action)
             if eq_slots and cell is not None:
                 self.actor.equip_to_board_cell(eq_slots[0], cell[0], cell[1], shop_expanded=bool(st.shop_expanded))
-                return True
-            return False
+                return PendingReceipt(self.state, "equip", slot=eq_slots[0])
+            return None
         if action == ACT_SELL_EQUIP:
             eq_slots = sorted(self.state.equip_bag.keys())
             if eq_slots and geo is not None:
                 pt = geo.equip_slot_point(eq_slots[0], w, h, shop_expanded=bool(st.shop_expanded))
                 drop = geo.sell_drop_zone(w, h)
                 self.actor.drag_with_hold(pt, drop, label=f"售出装备#{eq_slots[0]}")
-                return True
-            return False
+                return PendingReceipt(self.state, "sell_equip", slot=eq_slots[0])
+            return None
         if ACT_PLACE_START <= action < ACT_PLACE_START + BOARD_TILE_COUNT:
             row, col = divmod(action - ACT_PLACE_START, BOARD_COLS)
             bench_slots = [s for s, m in sorted(self.state.bench_units.items()) if not m.get("is_summon")]
             if bench_slots and (col, row) not in self.state.board_units and (col, row) not in self.state.summon_board_cells:
                 bs = bench_slots[0]
                 bmeta = self.state.bench_units[bs]
-                self.actor.deploy_from_bench(
-                    bs, col, row, "right", shop_expanded=bool(st.shop_expanded), unit_name=str(bmeta.get("name") or "")
-                )
-                return True
-            return False
-        return False
+                return self._deploy_packet_bench(bs, col, row, "right", st, str(bmeta.get("name") or ""))
+            return None
+        return None
 
     def _resolve_alphaark_seat_identity(self, seat: Any, uid: Any) -> dict[str, Any] | None:
         if seat is None or uid is None:
@@ -1820,20 +1844,20 @@ class PacketFastController:
         seat: Any = None,
         *,
         dry_run: bool,
-    ) -> tuple[bool, bool]:
+    ) -> tuple[bool, PendingReceipt | None]:
         """
         执行单个 AlphaArk Choice。
-        返回 (executed_touch_or_logical, needs_ack_wait)。
+        返回执行标志和待核对的动作。仅逻辑动作和演练无需等待。
         """
         kind = str(getattr(choice, "kind", "") or "")
         raw = getattr(choice, "raw", {}) or {}
         if kind == "link":
             if self.brain is not None and hasattr(self.brain, "record"):
                 self.brain.record("link", uid=raw.get("source"), dest=raw.get("target"))
-            return True, False
+            return True, None
 
         if dry_run or self.actor is None:
-            return True, False
+            return True, None
 
         geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
 
@@ -1842,57 +1866,42 @@ class PacketFastController:
             if slot is None:
                 slot = raw.get("slot")
             if slot is None:
-                return False, False
+                return False, None
             self._buy_shop_card_safe(int(slot), st, geo)
-            if self.brain is not None and hasattr(self.brain, "apply_shadow_action"):
-                try:
-                    self.brain.apply_shadow_action(ACT_BUY_START + int(slot))
-                except Exception:
-                    pass
-            return True, True
+            return True, PendingReceipt(self.state, "buy", slot=int(slot))
 
         if kind in ("level", "upgrade"):
             self.actor.upgrade_shop(shop_expanded=bool(st.shop_expanded), upgrade_center=st.upgrade_button_center)
-            if self.brain is not None and hasattr(self.brain, "record"):
-                self.brain.record("level")
-            return True, True
+            return True, PendingReceipt(self.state, "upgrade")
 
         if kind == "refresh":
             self.actor.refresh_shop(shop_expanded=bool(st.shop_expanded), button_center=st.refresh_button_center)
-            if self.brain is not None and hasattr(self.brain, "record"):
-                self.brain.record("refresh")
-            return True, True
+            return True, PendingReceipt(self.state, "refresh")
 
         if kind == "freeze":
             self.actor.toggle_freeze(shop_expanded=bool(st.shop_expanded), button_center=st.freeze_button_center)
-            if self.brain is not None and hasattr(self.brain, "record"):
-                self.brain.record("freeze")
-            return True, True
+            return True, PendingReceipt(self.state, "freeze")
 
         if kind == "sell":
             ident = self._resolve_alphaark_seat_identity(seat, raw.get("uid")) or raw
             if "slot" in ident and ident["slot"] is not None:
                 self.actor.sell_bench_unit(int(ident["slot"]), shop_expanded=bool(st.shop_expanded))
-                if self.brain is not None and hasattr(self.brain, "record"):
-                    self.brain.record("sell", uid=raw.get("uid"))
-                return True, True
+                return True, PendingReceipt(self.state, "sell", slot=int(ident["slot"]))
             if "cell" in ident and ident["cell"] is not None:
                 col, row = int(ident["cell"][0]), int(ident["cell"][1])
                 self.actor.sell_board_unit(col, row, shop_expanded=bool(st.shop_expanded))
-                if self.brain is not None and hasattr(self.brain, "record"):
-                    self.brain.record("sell", uid=raw.get("uid"))
-                return True, True
-            return False, False
+                return True, PendingReceipt(self.state, "sell", origin=(col, row))
+            return False, None
 
         if kind == "bench":
             ident = self._resolve_alphaark_seat_identity(seat, raw.get("uid")) or raw
             cell = ident.get("cell")
             if cell is None:
-                return False, False
+                return False, None
             used_slots = set(self.state.bench_units.keys())
             free_slot = next((s for s in range(9, -1, -1) if s not in used_slots), None)
             if free_slot is None:
-                return False, False
+                return False, None
             if hasattr(self.actor, "recall_from_board"):
                 self.actor.recall_from_board(
                     int(cell[0]), int(cell[1]), free_slot, shop_expanded=bool(st.shop_expanded), unit_name=str(ident.get("name") or "")
@@ -1902,10 +1911,9 @@ class PacketFastController:
                 p1 = geo.recall_bench_drop_point(free_slot, st.width, st.height)
                 self.actor.drag_with_hold(p0, p1, label=f"撤回整备#{free_slot}")
             else:
-                return False, False
-            if self.brain is not None and hasattr(self.brain, "record"):
-                self.brain.record("bench", uid=raw.get("uid"), dest=100 + free_slot)
-            return True, True
+                return False, None
+            return True, PendingReceipt(self.state, "bench", slot=free_slot, origin=tuple(cell),
+                                        name=str(ident.get("name") or ""))
 
         if kind in ("field", "deploy"):
             ident = self._resolve_alphaark_seat_identity(seat, raw.get("uid")) or raw
@@ -1922,21 +1930,10 @@ class PacketFastController:
                 except Exception:
                     cell = None
             if slot is None or cell is None:
-                return False, False
+                return False, None
             facing = str(pl.get("dir") or pl.get("facing") or "right")
-            self._last_deploy_facing_target = (int(cell[0]), int(cell[1]), facing)
-            self.actor.deploy_from_bench(
-                int(slot),
-                int(cell[0]),
-                int(cell[1]),
-                facing,
-                shop_expanded=bool(st.shop_expanded),
-                unit_name=str(ident.get("name") or ""),
-            )
-            if self.brain is not None and hasattr(self.brain, "record"):
-                board_uid = self.brain.board_uid((int(cell[0]), int(cell[1]))) if hasattr(self.brain, "board_uid") else (200 + int(cell[1]) * 7 + int(cell[0]))
-                self.brain.record("field", uid=raw.get("uid"), dest=board_uid)
-            return True, True
+            return True, self._deploy_packet_bench(int(slot), int(cell[0]), int(cell[1]), facing,
+                                                   st, str(ident.get("name") or ""))
 
         if kind == "equip":
             eq_ident = self._resolve_alphaark_seat_identity(seat, raw.get("item")) or {}
@@ -1945,7 +1942,7 @@ class PacketFastController:
             if eq_slot is None:
                 eq_slot = eq_ident.get("slot") if eq_ident.get("slot") is not None else raw.get("slot")
             if eq_slot is None:
-                return False, False
+                return False, None
             if "cell" in tgt_ident and tgt_ident["cell"] is not None:
                 col, row = int(tgt_ident["cell"][0]), int(tgt_ident["cell"][1])
                 self.actor.equip_to_board_cell(int(eq_slot), col, row, shop_expanded=bool(st.shop_expanded))
@@ -1957,12 +1954,31 @@ class PacketFastController:
                     tgt_pt = geo.bench_slot_point(int(tgt_ident["slot"]), st.width, st.height, shop_expanded=False)
                 self.actor.equip_to_pixel(int(eq_slot), tgt_pt, shop_expanded=bool(st.shop_expanded))
             else:
-                return False, False
-            if self.brain is not None and hasattr(self.brain, "record"):
-                self.brain.record("equip")
-            return True, True
+                return False, None
+            return True, PendingReceipt(self.state, "equip", slot=int(eq_slot))
 
-        return False, False
+        return False, None
+
+
+    def _record_alphaark_receipt(self, choice: Any, receipt: PendingReceipt) -> None:
+        """Commit one logical action, even if a second gesture was necessary."""
+        raw = getattr(choice, "raw", {}) or {}
+        if receipt.kind == "buy":
+            if hasattr(self.brain, "apply_shadow_action"):
+                self.brain.apply_shadow_action(ACT_BUY_START + receipt.slot)
+            return
+        if not hasattr(self.brain, "record"):
+            return
+        if receipt.kind == "layout":
+            cell = receipt.target
+            board_uid = self.brain.board_uid(cell) if hasattr(self.brain, "board_uid") else 200 + cell[1] * 7 + cell[0]
+            self.brain.record("field", uid=raw.get("uid"), dest=board_uid)
+        elif receipt.kind == "bench":
+            self.brain.record("bench", uid=raw.get("uid"), dest=100 + receipt.slot)
+        elif receipt.kind == "sell":
+            self.brain.record("sell", uid=raw.get("uid"))
+        else:
+            self.brain.record("level" if receipt.kind == "upgrade" else receipt.kind)
 
     def _block_alphaark_failed_choice(
         self,
@@ -2208,7 +2224,9 @@ class PacketFastController:
                 self.trace.actions_executed += 1
                 actions_log.append(yield_label)
                 yield_moves += 1
-                if not self._wait_for_ack_or_delta(prev_seq_y):
+                receipt = PendingReceipt(self.state, "layout", origin=cell, target=buf_cell,
+                                         facing=buf_dir, name=blk_name)
+                if not self._wait_for_ack_or_delta(prev_seq_y, receipt):
                     self.project_to_controller(phase="抓包让格回执超时停手", save_snapshot=True, refresh_advisor=True)
                     return st, False
                 st = self.project_to_controller(phase="抓包让格同步", save_snapshot=True, refresh_advisor=True)
@@ -2217,26 +2235,39 @@ class PacketFastController:
 
             prev_seq = self.state.last_seq
             facing = str(getattr(pu, "facing", "right") or "right")
-            self.actor.deploy_from_bench(
-                cand_slot,
-                col,
-                row,
-                facing,
-                shop_expanded=bool(st.shop_expanded),
-                unit_name=pu_name,
-            )
+            self._sync_live_shop_expanded(st)
+            receipt = self._deploy_packet_bench(cand_slot, col, row, facing, st, pu_name)
             self.trace.actions_executed += 1
             actions_log.append(f"部署 {pu_name}->({col},{row}) {facing}")
             deploys += 1
-            if not self._wait_for_ack_or_delta(prev_seq):
+            if not self._wait_for_ack_or_delta(prev_seq, receipt):
                 self.project_to_controller(phase="抓包部署回执超时停手", save_snapshot=True, refresh_advisor=True)
                 return st, False
             st = self.project_to_controller(phase="抓包部署同步", save_snapshot=True, refresh_advisor=True)
         return st, True
 
+    def _deploy_packet_bench(self, slot: int, col: int, row: int, facing: str,
+                             st: LiveScreenState, name: str) -> PendingReceipt:
+        """Reuse the current unobstructed Win32 probe for the same grip as OCR mode."""
+        grip = None
+        sample, self._win32_bench_frame = self._win32_bench_frame, None
+        if sample is not None and st.shop_expanded:
+            timestamp, image = sample
+            if (time.monotonic() - timestamp <= 0.5 and image.ndim == 3 and image.shape[2] in (3, 4)
+                    and image.shape[:2] == (self.actor.h, self.actor.w)):
+                grip = self.owner.vision.bench_grip_point(image, slot, self.actor.k)
+        self.actor.deploy_from_bench(slot, col, row, facing, shop_expanded=bool(st.shop_expanded),
+                                     unit_name=name, **({"grip": grip} if grip is not None else {}))
+        receipt = PendingReceipt(self.state, "layout", slot=slot, target=(col, row), facing=facing, name=name)
+        receipt.shop_expanded = bool(st.shop_expanded)
+        if grip is not None:
+            receipt.grip = (grip.x, grip.y)
+        return receipt
+
     def _probe_live_frame_ui(self) -> tuple[bool | None, bool | None]:
         """单次零 OCR 毫秒级截屏采样，同时返回 `(商店抽屉是否展开, 左侧详情面板是否打开)`。"""
         self._last_probe_cancel_btn = None
+        self._win32_bench_frame = None
         actor = self.actor
         owner = self.owner
         if actor is None or owner is None:
@@ -2283,6 +2314,9 @@ class PacketFastController:
                         self._viewport_synced_round = self.state.round_num
                     except Exception:
                         pass
+            if (shop_exp is True and detail_open is False and getattr(actor, "win32_seize", False) is True
+                    and hasattr(vis, "bench_grip_point")):
+                self._win32_bench_frame = (time.monotonic(), img)
             return shop_exp, detail_open
         except Exception:
             return None, None
@@ -2464,26 +2498,45 @@ class PacketFastController:
         is_equip_action: bool = False,
         live_state: LiveScreenState | None = None,
         facing_target: tuple[int, int, str] | None = None,
+        receipt: PendingReceipt | None = None,
     ) -> tuple[bool, bool]:
         """
         等待动作回执（支持选朝向轮盘原地补滑脱困、收起商店自动展开、点空白清选中 + 重试 + 超时自动切人工暂停）。
         返回 `(ack_ok, paused_for_manual)`。
         """
-        ack_ok = self._wait_for_ack_or_delta(prev_seq)
-        if ack_ok:
+        if receipt is None:
+            receipt = (PendingReceipt(self.state, "layout", target=facing_target[:2], facing=facing_target[2])
+                       if facing_target else PendingReceipt(self.state, ""))
+        if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event):
             return True, False
         if self.trace.degraded_reason != "ack_timeout":
             return False, False
 
         attempts = max(0, int(retries))
         for attempt_idx in range(1, attempts + 1):
-            if stop_event is not None and stop_event.is_set():
+            if self._retry_interrupted(stop_event):
                 return False, False
+            # Check for late data before *any* recovery gesture. A partial
+            # update (e.g. the original slot has emptied) rules out replay.
+            if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0):
+                return True, False
+            if self._retry_interrupted(stop_event):
+                return False, False
+            if not receipt.can_retry(self.state):
+                if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event,
+                                               timeout=min(self.ack_timeout_sec, 1.0)):
+                    return True, False
+                if self._retry_interrupted(stop_event):
+                    return False, False
+                break
             self.trace.degraded_reason = ""
             # 若部署/换位卡在白色四方向选朝向轮盘，先原地补滑锁朝向（免从已空整备格重复拖拽）
             geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
+            # An expanded, unobstructed shop means the facing wheel has closed.
+            # Never swipe randomly across a clear board just because a packet was late.
+            clear_board = facing_target is not None and self._probe_live_frame_ui() == (True, False)
             if (
-                facing_target is not None
+                facing_target is not None and not clear_board
                 and self.actor is not None
                 and geo is not None
                 and hasattr(self.actor, "aim_on_tile")
@@ -2500,23 +2553,21 @@ class PacketFastController:
                     self.trace.actions_executed += 1
                 except Exception:
                     pass
-                aim_end_ts = time.monotonic() + min(self.ack_timeout_sec, 1.4)
-                while time.monotonic() < aim_end_ts:
-                    ev_a = self.source.poll_events(timeout=0.0)
-                    if ev_a:
-                        self._consume_events(ev_a)
-                        if any(ev.kind == "action_ack" or ev.seq > prev_seq for ev in ev_a):
-                            return True, False
-                    if self._check_source_unreadable() is not None or self.source.is_eof():
-                        break
-                    time.sleep(min(self.poll_interval_sec, max(0.01, aim_end_ts - time.monotonic())))
-                if self._check_source_unreadable() is not None:
+                if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event,
+                                               timeout=min(self.ack_timeout_sec, 1.4)):
+                    return True, False
+                if self._retry_interrupted(stop_event):
                     return False, False
+                if not receipt.can_retry(self.state):
+                    break
 
             reopened = False
             if is_shop_action and live_state is not None:
                 reopened = self._ensure_live_shop_open_if_needed(live_state, on_status=on_status)
-            if not reopened:
+            if clear_board:
+                if on_status is not None:
+                    on_status(f"[抓包重试] {action_label} 商店已展开且无遮挡，重新定位后重试（{attempt_idx}/{attempts}）")
+            elif not reopened:
                 if on_status is not None:
                     on_status(
                         f"[抓包重试] {action_label} 等待回执超时，先点空白清除残余选中态后重试（{attempt_idx}/{attempts}）..."
@@ -2566,21 +2617,25 @@ class PacketFastController:
                     self._dismiss_live_detail_if_open(live_state, on_status=on_status)
                     self._sync_live_shop_expanded(live_state)
             # 先再刷一次抓包流，避免回执只是晚到 0.2s 导致误重复点击
-            late_evs = self.source.poll_events(timeout=0.0)
-            if late_evs:
-                self._consume_events(late_evs)
-                if any(ev.kind == "action_ack" or ev.seq > prev_seq for ev in late_evs):
-                    return True, False
-            if self._check_source_unreadable() is not None:
+            if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0):
+                return True, False
+            if self._retry_interrupted(stop_event):
                 return False, False
+            if not receipt.can_retry(self.state):
+                break
             if retry_fn is not None:
                 retry_fn()
                 self.trace.actions_executed += 1
-            if self._wait_for_ack_or_delta(prev_seq):
+            if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event):
                 return True, False
             if self.trace.degraded_reason != "ack_timeout":
                 return False, False
 
+        if self._retry_interrupted(stop_event):
+            return False, False
+        self.trace.degraded_reason = "ack_timeout"
+        if on_status is not None:
+            on_status(f"[抓包复核] {receipt.describe(self.state)} 可重试={receipt.can_retry(self.state)}")
         if pause_on_timeout:
             self.trace.degraded_reason = "ack_timeout_paused"
             if self.owner is not None and hasattr(self.owner, "_pause_control"):
@@ -2590,7 +2645,7 @@ class PacketFastController:
                     pass
             if on_status is not None:
                 on_status(
-                    f"[抓包暂停] 动作「{action_label}」重试后仍未收到服务端协议回执，已自动切入「人工接管暂停」待命"
+                    f"[抓包暂停] 动作「{action_label}」未确认对应回执或状态变化，已自动切入「人工接管暂停」待命"
                     "（不会退出抓包；手动处理后在控制台点击「交还 AI」即可恢复自动操作）"
                 )
             self.project_to_controller(phase="抓包超时暂停待命", save_snapshot=True, refresh_advisor=True)
@@ -2805,6 +2860,8 @@ class PacketFastController:
                 stop_event=stop_event,
                 live_state=st,
                 facing_target=(dest_cell[0], dest_cell[1], dest_dir),
+                receipt=PendingReceipt(self.state, "layout", origin=src_cell, target=dest_cell,
+                                       facing=dest_dir, name=op_name),
             )
             if not ack_ok:
                 return st, False, paused
@@ -3020,6 +3077,8 @@ class PacketFastController:
                 stop_event=stop_event,
                 live_state=st,
                 facing_target=(dest_cell[0], dest_cell[1], dest_dir),
+                receipt=PendingReceipt(self.state, "layout", origin=src_cell, target=dest_cell,
+                                       facing=dest_dir, name=op_name),
             )
             if not ack_ok:
                 return st, False, paused
@@ -3184,6 +3243,12 @@ class PacketFastController:
             if not st.is_rest_phase and not st.in_promo_pick:
                 break
 
+            # A handoff rebuilds the local decision loop. Do not allow an
+            # unconfirmed roll/toggle to be replayed on that same round.
+            held = {a for a, key in self._held_shop_actions.items()
+                    if key == (self.state.match_epoch, self.state.round_num)}
+            blocked.update(held)
+            aa_blocked.update(held)
             prev_seq = self.state.last_seq
             executed = False
             needs_ack = True
@@ -3193,7 +3258,7 @@ class PacketFastController:
             is_equip_action = False
             facing_target: tuple[int, int, str] | None = None
             was_in_promo = bool(st.in_promo_pick)
-            self._last_deploy_facing_target = None
+            receipt: PendingReceipt | None = None
             retry_action_fn: Callable[[], None] | None = None
 
             if getattr(self.brain, "is_alphaark", False) and self.owner is not None:
@@ -3279,6 +3344,9 @@ class PacketFastController:
                     break
                 action_label = str(getattr(choice, "label", "") or getattr(choice, "kind", ""))
                 c_kind = str(getattr(choice, "kind", "") or "")
+                if {"refresh": ACT_REFRESH, "freeze": ACT_FREEZE}.get(c_kind) in held:
+                    observe_aborted = True
+                    break
                 if c_kind == "end":
                     should_end = True
                 else:
@@ -3299,8 +3367,8 @@ class PacketFastController:
                             self._sync_live_shop_expanded(st)
                     if on_status is not None and not dry_run:
                         on_status(f"[抓包动作] R{st.round_num} {action_label}")
-                    executed, needs_ack = self._execute_alphaark_choice(choice, st, seat, dry_run=dry_run)
-                    facing_target = self._last_deploy_facing_target
+                    executed, receipt = self._execute_alphaark_choice(choice, st, seat, dry_run=dry_run)
+                    needs_ack = receipt is not None
                     retry_action_fn = lambda _c=choice, _st=st, _seat=seat: self._execute_alphaark_choice(
                         _c, _st, _seat, dry_run=False
                     )
@@ -3313,6 +3381,9 @@ class PacketFastController:
                         continue
             elif hasattr(self.brain, "predict_live_action"):
                 act, _val = self.brain.predict_live_action(blocked)
+                if int(act) in held:
+                    observe_aborted = True
+                    break
                 action_label = _action_label_from_id(int(act), self.brain)
                 if act in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE):
                     should_end = True
@@ -3338,10 +3409,8 @@ class PacketFastController:
                             self._sync_live_shop_expanded(st)
                     if on_status is not None and not dry_run:
                         on_status(f"[抓包动作] R{st.round_num} {action_label}")
-                    executed = self._execute_onnx_action(int(act), st, dry_run=dry_run)
-                    if ACT_PLACE_START <= int(act) < ACT_PLACE_START + BOARD_TILE_COUNT:
-                        r_p, c_p = divmod(int(act) - ACT_PLACE_START, BOARD_COLS)
-                        facing_target = (int(c_p), int(r_p), "right")
+                    receipt = self._execute_onnx_action(int(act), st, dry_run=dry_run)
+                    executed = dry_run or receipt is not None
                     retry_action_fn = lambda _a=int(act), _st=st: self._execute_onnx_action(_a, _st, dry_run=False)
                     if not executed:
                         if int(act) in blocked:
@@ -3365,7 +3434,9 @@ class PacketFastController:
                         # 仅防纯本地无触控逻辑动作（如 link）异常死循环，绝不限制真实经济/摆位步数
                         break
                 actions_log.append(action_label)
-                if not dry_run and needs_ack:
+                if not dry_run and receipt is not None:
+                    if receipt.target is not None:
+                        facing_target = (*receipt.target, receipt.facing)
                     ack_ok, paused_manual = self._wait_ack_with_retry(
                         prev_seq,
                         action_label,
@@ -3378,8 +3449,14 @@ class PacketFastController:
                         is_equip_action=is_equip_action,
                         live_state=st,
                         facing_target=facing_target,
+                        receipt=receipt,
                     )
                     if not ack_ok:
+                        if receipt.kind in ("refresh", "freeze"):
+                            code = ACT_REFRESH if receipt.kind == "refresh" else ACT_FREEZE
+                            self._held_shop_actions[code] = (receipt.epoch, receipt.round)
+                            if on_status is not None:
+                                on_status(f"[抓包复核] 交还后本回合将跳过未确认的「{action_label}」，避免重复操作")
                         return {
                             "ok": bool(paused_manual),
                             "paused": bool(paused_manual),
@@ -3390,6 +3467,8 @@ class PacketFastController:
                             "packet_status": asdict(self.source.status()),
                             "trace": asdict(self.trace),
                         }
+                    if getattr(self.brain, "is_alphaark", False):
+                        self._record_alphaark_receipt(choice, receipt)
                     st = self.project_to_controller(phase="抓包增量同步", save_snapshot=True, refresh_advisor=True)
                     if st.in_promo_pick and round_entry_settle_sec > 0.0:
                         # 三连刚触发免费三选一弹窗（1.3s）或二重奏连续第二轮免费三选一刷新（0.85s），留足卡面淡入缓冲
@@ -3508,6 +3587,7 @@ class PacketFastController:
             prev_seq = self.state.last_seq
             if on_status is not None:
                 on_status(f"[抓包动作] R{st.round_num} 准备就绪")
+            ready_receipt = PendingReceipt(self.state, "ready")
             self.actor.click_ready()
             self.trace.actions_executed += 1
             actions_log.append("准备就绪")
@@ -3515,23 +3595,11 @@ class PacketFastController:
             if bool(cfg.get("defer_ready_popup", False)):
                 # 混合全托管模式下点击「准备就绪」可能弹出本地「确认准备」二次弹窗（此时服务端尚未收包），
                 # 最多轻等 1.5s 捕获直通回执，若无回执不标 ack_timeout，交由 Stronghold_ConfirmReadyPopup 立刻补点确认。
-                ready_wait_end = time.monotonic() + min(self.ack_timeout_sec, 1.5)
-                while time.monotonic() < ready_wait_end:
-                    if stop_event is not None and stop_event.is_set():
-                        break
-                    ev_r = self.source.poll_events(timeout=0.0)
-                    if ev_r:
-                        self._consume_events(ev_r)
-                        if any(ev.kind == "action_ack" or ev.seq > prev_seq for ev in ev_r):
-                            break
-                    if self._check_source_unreadable() is not None or self.source.is_eof():
-                        break
-                    rem_r = ready_wait_end - time.monotonic()
-                    if rem_r <= 0.0:
-                        break
-                    time.sleep(min(self.poll_interval_sec, rem_r))
+                self._wait_for_ack_or_delta(
+                    prev_seq, ready_receipt, stop_event=stop_event, timeout=min(self.ack_timeout_sec, 1.5),
+                )
             else:
-                self._wait_for_ack_or_delta(prev_seq)
+                self._wait_for_ack_or_delta(prev_seq, ready_receipt, stop_event=stop_event)
             st = self.project_to_controller(phase="抓包已就绪", save_snapshot=True, refresh_advisor=True)
 
         return {
@@ -3906,9 +3974,9 @@ class BackgroundPacketBridge:
                 return False, f"抓包通道受限({unreadable.state}: {unreadable.last_error})"
             st = self.pf.state
             if st.round_num is None:
-                return False, "尚未收到本局回合报文（可能为中途刚接入）"
+                return False, "尚未收到本局回合报文，正在等待同步"
             if not st.roster_known:
-                return False, "中途接入暂缺干员名册（待买/刷/下回合自动同步）"
+                return False, "暂缺干员名册，正在等待同步"
             if st.is_question_round:
                 return False, "当前处于战术/悬赏决策弹窗，交由弹窗节点处理"
             if not (st.is_rest_phase or st.in_promo_pick):
@@ -4081,7 +4149,7 @@ class BackgroundPacketBridge:
                 )
 
             self.pf.actor = eff_actor
-            if self.pf.trace.degraded_reason in ("ack_timeout", "ack_timeout_paused", "manual_paused"):
+            if self.pf.trace.degraded_reason in ("ack_timeout", "ack_timeout_paused", "manual_paused", "phase_changed"):
                 self.pf.trace.degraded_reason = ""
 
             eff_settle = float(cfg.get("round_entry_settle_sec", self.round_entry_settle_sec))
