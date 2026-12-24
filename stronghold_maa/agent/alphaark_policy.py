@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from copy import copy, deepcopy
 import json
 import re
+import time
 import unicodedata
 from typing import Any
 
@@ -28,7 +29,13 @@ from .onnx_brain import (
     ACT_BUY_START, ACT_FREEZE, ACT_REFRESH, ACT_UPGRADE,
     EquipInst, OnnxStrongholdBrain, PlacedUnit, UnitInst, compute_attack_cells,
 )
-from .alphaark_sim_rerank import prediction_metrics, prediction_score
+from .alphaark_sim_rerank import (
+    DEFAULT_LAYOUT_SEARCH_EVALS,
+    DEFAULT_LAYOUT_SEARCH_ROUNDS,
+    DEFAULT_LAYOUT_SEARCH_SECONDS,
+    prediction_metrics,
+    prediction_score,
+)
 
 ID = "alphaark"
 STABLE_ID = "alphaark_stable"
@@ -82,6 +89,7 @@ ALPHAARK_DEFAULT_BANDS: tuple[str, ...] = (
 )
 BLOODWOLF_DEFAULT_BAND = BAND
 FACING = {"left", "right", "up", "down"}
+_LAYOUT_FACING_ORDER = ("right", "down", "left", "up")
 UNSUPPORTED_VERSION_REASON_CODE = "unsupported_version_entry"
 ALPHAARK_SUPPORTED_MAPS: frozenset[str] = frozenset(
     {"m01", "m02", "m03", "m04", "m05", "m06", "m09", "m10", "m11", "m12"}
@@ -171,6 +179,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         )
         self.teacher = None
         self.enable_battle_sim_rerank = True
+        self.battle_sim_search_evals = DEFAULT_LAYOUT_SEARCH_EVALS
+        self.battle_sim_search_seconds = DEFAULT_LAYOUT_SEARCH_SECONDS
+        self.battle_sim_search_rounds = DEFAULT_LAYOUT_SEARCH_ROUNDS
         self.last_layout_rerank: dict[str, Any] | None = None
         self._layout_live_context: dict[str, Any] = {}
         self.enable_lookahead_placement = False
@@ -972,9 +983,362 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             kwargs["enemy_buff_summary"] = summary
         return advisor.predict_battle(self.env, placed, **kwargs)
 
+    @staticmethod
+    def _layout_current_board_plan(seat, allowed):
+        """Build plan rows for the actual observed board, or None when incomplete."""
+        board = (seat.state or {}).get("board")
+        if not isinstance(board, list) or not board:
+            return None
+        rows = []
+        seen_uids: set[int] = set()
+        seen_cells: set[tuple[int, int]] = set()
+        for raw in board:
+            if not isinstance(raw, dict):
+                return None
+            try:
+                uid = int(raw["uid"])
+                cell_raw = raw["cell"]
+                cell = (int(cell_raw[0]), int(cell_raw[1]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                return None
+            face = str(raw.get("dir") or "")
+            if uid in seen_uids or cell in seen_cells or cell not in allowed or face not in FACING:
+                return None
+            seen_uids.add(uid)
+            seen_cells.add(cell)
+            rows.append({"uid": uid, "cell": [cell[0], cell[1]], "dir": face})
+        return rows
+
+    @staticmethod
+    def _layout_entry_by_uid(entry):
+        rows = entry.get("plan") or ()
+        placed = entry.get("placed") or ()
+        if len(rows) != len(placed):
+            return None
+        mapping = {}
+        for row, unit in zip(rows, placed):
+            if not isinstance(row, dict):
+                return None
+            try:
+                uid = int(row["uid"])
+            except (KeyError, TypeError, ValueError):
+                return None
+            if uid in mapping:
+                return None
+            mapping[uid] = (row, unit)
+        return mapping
+
+    @staticmethod
+    def _layout_entry_perfect(entry) -> bool:
+        score = entry.get("score") or ()
+        return (
+            len(score) >= 3
+            and float(score[0]) >= 1.0
+            and float(score[1]) >= 0.0
+            and float(score[2]) >= 0.0
+        )
+
+    def _search_layout_candidates(self, seat, evaluated, start_entry, *, max_evals, max_seconds):
+        """Improve the best layout with bounded local search.
+
+        Neighbourhoods, in order: per-operator recombination of the engine's
+        candidates, pairwise cell swaps, in-place facing changes, and moving a
+        single operator to any legal tile with any facing. Every accepted move
+        must strictly improve the current-round simulation score.
+        """
+        meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
+        try:
+            budget = max(0, int(max_evals))
+            seconds = float(max_seconds)
+        except (TypeError, ValueError):
+            return start_entry, [], meta
+        if budget <= 0 or seconds <= 0.0:
+            return start_entry, [], meta
+        if self._layout_entry_perfect(start_entry):
+            return start_entry, [], {
+                "used": False, "evals": 0, "improved": False, "reason": "already_perfect",
+            }
+        deadline = time.monotonic() + seconds
+        sources = sorted(evaluated, key=lambda e: e.get("score") or (), reverse=True)
+        best = start_entry
+        search_entries = []
+        tried_sigs = {e.get("sig") for e in evaluated if e.get("sig") is not None}
+        evals = 0
+        errors = 0
+        first_error = ""
+        reason = "local_optimum"
+        stop = False
+        mp = self.env.catalog.maps.get(str((seat.state or {}).get("map") or ""))
+        if mp is None:
+            return start_entry, [], {"used": True, "evals": 0, "improved": False, "reason": "invalid_layout"}
+        expected = {
+            int(p["uid"]) for p in (seat.state.get("board") or ())
+            if isinstance(p, dict) and "uid" in p
+        }
+        allowed = {(int(c), int(r)) for c, r, _ in (seat.state.get("tiles") or ())}
+        unit_cache: dict[int, Any] = {}
+        for source in evaluated:
+            rows = source.get("plan") or ()
+            placed = source.get("placed") or ()
+            if len(rows) != len(placed):
+                continue
+            for row, unit in zip(rows, placed):
+                try:
+                    unit_cache.setdefault(int(row["uid"]), unit.unit)
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    pass
+        try:
+            from combat_sim import can_place_unit_on_tile
+        except Exception:
+            try:
+                from stronghold_rl_ai.combat_sim import can_place_unit_on_tile
+            except Exception:
+                can_place_unit_on_tile = None
+
+        def tile_ok(unit, cell):
+            tile = mp.tiles.get(cell)
+            if tile is None:
+                return False
+            if can_place_unit_on_tile is None:
+                return True
+            try:
+                return bool(can_place_unit_on_tile(unit, tile))
+            except Exception:
+                return False
+
+        def evaluate_plan(plan):
+            nonlocal evals, errors, first_error, reason, stop
+            try:
+                sig = self._layout_plan_signature(plan)
+            except Exception:
+                return None
+            if sig in tried_sigs:
+                return None
+            if time.monotonic() >= deadline:
+                reason = "time_limit"
+                stop = True
+                return None
+            if evals >= budget:
+                reason = "eval_limit"
+                stop = True
+                return None
+            try:
+                placed = self._layout_candidate_placed(seat, plan, mp, expected, allowed, unit_cache)
+            except Exception:
+                return None
+            tried_sigs.add(sig)
+            evals += 1
+            try:
+                pred = self._predict_layout_candidate(placed, seat.state)
+            except Exception as exc:
+                errors += 1
+                if not first_error:
+                    first_error = f"{type(exc).__name__}: {exc}"
+                return None
+            return {
+                "plan": plan,
+                "sig": sig,
+                "engine_index": None,
+                "picked": False,
+                "source": "local_search",
+                "placed": tuple(placed),
+                "score": prediction_score(pred),
+                "metrics": prediction_metrics(pred),
+            }
+
+        def build_plan(overrides):
+            plan = []
+            for row in best["plan"]:
+                uid = int(row["uid"])
+                if uid in overrides:
+                    cell, face = overrides[uid]
+                    plan.append({"uid": uid, "cell": [int(cell[0]), int(cell[1])], "dir": face})
+                else:
+                    plan.append(dict(row, cell=list(row["cell"])))
+            return plan
+
+        def accept(entry):
+            nonlocal best
+            entry["ordinal"] = len(evaluated) + len(search_entries) + 1
+            search_entries.append(entry)
+            best = entry
+
+        while not stop:
+            if time.monotonic() >= deadline:
+                reason = "time_limit"
+                break
+            if evals >= budget:
+                reason = "eval_limit"
+                break
+            best_by_uid = self._layout_entry_by_uid(best)
+            if best_by_uid is None:
+                reason = "invalid_layout"
+                break
+            # 1) Recombine per-operator placements from every engine candidate.
+            pass_best = None
+            for source in sources:
+                if stop:
+                    break
+                if source is best or source.get("sig") == best.get("sig"):
+                    continue
+                source_by_uid = self._layout_entry_by_uid(source)
+                if source_by_uid is None:
+                    continue
+                for uid, (best_row, _best_unit) in best_by_uid.items():
+                    if stop:
+                        break
+                    alternative = source_by_uid.get(uid)
+                    if alternative is None:
+                        continue
+                    alt_row, _alt_unit = alternative
+                    if (
+                        list(alt_row.get("cell") or ()),
+                        str(alt_row.get("dir") or ""),
+                    ) == (
+                        list(best_row.get("cell") or ()),
+                        str(best_row.get("dir") or ""),
+                    ):
+                        continue
+                    new_plan = []
+                    new_cells = []
+                    for row in best["plan"]:
+                        if int(row["uid"]) == uid:
+                            new_plan.append(dict(alt_row, cell=list(alt_row["cell"])))
+                        else:
+                            new_plan.append(dict(row, cell=list(row["cell"])))
+                    for row in new_plan:
+                        try:
+                            new_cells.append((int(row["cell"][0]), int(row["cell"][1])))
+                        except (KeyError, IndexError, TypeError, ValueError):
+                            new_cells = []
+                            break
+                    if len(set(new_cells)) != len(new_plan):
+                        continue
+                    if not tile_ok(best_by_uid[uid][1].unit, tuple(alt_row["cell"])):
+                        continue
+                    entry = evaluate_plan(new_plan)
+                    if entry is None:
+                        if stop:
+                            break
+                        continue
+                    if entry["score"] > best["score"] and (
+                        pass_best is None or entry["score"] > pass_best["score"]
+                    ):
+                        pass_best = entry
+                    if self._layout_entry_perfect(entry):
+                        pass_best = entry
+                        break
+                if stop or (pass_best is not None and self._layout_entry_perfect(pass_best)):
+                    break
+            if pass_best is not None:
+                accept(pass_best)
+                if self._layout_entry_perfect(best):
+                    reason = "perfect"
+                    break
+                continue
+            if stop:
+                break
+            # 2) Swap the cells of two operators, keeping each one's facing.
+            uids = list(best_by_uid)
+            for pos, uid_a in enumerate(uids):
+                if stop:
+                    break
+                row_a, unit_a = best_by_uid[uid_a]
+                cell_a = (int(row_a["cell"][0]), int(row_a["cell"][1]))
+                face_a = str(row_a["dir"])
+                for uid_b in uids[pos + 1:]:
+                    if stop:
+                        break
+                    row_b, unit_b = best_by_uid[uid_b]
+                    cell_b = (int(row_b["cell"][0]), int(row_b["cell"][1]))
+                    face_b = str(row_b["dir"])
+                    if not tile_ok(unit_a.unit, cell_b) or not tile_ok(unit_b.unit, cell_a):
+                        continue
+                    entry = evaluate_plan(build_plan({uid_a: (cell_b, face_a), uid_b: (cell_a, face_b)}))
+                    if entry is None:
+                        continue
+                    if entry["score"] > best["score"] and (
+                        pass_best is None or entry["score"] > pass_best["score"]
+                    ):
+                        pass_best = entry
+            if pass_best is not None:
+                accept(pass_best)
+                if self._layout_entry_perfect(best):
+                    reason = "perfect"
+                    break
+                continue
+            if stop:
+                break
+            # 3) Re-aim one operator in place.
+            for uid, (row, _placed_unit) in best_by_uid.items():
+                if stop:
+                    break
+                cell = (int(row["cell"][0]), int(row["cell"][1]))
+                for face in _LAYOUT_FACING_ORDER:
+                    if face == str(row["dir"]):
+                        continue
+                    entry = evaluate_plan(build_plan({uid: (cell, face)}))
+                    if entry is None:
+                        continue
+                    if entry["score"] > best["score"] and (
+                        pass_best is None or entry["score"] > pass_best["score"]
+                    ):
+                        pass_best = entry
+            if pass_best is not None:
+                accept(pass_best)
+                if self._layout_entry_perfect(best):
+                    reason = "perfect"
+                    break
+                continue
+            if stop:
+                break
+            # 4) Move one operator to any free legal tile, trying every facing.
+            moved = False
+            for uid, (row, placed_unit) in best_by_uid.items():
+                if stop or moved:
+                    break
+                current_cell = (int(row["cell"][0]), int(row["cell"][1]))
+                current_face = str(row["dir"])
+                occupied_by_others = {
+                    (int(other_row["cell"][0]), int(other_row["cell"][1]))
+                    for other_uid, (other_row, _other_unit) in best_by_uid.items()
+                    if other_uid != uid
+                }
+                for cell in sorted(allowed - occupied_by_others):
+                    if stop or moved:
+                        break
+                    if not tile_ok(placed_unit.unit, cell):
+                        continue
+                    for face in _LAYOUT_FACING_ORDER:
+                        if cell == current_cell and face == current_face:
+                            continue
+                        entry = evaluate_plan(build_plan({uid: (cell, face)}))
+                        if entry is None:
+                            continue
+                        if entry["score"] > best["score"]:
+                            accept(entry)
+                            moved = True
+                            if self._layout_entry_perfect(best):
+                                reason = "perfect"
+                                stop = True
+                            break
+                    if self._layout_entry_perfect(best):
+                        break
+            if moved:
+                if reason == "perfect" or stop:
+                    break
+                continue
+            break
+        meta = {"used": True, "evals": evals, "improved": bool(search_entries), "reason": reason}
+        if errors:
+            meta["errors"] = errors
+        if first_error:
+            meta["error"] = first_error[:200]
+        return best, search_entries, meta
+
     def _rerank_layout_candidates(self, seat, reply, mp):
         raw_candidates = reply.get("candidates")
-        if not isinstance(raw_candidates, list) or len(raw_candidates) < 2:
+        if not isinstance(raw_candidates, list) or not raw_candidates:
             return {"used": False, "reason": "no_candidates"}
         original_plan = reply.get("plan")
         try:
@@ -1005,15 +1369,35 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             seen[sig] = entry
         original_entry = next((e for e in entries if original_sig is not None and e["sig"] == original_sig), None)
         if original_entry is None:
-            original_entry = next((e for e in entries if e["picked"]), None)
-        if original_entry is None:
-            return {"used": False, "reason": "original_candidate_missing"}
-        original_entry["original"] = True
+            original_entry = next((e for e in entries if e.get("picked")), None)
         expected = {
             int(p["uid"]) for p in (seat.state.get("board") or ())
             if isinstance(p, dict) and "uid" in p
         }
         allowed = {(int(c), int(r)) for c, r, _ in (seat.state.get("tiles") or ())}
+        current_entry = None
+        current_plan = self._layout_current_board_plan(seat, allowed)
+        if current_plan is not None:
+            try:
+                current_sig = self._layout_plan_signature(current_plan)
+            except Exception:
+                current_sig = None
+            if current_sig is not None:
+                current_entry = next((e for e in entries if e["sig"] == current_sig), None)
+                if current_entry is None:
+                    current_entry = {
+                        "plan": current_plan,
+                        "sig": current_sig,
+                        "engine_index": None,
+                        "picked": False,
+                    }
+                    entries.append(current_entry)
+                    seen[current_sig] = current_entry
+                current_entry["current_board"] = True
+        baseline_entry = current_entry or original_entry
+        if baseline_entry is None:
+            return {"used": False, "reason": "original_candidate_missing"}
+        baseline_entry["baseline"] = True
         unit_cache: dict[int, Any] = {}
         evaluated = []
         errors = 0
@@ -1031,6 +1415,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 continue
             evaluated.append({
                 **entry,
+                "placed": placed,
                 "score": prediction_score(pred),
                 "metrics": prediction_metrics(pred),
             })
@@ -1042,28 +1427,253 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if first_error:
                 result["error"] = first_error
             return result
-        original_eval = next((e for e in evaluated if e.get("original")), None)
-        if original_eval is None:
+        baseline_eval = next((e for e in evaluated if e.get("baseline")), None)
+        if baseline_eval is None and current_entry is not None and original_entry is not None:
+            baseline_eval = next((e for e in evaluated if e["sig"] == original_entry["sig"]), None)
+            if baseline_eval is not None:
+                baseline_entry = original_entry
+                baseline_entry["baseline"] = True
+        if baseline_eval is None:
             return {"used": False, "reason": "original_candidate_failed", "error": first_error}
+        current_eval = next((e for e in evaluated if e.get("current_board")), None)
         for ordinal, entry in enumerate(evaluated, 1):
             entry["ordinal"] = ordinal
-        best = max(evaluated, key=lambda e: e["score"])
-        chosen = original_eval if best["score"] <= original_eval["score"] else best
-        changed = chosen is not original_eval
-        if changed:
-            reply["plan"] = [dict(p, cell=list(p["cell"])) for p in chosen["plan"]]
-            reply["picked"] = chosen["engine_index"]
-        return {
+        max_entry = evaluated[0]
+        for entry in evaluated[1:]:
+            if entry["score"] > max_entry["score"]:
+                max_entry = entry
+        pre_search = baseline_eval if max_entry["score"] <= baseline_eval["score"] else max_entry
+        try:
+            budget_evals = int(getattr(self, "battle_sim_search_evals", DEFAULT_LAYOUT_SEARCH_EVALS))
+            budget_seconds = float(getattr(self, "battle_sim_search_seconds", DEFAULT_LAYOUT_SEARCH_SECONDS))
+        except (TypeError, ValueError):
+            budget_evals, budget_seconds = 0, 0.0
+        search_meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
+        chosen = pre_search
+        first_search_entry = pre_search
+        candidates_total = len(evaluated)
+        search_rounds = 0
+        recursive_rounds = 0
+        recursion_stop = ""
+        recursion_error = ""
+        if budget_evals > 0 and budget_seconds > 0.0:
+            search_deadline = time.monotonic() + budget_seconds
+            try:
+                chosen, search_entries, search_meta = self._search_layout_candidates(
+                    seat, evaluated, pre_search,
+                    max_evals=budget_evals,
+                    max_seconds=budget_seconds,
+                )
+            except Exception as exc:
+                chosen = pre_search
+                search_entries = []
+                search_meta = {
+                    "used": True,
+                    "evals": 0,
+                    "improved": False,
+                    "reason": "search_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            search_rounds = 1
+            first_search_entry = chosen
+            pool = list(evaluated) + list(search_entries)
+            try:
+                max_rounds = max(1, int(getattr(self, "battle_sim_search_rounds", DEFAULT_LAYOUT_SEARCH_ROUNDS)))
+            except (TypeError, ValueError):
+                max_rounds = 1
+            try:
+                base_seed = int((seat.state or {}).get("seed") or 0)
+            except (TypeError, ValueError):
+                base_seed = 0
+            last_round_meta = search_meta
+            total_search_evals = int(search_meta.get("evals", 0) or 0)
+            while (
+                search_rounds < max_rounds
+                and not self._layout_entry_perfect(chosen)
+                and last_round_meta.get("reason") == "local_optimum"
+            ):
+                remaining_evals = budget_evals - total_search_evals
+                remaining_seconds = search_deadline - time.monotonic()
+                if remaining_evals <= 0 or remaining_seconds <= 0.25:
+                    recursion_stop = "no_budget"
+                    break
+                next_batch = recursive_rounds + 1
+                # Treat the current best layout as the board while keeping the real
+                # baseline above, and use a fresh seed so the engine samples new plans.
+                q_next = deepcopy(seat.state)
+                targets = {}
+                for row in chosen["plan"]:
+                    try:
+                        targets[int(row["uid"])] = (
+                            [int(row["cell"][0]), int(row["cell"][1])],
+                            str(row["dir"]),
+                        )
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        pass
+                for row in q_next.get("board") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    try:
+                        uid = int(row["uid"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    target = targets.get(uid)
+                    if target is not None:
+                        row["cell"], row["dir"] = target
+                q_next["seed"] = base_seed + next_batch
+                try:
+                    fresh_reply = self.runner.request("layout", q_next)
+                    raw_fresh = fresh_reply.get("candidates") if isinstance(fresh_reply, dict) else None
+                    if not isinstance(raw_fresh, list) or not raw_fresh:
+                        raise AlphaArkError("递归搜索未返回候选")
+                except Exception as exc:
+                    recursion_error = f"{type(exc).__name__}: {exc}"
+                    recursion_stop = "engine_refresh_failed"
+                    break
+                seen_sigs = {e.get("sig") for e in pool if e.get("sig") is not None}
+                next_ordinal = max(
+                    (int(e.get("ordinal", 0) or 0) for e in pool), default=0
+                ) + 1
+                fresh_entries = []
+                fresh_errors = 0
+                fresh_first_error = ""
+                for pos, raw in enumerate(raw_fresh):
+                    if not isinstance(raw, dict) or not isinstance(raw.get("plan"), list):
+                        continue
+                    try:
+                        sig = self._layout_plan_signature(raw["plan"])
+                    except Exception:
+                        continue
+                    if sig in seen_sigs:
+                        continue
+                    seen_sigs.add(sig)
+                    try:
+                        placed = self._layout_candidate_placed(
+                            seat, raw["plan"], mp, expected, allowed, unit_cache
+                        )
+                        pred = self._predict_layout_candidate(placed, seat.state)
+                    except Exception as exc:
+                        fresh_errors += 1
+                        if not fresh_first_error:
+                            fresh_first_error = f"{type(exc).__name__}: {exc}"
+                        continue
+                    raw_index = raw.get("index")
+                    engine_index = (
+                        raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool)
+                        else pos
+                    )
+                    entry = {
+                        "plan": raw["plan"],
+                        "sig": sig,
+                        "engine_index": engine_index,
+                        "engine_batch": next_batch,
+                        "picked": bool(raw.get("picked")),
+                        "source": "engine_candidate",
+                        "placed": placed,
+                        "score": prediction_score(pred),
+                        "metrics": prediction_metrics(pred),
+                        "ordinal": next_ordinal,
+                    }
+                    next_ordinal += 1
+                    fresh_entries.append(entry)
+                if not fresh_entries:
+                    if fresh_errors:
+                        recursion_error = fresh_first_error or f"递归候选预测失败 {fresh_errors} 组"
+                    else:
+                        recursion_error = "递归候选已全部评估过"
+                    recursion_stop = "no_candidates"
+                    break
+                pool.extend(fresh_entries)
+                candidates_total += len(fresh_entries)
+                remaining_evals = budget_evals - total_search_evals
+                remaining_seconds = search_deadline - time.monotonic()
+                if remaining_evals <= 0 or remaining_seconds <= 0.0:
+                    recursion_stop = "no_budget"
+                    break
+                previous_best = chosen
+                round_start = previous_best
+                for entry in fresh_entries:
+                    if entry["score"] > round_start["score"]:
+                        round_start = entry
+                recursive_rounds = next_batch
+                try:
+                    chosen, round_search_entries, round_meta = self._search_layout_candidates(
+                        seat, pool, round_start,
+                        max_evals=remaining_evals,
+                        max_seconds=remaining_seconds,
+                    )
+                except Exception as exc:
+                    chosen = round_start
+                    round_search_entries = []
+                    round_meta = {
+                        "used": True,
+                        "evals": 0,
+                        "improved": False,
+                        "reason": "search_error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                pool.extend(round_search_entries)
+                search_rounds += 1
+                total_search_evals += int(round_meta.get("evals", 0) or 0)
+                last_round_meta = round_meta
+                if chosen["score"] <= previous_best["score"]:
+                    chosen = previous_best
+                    recursion_stop = "no_improvement"
+                    break
+                if self._layout_entry_perfect(chosen):
+                    recursion_stop = "perfect"
+                    break
+                if search_rounds >= max_rounds:
+                    recursion_stop = "round_limit"
+                    break
+            if recursive_rounds > 0:
+                aggregated = dict(search_meta)
+                aggregated["evals"] = total_search_evals
+                aggregated["improved"] = chosen["score"] > pre_search["score"]
+                aggregated["reason"] = last_round_meta.get("reason", aggregated.get("reason"))
+                aggregated["rounds"] = search_rounds
+                if recursion_stop:
+                    aggregated["recursive_stop"] = recursion_stop
+                if recursion_error:
+                    aggregated["recursive_error"] = recursion_error[:200]
+                search_meta = aggregated
+        baseline_source = "current_board" if baseline_entry.get("current_board") else "engine_picked"
+        picked_source = (
+            "local_search" if chosen.get("source") == "local_search"
+            else "current_board" if chosen.get("current_board")
+            else "engine_candidate"
+        )
+        changed = chosen["sig"] != baseline_eval["sig"]
+        reply["plan"] = [dict(p, cell=list(p["cell"])) for p in chosen["plan"]]
+        reply["picked"] = (
+            chosen.get("engine_index")
+            if chosen.get("engine_batch") in (None, 0)
+            else None
+        )
+        result = {
             "used": True,
-            "candidates": len(evaluated),
-            "original_candidate": original_eval["ordinal"],
+            "candidates": candidates_total,
+            "current_included": current_eval is not None,
+            "baseline_source": baseline_source,
+            "original_candidate": baseline_eval["ordinal"],
             "picked_candidate": chosen["ordinal"],
-            "original_engine_index": original_eval["engine_index"],
-            "picked_engine_index": chosen["engine_index"],
+            "original_engine_index": baseline_eval.get("engine_index"),
+            "picked_engine_index": chosen.get("engine_index"),
+            "picked_source": picked_source,
+            "search_before_candidate": pre_search["ordinal"],
             "changed": bool(changed),
-            "original": original_eval["metrics"],
+            "original": baseline_eval["metrics"],
+            "search_before": pre_search["metrics"],
             "picked": chosen["metrics"],
+            "search": search_meta,
         }
+        if recursive_rounds > 0:
+            result["first_search"] = first_search_entry["metrics"]
+            if chosen.get("engine_batch") not in (None, 0):
+                result["picked_engine_batch"] = chosen.get("engine_batch")
+        if current_eval is not None:
+            result["current"] = current_eval["metrics"]
+        return result
 
     def layout(self, seat, incoming: int | None = None):
         q = seat.state.copy()

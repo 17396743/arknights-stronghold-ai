@@ -20,6 +20,8 @@ class DemoRunner:
         self.calls = []
         self.plan = []
         self.candidates = []
+        self.extra_layout_replies = []
+        self._layout_requests = 0
 
     def request(self, op, state=None):
         self.calls.append((op, copy.deepcopy(state)))
@@ -29,6 +31,9 @@ class DemoRunner:
             return {"operators": ["拜松", "霜叶", "慕斯", "深靛", "角峰", "伊桑"],
                     "items": ["盟约之币", "简易通讯机", "维式重锤", "人事部记录", "投机骰子"]}
         if op == "layout":
+            self._layout_requests += 1
+            if self._layout_requests > 1 and self.extra_layout_replies:
+                return copy.deepcopy(self.extra_layout_replies.pop(0))
             if not self.candidates:
                 return dict(plan=self.plan, source="scorer", scored=2, samples=16)
             return dict(
@@ -254,6 +259,29 @@ def _fake_battle_prediction(*, good: bool, round_num: int = 2):
     )
 
 
+def _fake_battle_prediction_values(*, win=0.0, leaks=2.0, hp_loss=2.0, killed=8, total=10):
+    from agent.battle_advisor import BattlePrediction, WaveOutcome
+
+    return BattlePrediction(
+        round_num=2,
+        win_prob=win,
+        expected_hp_loss=hp_loss,
+        projected_hp_after=18.0,
+        projected_clear_prob=1.0 if win >= 1.0 else 0.3,
+        combat_power_score=80.0,
+        key_threats=[],
+        wave_outcomes=[WaveOutcome(
+            enemy_key="enemy_demo", enemy_name="演示敌人",
+            leaks=int(leaks), hp_damage=int(hp_loss),
+            killed=killed, total_enemies=total, flying_leaks=0,
+            boss_hp_remaining=0.0, duration_sec=30.0, operator_deaths=0,
+        )],
+        sim_basis="round_forecast_ensemble",
+        expected_leaks=leaks,
+        expected_operator_deaths=0.0,
+    )
+
+
 def test_layout_reranks_candidates_with_battle_simulation(demo, monkeypatch):
     from agent.alphaark_sim_rerank import format_layout_rerank_note
     from agent.battle_advisor import BattleAdvisor
@@ -292,6 +320,443 @@ def test_layout_reranks_candidates_with_battle_simulation(demo, monkeypatch):
     assert "换用候选 #2" in note and "漏怪" in note
 
 
+def test_layout_rerank_prefers_current_board_when_no_candidate_better(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, alt_dir = _layout_candidates(seat)
+    one_flipped = copy.deepcopy(base)
+    one_flipped[0]["dir"] = alt_dir
+    r.plan = copy.deepcopy(flipped)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(one_flipped), score=1.0, picked=False, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=1.0, picked=True, current=False),
+    ]
+    calls = []
+
+    def fake_predict(self, env, placed, **kwargs):
+        calls.append(placed)
+        good = [p.facing for p in placed] == [p["dir"] for p in base]
+        return _fake_battle_prediction(good=good, round_num=kwargs.get("round_num", 2))
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"] == base
+    assert layout["picked"] is None
+    meta = layout["sim_rerank"]
+    assert meta["used"] is True
+    assert meta["current_included"] is True
+    assert meta["baseline_source"] == "current_board"
+    assert meta["picked_source"] == "current_board"
+    assert meta["changed"] is False
+    assert meta["current"] == meta["search_before"] == meta["picked"]
+    assert meta["original_candidate"] == 3
+    assert meta["picked_candidate"] == 3
+    assert meta["original_engine_index"] is None
+    assert len(calls) == 3
+
+
+def test_layout_rerank_recombines_candidate_placements_with_local_search(demo, monkeypatch):
+    from agent.alphaark_sim_rerank import format_layout_rerank_note
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, _flipped, _alt_dir = _layout_candidates(seat)
+    dirs = ("up", "down", "left")
+    alt1 = next(d for d in dirs if d not in {base[0]["dir"], base[1]["dir"]})
+    alt2 = next(d for d in dirs if d not in {base[0]["dir"], base[1]["dir"], alt1})
+    cand0 = copy.deepcopy(base)
+    cand0[0]["dir"] = alt1
+    cand1 = copy.deepcopy(base)
+    cand1[1]["dir"] = alt2
+    combined = copy.deepcopy(base)
+    combined[0]["dir"] = alt1
+    combined[1]["dir"] = alt2
+    r.plan = copy.deepcopy(cand0)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(cand0), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(cand1), score=0.9, picked=False, current=False),
+    ]
+
+    def fake_predict(self, env, placed, **kwargs):
+        first_alt = placed[0].facing == alt1
+        second_alt = placed[1].facing == alt2
+        if first_alt and second_alt:
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        if first_alt or second_alt:
+            return _fake_battle_prediction_values(win=0.0, leaks=1.0, hp_loss=1.0)
+        return _fake_battle_prediction_values(win=0.0, leaks=2.0, hp_loss=2.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"] == combined
+    assert layout["picked"] is None
+    meta = layout["sim_rerank"]
+    assert meta["used"] is True
+    assert meta["current_included"] is True
+    assert meta["baseline_source"] == "current_board"
+    assert meta["picked_source"] == "local_search"
+    assert meta["changed"] is True
+    assert meta["candidates"] == 3
+    assert meta["original_candidate"] == 3
+    assert meta["search_before_candidate"] == 1
+    assert meta["picked_candidate"] == 4
+    assert meta["search"]["evals"] == 1
+    assert meta["search"]["improved"] is True
+    assert meta["search"]["reason"] == "perfect"
+    assert meta["current"]["expected_leaks"] == 2.0
+    assert meta["search_before"]["expected_leaks"] == 1.0
+    assert meta["picked"]["expected_leaks"] == 0.0
+    note = format_layout_rerank_note(layout)
+    assert "局部搜索 1 次" in note and "换用搜索改进" in note
+    assert "当前阵" in note and "搜索前最优" in note and "最终" in note
+
+
+def test_layout_rerank_local_search_relocates_operator_to_any_legal_tile(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, _alt_dir = _layout_candidates(seat)
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+
+    def fake_predict(self, env, placed, **kwargs):
+        if placed[0].col == 1 and placed[0].row == 3 and placed[0].facing == "down":
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        return _fake_battle_prediction_values(win=0.0, leaks=4.0, hp_loss=4.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"][0]["cell"] == [1, 3]
+    assert layout["plan"][0]["dir"] == "down"
+    assert layout["plan"][1] == base[1]
+    meta = layout["sim_rerank"]
+    assert meta["picked_source"] == "local_search"
+    assert meta["changed"] is True
+    assert meta["search"]["improved"] is True
+    assert meta["search"]["reason"] == "perfect"
+    assert meta["picked"]["expected_leaks"] == 0.0
+
+
+def test_layout_rerank_local_search_swaps_two_operator_cells(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, _alt_dir = _layout_candidates(seat)
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+    first_cell = base[0]["cell"]
+    second_cell = base[1]["cell"]
+
+    def fake_predict(self, env, placed, **kwargs):
+        swapped = (
+            [placed[0].col, placed[0].row] == second_cell
+            and [placed[1].col, placed[1].row] == first_cell
+        )
+        if swapped:
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        return _fake_battle_prediction_values(win=0.0, leaks=4.0, hp_loss=4.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"][0]["cell"] == second_cell
+    assert layout["plan"][1]["cell"] == first_cell
+    assert layout["plan"][0]["dir"] == base[0]["dir"]
+    assert layout["plan"][1]["dir"] == base[1]["dir"]
+    meta = layout["sim_rerank"]
+    assert meta["picked_source"] == "local_search"
+    assert meta["search"]["improved"] is True
+    assert meta["search"]["reason"] == "perfect"
+
+
+def test_layout_rerank_local_search_reorients_operator_in_place(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, alt_dir = _layout_candidates(seat)
+    target_dir = next(
+        d for d in ("up", "down", "left")
+        if d not in {p["dir"] for p in base} and d != alt_dir
+    )
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+
+    def fake_predict(self, env, placed, **kwargs):
+        if placed[0].facing == target_dir:
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        return _fake_battle_prediction_values(win=0.0, leaks=4.0, hp_loss=4.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"][0]["cell"] == base[0]["cell"]
+    assert layout["plan"][0]["dir"] == target_dir
+    assert layout["plan"][1]["cell"] == base[1]["cell"]
+    assert layout["plan"][1]["dir"] == base[1]["dir"]
+    meta = layout["sim_rerank"]
+    assert meta["picked_source"] == "local_search"
+    assert meta["search"]["improved"] is True
+    assert meta["search"]["reason"] == "perfect"
+
+
+def test_layout_rerank_local_search_can_be_disabled(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    b.battle_sim_search_evals = 0
+    seat = b.observe(o, st)
+    base, _flipped, _alt_dir = _layout_candidates(seat)
+    dirs = ("up", "down", "left")
+    alt1 = next(d for d in dirs if d not in {base[0]["dir"], base[1]["dir"]})
+    alt2 = next(d for d in dirs if d not in {base[0]["dir"], base[1]["dir"], alt1})
+    cand0 = copy.deepcopy(base)
+    cand0[0]["dir"] = alt1
+    cand1 = copy.deepcopy(base)
+    cand1[1]["dir"] = alt2
+    r.plan = copy.deepcopy(cand0)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(cand0), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(cand1), score=0.9, picked=False, current=False),
+    ]
+
+    def fake_predict(self, env, placed, **kwargs):
+        first_alt = placed[0].facing == alt1
+        second_alt = placed[1].facing == alt2
+        if first_alt and second_alt:
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        if first_alt or second_alt:
+            return _fake_battle_prediction_values(win=0.0, leaks=1.0, hp_loss=1.0)
+        return _fake_battle_prediction_values(win=0.0, leaks=2.0, hp_loss=2.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"] == cand0
+    meta = layout["sim_rerank"]
+    assert meta["picked_source"] == "engine_candidate"
+    assert meta["search"]["evals"] == 0
+    assert meta["search"]["improved"] is False
+    assert meta["search"]["reason"] == "disabled"
+
+
+def test_layout_rerank_recurses_with_fresh_loop_candidates(demo, monkeypatch):
+    from agent.alphaark_sim_rerank import format_layout_rerank_note
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, alt_dir = _layout_candidates(seat)
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+    partial = copy.deepcopy(base)
+    partial[0]["dir"] = alt_dir
+    occupied = {tuple(p["cell"]) for p in base}
+    free_cells = sorted(
+        {(int(c), int(y)) for c, y, _ in seat.state["tiles"]} - occupied
+    )
+    assert len(free_cells) >= 2
+    advanced = copy.deepcopy(base)
+    advanced[0]["cell"] = list(free_cells[0])
+    advanced[1]["cell"] = list(free_cells[1])
+    r.extra_layout_replies = [dict(
+        plan=copy.deepcopy(advanced),
+        source="scorer",
+        scored=1,
+        samples=16,
+        picked=0,
+        candidates=[
+            dict(index=0, plan=copy.deepcopy(advanced), score=1.0, picked=True, current=False),
+        ],
+    )]
+
+    partial_sig = {(p["uid"], p["cell"][0], p["cell"][1], p["dir"]) for p in partial}
+    advanced_sig = {(p["uid"], p["cell"][0], p["cell"][1], p["dir"]) for p in advanced}
+
+    def fake_predict(self, env, placed, **kwargs):
+        current = {(p.col, p.row, p.facing) for p in placed}
+        # The predictor receives PlacedUnit objects, so compare using cell/facing twice.
+        if len(placed) == 2 and current == {(c, y, d) for _, c, y, d in advanced_sig}:
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        if len(placed) == 2 and current == {(c, y, d) for _, c, y, d in partial_sig}:
+            return _fake_battle_prediction_values(win=0.0, leaks=1.0, hp_loss=1.0)
+        return _fake_battle_prediction_values(win=0.0, leaks=2.0, hp_loss=2.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    original_search = b._search_layout_candidates
+    search_budgets = []
+
+    def spy_search(seat_arg, evaluated, start_entry, **kwargs):
+        search_budgets.append(dict(kwargs))
+        return original_search(seat_arg, evaluated, start_entry, **kwargs)
+
+    monkeypatch.setattr(b, "_search_layout_candidates", spy_search)
+    layout = b.layout(seat)
+    assert layout["plan"] == advanced
+    meta = layout["sim_rerank"]
+    assert meta["changed"] is True
+    assert meta["candidates"] == 3
+    assert meta["picked_source"] == "engine_candidate"
+    assert meta["picked_engine_batch"] == 1
+    assert layout["picked"] is None
+    assert meta["first_search"]["expected_leaks"] == 1.0
+    assert meta["picked"]["expected_leaks"] == 0.0
+    assert meta["search"]["rounds"] == 2
+    assert meta["search"]["improved"] is True
+    assert meta["search"]["recursive_stop"] == "perfect"
+    assert len(search_budgets) == 2
+    assert search_budgets[0] == {"max_evals": 400, "max_seconds": 10.0}
+    assert 0 < search_budgets[1]["max_evals"] < 400
+    assert 0.0 < search_budgets[1]["max_seconds"] <= 10.0
+    layout_states = [state for op, state in r.calls if op == "layout"]
+    assert len(layout_states) == 2
+    assert layout_states[1]["seed"] == seat.state["seed"] + 1
+    assert {(p["uid"], p["cell"][0], p["cell"][1], p["dir"]) for p in layout_states[1]["board"]} == partial_sig
+    note = format_layout_rerank_note(layout)
+    assert "2 轮" in note and "首轮最优" in note and "换用候选" in note
+
+
+@pytest.mark.parametrize("reason", ["eval_limit", "time_limit"])
+def test_layout_rerank_does_not_recurse_after_interrupted_search(demo, monkeypatch, reason):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, alt_dir = _layout_candidates(seat)
+    partial = copy.deepcopy(base)
+    partial[0]["dir"] = alt_dir
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+
+    def fake_predict(self, env, placed, **kwargs):
+        if placed[0].facing == alt_dir and placed[1].facing == base[1]["dir"]:
+            return _fake_battle_prediction_values(win=0.0, leaks=1.0, hp_loss=1.0)
+        return _fake_battle_prediction_values(win=0.0, leaks=2.0, hp_loss=2.0)
+
+    original_search = b._search_layout_candidates
+
+    def interrupted_search(seat_arg, evaluated, start_entry, **kwargs):
+        chosen, entries, meta = original_search(seat_arg, evaluated, start_entry, **kwargs)
+        meta = dict(meta)
+        meta["reason"] = reason
+        return chosen, entries, meta
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    monkeypatch.setattr(b, "_search_layout_candidates", interrupted_search)
+    layout = b.layout(seat)
+    assert layout["plan"] == partial
+    meta = layout["sim_rerank"]
+    assert meta["search"]["reason"] == reason
+    assert "rounds" not in meta["search"]
+    assert "first_search" not in meta
+    assert len([1 for op, _ in r.calls if op == "layout"]) == 1
+
+
+def test_layout_rerank_recurses_after_early_local_optimum_without_improvement(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    base, flipped, _ = _layout_candidates(seat)
+    occupied = {tuple(p["cell"]) for p in base}
+    free_cells = sorted(
+        {(int(c), int(y)) for c, y, _ in seat.state["tiles"]} - occupied
+    )
+    assert len(free_cells) >= 2
+    advanced = copy.deepcopy(base)
+    advanced[0]["cell"] = list(free_cells[0])
+    advanced[1]["cell"] = list(free_cells[1])
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+    r.extra_layout_replies = [dict(
+        plan=copy.deepcopy(advanced),
+        source="scorer",
+        scored=1,
+        samples=16,
+        picked=0,
+        candidates=[
+            dict(index=0, plan=copy.deepcopy(advanced), score=1.0, picked=True, current=False),
+        ],
+    )]
+    advanced_sig = {(p["uid"], p["cell"][0], p["cell"][1], p["dir"]) for p in advanced}
+
+    def fake_predict(self, env, placed, **kwargs):
+        current = {(p.col, p.row, p.facing) for p in placed}
+        if len(placed) == 2 and current == {(c, y, d) for _, c, y, d in advanced_sig}:
+            return _fake_battle_prediction_values(win=1.0, leaks=0.0, hp_loss=0.0, killed=10)
+        return _fake_battle_prediction_values(win=0.0, leaks=2.0, hp_loss=2.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    meta = layout["sim_rerank"]
+    assert layout["plan"] == advanced
+    assert meta["changed"] is True
+    assert meta["search"]["rounds"] == 2
+    assert meta["search"]["recursive_stop"] == "perfect"
+    assert meta["first_search"]["expected_leaks"] == meta["search_before"]["expected_leaks"]
+    assert len([1 for op, _ in r.calls if op == "layout"]) == 2
+
+
+def test_layout_rerank_recursion_can_be_limited_to_one_round(demo, monkeypatch):
+    from agent.battle_advisor import BattleAdvisor
+
+    o, b, r, st, _ = demo
+    b.battle_sim_search_rounds = 1
+    seat = b.observe(o, st)
+    base, flipped, alt_dir = _layout_candidates(seat)
+    partial = copy.deepcopy(base)
+    partial[0]["dir"] = alt_dir
+    r.plan = copy.deepcopy(base)
+    r.candidates = [
+        dict(index=0, plan=copy.deepcopy(base), score=1.0, picked=True, current=False),
+        dict(index=1, plan=copy.deepcopy(flipped), score=0.9, picked=False, current=False),
+    ]
+    r.extra_layout_replies = [dict(
+        plan=copy.deepcopy(flipped),
+        source="scorer",
+        scored=1,
+        samples=16,
+        picked=0,
+        candidates=[
+            dict(index=0, plan=copy.deepcopy(flipped), score=1.0, picked=True, current=False),
+        ],
+    )]
+
+    def fake_predict(self, env, placed, **kwargs):
+        if placed[0].facing == alt_dir and placed[1].facing == base[1]["dir"]:
+            return _fake_battle_prediction_values(win=0.0, leaks=1.0, hp_loss=1.0)
+        return _fake_battle_prediction_values(win=0.0, leaks=2.0, hp_loss=2.0)
+
+    monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    layout = b.layout(seat)
+    assert layout["plan"] == partial
+    meta = layout["sim_rerank"]
+    assert meta["search"]["improved"] is True
+    assert "rounds" not in meta["search"]
+    assert len(r.extra_layout_replies) == 1
+    assert len([1 for op, _ in r.calls if op == "layout"]) == 1
+
+
 def test_layout_rerank_keeps_original_when_simulation_ties(demo, monkeypatch):
     from agent.battle_advisor import BattleAdvisor
 
@@ -315,6 +780,9 @@ def test_layout_rerank_keeps_original_when_simulation_ties(demo, monkeypatch):
     assert layout["sim_rerank"]["picked_candidate"] == 2
     assert layout["sim_rerank"]["original_engine_index"] == 3
     assert layout.get("picked") == 3
+    # 首轮很快收敛且还有预算时会换种子再问一次引擎；测试运行器返回重复候选，
+    # 因此不会产生新的待评估阵型，最终仍然保留原阵。
+    assert len([1 for op, _ in r.calls if op == "layout"]) == 2
 
 
 def test_layout_rerank_falls_back_to_original_on_prediction_error(demo, monkeypatch):
@@ -819,9 +1287,15 @@ class TestInstalled:
         normal = b.layout(s)
         assert normal["samples"] == 16
         assert len(normal.get("candidates") or ()) >= 2
-        assert normal["sim_rerank"]["used"] is True
-        assert normal["sim_rerank"]["candidates"] >= 2
-        assert normal["sim_rerank"]["picked_candidate"] >= 1
+        rerank = normal["sim_rerank"]
+        assert rerank["used"] is True
+        assert rerank["candidates"] >= 2
+        assert rerank["current_included"] is True
+        assert rerank["picked_candidate"] >= 1
+        assert {"current", "search_before", "picked"} <= set(rerank)
+        assert rerank["search"]["reason"] in {
+            "already_perfect", "disabled", "eval_limit", "time_limit", "local_optimum", "perfect",
+        }
         assert b.runner.request("layout", {**s.state, "round": 14})["samples"] == 0
         for mid, data in b.env.catalog.maps.items():
             grid = b.runner.request("tiles", dict(map=mid))["tiles"]
