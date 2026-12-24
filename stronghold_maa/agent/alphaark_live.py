@@ -11,6 +11,7 @@ from .board_swap import select_next_board_reposition_move
 from .main import (
     TARGET_ITEMS, _BoardDeployment, _CardChangedBeforeTouch, _ShopPurchase, _safe_print,
 )
+from .alphaark_sim_rerank import format_layout_rerank_note
 from .onnx_brain import ACT_BUY_START, ACT_REFRESH
 from .vision import DetailPanelReading
 
@@ -35,6 +36,7 @@ class Step:
 class AlphaArkTurn:
     def __init__(self, owner, brain: AlphaArkBrain, context, controller, scale, actions):
         self.owner, self.brain = owner, brain
+        self.turn_started_mono = time.monotonic()
         self.context, self.controller = context, controller
         self.k, self.actions = scale, actions
         self.actor = None
@@ -1375,7 +1377,12 @@ class AlphaArkTurn:
 
     def _reposition(self, seat):
         """Follow the original layout. A vacant legal buffer can break a cycle or turn a unit."""
+        if isinstance(seat, Seat):
+            seat.layout_control.turn_started = self.turn_started_mono
         layout = self.brain.layout(seat)
+        rerank_note = format_layout_rerank_note(layout)
+        if rerank_note:
+            _safe_print(f"  {rerank_note}")
         if "kept_current" in layout or "current_score" in layout:
             cur_s = layout.get("current_score")
             pick_s = layout.get("picked_raw_score")

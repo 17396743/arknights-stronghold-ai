@@ -962,6 +962,7 @@ impl Engine {
         let mut adj_values: Vec<f32> = values.clone();
         let mut cand_costs: Vec<(usize, usize, usize)> = vec![(0, 0, 0); plans.len()];
         let mut best: Option<usize> = None;
+        let mut valid_indices: Vec<usize> = Vec::new();
         for i in 0..plans.len() {
             let p = &plans[i];
             if p.len() != chosen.len()
@@ -981,6 +982,7 @@ impl Engine {
                     continue;
                 }
             }
+            valid_indices.push(i);
             if match_identical && incoming.is_none() {
                 cand_plans[i] = canonicalize_plan(p, &chosen, &cur_pos, &linked_uids);
             }
@@ -1048,6 +1050,25 @@ impl Engine {
         };
         let mut resp = json!({"plan":out,"source":source,"picked":best,"scored":if leader{0}else{plans.len()},
                   "samples":if leader{0}else{16},"fallback":reply["fallback"],"scores":values});
+        // Workbench change 2026-12-24: expose every valid normal-round candidate
+        // so the Python workbench can rerank the same set with battle simulation.
+        if !leader && incoming.is_none() && !valid_indices.is_empty() {
+            let candidates: Vec<Value> = valid_indices
+                .iter()
+                .map(|&i| {
+                    json!({
+                        "index": i,
+                        "plan": plan_json(&cand_plans[i]),
+                        "score": values[i],
+                        "picked": best == Some(i),
+                        "current": current_idx == Some(i),
+                    })
+                })
+                .collect();
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("candidates".into(), json!(candidates));
+            }
+        }
         if !leader && incoming.is_none() && has_stable_opts {
             let (bm, bt, bc) = best.map(|i| cand_costs[i]).unwrap_or((0, 0, 0));
             let kept = best.is_some() && (best == current_idx || (bm == 0 && bt == 0));

@@ -614,6 +614,7 @@
         <div class="toggles">
           <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / F 冻结 / X 卖牌）</label>
           <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
+          <label class="remember" title="仅 AlphaArk 原版普通回合。单人推演预算 10 秒，联机 1 秒，临近就绪时跳过。需要支持候选阵型的引擎。"><input type="checkbox" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />战斗推演摆位（AlphaArk 原版）</label>
           <label class="remember" title="跳过正常两帧确认格的回合初重复点查，仅核对高危/异常格；人口不符自动升级全量"><input type="checkbox" id="chkBoardVerifyHighRisk" onchange="updateManualSetting({board_verify_mode: this.checked ? 'high_risk' : 'full'})" />仅高危格回核·提速</label>
         </div>
         <div class="field settings-scale-row">
