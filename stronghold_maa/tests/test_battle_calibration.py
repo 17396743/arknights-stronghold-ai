@@ -108,3 +108,32 @@ def test_wilson_interval_bounds() -> None:
     assert 0.0 <= low < high < 0.4
     low2, high2 = wilson_interval(10, 10)
     assert 0.6 < low2 < high2 <= 1.0
+
+
+def test_late_hp_sync_deduplicates_battle_report_and_never_uses_leaks_as_loss(tmp_path: Path) -> None:
+    ledger = BattleCalibrationLedger(tmp_path / "late.jsonl")
+    for rnd, start, after, leaks in ((7, 18, 17, 1), (9, 17, 11, 6), (11, 11, 8, 1), (15, 8, 0, 2)):
+        assert ledger.observe_prediction(
+            match_epoch=1, round_num=rnd, state_digest="battle",
+            prediction=_pred(0.0, 0.0, 1.0, 3), meta={"hp": start},
+        )
+        assert ledger.freeze(match_epoch=1, round_num=rnd, state_digest="battle")
+        report = {"round_num": rnd, "leaks": leaks, "hp": start, "hp_loss": 0, "source_msg": 311}
+        assert ledger.settle(match_epoch=1, result=report) is None
+        assert ledger.settle(match_epoch=1, result=report, observed_hp=start, observed_round=rnd) is None
+        row = ledger.settle(match_epoch=1, result=report, observed_hp=after, observed_round=rnd)
+        assert row["actual"]["hp_loss"] == start - after
+        assert row["actual"]["hp_after"] == after
+        assert ledger.settle(match_epoch=1, result=report) is None
+    assert len(load_records(ledger.path)) == 4
+
+
+def test_missing_sync_keeps_leaks_and_does_not_contaminate_hp_error(tmp_path: Path) -> None:
+    ledger = BattleCalibrationLedger(tmp_path / "late.jsonl")
+    ledger.observe_prediction(match_epoch=1, round_num=9, state_digest="s", prediction=_pred(2, 2, .4, 3), meta={"hp": 17})
+    ledger.freeze(match_epoch=1, round_num=9, state_digest="s")
+    report = {"round": 9, "hp": 17, "leaks": 6, "hp_loss": 0}
+    assert ledger.settle(match_epoch=2, result=report, observed_round=9, observed_hp=11) is None
+    row = ledger.settle(match_epoch=1, result=report, observed_round=11, observed_hp=7)
+    assert row["actual"]["hp_loss"] is None and row["actual"]["hp_after"] is None
+    assert row["actual"]["leaks"] == 6 and row["actual"]["cleared"] is False

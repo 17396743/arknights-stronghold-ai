@@ -3701,6 +3701,7 @@ class StrongholdBinaryDecoder:
         self._last_c2s_action: str = ""
         self._wave_enemy_key: str | None = None
         self._wave_enemies: list[dict[str, Any]] = []
+        self._wave_extra_enemies: list[dict[str, Any]] = []
         self.active_enemy_effects: list[str] = []
         self.enemy_buff_summary: dict[str, Any] = {}
         self.unknown_chess_ids: set[int] = set()
@@ -3755,6 +3756,7 @@ class StrongholdBinaryDecoder:
         self._last_c2s_action = ""
         self._wave_enemy_key = None
         self._wave_enemies = []
+        self._wave_extra_enemies = []
         self.active_enemy_effects = []
         self.enemy_buff_summary = {}
         self._diy_map_cache.clear()
@@ -3908,6 +3910,7 @@ class StrongholdBinaryDecoder:
             "spawn_plan": spawn_doc,
             "wave_enemy_key": self._wave_enemy_key,
             "wave_enemies": list(self._wave_enemies),
+            "wave_extra_enemies": list(self._wave_extra_enemies),
             "active_enemy_effects": list(self.active_enemy_effects),
             "enemy_buff_summary": dict(self.enemy_buff_summary),
         }
@@ -4074,6 +4077,9 @@ class StrongholdBinaryDecoder:
         self._wave_enemy_key = entry.get("wave_enemy_key") if isinstance(entry.get("wave_enemy_key"), str) else None
         if isinstance(entry.get("wave_enemies"), list):
             self._wave_enemies = [dict(x) for x in entry["wave_enemies"] if isinstance(x, dict)]
+        self._wave_extra_enemies = [
+            dict(x) for x in (entry.get("wave_extra_enemies") or []) if isinstance(x, dict)
+        ]
         if isinstance(entry.get("active_enemy_effects"), list):
             self.active_enemy_effects = [str(x) for x in entry["active_enemy_effects"] if str(x)]
         if isinstance(entry.get("enemy_buff_summary"), dict) and entry["enemy_buff_summary"]:
@@ -4121,9 +4127,9 @@ class StrongholdBinaryDecoder:
             covenant_layers = self._covenant_layers_dict()
             if self.bond_rows:
                 sync_payload["covenant_layers"] = covenant_layers
-            if self._wave_enemy_key:
+            if self._wave_enemy_key or self._wave_extra_enemies:
                 sync_payload["wave_enemy_key"] = self._wave_enemy_key
-                sync_payload["wave_enemies"] = list(self._wave_enemies)
+                sync_payload["wave_enemies"] = [*self._wave_enemies, *self._wave_extra_enemies]
             if self.active_enemy_effects:
                 sync_payload["enemy_effects"] = list(self.active_enemy_effects)
                 sync_payload["enemy_buff_summary"] = dict(self.enemy_buff_summary)
@@ -4404,6 +4410,13 @@ class StrongholdBinaryDecoder:
             else:
                 merged[e.id]["count"] += int(e.count)
         return [merged[k] for k in order]
+
+    def _begin_wave(self, round_num: int) -> None:
+        """基础波次与本人本轮追加敌人分开保存，防止旧轮残留或重复帧叠加。"""
+        self._wave_extra_enemies = []
+        entries = self.spawn_plan.get(round_num)
+        self._wave_enemy_key = self._select_primary_wave_enemy(entries) if entries else None
+        self._wave_enemies = self._format_wave_enemies(entries) if entries else []
 
     def _update_roster_names(self, roster: Roster) -> None:
         for ch in roster.chars:
@@ -4847,7 +4860,7 @@ class StrongholdBinaryDecoder:
             "is_battle": self.phase in ("battle", "assist"),
             "is_ready": self.is_ready,
             "wave_enemy_key": wave_key,
-            "wave_enemies": wave_enemies,
+            "wave_enemies": [*wave_enemies, *self._wave_extra_enemies] if target_round == self.round_num else wave_enemies,
             "spawn_plan": plan_view,
             "source_msg": 303,
         }
@@ -4924,10 +4937,7 @@ class StrongholdBinaryDecoder:
             self.round_leaks = 0
             self.is_ready = False
             self.view_seat = None
-            if round_num in self.spawn_plan:
-                plan_entries = self.spawn_plan[round_num]
-                self._wave_enemy_key = self._select_primary_wave_enemy(plan_entries)
-                self._wave_enemies = self._format_wave_enemies(plan_entries)
+            self._begin_wave(round_num)
 
         unk_chess: list[int] = []
         unk_items: list[int] = []
@@ -4940,6 +4950,12 @@ class StrongholdBinaryDecoder:
             unk_bonds.extend(tb.table.unknown_identifiers)
         if own_bond is not None:
             self.bond_rows = {row.identifier: row for row in own_bond.rows}
+            extras = parse_player_extra_enemies(data, own_bond.end)
+            if extras is not None:
+                self._wave_extra_enemies = [
+                    {"id": e.id, "name": self.catalog.enemy_name(e.id), "count": e.count, "extra": True}
+                    for e in extras
+                ]
 
         if mine is not None:
             self.roster = Roster(
@@ -5062,9 +5078,9 @@ class StrongholdBinaryDecoder:
                 battle_payload["strategy_id"] = self.strategy_id
             if self.bond_rows:
                 battle_payload["covenant_layers"] = covenant_layers
-            if self._wave_enemy_key:
+            if self._wave_enemy_key or self._wave_extra_enemies:
                 battle_payload["wave_enemy_key"] = self._wave_enemy_key
-                battle_payload["wave_enemies"] = list(self._wave_enemies)
+                battle_payload["wave_enemies"] = [*self._wave_enemies, *self._wave_extra_enemies]
             if enemy_eff_ids and enemy_buff_summary is not None:
                 battle_payload["enemy_effects"] = list(enemy_eff_ids)
                 battle_payload["enemy_buff_summary"] = dict(enemy_buff_summary)
@@ -5127,9 +5143,9 @@ class StrongholdBinaryDecoder:
             payload["strategy_id"] = self.strategy_id
         if self.bond_rows:
             payload["covenant_layers"] = covenant_layers
-        if self._wave_enemy_key:
+        if self._wave_enemy_key or self._wave_extra_enemies:
             payload["wave_enemy_key"] = self._wave_enemy_key
-            payload["wave_enemies"] = list(self._wave_enemies)
+            payload["wave_enemies"] = [*self._wave_enemies, *self._wave_extra_enemies]
         if shop_cards is not None:
             payload["shop_cards"] = shop_cards
         if units_proj is not None:
@@ -5180,10 +5196,7 @@ class StrongholdBinaryDecoder:
             self.round_leaks = 0
             if self.phase == "idle":
                 self.phase = "prep"
-            if round_num in self.spawn_plan:
-                plan_entries = self.spawn_plan[round_num]
-                self._wave_enemy_key = self._select_primary_wave_enemy(plan_entries)
-                self._wave_enemies = self._format_wave_enemies(plan_entries)
+            self._begin_wave(round_num)
 
         if data[2] <= 120:
             self.last_hp = data[2]
@@ -5255,9 +5268,9 @@ class StrongholdBinaryDecoder:
         covenant_layers = self._covenant_layers_dict()
         if self.bond_rows:
             payload["covenant_layers"] = covenant_layers
-        if self._wave_enemy_key:
+        if self._wave_enemy_key or self._wave_extra_enemies:
             payload["wave_enemy_key"] = self._wave_enemy_key
-            payload["wave_enemies"] = list(self._wave_enemies)
+            payload["wave_enemies"] = [*self._wave_enemies, *self._wave_extra_enemies]
         if shop_cards is not None:
             payload["shop_cards"] = shop_cards
         if self.roster is not None and self.layout_known:
@@ -5289,6 +5302,8 @@ class StrongholdBinaryDecoder:
         if data[9] <= 120:
             self.last_hp = data[9]
         if 1 <= data[10] <= 30:
+            if self.round_num != data[10]:
+                self._begin_wave(data[10])
             self.round_num = data[10]
             if self.phase == "idle":
                 self.phase = "prep"

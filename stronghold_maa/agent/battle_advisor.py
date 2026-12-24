@@ -1008,6 +1008,7 @@ class BattleAdvisor:
         )
         buff_ov_fp = self._enemy_buff_override_fp(buff_override)
         normalized_wave = _normalize_wave_enemy_counts(wave_enemies)
+        has_extras = any(isinstance(row, Mapping) and row.get("extra") for row in (wave_enemies or ()))
         try:
             requested_seeds = self.default_seeds if seed_count is None else int(seed_count)
         except (TypeError, ValueError):
@@ -1027,7 +1028,7 @@ class BattleAdvisor:
             buff_override_fp=buff_ov_fp,
             wave_enemies_fp=normalized_wave,
             seed_count=requested_seeds,
-        )
+        ) + (has_extras,)
         with self._lock:
             cached = self._pred_cache.get(fp)
             if cached is not None:
@@ -1039,7 +1040,7 @@ class BattleAdvisor:
         ek = str(wave_enemy_key or "").strip() or None
         wave_match = "round_ensemble"
         count_matched = []
-        if normalized_wave:
+        if normalized_wave and not has_extras:
             count_matched = [
                 g for g in raw_groups if _wave_group_enemy_counts(g[1]) == normalized_wave
             ]
@@ -1057,7 +1058,7 @@ class BattleAdvisor:
                 g for g in raw_groups if ek and any(str(a.get("enemy") or "") == ek for a in g[1])
             ]
             if matched:
-                sim_basis = "exact_wave"
+                sim_basis = "round_forecast_ensemble" if has_extras else "exact_wave"
                 wave_match = "primary_key"
                 chosen = sorted(matched, key=lambda g: float(g[0]), reverse=True)[:limit]
             else:
@@ -1070,7 +1071,9 @@ class BattleAdvisor:
         effective_seeds = requested_seeds if (wave_match == "enemy_counts" and len(chosen) == 1) else 1
         assumptions: list[str] = []
         if wave_match != "enemy_counts":
-            if normalized_wave:
+            if has_extras:
+                assumptions.append("本轮有追加敌人，静态表缺少其出场路线和时间，仅按基础波次估算")
+            elif normalized_wave:
                 assumptions.append("实机波次数量与静态波次表未能唯一定位，已回退到主力敌人键或回合加权估算")
             elif ek:
                 assumptions.append("未拿到完整真实波次，按主力敌人键匹配候选波次估算")

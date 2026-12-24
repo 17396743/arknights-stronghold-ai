@@ -174,6 +174,16 @@ def test_predict_battle_matches_real_wave_by_enemy_counts_and_falls_back(tmp_pat
     )
     assert pred_exact.sim_basis == "exact_wave"
     assert pred_exact.wave_match == "enemy_counts"
+    # 计数恰好相同但包含追加敌人时，不能复用精确波次缓存或触发多种子复核。
+    with_extra = [dict(row) for row in first_enemies]
+    with_extra[0]["extra"] = True
+    estimated = advisor.predict_battle(
+        brain.env, (), wave_enemy_key=first_acts[0]["enemy"], wave_enemies=with_extra,
+        round_num=round_num, hp=25, max_hp=25,
+    )
+    assert estimated.wave_match != "enemy_counts" and estimated.seed_count == 1
+    assert estimated.sim_basis != "exact_wave"
+    assert any("追加敌人" in msg for msg in estimated.assumptions)
     assert len(pred_exact.wave_outcomes) == 1
     assert pred_exact.seed_count == 3
     assert pred_exact.wave_outcomes[0].samples == 3

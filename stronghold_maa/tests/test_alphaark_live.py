@@ -509,7 +509,8 @@ def test_layout_rerank_prefers_current_board_when_no_candidate_better(demo, monk
     assert len(calls) == 3
 
 
-def test_layout_rerank_validates_top_candidates_with_multiple_seeds(demo, monkeypatch):
+@pytest.mark.parametrize("tiny_budget", [False, True])
+def test_layout_rerank_validates_top_candidates_with_multiple_seeds(demo, monkeypatch, tiny_budget):
     from agent.alphaark_sim_rerank import format_layout_rerank_note
     from agent.battle_advisor import BattleAdvisor, BattlePrediction, WaveOutcome
 
@@ -561,9 +562,15 @@ def test_layout_rerank_validates_top_candidates_with_multiple_seeds(demo, monkey
         )
 
     monkeypatch.setattr(BattleAdvisor, "predict_battle", fake_predict)
+    if tiny_budget:
+        b.battle_sim_search_evals = 3
     layout = b.layout(seat)
-    assert layout["plan"] == flipped
     meta = layout["sim_rerank"]
+    assert sum(calls) <= meta["eval_limit"]
+    if tiny_budget:
+        assert meta["eval_limit"] == 3 and "validation" not in meta
+        return
+    assert layout["plan"] == flipped
     assert meta["changed"] is True
     assert meta["validation"]["seed_count"] == 3
     assert meta["validation"]["selected_changed"] is True

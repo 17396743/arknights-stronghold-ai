@@ -97,6 +97,7 @@ def calibration_state_digest(state: Any) -> str:
         "board": board_rows,
         "wave_enemy_key": str(getattr(state, "wave_enemy_key", "") or ""),
         "wave_enemies": wave_enemies,
+        "has_extra_enemies": any(isinstance(row, Mapping) and row.get("extra") for row in raw_wave),
         "enemy_effects": sorted(str(x) for x in (getattr(state, "enemy_effects", ()) or ())),
         "enemy_buff_summary": _jsonable(getattr(state, "enemy_buff_summary", {}) or {}),
     }
@@ -142,6 +143,32 @@ def _normalize_actual(result: Any) -> dict[str, Any] | None:
         "source_msg": result.get("source_msg"),
         "phase": result.get("phase"),
     }
+
+
+def _resolve_battle_hp(
+    actual: dict[str, Any], *, hp_before: Any, observed_round: Any = None,
+    observed_hp: Any = None, final: bool = False,
+) -> bool:
+    """战报可能早于本人的血量同步。未确认时不把旧血量写成零伤害。
+
+    返回是否可以结算。进入下一轮后仅接受换轮时的首份同步，绝不借用后续战斗的扣血。
+    """
+    before = _int_or_none(hp_before)
+    rnd = _int_or_none(observed_round)
+    battle = actual["round_num"]
+    if (actual["hp_loss"] or 0) > 0 or not (actual["leaks"] or 0) > 0:
+        return True
+    if before is not None:
+        values = [actual["hp_after"]]
+        if rnd in (battle, battle + 1):
+            values.append(_int_or_none(observed_hp))
+        for after in values:
+            if after is not None and 0 <= after < before:
+                actual.update(hp_loss=before - after, hp_after=after)
+                return True
+    # 漏怪数不一定等于扣血。缺失或被截断的同步只保留漏怪/击杀样本。
+    actual.update(hp_loss=None, hp_after=None)
+    return final or (rnd is not None and rnd > battle)
 
 
 def _resolve_default_path() -> Path | None:
@@ -224,17 +251,24 @@ class BattleCalibrationLedger:
             self._frozen[key] = record
         return True
 
-    def settle(self, *, match_epoch: int, result: Any) -> dict[str, Any] | None:
+    def settle(
+        self, *, match_epoch: int, result: Any, observed_round: Any = None,
+        observed_hp: Any = None, final: bool = False,
+    ) -> dict[str, Any] | None:
         actual = _normalize_actual(result)
         if actual is None:
             return None
-        rnd = int(actual["round_num"])
-        key = (int(match_epoch), rnd)
+        key = (int(match_epoch), actual["round_num"])
         with self._lock:
-            record = self._frozen.pop(key, None)
-            self._pending.pop(key, None)
+            record = self._frozen.get(key)
             if record is None or key in self._settled:
                 return None
+            if not _resolve_battle_hp(
+                actual, hp_before=record["prediction_context"].get("hp"),
+                observed_round=observed_round, observed_hp=observed_hp, final=final,
+            ):
+                return None
+            self._frozen.pop(key)
             record["actual"] = actual
             record["settled_at"] = _utc_now()
             self._settled.add(key)
@@ -259,6 +293,7 @@ class BattleCalibrationLedger:
         with self._lock:
             self._pending.clear()
             self._frozen.clear()
+            self._settled.clear()
 
 
 def load_records(path: str | Path | None = None) -> list[dict[str, Any]]:

@@ -14,6 +14,8 @@ from pathlib import Path
 import tempfile
 from typing import Any, Iterable, Mapping
 
+from .battle_calibration import _normalize_actual, _resolve_battle_hp
+
 
 BASELINE_SCHEMA = 1
 _PREDICTION_COMPARE_KEYS = (
@@ -44,29 +46,6 @@ def _int_or_none(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
-
-
-def _normalize_actual(result: Any) -> dict[str, Any] | None:
-    if not isinstance(result, Mapping):
-        return None
-    round_num = _int_or_none(result.get("round_num", result.get("round")))
-    if round_num is None or not 1 <= round_num <= 15:
-        return None
-    leaks = _int_or_none(result.get("leaks"))
-    kills = _int_or_none(result.get("kills"))
-    hp_loss = _int_or_none(result.get("hp_loss"))
-    if leaks is None and hp_loss is None:
-        return None
-    return {
-        "round_num": round_num,
-        "leaks": leaks,
-        "kills": kills,
-        "hp_loss": hp_loss,
-        "hp_after": _int_or_none(result.get("hp")),
-        "cleared": (leaks == 0) if leaks is not None else None,
-        "source_msg": result.get("source_msg"),
-        "phase": result.get("phase"),
-    }
 
 
 def _strip_uri(raw: str) -> Path:
@@ -213,11 +192,32 @@ def build_baseline(sources: Iterable[str | Path], *, seeds: int = 3) -> dict[str
             pfc._calibration_ledger = None
             starts: dict[int, dict[str, Any]] = {}
             settled: set[int] = set()
+            awaiting_hp: dict[str, Any] | None = None
+            match_index = 1
             unpaired_results = 0
             source_records = 0
             try:
                 for event in iter_source_events(path):
+                    epoch = pfc.state.match_epoch
                     pfc.state.apply_event(event)
+                    if epoch != pfc.state.match_epoch:
+                        if starts or settled:
+                            match_index += 1
+                        starts.clear()
+                        settled.clear()
+                        awaiting_hp = None
+                    if awaiting_hp is not None and event.kind in ("round_sync", "battle_start", "battle_result"):
+                        pending_round = awaiting_hp["round_num"]
+                        sync = event.payload or {}
+                        duplicate = (event.kind == "battle_result" and
+                                     _int_or_none(sync.get("round_num", sync.get("round"))) == pending_round)
+                        if _resolve_battle_hp(
+                            awaiting_hp, hp_before=starts[pending_round]["hp"],
+                            observed_round=pfc.state.round_num,
+                            observed_hp=sync.get("hp") if duplicate or event.kind == "round_sync" else None,
+                            final=event.kind == "battle_start" or bool(pfc.state.is_battle),
+                        ):
+                            awaiting_hp = None
                     if event.kind == "battle_start":
                         round_num = _int_or_none(pfc.state.round_num)
                         if round_num is None or round_num in settled:
@@ -249,11 +249,19 @@ def build_baseline(sources: Iterable[str | Path], *, seeds: int = 3) -> dict[str
                             continue
                         round_num = int(actual["round_num"])
                         start = starts.get(round_num)
-                        if start is None or round_num in settled:
+                        if round_num in settled:
+                            continue  # 重复战报不重复计数。
+                        if start is None:
                             unpaired_results += 1
                             continue
                         settled.add(round_num)
+                        if not _resolve_battle_hp(
+                            actual, hp_before=start["hp"], observed_round=pfc.state.round_num,
+                            observed_hp=pfc.state.hp if not pfc.state.is_battle else None,
+                        ):
+                            awaiting_hp = actual
                         records.append({
+                            "match_index": match_index,
                             "source_id": source_id,
                             "source_name": path.name,
                             "round_num": round_num,
@@ -292,7 +300,11 @@ def _numeric_equal(left: Any, right: Any, epsilon: float) -> bool:
 
 
 def _record_key(record: Mapping[str, Any]) -> tuple[str, int]:
-    return str(record.get("source_id") or ""), int(record.get("round_num") or 0)
+    source_id = str(record.get("source_id") or "")
+    match_index = int(record.get("match_index") or 1)
+    if match_index > 1:
+        source_id = f"{source_id}#{match_index}"
+    return source_id, int(record.get("round_num") or 0)
 
 
 def compare_baselines(
@@ -321,7 +333,8 @@ def compare_baselines(
             if not _numeric_equal(left, right, epsilon):
                 diffs.append({"source_id": key[0], "round_num": key[1], "field": f"actual.{field}", "expected": left, "actual": right})
     return {
-        "ok": not diffs and not missing and not extra,
+        "ok": bool(compared) and not (diffs or missing or extra or baseline.get("errors") or current.get("errors")),
+        "errors": len(baseline.get("errors") or ()) + len(current.get("errors") or ()),
         "compared": compared,
         "diffs": diffs,
         "missing": [{"source_id": k[0], "round_num": k[1]} for k in missing],
@@ -334,6 +347,10 @@ def format_comparison(result: Mapping[str, Any]) -> str:
         f"回归基线对比：{result.get('compared', 0)} 条已比对，差异 {len(result.get('diffs', ())) } 条，"
         f"缺失 {len(result.get('missing', ()))} 条，新增 {len(result.get('extra', ()))} 条",
     ]
+    if not result.get("compared"):
+        lines.append("没有可比对的完整回合。")
+    if result.get("errors"):
+        lines.append(f"录包解析或回合配对错误共 {result['errors']} 条。")
     diffs = list(result.get("diffs") or ())
     for item in diffs[:20]:
         lines.append(
@@ -359,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--epsilon", type=float, default=1e-6, help="数值对比容差")
     parser.add_argument("--json", action="store_true", help="输出本次基线 JSON 到标准输出")
     args = parser.parse_args(argv)
+    if args.compare and args.write_baseline and args.compare.resolve() == args.write_baseline.resolve():
+        parser.error("不能把待对比基线同时用作输出文件")
     sources = list(args.sources) or [str(Path(__file__).resolve().parent.parent / "debug" / "live_capture")]
     baseline = build_baseline(sources, seeds=args.seeds)
     if args.json:
@@ -370,6 +389,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         for item in baseline.get("errors") or ():
             print(f"  提示：[{item.get('source')}] {item.get('error')}")
+    if not baseline.get("records") or baseline.get("errors"):
+        if not args.json:
+            print("缺少可用回合或存在解析错误，未写入新基线。")
+        return 1
     if args.write_baseline:
         args.write_baseline.parent.mkdir(parents=True, exist_ok=True)
         tmp = args.write_baseline.with_suffix(args.write_baseline.suffix + ".tmp")

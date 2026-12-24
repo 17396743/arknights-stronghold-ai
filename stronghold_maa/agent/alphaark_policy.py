@@ -1536,7 +1536,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             validation_seeds > 1
             and str(pre_search["metrics"].get("wave_match") or "") == "enemy_counts"
         ):
-            validation_reserved_evals = validation_top_k * validation_seeds
+            # 初选也占用上限。余量只够验证一个候选时，无法公平比较两个摆位。
+            available = max(0, eval_limit - candidate_evals)
+            validation_top_k = min(validation_top_k, available // validation_seeds)
+            if validation_top_k >= 2:
+                validation_reserved_evals = validation_top_k * validation_seeds
         search_meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
         chosen = pre_search
         first_search_entry = pre_search
@@ -1748,7 +1752,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             search_meta["reason"] = "eval_limit"
         if control.interrupted():
             return {"used": False, "reason": "interrupted"}
-        if validation_seeds > 1 and str(chosen["metrics"].get("wave_match") or "") == "enemy_counts":
+        if validation_reserved_evals and str(chosen["metrics"].get("wave_match") or "") == "enemy_counts":
             by_sig: dict[str, dict[str, Any]] = {}
             for entry in pool:
                 sig = entry.get("sig")
@@ -1793,12 +1797,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     })
                 except Exception:
                     validation_errors += 1
+            if control.interrupted():
+                return {"used": False, "reason": "interrupted"}
             validated_by_sig = {v["sig"]: v for v in validated}
             baseline_validated = validated_by_sig.get(baseline_eval["sig"])
             chosen_validated = validated_by_sig.get(chosen["sig"])
             if baseline_validated is not None and chosen_validated is not None:
                 effective_counts = [int(v["metrics"].get("seed_count", 1) or 1) for v in validated]
-                if max(effective_counts) > 1:
+                if len(validated) >= 2 and all(n == validation_seeds for n in effective_counts):
                     previous_chosen = chosen
                     best = max(validated, key=lambda e: e["score"])
                     final_chosen = best if best["score"] > baseline_validated["score"] else baseline_validated

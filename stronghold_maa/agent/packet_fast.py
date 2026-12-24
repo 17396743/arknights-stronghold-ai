@@ -840,7 +840,27 @@ class PacketFastController:
 
     def _consume_events(self, events: list[PacketEvent]) -> int:
         for ev in events:
+            prev_epoch = self.state.match_epoch
+            prev_battle = self.state.is_battle
             self.state.apply_event(ev)
+            # 同一批可能包含开战、战报和多份血量同步。逐条处理才能保留中间状态。
+            ledger = getattr(self, "_calibration_ledger", None)
+            if ledger is not None:
+                try:
+                    if self.state.match_epoch != prev_epoch:
+                        ledger.discard()
+                    if self.state.is_battle and (not prev_battle or ev.kind == "battle_start"):
+                        self._settle_battle_calibration(final=True)
+                        if self.state.round_num is not None:
+                            ledger.freeze(
+                                match_epoch=self.state.match_epoch, round_num=self.state.round_num,
+                                state_digest=calibration_state_digest(self.state),
+                            )
+                    elif ev.kind in ("battle_result", "round_sync"):
+                        hp = (ev.payload or {}).get("hp") if ev.kind == "round_sync" else None
+                        self._settle_battle_calibration(hp=hp)
+                except Exception:
+                    pass
             self.trace.packet_events_processed += 1
             if ev.kind == "action_ack":
                 self.trace.action_acks_received += 1
@@ -1129,6 +1149,20 @@ class PacketFastController:
         if updated or self.last_prediction is not None or self.last_advice is not None:
             self.trace.advisor_updates += 1
 
+    def _settle_battle_calibration(self, *, hp: Any = None, final: bool = False) -> None:
+        ledger = getattr(self, "_calibration_ledger", None)
+        result = self.state.last_battle_result
+        if ledger is None or not isinstance(result, dict):
+            return
+        try:
+            ledger.settle(
+                match_epoch=self.state.match_epoch, result=result,
+                observed_round=self.state.round_num, observed_hp=hp, final=final,
+            )
+        except Exception:
+            # 统计失败不应中断实机输入。
+            pass
+
     def _update_battle_calibration(self, st: LiveScreenState, *, refresh_advisor: bool) -> None:
         """战斗开始前冻结最终预测，战报到达后写回真实结果；失败时静默，不影响主流程。"""
         ledger = getattr(self, "_calibration_ledger", None)
@@ -1137,9 +1171,6 @@ class PacketFastController:
         try:
             epoch = int(getattr(self.state, "match_epoch", 0) or 0)
             digest = calibration_state_digest(self.state)
-            last_result = getattr(self.state, "last_battle_result", None)
-            if isinstance(last_result, dict):
-                ledger.settle(match_epoch=epoch, result=last_result)
             round_num = getattr(st, "round_num", None)
             if bool(getattr(st, "is_battle", False)):
                 if round_num is not None:
@@ -4089,6 +4120,7 @@ class BackgroundPacketBridge:
         with self._lock:
             self._thread = None
             self._started = False
+            self.pf._settle_battle_calibration(final=True)
             try:
                 self.source.close()
             except Exception:

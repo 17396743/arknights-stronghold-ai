@@ -100,3 +100,39 @@ def test_build_baseline_from_jsonl_replay_extracts_prediction_and_actual(tmp_pat
         {"id": "enemy_10083_hlbird", "count": 2},
     ]
     assert compare_baselines(baseline, baseline)["ok"] is True
+
+
+def test_replay_late_hp_followup_and_duplicate_reports(tmp_path: Path) -> None:
+    rows = []
+    def emit(kind, rnd, hp, **extra):
+        rows.append({"kind": kind, "ts": float(len(rows) + 1), "payload": {"round": rnd, "hp": hp, **extra}})
+    for rnd, hp, loss in ((6, 18, 0), (7, 18, 1), (9, 17, 6), (10, 11, None)):
+        emit("round_sync", rnd, hp, is_rest_phase=True, map_id="m01", level=2)
+        emit("battle_start", rnd, hp)
+        for _ in range(2):
+            emit("battle_result", rnd, hp, leaks=loss if loss is not None else 3, kills=19, hp_loss=0, source_msg=311)
+        emit("round_sync", rnd, hp, source_msg=310, is_rest_phase=False)
+        if loss is not None:
+            emit("round_sync", rnd, hp - loss, source_msg=310, is_rest_phase=False)
+    path = tmp_path / "late.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in rows), encoding="utf-8")
+    data = build_baseline([path], seeds=1)
+    assert data["errors"] == []
+    assert [r["actual"]["hp_loss"] for r in data["records"]] == [0, 1, 6, None]
+    assert [r["actual"]["hp_after"] for r in data["records"]] == [18, 17, 11, None]
+
+
+def test_empty_or_failed_replay_cannot_pass_or_replace_baseline(tmp_path: Path) -> None:
+    from agent.battle_sim_regression import main
+    import pytest
+
+    empty = {"records": []}
+    assert not compare_baselines(empty, empty)["ok"]
+    row = {"records": [_record("one", 1, 0)], "errors": [{"error": "bad capture"}]}
+    assert not compare_baselines(row, row)["ok"]
+    path = tmp_path / "saved.json"
+    path.write_text("original", encoding="utf-8")
+    assert main([str(tmp_path), "--write-baseline", str(path)]) != 0
+    with pytest.raises(SystemExit):
+        main([str(tmp_path), "--write-baseline", str(path), "--compare", str(path)])
+    assert path.read_text(encoding="utf-8") == "original"

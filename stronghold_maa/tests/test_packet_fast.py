@@ -6397,3 +6397,28 @@ def test_packet_fast_projection_freezes_prediction_and_records_calibration(tmp_p
     assert rows[0]["prediction_context"]["perception_mode"] == "packet_fast"
     assert rows[0]["prediction"]["expected_leaks"] is not None
     assert rows[0]["actual"]["leaks"] == 1 and rows[0]["actual"]["cleared"] is False
+
+
+def test_packet_fast_calibrates_delayed_hp_inside_a_single_event_batch(tmp_path: Path) -> None:
+    from agent.battle_calibration import BattleCalibrationLedger, calibration_state_digest, load_records
+
+    pfc = PacketFastController(_ScriptedPacketSource([]), owner=_make_controller(tmp_path), actor=_DummyActor())
+    path = tmp_path / "out.jsonl"
+    ledger = pfc._calibration_ledger = BattleCalibrationLedger(path)
+    def ev(n, kind, **fields):
+        return PacketEvent(seq=n, ts=float(n), kind=kind, payload={"round_num": 9, **fields})
+    pfc._consume_events([ev(398, "round_sync", hp=17, map_id="m04", level=5, is_rest_phase=True)])
+    assert ledger.observe_prediction(
+        match_epoch=pfc.state.match_epoch, round_num=9, state_digest=calibration_state_digest(pfc.state),
+        prediction={"expected_hp_loss": 0.0}, meta={"hp": 17},
+    )
+    pfc._consume_events([
+        ev(399, "battle_start"),
+        ev(400, "battle_result", hp=17, leaks=6, kills=19, hp_loss=0, source_msg=311),
+        ev(401, "round_sync", hp=17, source_msg=310, is_rest_phase=False),
+        ev(402, "round_sync", hp=11, source_msg=310, is_rest_phase=False),
+        ev(403, "round_sync", round_num=10, hp=11, source_msg=302),
+    ])
+    rows = load_records(path)
+    assert len(rows) == 1 and rows[0]["actual"]["hp_loss"] == 6
+    assert rows[0]["actual"]["hp_after"] == 11 and pfc.state.round_num == 10
