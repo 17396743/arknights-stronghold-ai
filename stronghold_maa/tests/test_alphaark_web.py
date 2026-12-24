@@ -165,7 +165,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertEqual(aa_entry["display_name"], ALPHAARK_DISPLAY_NAME)
                 self.assertEqual(aa_entry["preferred_strategies"], ["二重奏(复奏)"])
                 self.assertEqual(aa_entry["first_choice"], "二重奏(复奏)")
-                self.assertIn("v0.3.1", aa_entry["desc"])
+                self.assertIn("v0.3.2", aa_entry["desc"])
                 self.assertIn("v0.2.0", aa_entry["desc"])
                 self.assertEqual(wctrl._model_display_label(ALPHAARK_MODEL_ID), ALPHAARK_DISPLAY_NAME)
                 self.assertEqual(wctrl._resolve_allowed_model_rel(ALPHAARK_MODEL_ID), ALPHAARK_MODEL_ID)
@@ -409,7 +409,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         # 1) 前端文案与交互契约
         for token in (
             "AlphaArk · 原版（单人/联机通用）",
-            "v0.3.1",
+            "v0.3.2",
             "v0.2.0",
             "band_bonus",
             "二重奏(复奏)",

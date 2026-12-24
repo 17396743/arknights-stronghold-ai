@@ -1650,7 +1650,7 @@ class StrongholdWebController:
 
     def _build_alphaark_model_entry(self, aa_st: dict[str, Any] | None = None) -> dict[str, Any]:
         aa_st = aa_st if aa_st is not None else self.get_alphaark_status()
-        econ = "v" + str(aa_st.get("econ") or "0.3.1")
+        econ = "v" + str(aa_st.get("econ") or "0.3.2")
         placement = "v" + str(aa_st.get("placement") or "0.2.0")
         bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
         return {
@@ -1988,7 +1988,7 @@ class StrongholdWebController:
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,
-                "economy_version": "v" + str(aa_st.get("econ") or "0.3.1"),
+                "economy_version": "v" + str(aa_st.get("econ") or "0.3.2"),
                 "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),
