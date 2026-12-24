@@ -26,6 +26,13 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     page, controller = workbench
     assert page.click("#openSettings")
     page.wait_for("byId('settingsDialog').open && byId('chkBattleSimRerank').checked")
+    assert page.eval_js("byId('selBattleSimLevel').value") == "auto"
+    assert page.click("[data-for=selBattleSimLevel] .cselect-trigger")
+    assert page.click("[data-for=selBattleSimLevel] [data-value=deep]")
+    deadline = time.monotonic() + 5
+    while controller.get_manual_control()["battle_sim_level"] != "deep" and time.monotonic() < deadline:
+        page.pump_events(50)
+    assert controller.get_manual_control()["battle_sim_level"] == "deep"
     assert page.click("#chkBattleSimRerank")
     page.wait_for("!byId('chkBattleSimRerank').checked")
     # Wait for the POST to reach the controller, not only the browser's native checkbox update.
@@ -35,6 +42,7 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     assert not controller.get_manual_control()["battle_sim_rerank"]
     assert page.open(page.eval_js("location.href"))
     page.wait_for("connected && metadataReady && !byId('chkBattleSimRerank').checked")
+    page.wait_for("byId('selBattleSimLevel').value === 'deep' && byId('selBattleSimLevel')._cselect.trigger.disabled")
     assert page.click("#openSettings")
     page.wait_for("byId('settingsDialog').open")
     assert page.click("#chkBattleSimRerank")
@@ -42,6 +50,7 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     while not controller.get_manual_control()["battle_sim_rerank"] and time.monotonic() < deadline:
         page.pump_events(50)
     assert controller.get_manual_control()["battle_sim_rerank"]
+    page.wait_for("!byId('selBattleSimLevel')._cselect.trigger.disabled && byId('selBattleSimLevel').value === 'deep'")
 
 
 def test_license_and_source_in_settings(workbench):
@@ -379,7 +388,8 @@ def test_start_once_and_reconnect(workbench, monkeypatch):
     page.wait_for("connected && !byId('btnStart').disabled")
 
 
-def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, monkeypatch):
+@pytest.mark.parametrize("adb_mode", ["adb-generic", "adb-native"])
+def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, monkeypatch, adb_mode):
     page, ctrl = workbench
     received = []
 
@@ -399,7 +409,7 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
     monkeypatch.setattr(ctrl, "start_task", fake_start)
     assert page.click("[data-mode=dry]")
     assert page.click("#openSettings")
-    assert page.set_value("#selDevice", "adb-generic")
+    assert page.set_value("#selDevice", adb_mode)
     page.wait_for("document.querySelectorAll('#deviceList .adb-instance').length === 2")
     assert page.eval_js("!byId('genericAdbField').hidden")
     assert page.click("#deviceList .adb-instance:nth-child(2)")
@@ -412,7 +422,7 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
     assert received == [
         {
             "mode": "check",
-            "device": "adb-generic",
+            "device": adb_mode,
             "adb_address": "emulator-5556",
             "reset_memory": False,
             "play_mode": "solo",
@@ -425,7 +435,7 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
     assert page.click("#settingsDialog [aria-label='关闭设置']")
     assert page.click("#btnStart")
     page.wait_for("!pendingTask && !byId('btnStart').disabled")
-    assert (received[1]["mode"], received[1]["device"], received[1]["play_mode"]) == ("dry", "adb-generic", "solo")
+    assert (received[1]["mode"], received[1]["device"], received[1]["play_mode"]) == ("dry", adb_mode, "solo")
     assert received[1]["adb_address"] == "62001"
 
     for channel in ("auto", "adb", "win32"):
@@ -642,7 +652,15 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
     assert get_config()["decision_mode"] == "model"
     assert (get_config()["play_mode"], get_config()["zone"], get_config()["coop"]) == ("solo", "solo", False)
     assert page.eval_js("document.body.classList.contains('decision-model-raw')")
-    assert page.eval_js("document.querySelector('[data-mode=auto] small').textContent") == "异常时暂停"
+    hint = "document.querySelector('[data-mode=auto] small').textContent"
+    assert page.eval_js("byId('chkForceContinue').checked")
+    assert page.eval_js(hint) == "遇障强制继续"
+    page.eval_js("byId('chkForceContinue').click()")
+    page.wait_for(f"{hint} === '异常时暂停'")
+    assert ctrl.get_manual_control()["force_continue"] is False
+    page.eval_js("byId('chkForceContinue').click()")
+    page.wait_for(f"{hint} === '遇障强制继续'")
+    assert ctrl.get_manual_control()["force_continue"] is True
     assert page.set_value("#selModel", "pivot_solo")
     assert page.eval_js("byId('selDecisionMode').disabled")
     assert get_config()["decision_mode"] == "assisted"
@@ -786,3 +804,125 @@ def test_classic_calibration_frozen_frame_pixel_preview_and_cancel(workbench, mo
     page.eval_js("closeRoiEditor()")
     page.wait_for("!byId('roiEditorDialog').open")
     assert ctrl.roi_file.read_bytes() == saved
+
+
+@pytest.mark.parametrize("pending", ["close", "save", "capture"])
+def test_calibration_reopen_ignores_events_from_previous_visit(workbench, pending):
+    """关闭后立即重开，旧的 close 事件、保存回执、抓帧回执都不得改动新校准页。"""
+    import cv2
+    import numpy as np
+
+    page, ctrl = workbench
+    ctrl.debug_img.parent.mkdir(exist_ok=True, parents=True)
+
+    def snapshot(height):
+        img = np.full((height, 1280, 3), 81, np.uint8)
+        ctrl.debug_img.write_bytes(cv2.imencode(".png", img)[1].tobytes())
+
+    snapshot(800)
+    assert page.click("#btnRoiEditor")
+    page.wait_for("roiState.frameH === 800 && byId('roiStageImg').naturalHeight === 800")
+    snapshot(720)
+    if pending == "close":
+        # close() 立即清除 open 属性，浏览器稍后才派发 close 事件。
+        page.eval_js("""(() => {
+            const dlg = byId('roiEditorDialog');
+            dlg.addEventListener('close', () => { window.oldRoiClosed = true; }, {once:true});
+            roiState.zoom = true;
+            closeRoiEditor();
+            openRoiEditor();
+            window.reopenedRoiId = roiRequestId;
+        })()""")
+        page.wait_for("window.oldRoiClosed === true")
+        assert page.eval_js("roiRequestId === window.reopenedRoiId && !roiState.zoom")
+    else:
+        # 只模拟旧请求的回执。抓帧不接触设备，保存也不写入配置。
+        page.eval_js("window.pendingRoiKind = " + json.dumps(pending))
+        assert page.eval_js("""(() => {
+            const net = window.fetch.bind(window);
+            window.unexpectedPreview = false;
+            window.fetch = (url, options) => {
+                if (url === '/api/roi-config/preview') window.unexpectedPreview = true;
+                if (options?.method === 'POST' && ['/api/roi-config', '/api/capture-frame'].includes(url)) {
+                    return new Promise(resolve => {
+                        window.completeOldRoi = () => resolve({ok:true, json:async () => ({
+                            ok:true, frame:{id:'old', width:1280, height:800, has_screenshot:true}
+                        })});
+                    });
+                }
+                return net(url, options);
+            };
+            const old = window.pendingRoiKind === 'save' ? saveRoiConfig() : captureFreshRoiFrame();
+            old.then(() => { window.oldRoiDone = true; });
+            closeRoiEditor();
+            return typeof window.completeOldRoi === 'function';
+        })()""")
+        page.wait_for("activeMainTab === 'main' && !byId('roiEditorDialog').open")
+        assert page.click("#btnRoiEditor")
+    page.wait_for("roiState.frameH === 720 && byId('roiStageImg').naturalHeight === 720")
+    token = page.eval_js("roiState.frameId")
+    if pending != "close":
+        page.eval_js("window.completeOldRoi()")
+        page.wait_for("window.oldRoiDone === true")
+        assert not page.eval_js("window.unexpectedPreview")
+    assert page.eval_js("byId('roiEditorDialog').open && activeMainTab === 'calibration'")
+    assert page.eval_js("roiState.frameId") == token
+    assert not ctrl.roi_file.exists()
+
+
+def test_strategy_dropdown_reflows_after_rail_resize(workbench):
+    page, _ = workbench
+    page.view.resize(800, 844)
+    page.wait_for("innerWidth === 800")
+    if page.eval_js("byId('toggleSetup').getAttribute('aria-expanded') === 'false'"):
+        assert page.click("#toggleSetup")
+    page.wait_for("byId('launchSettings').offsetWidth > 550")
+    page.eval_js("byId('selStrategy').add(new Option('战术策略名称'.repeat(12), 'long-example'))")
+    assert page.click("[data-for=selStrategy] .cselect-trigger")
+    page.wait_for("byId('selStrategy')._cselect.menu.offsetWidth >= 350")
+    page.view.resize(1024, 720)
+    page.wait_for("innerWidth === 1024 && byId('launchSettings').offsetWidth < 340")
+    page.pump_events(300)
+    assert page.eval_js("""(() => {
+        const box = byId("launchSettings").getBoundingClientRect();
+        const {trigger, menu} = byId("selStrategy")._cselect;
+        const rect = menu.getBoundingClientRect();
+        return rect.left >= box.left && rect.right <= box.right && menu.offsetWidth > trigger.offsetWidth;
+    })()""")
+    # 在窄屏折叠期间触发键盘开单，再回到桌面宽度，不应沿用零宽的测量结果。
+    page.eval_js("(() => { closeAllCustomSelects(); byId('toggleSetup').setAttribute('aria-expanded','false'); })()")
+    page.view.resize(390, 844)
+    page.wait_for("innerWidth === 390 && byId('launchSettings').offsetWidth === 0")
+    assert page.click("[data-for=selStrategy] .cselect-trigger")
+    page.view.resize(1380, 900)
+    page.wait_for("innerWidth === 1380 && byId('launchSettings').offsetHeight > 0")
+    page.wait_for("byId('selStrategy')._cselect.menu.offsetWidth > byId('selStrategy')._cselect.trigger.offsetWidth")
+    assert page.click("[data-for=selStrategy] .cselect-trigger")
+    assert page.eval_js("byId('selStrategy')._cselect.menu.offsetWidth === 0")
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, ConnectionAbortedError, ConnectionResetError, PermissionError])
+def test_response_handles_disconnected_workbench_only(error):
+    from unittest.mock import Mock
+    from web_ui import create_server
+
+    with create_server("127.0.0.1", 0, controller=Mock()) as server:
+        handler = server.RequestHandlerClass
+        obj = object.__new__(handler)
+        obj.send_response = Mock()
+        obj.send_header = Mock()
+        obj.end_headers = Mock()
+        obj.wfile = Mock()
+        obj.close_connection = False
+        obj.wfile.write.side_effect = error("模拟发送中断")
+        if error is PermissionError:
+            with pytest.raises(PermissionError):
+                obj._send_json({"status": "running"})
+            return
+        obj._send_json({"status": "running"})
+        assert obj.close_connection
+        obj.close_connection = False
+        obj.end_headers.side_effect = error("模拟断开")
+        obj._send_bytes(b"abc", "image/png")
+        assert obj.close_connection
+        obj.wfile.write.assert_called_once()

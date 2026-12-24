@@ -1115,6 +1115,36 @@ class StrongholdVision:
             return int(number), False
         return None, False
 
+    def _opening_labels(
+        self, context: Any, img: np.ndarray, roi: PixelRect,
+    ) -> list[tuple[str, OcrBox]]:
+        return sorted((
+            (re.sub(r"\s+", "", b.text), b) for b in self._run_ocr(context, img, roi)
+            if b.score >= 0.75 and b.w > 0 and b.h > 0
+            and roi.x <= b.cx < roi.x + roi.w and roi.y <= b.cy < roi.y + roi.h
+        ), key=lambda item: item[1].x)
+
+    @staticmethod
+    def _opening_button(button: list[tuple[str, OcrBox]], expected: str) -> PixelPoint | None:
+        # OCR 偶尔把同一按钮拆成数段。只拼接同一行内紧邻的完整按钮名。
+        joined = "".join(text for text, _ in button)
+        if any(mode in joined for mode in ("极速", "联合", "联机", "快速")):
+            return None
+        hits = [b for text, b in button if text == expected]
+        if len(hits) == 1:
+            return PixelPoint(round(hits[0].cx), round(hits[0].cy))
+        if hits or not 2 <= len(button) <= len(expected) or joined != expected:
+            return None
+        parts = [b for _, b in button]
+        height = min(b.h for b in parts)
+        if max(b.cy for b in parts) - min(b.cy for b in parts) > 0.35 * height:
+            return None
+        if any(not -0.15 * height <= right.x - left.x - left.w <= 0.65 * height
+               for left, right in zip(parts, parts[1:])):
+            return None
+        return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
+                          round(sum(b.cy for b in parts) / len(parts)))
+
     def solo_opening_point(self, context: Any, image: np.ndarray, *, start: bool) -> PixelPoint | None:
         """只点击当前帧右下角的独立模拟或已选规程等级的开始按钮。"""
         img = _normalize_bgr_uint8(image)
@@ -1125,41 +1155,36 @@ class StrongholdVision:
         def labels(x: int, y: int, w: int, h: int):
             roi = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
                             round(w * vw / 1280), round(h * vh / 720))
-            for b in self._run_ocr(context, img, roi):
-                if (b.score >= 0.75 and roi.x <= b.cx < roi.x + roi.w
-                        and roi.y <= b.cy < roi.y + roi.h):
-                    yield re.sub(r"\s+", "", b.text), b
+            return self._opening_labels(context, img, roi)
 
-        expected = "开始模拟" if start else "独立模拟"
-        button = sorted(labels(1080, 631, 186, 75), key=lambda item: item[1].x)
-        hits = [box for text, box in button if text == expected]
-        if any(text in {"极速模拟", "联合模拟", "联机模拟", "快速模拟"} for text, _ in button):
-            return None
-        # A second OCR pass can split the same button into adjacent boxes.
-        # Only join the exact label, on one line and inside the original ROI.
-        if not start and not hits and 2 <= len(button) <= len(expected):
-            if "".join(text for text, _ in button) != expected:
-                return None
-            parts = [b for _, b in button]
-            height = min(b.h for b in parts)
-            if height <= 0 or any(b.w <= 0 for b in parts):
-                return None
-            if max(b.cy for b in parts) - min(b.cy for b in parts) > 0.35 * height:
-                return None
-            if any(not -0.15 * height <= right.x - left.x - left.w <= 0.65 * height
-                   for left, right in zip(parts, parts[1:])):
-                return None
-            return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
-                              round(sum(b.cy for b in parts) / len(parts)))
-        if len(hits) != 1:
-            return None
-        if start:
+        point = self._opening_button(labels(1080, 631, 186, 75), "开始模拟" if start else "独立模拟")
+        if point is not None and start:
             # 其他模式也有「开始模拟」。只看左下角当前等级，右侧列表可能显示未选中的等级。
             levels = [text for text, _ in labels(0, 595, 370, 125)]
             if any("极速" in text for text in levels) or not any(
                     re.fullmatch(r"规程等级(?:[1-9]|1[0-9]|20)", text) for text in levels):
                 return None
-        return PixelPoint(round(hits[0].cx), round(hits[0].cy))
+        return point
+
+    def opening_ready_point(self, context: Any, image: np.ndarray) -> PixelPoint | None:
+        """禁选扫描可能跨越切屏。只接受此帧右下角的开局确认按钮。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+        roi = PixelRect(vx + round(930 * vw / 1280), vy + round(560 * vh / 720),
+                        round(350 * vw / 1280), round(160 * vh / 720))
+        # 复用两个开局页的原始模板，识别仅作用于传入图像，不运行节点动作。
+        if hasattr(context, "run_recognition") and self._custom_ocr_fn is None:
+            for node in ("Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad"):
+                result = context.run_recognition(node, img, pipeline_override={node: {"roi": roi.to_roi()}})
+                if result is None or result.hit is not True or result.box is None:
+                    continue
+                b = result.box
+                x, y = b.x + b.w // 2, b.y + b.h // 2
+                if (b.w > 0 and b.h > 0 and roi.x <= x < roi.x + roi.w and roi.y <= y < roi.y + roi.h):
+                    return PixelPoint(x, y)
+        return self._opening_button(self._opening_labels(context, img, roi), "准备就绪")
 
     _NON_REST_BANNER_TOKENS = ("作战", "战斗", "胜利", "失败", "结算")
     _PROMO_BANNER_TOKENS = ("晋升", "特招", "免费招募", "选择一名", "特殊招募", "免费获取")

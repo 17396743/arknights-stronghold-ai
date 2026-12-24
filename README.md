@@ -1,4 +1,4 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.1 (2.8.01) · AlphaArk 高胜率实机工作台与 RL 训练框架
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.2 (2.8.01) · AlphaArk 高胜率实机工作台与 RL 训练框架
 
 > **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
@@ -12,13 +12,15 @@
 
 ### 1. 一键下载即用（无需安装 Python / CUDA / Rust）
 
-[下载 Windows 64 位免安装版](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.1-2.8.01/StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip) · [SHA-256 校验文件](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.1-2.8.01/StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip.sha256) · [V8.3.1 更新说明](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.1-2.8.01)
+[下载 Windows 64 位免安装版](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.2-2.8.01/StrongholdAI-V8.3.2-FullExperience-Portable-win64.zip) · [SHA-256 校验文件](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.2-2.8.01/StrongholdAI-V8.3.2-FullExperience-Portable-win64.zip.sha256) · [V8.3.2 更新说明](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.2-2.8.01)
 
 1. 将 ZIP 完整解压到一个新的可写目录，保留旧版和自己的预设。压缩包内含运行环境、OCR 资源、模型和原生抓包组件。
 2. 先运行 **`离线自检.bat`**，再双击 **`启动桌面端控制台.bat`**。也可以用 `启动实机控制台.bat` 打开网页版。
 3. 选择设备，通过「画面自检」确认连接。默认使用 OCR 识图。如需管理员权限抓包，请运行 `启动桌面端控制台(管理员·抓包推荐).bat`。可选的实验性 Node.js 组件需要[单独构建](stronghold_maa/packet_sidecar/README.md)。
 
-V8.3.1 改进了 AlphaArk 在刷新、冻结、选卡和装备栏被遮挡时的复核。交易结果仍不明确时，请先看作战日志和实际余额，再决定是否手动接管。
+V8.3.2 将 AlphaArk 原版和低换位版升级到经济 v0.3.2、摆位 v0.2.0。原版普通回合默认开启「深度思考」。在「设备与偏好 → 战斗推演摆位」可关闭或设置思考等级。自动档单人深入、联机快速，也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）、深入（400 次 / 10 秒）。联机会为实际摆位和就绪预留时间。
+
+本版已包含 MuMu 修复。能识别但点不动时，先检查游戏是否被广告遮挡，再停止任务并改用「原生 ADB（兼容模式）」。如果装过旧补丁，请直接解压新包到新目录。
 
 ### 2. AlphaArk 高胜率系列与 5 款通用模型亮点
 
@@ -61,6 +63,7 @@ V8.3.1 改进了 AlphaArk 在刷新、冻结、选卡和装备栏被遮挡时的
   - **遇障强制继续与安全遮罩开关**：控制台内置「关闭安全遮罩 · 遇障强制继续」开关（绿色便携版默认开启）与一键「强制继续（跳过卡点）」按钮，可在无人值守挂机遇到偶发遮罩或校验异常时自动清理残留弹窗/详情并继续推进或强制开打，同时随时支持切回严格安全暂停。
 - **实时日志、棋盘悬浮窗与回放台**
   - 日志支持按决策、结算、警告和错误筛选，按 `/` 搜索内容或时间。向上滚动暂停跟随，保留当前位置，点击新消息提示回到最新一行。
+  - 第 14、15 回合悬浮窗可识别右侧蓝色终点并调整路线、格子与朝向。按 `Ctrl+Shift+L` 解锁后可手动切换方位，换回合自动复位，仅影响显示。联机抓包缺少方位信息时，显示中的悬浮窗会低频读取前台游戏窗口做本地识别，不保存或上传画面。
   - 桌面悬浮窗在游戏上方显示路线与建议。作战台的「局内详情」可查看当前阵容、装备和最近的结算记录。
   - 内置 `live_log_visualizer` 本地日志可视化演示台，可实时追踪或导入历史 `.log` 逐回合复盘。
 - **自定义「预设阵容」可视化摆阵与免打字记忆纠错**
@@ -112,7 +115,7 @@ pip install -r stronghold_maa/requirements.txt PySide6
 
 ### 2. 准备模型与 OCR 资源
 
-- **最简方式（推荐）**：直接下载 **[GitHub Release `v8.3.1-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.1-2.8.01)** 中的 `StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip`，解压后即可直接双击运行，也可将其中的 `stronghold_maa/models/` 与 `stronghold_maa/resource/base/model/ocr/` 复制到源码目录复用。
+- **最简方式（推荐）**：直接下载 **[GitHub Release `v8.3.2-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.2-2.8.01)** 中的 `StrongholdAI-V8.3.2-FullExperience-Portable-win64.zip`，解压后即可直接双击运行，也可将其中的 `stronghold_maa/models/` 与 `stronghold_maa/resource/base/model/ocr/` 复制到源码目录复用。
 - **V8 完整 ONNX / 4 人叠层 Wave 22 权重**：可在历史 **[GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01)** 按需下载 `models_solo_v8_2801.zip`、`models_coop_wave22.zip` 与 `ocr_resource_ppocrv4.zip` 解压至仓库根目录。
 - **纯规则零权重启动**：无需下载模型，在控制台「推理引擎」直接选 **奈奈纯规则脚本** 或 **Astra 规则脚本** 即可运行。
 
@@ -148,7 +151,7 @@ pip install -r stronghold_maa/requirements.txt PySide6
 python -X utf8 stronghold_maa/run_live.py --mode check --perception-mode packet_fast --packet-engine node --packet-source live://auto
 ```
 
-- 原版 AlphaArk 支持两套完整的模型清单，低换位、血狼和变形者继续使用旧版组件，详见[模型版本与校验](stronghold_maa/alphaark/README.md)。
+- 原版 AlphaArk 支持 v0.3.2、v0.3.1 和 v0.3.0，低换位版支持 v0.3.2 和 v0.3.0，血狼和变形者继续使用原有专用组件，详见[模型版本与校验](stronghold_maa/alphaark/README.md)。
 
 ---
 

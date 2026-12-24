@@ -232,7 +232,8 @@ def test_resume_rejects_nonmatching_snapshots(scene, problem):
 
 
 @pytest.mark.parametrize("wrong", [False, True])
-def test_resume_selfcheck_then_auto_revalidates_before_buying(scene, wrong):
+@pytest.mark.parametrize("force_continue", [False, True])
+def test_resume_selfcheck_then_auto_revalidates_before_buying(scene, wrong, force_continue):
     st = resume_scene(scene)
     core, brain = new_controller(scene, st)
     ts = core._resume_board["ts"]
@@ -241,6 +242,7 @@ def test_resume_selfcheck_then_auto_revalidates_before_buying(scene, wrong):
     assert (brain.env.level, brain.env.money, brain.env.hp) == (2, 7, 14)
     core, brain = new_controller(scene, st)
     assert core._resume_board["ts"] == ts
+    core._write_manual_control({**core.read_manual_control(), "force_continue": force_continue})
     core.check_rest_phase(None, scene[2])
     fake = _CallbackController(scene[2])
     core.inspect_point_via_detail = Mock(side_effect=[
@@ -255,7 +257,8 @@ def test_resume_selfcheck_then_auto_revalidates_before_buying(scene, wrong):
     })
     assert not fake.clicks and not fake.swipes and not brain.predict_action.called
     if wrong:
-        assert core.read_manual_control()["paused"] and "续局回核失败" in result["reason"]
+        assert core.read_manual_control()["paused"] is (not force_continue)
+        assert "续局回核失败" in result["reason"]
         assert core.inspect_point_via_detail.call_count == 1
     else:
         assert core.inspect_point_via_detail.call_count == 4

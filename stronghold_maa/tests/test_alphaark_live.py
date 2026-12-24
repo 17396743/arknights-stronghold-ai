@@ -318,10 +318,49 @@ def test_layout_toggle_is_read_at_decision_time(demo, monkeypatch):
     assert predict.call_count == 2
 
 
-def test_layout_coop_reserves_ready_time(demo, monkeypatch):
+@pytest.mark.parametrize("coop,level,eval_limit,seconds", [
+    (False, "auto", 400, 10), (True, "auto", 40, 1), (False, "fast", 40, 1),
+    (True, "balanced", 160, 4), (False, "balanced", 160, 4), (True, "deep", 400, 10),
+    (True, "unknown", 40, 1),
+])
+def test_layout_levels_bound_initial_and_local_predictions(demo, monkeypatch, coop, level, eval_limit, seconds):
+    from agent import alphaark_policy, alphaark_sim_rerank
+    brain, runner, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=coop)
+    seat.layout_control.turn_started = 100.0
+    ctl["battle_sim_level"] = level
+    clock = SimpleNamespace(monotonic=lambda: 100.0)
+    monkeypatch.setattr(alphaark_sim_rerank, "time", clock)
+    monkeypatch.setattr(alphaark_policy, "time", clock)
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: _fake_battle_prediction(good=False))
+    budgets = []
+
+    def search(seat, evaluated, best, **limits):
+        budgets.append(limits)
+        return best, [], {"used": True, "evals": 0, "reason": "time_limit"}
+
+    monkeypatch.setattr(brain, "_search_layout_candidates", search)
+    result = brain.layout(seat)
+    meta = result["sim_rerank"]
+    assert meta["eval_limit"] == eval_limit
+    assert len(budgets) == 1 and runner._layout_requests == 1
+    assert budgets[0]["max_evals"] + meta["candidate_evals"] == eval_limit
+    assert seconds - 0.2 < budgets[0]["max_seconds"] <= seconds
+    assert f"上限 {eval_limit} 次" in alphaark_sim_rerank.format_layout_rerank_note(result)
+
+
+def test_layout_deep_coop_without_turn_clock_uses_short_budget(demo, monkeypatch):
+    brain, _, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=True)
+    ctl["battle_sim_level"] = "deep"
+    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: _fake_battle_prediction(good=True))
+    assert brain.layout(seat)["sim_rerank"]["eval_limit"] == 40
+
+
+@pytest.mark.parametrize("level", ["auto", "deep"])
+def test_layout_coop_reserves_ready_time(demo, monkeypatch, level):
     import time
     from agent.coop_support import coop_turn_prep_limit_sec
-    brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch, coop=True)
+    brain, runner, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=True)
+    ctl["battle_sim_level"] = level
     assert seat.layout_control.is_coop
     seat.layout_control.turn_started = time.monotonic() - coop_turn_prep_limit_sec(seat.state["round"]) + 9
     monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: pytest.fail("out of prep time"))
@@ -3772,13 +3811,20 @@ def test_force_continue_disables_safety_pause_and_recovers_alphaark_turn(demo):
     frame[5, 5] = (10, 20, 30)
     device.image = frame
     o._last_observed_ocr_round = 12
-    o._write_manual_control({**o.read_manual_control(), "force_continue": True, "paused": False})
+    # 旧配置没有该字段时，也应默认走第一次重试、第二次就绪的分支。
+    control = o.read_manual_control()
+    control.pop("force_continue")
+    o._write_manual_control(control)
+    assert o._is_force_continue()
 
     o.vision.read_equip_replace_cancel = Mock(return_value=PixelPoint(1220, 180))
     o.vision.read_facing_cancel = Mock(return_value=None)
-    o.vision.has_detail_panel = Mock(return_value=True)
+    o.vision.has_detail_panel = Mock(return_value=False)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.board_unit_records = {(1, 2): "截云"}
     o.vision.read_state = Mock(
-        return_value=screen(round_num=12, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
+        return_value=screen(round_num=12, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True,
+                            raw_ready="准备就绪")
     )
     o._submit_ready = Mock()
     o._run_rest_turn = Mock(side_effect=AlphaArkError("模拟实机异常"))
@@ -3797,6 +3843,7 @@ def test_force_continue_disables_safety_pause_and_recovers_alphaark_turn(demo):
     o._submit_ready.assert_not_called()
 
     # 第 2 次同回合异常：跳过争议动作直接强制就绪进入下一回合，仍不锁死 paused
+    o.vision.read_equip_replace_cancel.return_value = None
     res2 = o.execute_rest_turn(object(), device, cfg)
     assert res2["force_continued"] is True
     assert res2["actions"] == ["强制继续·直接就绪"]
@@ -4120,6 +4167,38 @@ def test_resume_roster_blocks_unconfirmed_elite_on_duplicate_name_or_old_elite(d
     with pytest.raises(_AutoInputStopped, match="无法从详情栏等级确认精锐状态"):
         o._recover_missing_roster(object(), device, actor, b, st, device.image, 1.0, set())
     assert o.read_manual_control()["paused"]
+
+
+@pytest.mark.parametrize("stop", ["manual", "channel"])
+def test_receipt_consumable_sync_propagates_control_stop(demo, stop):
+    from agent.actions import AutoInputStopped, InputChannelError
+
+    owner, brain, _, _, device = demo
+    turn = AlphaArkTurn(owner, brain, object(), device, 1, [])
+    error = (AutoInputStopped if stop == "manual" else InputChannelError)("中止神器复核")
+    turn._read = Mock(side_effect=error)
+    with pytest.raises(type(error), match="中止神器复核"):
+        turn._sync_consumable_elite_upgrade(
+            "拟态物质", {"name": "拟态物质", "elite": False, "slot": 4},
+            {"name": "卡涅利安", "elite": False, "slot": 1},
+            None, pre_normal_board=[(5, 1)], pre_normal_bench=[1],
+        )
+    turn._read.assert_called_once()
+
+
+def test_receipt_packet_promo_wait_preserves_manual_takeover(demo, monkeypatch):
+    from agent.actions import AutoInputStopped
+
+    owner, brain, _, _, device = demo
+    owner.info_source = "packet"
+    turn = AlphaArkTurn(owner, brain, object(), device, 1, [])
+    st = SimpleNamespace(in_promo_pick=True, promo_picked=True, shop_cards={})
+    turn._last_offer = turn._shop_sig(st)
+    monkeypatch.setattr("agent.alphaark_live.time.sleep", lambda *_: None)
+    turn.frame = Mock(side_effect=AutoInputStopped("人工已接管"))
+    with pytest.raises(AutoInputStopped, match="人工已接管"):
+        turn._verify_previous(st)
+    turn.frame.assert_called_once()
 
 
 def test_mimic_substance_syncs_live_elite_upgrade_and_consumes_merged_bench_slot(demo):

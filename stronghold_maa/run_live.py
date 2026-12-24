@@ -143,25 +143,30 @@ def _is_mumu_adb_target(target_obj: Any) -> bool:
 
 
 def _resolve_adb_input_methods(target_obj: Any) -> Any:
-    """
-    为 MuMu12 v5+ 规避 MuMuPlayerExtras (display_id=2) 静默吞触控问题：
-    保留其 MuMu IPC 高速截屏（screencap_methods），但触控屏蔽 EmulatorExtras，
-    改走经实机验证稳定的 MaaTouch | MinitouchAndAdbKey | AdbShell。
-    """
-    raw_methods = getattr(target_obj, "input_methods", None)
+    """MuMu 只允许成对的增强通道或原生 ADB。其他设备保留框架探测结果。"""
+    raw = getattr(target_obj, "input_methods", None)
     if not _is_mumu_adb_target(target_obj):
-        return raw_methods
-    try:
-        from maa.controller import MaaAdbInputMethodEnum as Input
+        return raw
+    from maa.controller import MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Shot
 
-        safe_methods = Input.Maatouch | Input.MinitouchAndAdbKey | Input.AdbShell
-        print(
-            "[MuMu 触控优化] 保留 MuMu IPC 高速截屏，触控改走 MaaTouch / Minitouch（避开 display_id=2 静默吞触控）",
-            flush=True,
-        )
-        return safe_methods
-    except Exception:
-        return 7
+    shots = getattr(target_obj, "screencap_methods", None)
+    if (raw or 0) & Input.EmulatorExtras and (shots or 0) & Shot.EmulatorExtras:
+        return Input.EmulatorExtras
+    return Input.AdbShell
+
+
+def _mumu_at_address(devices, address: str) -> list[Any]:
+    """用在线序列号找回增强配置。多条记录指向同一地址时不能猜实例编号。"""
+    matches = []
+    address = generic_adb.local_address(address)
+    for device in devices:
+        try:
+            other = generic_adb.local_address(str(getattr(device, "address", "") or ""))
+        except ValueError:
+            continue
+        if address == other and _is_mumu_adb_target(device):
+            matches.append(device)
+    return matches
 
 
 def _build_controller(target_kind: str, target_obj: Any):
@@ -173,12 +178,23 @@ def _build_controller(target_kind: str, target_obj: Any):
     )
 
     if target_kind == "adb":
+        shots, config = target_obj.screencap_methods, target_obj.config
+        inputs = _resolve_adb_input_methods(target_obj)
+        if _is_mumu_adb_target(target_obj):
+            from maa.controller import MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Shot
+
+            # 防止单独构造控制器时混用增强截图和安卓默认屏触控。
+            if inputs == Input.EmulatorExtras:
+                shots = Shot.EmulatorExtras
+                config = {**config, **generic_adb.instance_config()}
+            else:
+                shots, config = Shot.Encode, generic_adb.instance_config()
         return AdbController(
             adb_path=target_obj.adb_path,
             address=target_obj.address,
-            screencap_methods=target_obj.screencap_methods,
-            input_methods=_resolve_adb_input_methods(target_obj),
-            config=target_obj.config,
+            screencap_methods=shots,
+            input_methods=inputs,
+            config=config,
         )
 
     return Win32Controller(
@@ -211,7 +227,7 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
     if adb_address and preference == "win32":
         print("❌ PC 窗口模式不接受 ADB 地址。", flush=True)
         return "", None, 2
-    if adb_address or preference == "adb-generic" or (target is None and preference in ("adb", "auto")):
+    if adb_address or preference in ("adb-generic", "adb-native") or (target is None and preference in ("adb", "auto")):
         try:
             matches, error = generic_adb.scan(devices, adb_address)
         except ValueError as exc:
@@ -221,26 +237,48 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
             print(f"❌ {error}", flush=True)
             return "", None, 2
         if len(matches) > 1:
-            print("❌ 检测到多个模拟器，请在「通用 ADB」中选择实例，或使用 --adb-address 指定。", flush=True)
+            print("❌ 检测到多个模拟器，请在「原生 ADB」或「通用 ADB」中选择实例，或使用 --adb-address 指定。", flush=True)
             return "", None, 2
-        ctrl = generic_adb.connect(matches[0])
-        return "adb-generic", ctrl, 0 if ctrl is not None else 3
+        selected = matches[0]
+        mumu_matches = [] if preference == "adb-native" else _mumu_at_address(devices, selected.address)
+        if preference in ("auto", "adb") and not adb_address and len(mumu_matches) == 1:
+            # 探测结果可能夹带离线实例。复查后唯一在线的 MuMu 仍优先走增强。
+            kind, target = "adb", mumu_matches[0]
+        else:
+            native = preference == "adb-native" or bool(mumu_matches)
+            ctrl = generic_adb.connect(selected, native_only=native)
+            return ("adb-native" if native else "adb-generic"), ctrl, 0 if ctrl is not None else 3
     if target is None:
         print(f"❌ 未检测到指定通道的游戏设备（{preference}），请检查设备或切换通道。")
         return "", None, 2
 
-    print(f"\n[连接中] 正在通过 {kind.upper()} 原生通道连接游戏...", flush=True)
+    mumu = kind == "adb" and _is_mumu_adb_target(target)
+    if mumu:
+        from maa.controller import MaaAdbInputMethodEnum as Input
+
+        if not getattr(target, "address", ""):
+            print("❌ MuMu 实例地址缺失，请重新扫描。", flush=True)
+            return kind, None, 2
+        if _resolve_adb_input_methods(target) != Input.EmulatorExtras:
+            print("[MuMu] 当前实例未提供完整的增强通道，改用原生 ADB 截图和触控。", flush=True)
+            return _connect_target("adb-native", [], devices, target.address)
+
+    label = "MuMu 增强" if mumu else f"{kind.upper()} 原生"
+    print(f"\n[连接中] 正在通过 {label}通道连接游戏...", flush=True)
     try:
         ctrl = _build_controller(kind, target)
         if ctrl.post_connection().wait().succeeded:
             if kind != "adb" or generic_adb.has_frame(ctrl):
+                if mumu:
+                    print(f"[MuMu] 已连接 {target.address}，增强截图 + 增强触控。", flush=True)
                 return kind, ctrl, 0
-            print("[ADB] 原生截图未返回有效画面。", flush=True)
+            print(f"[{label}] 截图未返回有效画面。", flush=True)
     except Exception as exc:
-        print(f"[连接失败] {kind.upper()}（{type(exc).__name__}）", flush=True)
+        print(f"[连接失败] {label}（{type(exc).__name__}）", flush=True)
     if kind == "adb" and getattr(target, "address", ""):
-        print("[连接重试] 正在对原设备尝试通用 ADB…", flush=True)
-        return _connect_target("adb-generic", [], devices, target.address)
+        retry = "原生 ADB" if mumu else "通用 ADB"
+        print(f"[连接重试] 正在对原设备 {target.address} 尝试{retry}…", flush=True)
+        return _connect_target("adb-native" if mumu else "adb-generic", [], devices, target.address)
     print("❌ 控制器连接失败，请确认 PC 游戏窗口未最小化或模拟器已开启本地 ADB。")
     return kind, None, 3
 
@@ -969,8 +1007,8 @@ def main() -> int:
         default="",
         help="抓包数据源 URI（如 auto / replay://path.jsonl / pcap://path.pcapng / udp://127.0.0.1:19850 / ws://... / passive://...）",
     )
-    parser.add_argument("--device", choices=["auto", "win32", "adb", "ldplayer9", "adb-generic"], default="auto", help="设备类型")
-    parser.add_argument("--adb-address", default="", help="雷电 9 的 emulator-序列号，或通用 ADB 的本机端口、地址、序列号")
+    parser.add_argument("--device", choices=["auto", "win32", "adb", "ldplayer9", "adb-generic", "adb-native"], default="auto", help="设备类型")
+    parser.add_argument("--adb-address", default="", help="雷电 9 的 emulator-序列号，或原生 / 通用 ADB 的本机端口、地址、序列号")
     parser.add_argument("--ld-touch", choices=ldplayer9.TOUCH_MODES, default="auto",
                         help="雷电 9 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
@@ -1038,8 +1076,8 @@ def main() -> int:
     if args.ld_touch != "auto" and args.device != "ldplayer9":
         parser.error("--ld-touch 请搭配 --device ldplayer9 使用")
     if args.adb_address:
-        if args.device not in ("auto", "adb-generic", "ldplayer9"):
-            parser.error("--adb-address 请搭配 --device adb-generic 或 ldplayer9 使用")
+        if args.device not in ("auto", "adb-generic", "adb-native", "ldplayer9"):
+            parser.error("--adb-address 请搭配 --device adb-native、adb-generic 或 ldplayer9 使用")
         if args.device == "auto":
             args.device = "adb-generic"
         try:

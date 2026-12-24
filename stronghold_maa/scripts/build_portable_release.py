@@ -32,8 +32,8 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
-FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.1-FullExperience-Portable"
-FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip"
+FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.2-FullExperience-Portable"
+FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3.2-FullExperience-Portable-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 # 精确运行时第三方包闭包（通过 AST 静态扫描验证，基础便携版零 PyTorch / 零 PySide6）
@@ -403,12 +403,10 @@ def _stage_project_files(
                 repo_root,
                 model_dir="alphaark_stable",
                 expected_variant="stable",
-                title="AlphaArk 原版稳态低换位版（零权重改动 · 减少 81.8% 无效拖拽）",
+                title="AlphaArk 原版低换位",
                 summary=(
-                    "完整保留 AlphaArk v0.3.0 原版全部 4 组权重（零权重改动），仅在站位生成与评分环节"
-                    "开启低换位稳态参数（含增量对齐、Kuhn-Munkres 同名匹配与轻度换位/转向/换环惩罚），"
-                    "大幅减少回合间反复拖拽整队。256 局配对盲测：R14 通关率 99.61% / R15 隐藏首领通关率 98.83%，"
-                    "全对局拖拽次数下降约 81.8%。"
+                    "使用原版权重，保留当前棋盘参与评分，降低同名干员互换、整队移动和反复转向的频率。"
+                    "此版本沿用低换位策略，不执行原版的额外战斗推演。"
                 ),
                 include_bloodwolf_scripts=False,
                 patch_zip_name="stable-engine-patch-source.zip",
@@ -480,14 +478,15 @@ def _stage_project_files(
     )
 
 
-def _alphaark_release(maa_root: Path) -> dict[str, str]:
-    """Read the original engine only. Specialist variants use their own version and notices."""
+def _alphaark_release(maa_root: Path, *, stable: bool = False) -> dict[str, str]:
+    """Identify the installed weight set, keeping original and stable directories separate."""
     import json
 
-    manifest = json.loads((maa_root / "models" / "alphaark" / "manifest.json").read_bytes())
+    directory = "alphaark_stable" if stable else "alphaark"
+    manifest = json.loads((maa_root / "models" / directory / "manifest.json").read_bytes())
     commit = manifest.get("commit", "")
     files = manifest.get("sha256")
-    if (manifest.get("variant") or not isinstance(files, dict)
+    if (manifest.get("variant") != ("stable" if stable else None) or not isinstance(files, dict)
             or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
         raise RuntimeError("AlphaArk 原版清单缺少有效提交号或文件清单")
 
@@ -588,33 +587,30 @@ def _stage_alphaark_variant(
             zi = zipfile.ZipInfo("alphaark_cpu.rs", date_time=NEUTRAL_ZIP_TIME)
             zf.writestr(zi, cpu_rs.read_bytes())
 
+    upstream_pin = "393a6cae23bc9e83455260c50568ac8325348459"
+    upstream_tag = "v0.3.0"
+    if expected_variant == "stable":
+        versions = _alphaark_release(maa_src, stable=True)
+        upstream_pin, upstream_tag = versions["aa_commit"], versions["aa_econ"]
+        summary += (
+            f" 经济网络 {versions['aa_econ']}，摆位生成器 {versions['aa_placement']}，"
+            f"评分器 {versions['aa_scorer']}。"
+        )
     variant_readme = (
         f"# {title}\n\n"
         f"{summary}\n\n"
         "## 上游出处与许可说明\n\n"
-        "- 上游引擎与基础架构来自 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。\n"
+        f"- 上游引擎与基础架构来自 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/{upstream_pin})（[{upstream_tag} Release](https://github.com/Archettto/alpha-ark/releases/tag/{upstream_tag})）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。\n"
         f"- 引擎代码按 GPL-3.0-or-later 提供：上游基线源码见 `../alphaark/AlphaArk-source.zip`，衍生引擎与本地 CPU 适配补丁源码见同目录 `{patch_zip_name}`。\n"
         "- 摆位生成器与评分器保留 AlphaArk 原版权重（CC BY-NC 4.0），这些权重未经另行授权不得商用，请保留同目录 `LICENSE`、`NOTICE.md`、`upstream-LICENSE`、`upstream-NOTICE.md`。\n"
     )
     (dst / "README.md").write_text(variant_readme, encoding="utf-8", newline="\n")
 
 
-def _customize_complete(stage_root: Path) -> None:
-    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续）并默认开启仅高危格回核提速，保留全部单人/联机通用引擎。"""
+def _enable_portable_high_risk_verification(stage_root: Path) -> None:
+    """便携版只调整棋盘回核范围。遇障强制继续沿用控制台与执行器的共同默认值。"""
     p_web = stage_root / "stronghold_maa" / "web_ui.py"
     txt_web = p_web.read_text(encoding="utf-8")
-    txt_web = _replace_once(
-        txt_web,
-        '"force_continue": False,',
-        '"force_continue": True,',
-        "便携版 web_ui 默认关闭安全遮罩(默认值)",
-    )
-    txt_web = _replace_once(
-        txt_web,
-        'bool(raw.get("force_continue", False))',
-        'bool(raw.get("force_continue", True))',
-        "便携版 web_ui 默认关闭安全遮罩(缺省读值)",
-    )
     txt_web = _replace_once(
         txt_web,
         '"board_verify_mode": "full",',
@@ -633,18 +629,6 @@ def _customize_complete(stage_root: Path) -> None:
     txt_main = p_main.read_text(encoding="utf-8")
     txt_main = _replace_once(
         txt_main,
-        '"force_continue": False,',
-        '"force_continue": True,',
-        "便携版 main 默认关闭安全遮罩(默认值)",
-    )
-    txt_main = _replace_once(
-        txt_main,
-        'bool(raw.get("force_continue", False))',
-        'bool(raw.get("force_continue", True))',
-        "便携版 main 默认关闭安全遮罩(缺省读值)",
-    )
-    txt_main = _replace_once(
-        txt_main,
         '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
         '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
         "便携版 main 默认开启仅高危格回核(默认值)",
@@ -656,6 +640,11 @@ def _customize_complete(stage_root: Path) -> None:
         "便携版 main 默认开启仅高危格回核(缺省读值)",
     )
     p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+
+
+def _customize_complete(stage_root: Path) -> None:
+    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续）并默认开启仅高危格回核提速，保留全部单人/联机通用引擎。"""
+    _enable_portable_high_risk_verification(stage_root)
 
     bat = (
         '@echo off\r\ncd /d "%~dp0"\r\nchcp 65001 >nul\r\n'
@@ -761,48 +750,14 @@ def _customize_alphaark(stage_root: Path) -> None:
 
 def _customize_full_experience(stage_root: Path) -> None:
     """
-    V8.3.1 全内容桌面体验版：
-      - 保留「关闭安全遮罩 · 遇障强制继续」默认关闭（force_continue=False，保留安全暂停护栏）；
+    V8.3.2 全内容桌面体验版：
+      - 默认开启「遇障强制继续」，可在「人工接管」中关闭；
       - 默认开启「仅高危格回核·提速」（board_verify_mode=high_risk，用于 OCR 模式提速）；
       - 内置独立桌面端窗口（PySide6 + WebEngine）、棋盘透明悬浮窗（出怪路线 + 建议箭头 + 能天使 HUD）、
         纯被动本地旁路抓包快速模式（stronghold_cap.exe）、AI 战斗预测与手操辅助建议、能天使主题、
         全 61 策略自动选策，以及 AlphaArk 原版 / 稳态低换位版 / 血狼 P2 超叠版 + 3 款通用 3M + 2 套纯规则。
     """
-    p_web = stage_root / "stronghold_maa" / "web_ui.py"
-    txt_web = p_web.read_text(encoding="utf-8")
-    if '"force_continue": False,' not in txt_web or 'bool(raw.get("force_continue", False))' not in txt_web:
-        raise RuntimeError("全内容版校验失败：web_ui.py 中 force_continue 必须保持默认 False（关闭安全遮罩默认关着）")
-    txt_web = _replace_once(
-        txt_web,
-        '"board_verify_mode": "full",',
-        '"board_verify_mode": "high_risk",',
-        "全内容版 web_ui 默认开启仅高危格回核(默认值)",
-    )
-    txt_web = _replace_once(
-        txt_web,
-        'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
-        'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
-        "全内容版 web_ui 默认开启仅高危格回核(缺省读值)",
-    )
-    p_web.write_text(txt_web, encoding="utf-8", newline="\n")
-
-    p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
-    txt_main = p_main.read_text(encoding="utf-8")
-    if '"force_continue": False,' not in txt_main or 'bool(raw.get("force_continue", False))' not in txt_main:
-        raise RuntimeError("全内容版校验失败：agent/main.py 中 force_continue 必须保持默认 False（关闭安全遮罩默认关着）")
-    txt_main = _replace_once(
-        txt_main,
-        '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
-        '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
-        "全内容版 main 默认开启仅高危格回核(默认值)",
-    )
-    txt_main = _replace_once(
-        txt_main,
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
-        "全内容版 main 默认开启仅高危格回核(缺省读值)",
-    )
-    p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+    _enable_portable_high_risk_verification(stage_root)
 
     # 便携版专用管理员自提权脚本（仅调用包内便携 Python，彻底消除启动 ETW 抓包时的重复 UAC 弹窗）
     ps1_admin = (
@@ -932,7 +887,7 @@ def _customize_full_experience(stage_root: Path) -> None:
     )
     (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
 
-    guide = """# 卫戍协议实机助手 V8.3.1 · Windows x64 桌面体验版
+    guide = """# 卫戍协议实机助手 V8.3.2 · Windows x64 桌面体验版
 
 **本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
 
@@ -941,6 +896,13 @@ def _customize_full_experience(stage_root: Path) -> None:
 1. 完整解压到本地可写的目录。包内已带 Python 和桌面运行环境。
 2. 首次使用可先运行 `离线自检.bat`。它只检查本地模型、桌面组件及抓包环境，不会操作游戏。
 3. 双击 `启动桌面端控制台.bat`，在「开局配置」里选设备。先运行「画面自检」，确认设备和游戏画面正确后再开局。喜欢用浏览器可以运行 `启动实机控制台.bat`。
+
+## 从旧版升级
+
+请解压到新目录，保留旧版和自己的预设。不要用旧包的模型目录覆盖新包。此版本已包含此前 MuMu 修复，无需另装覆盖包。
+
+- MuMu 建议先用「自动」。如果能看见棋盘却点不动，先确认游戏在前台、没有广告遮挡，再停止任务，切换到「原生 ADB（兼容模式）」。
+- 在「设备与偏好 → 战斗推演摆位」开启或关闭「深度思考」。默认开启，仅 AlphaArk 原版普通回合使用。自动档单人深入、联机快速。也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）或深入（400 次 / 10 秒）。次数和时间均为上限，联机预留 14 秒用于摆位和就绪。
 
 ## 选择感知模式
 
@@ -961,12 +923,14 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 点顶部「悬浮窗」查看棋盘，点日志下方「实机画面」「人工接管」「局内详情」打开相应工具。「预设」「校准」「纠错」各自独立成页。
 
-悬浮窗支持 `Ctrl+Shift+O` 显隐和 `Ctrl+Shift+L` 切换鼠标穿透。在「人工接管」中可以查看暂停原因。建议保留默认安全暂停，确认画面后再继续。
+悬浮窗支持 `Ctrl+Shift+O` 显隐和 `Ctrl+Shift+L` 切换鼠标穿透。第 14、15 回合可在解锁工具条上切换「方位自动 / 我在右侧 / 我在左侧」，换回合重置，仅影响显示。联机纯抓包缺少方位信息时，悬浮窗只在显示中低频读取前台游戏窗口，识别右侧蓝色终点，不保存或上传画面。
+
+「遇障强制继续」默认开启。首次遇障会尝试清理遮挡并重读画面，同一回合再次遇障可能跳过剩余操作并就绪。需要逐步核对时，可在「人工接管」中取消勾选。手动暂停仍然有效。
 
 ## 内置模型
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `{aa_econ}`、摆位生成 `{aa_placement}`、评分 `{aa_scorer}`，已解除复奏锁定并支持全 61 策略。
-2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：沿用 v0.3.0 原版的 4 组权重，256 局配对盲测 R14 99.61% / R15 98.83%，全对局无效拖拽减少约 81.8%。
+2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：将当前阵型纳入评分，减少互换和转向。具体版本见模型卡片和该模型目录的 README.md。
 3. **`AlphaArk · 血狼电表倒转超叠版`（`alphaark_bloodwolf`）**：P2 速杀超叠引擎（观测上限 999 层、全策略直跑），512 局配对盲测 R14 92.2% / R15 85.4% / 双电表均值 209.7 层。
 4. **3 款最新 V8 3M 通用 ONNX 模型**：`solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`。
 5. **2 套纯规则零权重脚本**：**奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**。
@@ -1692,7 +1656,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
-    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3.1 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
+    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3.2 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
     args = parser.parse_args(argv)
     if args.local_node and (not args.full_experience or not args.out_zip):

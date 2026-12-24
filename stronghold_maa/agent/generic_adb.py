@@ -163,33 +163,35 @@ def instance_config() -> dict[str, Any]:
     return {"command": {"KillServer": ["{ADB}", "-s", "{ADB_SERIAL}", "get-state"]}}
 
 
-def connect(device: AdbTarget):
+def connect(device: AdbTarget, *, native_only: bool = False):
     """使用标准无损截图和触控，失败时在同一实例上尝试兼容模式。"""
     if os.environ.get("STRONGHOLD_TEST_NO_DEVICES") == "1":
         return None
     from maa.controller import AdbController, MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Shot
 
+    label = "原生 ADB" if native_only else "通用 ADB"
+    inputs = Input.AdbShell if native_only else Input.Maatouch | Input.MinitouchAndAdbKey | Input.AdbShell
     profiles = (
-        (Shot.RawWithGzip | Shot.Encode | Shot.EncodeToFileAndPull,
-         Input.Maatouch | Input.MinitouchAndAdbKey | Input.AdbShell),
+        (Shot.RawWithGzip | Shot.Encode | Shot.EncodeToFileAndPull, inputs),
         (Shot.Encode, Input.AdbShell),
     )
-    for index, (shots, inputs) in enumerate(profiles):
+    for index, (shots, method) in enumerate(profiles):
         if index:
-            print("[通用 ADB] 正在对同一实例重试 PNG 截图和 ADB Shell 输入…", flush=True)
+            print(f"[{label}] 正在对同一实例重试 PNG 截图和 ADB Shell 输入…", flush=True)
         try:
             controller = AdbController(
                 adb_path=device.adb_path, address=device.address,
-                screencap_methods=shots, input_methods=inputs,
+                screencap_methods=shots, input_methods=method,
                 config=instance_config(),
             )
             if not controller.post_connection().wait().succeeded:
-                print("[通用 ADB] 连接失败，请确认模拟器已开启本地 ADB 调试。", flush=True)
+                print(f"[{label}] 连接失败，请确认模拟器已开启本地 ADB 调试。", flush=True)
                 continue
             if has_frame(controller):
-                print("[通用 ADB] 已连接并取得画面。", flush=True)
+                detail = "原生截图 + ADB Shell 触控" if method == Input.AdbShell else "已取得画面"
+                print(f"[{label}] 已连接 {device.address}，{detail}。", flush=True)
                 return controller
-            print("[通用 ADB] 已连接，但未取得有效画面，请检查模拟器是否处于黑屏或休眠状态。", flush=True)
+            print(f"[{label}] 已连接，但未取得有效画面，请检查模拟器是否处于黑屏或休眠状态。", flush=True)
         except Exception as exc:
-            print(f"[通用 ADB] 建立连接或获取截图失败（{type(exc).__name__}）。", flush=True)
+            print(f"[{label}] 建立连接或获取截图失败（{type(exc).__name__}）。", flush=True)
     return None

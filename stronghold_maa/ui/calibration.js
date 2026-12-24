@@ -23,6 +23,7 @@ let roiState = {
 let roiDragState = null;
 let roiPreviewTimer = null;
 let roiRequestId = 0;
+let roiVisitId = 0;
 
 function _clampRoiRect(rc, minSpan) {
   const ms = minSpan || 0.015;
@@ -468,6 +469,22 @@ async function _fetchRoiConfig(aspectPreview, keepDraft, refresh = false) {
   return data;
 }
 
+function _resetRoiVisit(dlg) {
+  roiVisitId++;
+  roiRequestId++;
+  clearTimeout(roiPreviewTimer);
+  roiReadout = null;
+  roiDragState = null;
+  roiState.zoom = false;
+  roiState.frameId = "";
+  roiState.hasScreenshot = false;
+  dlg.returnValue = "";
+  for (const id of ["btnRoiGrab", "btnRoiSave"]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = false;
+  }
+}
+
 async function openRoiEditor() {
   if (activeMainTab !== "calibration") return switchMainTab("calibration");
   const dlg = document.getElementById("roiEditorDialog");
@@ -486,25 +503,25 @@ async function openRoiEditor() {
       });
     }).observe(stage.parentElement);
     dlg.addEventListener("close", () => {
-      roiReadout = null;
-      dlg.returnValue = "";
-      roiState.zoom = false;
-      roiDragState = null;
-      clearTimeout(roiPreviewTimer);
-      roiRequestId++;
-      if (activeMainTab === "calibration" && !dlg.open) switchMainTab("main", true);
+      // close() 立即清除 open，close 事件却可能晚于下一次 show()。
+      if (dlg.open) return;
+      _resetRoiVisit(dlg);
+      if (activeMainTab === "calibration") switchMainTab("main", true);
     });
   }
   if (dlg.open) {
     requestAnimationFrame(_updateRoiStageAspect);
     return;
   }
+  _resetRoiVisit(dlg);
+  const visit = roiVisitId;
   dlg.show();
+  _loadRoiSnapshotImage();
   try {
     const frame = await _fetchRoiConfig("", false);
     if (frame && dlg.open) _loadRoiSnapshotImage();
   } catch (e) {
-    showToast(`读取识别区配置失败：${e.message || e}`);
+    if (visit === roiVisitId && dlg.open) showToast(`读取识别区配置失败：${e.message || e}`);
   }
 }
 
@@ -569,6 +586,8 @@ function resetAllRoiNodes() {
 }
 
 async function captureFreshRoiFrame() {
+  const visit = roiVisitId;
+  const dlg = document.getElementById("roiEditorDialog");
   const btn = document.getElementById("btnRoiGrab");
   if (btn) btn.disabled = true;
   try {
@@ -578,23 +597,27 @@ async function captureFreshRoiFrame() {
       body: JSON.stringify(selectedDevice()),
     });
     const data = await r.json();
+    if (visit !== roiVisitId || !dlg?.open) return;
     if (!r.ok || !data.ok) {
       showToast(data.message || data.error || "抓帧失败，请确认模拟器或游戏窗口已连接");
       return;
     }
-    await _fetchRoiConfig(roiState.aspectMode, true, true);
+    const frame = await _fetchRoiConfig(roiState.aspectMode, true, true);
+    if (!frame || visit !== roiVisitId || !dlg.open) return;
     _loadRoiSnapshotImage();
     showToast("已抓取最新静帧");
   } catch (e) {
-    showToast(`抓帧失败：${e.message || e}`);
+    if (visit === roiVisitId && dlg?.open) showToast(`抓帧失败：${e.message || e}`);
   } finally {
-    if (btn) btn.disabled = false;
+    if (visit === roiVisitId && btn) btn.disabled = false;
   }
 }
 
 async function saveRoiConfig() {
   clearTimeout(roiPreviewTimer);
-  roiRequestId++;
+  const visit = roiVisitId;
+  const id = ++roiRequestId;
+  const dlg = document.getElementById("roiEditorDialog");
   const btn = document.getElementById("btnRoiSave");
   if (btn) btn.disabled = true;
   try {
@@ -605,17 +628,17 @@ async function saveRoiConfig() {
       body: JSON.stringify(payload),
     });
     const data = await r.json();
+    if (visit !== roiVisitId || !dlg?.open || id !== roiRequestId) return;
     if (!r.ok || !data.ok) {
       showToast(`保存失败：${data.error || r.status}`);
       return;
     }
     _applyRoiPayload(data, false);
     showToast("识别区与比例配置已保存并热生效");
-    const dlg = document.getElementById("roiEditorDialog");
-    if (dlg && dlg.open) dlg.close("save");
+    dlg.close("save");
   } catch (e) {
-    showToast(`保存失败：${e.message || e}`);
+    if (visit === roiVisitId && dlg?.open) showToast(`保存失败：${e.message || e}`);
   } finally {
-    if (btn) btn.disabled = false;
+    if (visit === roiVisitId && btn) btn.disabled = false;
   }
 }

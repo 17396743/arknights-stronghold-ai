@@ -1,6 +1,10 @@
 // ── 自定义暗色下拉框（.cselect）与分页/底栏切换控制 ──
 
+let openSelectObserver = null;
+
 function closeAllCustomSelects(exceptWrap = null) {
+  openSelectObserver?.disconnect();
+  openSelectObserver = null;
   document.querySelectorAll(".cselect.open").forEach(w => {
     if (w === exceptWrap) return;
     w.classList.remove("open", "drop-up");
@@ -133,6 +137,24 @@ function enhanceSelect(sel) {
     options[Math.max(0, Math.min(next, options.length - 1))]?.focus();
   });
 
+  function positionMenu(host) {
+    if (!wrap.classList.contains("open")) return;
+    const rect = trigger.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const bounds = host?.getBoundingClientRect();
+    const spaceBelow = Math.min(window.innerHeight, bounds?.bottom ?? Infinity) - rect.bottom;
+    const spaceAbove = rect.top - Math.max(0, bounds?.top || 0);
+    wrap.classList.toggle("drop-up", spaceBelow < 240 && spaceAbove > spaceBelow);
+    const above = wrap.classList.contains("drop-up");
+    menu.style.maxHeight = Math.min(300, Math.max(64, (above ? spaceAbove : spaceBelow) - 12)) + "px";
+    menu.style.left = "0px";
+    const left = Math.max(8, (bounds?.left ?? 0) + 8);
+    const right = Math.min(document.documentElement.clientWidth, bounds?.right ?? Infinity) - 12;
+    menu.style.maxWidth = Math.min(360, Math.max(rect.width, right - left)) + "px";
+    const overflow = rect.left + menu.offsetWidth - right;
+    if (overflow > 0) menu.style.left = -Math.min(overflow, Math.max(0, rect.left - left)) + "px";
+  }
+
   trigger.onclick = (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -141,21 +163,26 @@ function enhanceSelect(sel) {
     closeAllCustomSelects(wrap);
     if (willOpen) {
       syncCustomSelect(sel);
-      const rect = trigger.getBoundingClientRect();
-      const bounds = wrap.closest("#launchSettings, dialog, .roi-dlg-body")?.getBoundingClientRect();
-      const spaceBelow = Math.min(window.innerHeight, bounds?.bottom ?? Infinity) - rect.bottom;
-      const spaceAbove = rect.top - Math.max(0, bounds?.top || 0);
-      wrap.classList.toggle("drop-up", spaceBelow < 240 && spaceAbove > spaceBelow);
       wrap.classList.add("open");
       trigger.setAttribute("aria-expanded", "true");
-      const above = wrap.classList.contains("drop-up");
-      menu.style.maxHeight = Math.min(300, Math.max(64, (above ? spaceAbove : spaceBelow) - 12)) + "px";
-      menu.style.left = "0px";
-      const left = Math.max(8, (bounds?.left ?? 0) + 8);
-      const right = Math.min(document.documentElement.clientWidth, bounds?.right ?? Infinity) - 12;
-      menu.style.maxWidth = Math.min(360, Math.max(rect.width, right - left)) + "px";
-      const overflow = rect.left + menu.offsetWidth - right;
-      if (overflow > 0) menu.style.left = -Math.min(overflow, Math.max(0, rect.left - left)) + "px";
+      const host = wrap.closest("#launchSettings, dialog, .roi-dlg-body");
+      const position = () => positionMenu(host);
+      position();
+      // 窄屏折叠、恢复桌面宽度或侧栏尺寸变化时，按可见空间重算，不保留隐藏时的零宽。
+      if (typeof ResizeObserver === "function") {
+        let scheduled = false;
+        const observer = new ResizeObserver(() => {
+          if (scheduled) return;
+          scheduled = true;
+          requestAnimationFrame(() => {
+            scheduled = false;
+            if (openSelectObserver === observer) position();
+          });
+        });
+        openSelectObserver = observer;
+        openSelectObserver.observe(trigger);
+        if (host) openSelectObserver.observe(host);
+      }
       const card = wrap.closest(".card, .preset-bar, .preset-board-panel");
       if (card) card.classList.add("has-open-select");
       const act = menu.querySelector(".cselect-item.active");

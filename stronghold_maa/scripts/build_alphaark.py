@@ -99,7 +99,11 @@ def build(work: Path, lib_only: bool):
                    creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
 
 
-def install(src: Path, work: Path, dst: Path):
+def install(src: Path, work: Path, dst: Path, *, stable_dst: Path | None = None):
+    if stable_dst is not None:
+        original, stable = dst.resolve(), stable_dst.resolve()
+        if original.is_relative_to(stable) or stable.is_relative_to(original):
+            raise ValueError("Use separate directories for original and low-reposition models")
     ark = src / "ark"
     binary = (work / "target/release/alphaark_cpu.exe").read_bytes().lower()
     for prefix in (str(work), work.as_posix()):
@@ -151,7 +155,15 @@ def install(src: Path, work: Path, dst: Path):
             "The binary reads its models and runtime data from the bundled models/alphaark folder.\n"))
     put(dst / srczip.name, srczip.read_bytes())
     hashes = {name: sha(path) for name, path in sorted(files.items())}
-    put(dst / "manifest.json", (json.dumps({"commit": PIN, "api": 1, "sha256": hashes}, indent=2) + "\n").encode())
+    manifest = {"commit": PIN, "api": 1, "sha256": hashes}
+    put(dst / "manifest.json", (json.dumps(manifest, indent=2) + "\n").encode())
+    if stable_dst is not None:
+        # The same CPU runner implements both strategies. The low-reposition
+        # variant sends its own layout options and does not run the reranker.
+        for name in (*hashes, "README.md", srczip.name):
+            put(stable_dst / name, (dst / name).read_bytes())
+        stable_manifest = {**manifest, "variant": "stable"}
+        put(stable_dst / "manifest.json", (json.dumps(stable_manifest, indent=2) + "\n").encode())
     print("Built", len(files), "components", hashes["alphaark_cpu.exe"])
 
 
@@ -161,14 +173,17 @@ def main():
     arg.add_argument("--work", required=True, type=Path)
     arg.add_argument("--lib-only", action="store_true")
     arg.add_argument("--dest", type=Path, default=MAA / "models/alphaark")
+    arg.add_argument("--stable-dest", type=Path, help="Also install low-reposition mode in a separate directory")
     a = arg.parse_args()
+    if a.lib_only and a.stable_dest is not None:
+        arg.error("--stable-dest requires a full build")
     work, src = a.work.resolve(), a.source.resolve()
     if not str(work).isascii() or not work.is_dir() or work == Path(work.anchor):
         raise ValueError("Use a dedicated existing ASCII build directory")
     prepare(src, work)
     build(work, a.lib_only)
     if not a.lib_only:
-        install(src, work, a.dest.resolve())
+        install(src, work, a.dest.resolve(), stable_dst=a.stable_dest)
 
 
 if __name__ == "__main__":

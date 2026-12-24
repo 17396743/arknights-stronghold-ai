@@ -36,7 +36,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from agent.geometry import PixelPoint, StrongholdGeometry  # noqa: E402
+from agent.geometry import BoardHomography, PixelPoint, StrongholdGeometry  # noqa: E402
 
 _LOGGER = logging.getLogger("stronghold_maa.overlay")
 
@@ -109,6 +109,7 @@ try:
         QColor,
         QFont,
         QFontMetricsF,
+        QImage,
         QPainter,
         QPainterPath,
         QPen,
@@ -371,6 +372,27 @@ class SystemWin32Backend:
                 self._shcore = None
         else:
             self._shcore = None
+
+    def is_foreground_game(self, match: TargetWindowMatch) -> bool:
+        """Never sample an arbitrary window selected by a custom title filter."""
+        u = self._user32
+        if not u or not match.outer_hwnd or not match.render_hwnd or not match.visible or match.minimized:
+            return False
+        try:
+            if u.GetForegroundWindow() != match.outer_hwnd or not u.IsWindow(match.render_hwnd):
+                return False
+            if match.render_hwnd != match.outer_hwnd and not u.IsChild(match.outer_hwnd, match.render_hwnd):
+                return False
+            title, cls = self._read_title_and_class(match.outer_hwnd)
+            if _is_excluded_window(Win32WindowInfo(match.outer_hwnd, title, cls, 0, 0)):
+                return False
+            if match.window_match_kind == "pc_client":
+                return "UnityWndClass" in cls and ("明日方舟" in title or "Arknights" in title)
+            return match.window_match_kind.startswith("emulator_") and any(
+                token in title for token in _EMULATOR_TITLE_TOKENS
+            )
+        except (AttributeError, OSError, TypeError):
+            return False
 
     def _read_title_and_class(self, hwnd: int) -> tuple[str, str]:
         u = self._user32
@@ -781,6 +803,13 @@ class OverlayProjector:
     def __init__(self, data_dir: Path | None = None) -> None:
         self.data_dir = Path(data_dir) if data_dir is not None else (_RL_DIR / "data")
         self.geometry = StrongholdGeometry(self.data_dir, roi_config_path=None)
+        # Right-hand boss combat zooms in relative to the collapsed shop camera.
+        # Tile seams measured in the 16:9 game client, excluding emulator chrome.
+        self._right_battle = BoardHomography([
+            ((-2, 0), (0.228, 0.278)), ((4, 0), (0.622, 0.278)),
+            ((-2, 4), (0.177, 0.714)), ((4, 4), (0.650, 0.714)),
+        ])
+        self._in_battle = False
         self.map_routes: dict[str, list[dict[str, Any]]] = {}
         maps_file = self.data_dir / "garrison_maps.json"
         if maps_file.is_file():
@@ -792,6 +821,10 @@ class OverlayProjector:
                         self.map_routes[mid] = list(item.get("routes") or [])
             except Exception:
                 pass
+
+    def set_layout(self, width: int, height: int, *, mirrored: bool, shifted: bool, battle: bool) -> None:
+        self.geometry.set_board_layout(width, height, mirrored=mirrored, shifted=shifted)
+        self._in_battle = battle
 
     def active_viewport(self, width: int, height: int) -> tuple[int, int, int, int]:
         return self.geometry.resolve_viewport(width, height)
@@ -807,8 +840,10 @@ class OverlayProjector:
     ) -> tuple[float, float]:
         vx, vy, vw, vh = self.geometry.resolve_viewport(width, height)
         cam = self.geometry.expanded if shop_expanded else self.geometry.collapsed
-        dx = self.geometry._expanded_col_shift(width, height, shop_expanded=shop_expanded)
-        nx, ny = cam.project_norm(float(col_f) + dx, float(row_f))
+        if self._in_battle and self.geometry.board_mirrored(width, height):
+            cam = self._right_battle
+        col = self.geometry._map_board_x(float(col_f), width, height, shop_expanded=shop_expanded)
+        nx, ny = cam.project_norm(col, float(row_f))
         sx, sy = cam.aspect_scale(vw, vh)
         nx = 0.5 + (nx - 0.5) * sx
         ny = 0.5 + (ny - 0.5) * sy
@@ -938,6 +973,10 @@ def default_overlay_state() -> dict[str, Any]:
         "map_id": "",
         "map_locked": False,
         "shop_expanded": False,
+        "play_mode": "solo",
+        "is_battle": False,
+        "board_mirrored": False,
+        "bench_shifted_right": False,
         "routes": [],
         "board_cells": [],
         "battle_prediction": None,
@@ -986,6 +1025,7 @@ def normalize_overlay_state(raw: Any, projector: OverlayProjector | None = None)
     if "empty" not in raw:
         empty = not (
             bool(map_id)
+            or rnd is not None
             or bool(board_cells)
             or isinstance(raw.get("battle_prediction"), dict)
             or isinstance(raw.get("hand_advice"), dict)
@@ -998,6 +1038,10 @@ def normalize_overlay_state(raw: Any, projector: OverlayProjector | None = None)
             "map_id": map_id,
             "map_locked": map_locked,
             "shop_expanded": shop_expanded,
+            "play_mode": "coop" if raw.get("play_mode", match.get("play_mode")) == "coop" else "solo",
+            "is_battle": raw.get("is_battle", ocr.get("is_battle")) is True,
+            "board_mirrored": raw.get("board_mirrored", ocr.get("board_mirrored")) is True,
+            "bench_shifted_right": raw.get("bench_shifted_right", ocr.get("bench_shifted_right")) is True,
             "routes": routes,
             "board_cells": board_cells,
             "battle_prediction": raw.get("battle_prediction") if isinstance(raw.get("battle_prediction"), dict) else None,
@@ -1101,6 +1145,10 @@ class StrongholdOverlayWindow(QWidget):
         self._poll_failures: int = 0
         self._next_poll_ts: float = 0.0
 
+        self._boss_key: tuple | None = None
+        self._boss_hint = ""
+        self._side_choice = "auto"
+        self._next_side_sample = 0.0
         self._user_hidden: bool = False
         self._click_through: bool = True
         self._hotkeys_registered: dict[int, bool] = {}
@@ -1169,6 +1217,10 @@ class StrongholdOverlayWindow(QWidget):
         lay.setContentsMargins(10, 6, 10, 6)
         lay.setSpacing(6)
         self._lbl_toolbar = QLabel("拖动微调偏移 (0, 0)", self._toolbar)
+        self._btn_side = QPushButton("方位自动", self._toolbar)
+        self._btn_side.setToolTip("首领战方位只影响悬浮窗，本回合结束后自动重置")
+        self._btn_side.clicked.connect(self._cycle_side)
+        self._btn_side.hide()
         btn_reset = QPushButton("重置偏移", self._toolbar)
         btn_lock = QPushButton("锁定穿透 Ctrl+Shift+L", self._toolbar)
         btn_hide = QPushButton("隐藏 Ctrl+Shift+O", self._toolbar)
@@ -1176,6 +1228,7 @@ class StrongholdOverlayWindow(QWidget):
         btn_lock.clicked.connect(lambda: self.apply_click_through(True))
         btn_hide.clicked.connect(self.toggle_visibility)
         lay.addWidget(self._lbl_toolbar)
+        lay.addWidget(self._btn_side)
         lay.addWidget(btn_reset)
         lay.addWidget(btn_lock)
         lay.addWidget(btn_hide)
@@ -1279,11 +1332,81 @@ class StrongholdOverlayWindow(QWidget):
             except Exception:
                 pass
 
+    def _cycle_side(self) -> None:
+        self._side_choice = {"auto": "right", "right": "left", "left": "auto"}[self._side_choice]
+        self._btn_side.setText({"auto": "方位自动", "right": "我在右侧", "left": "我在左侧"}[self._side_choice])
+        self._toolbar.adjustSize()
+        self.update()
+
+    def _sample_boss_view(self) -> str:
+        # Packet-only advice has no OCR frame or protocol field for the player's side.
+        # Inspect only the foreground game client. Keep no image or pixel data.
+        match = self._last_match
+        if not isinstance(self.backend, SystemWin32Backend) or not self.backend.is_foreground_game(match):
+            return ""
+        try:
+            import numpy as np
+
+            pixmap = self.screen().grabWindow(match.render_hwnd)
+            if pixmap.isNull():
+                return ""
+            img = pixmap.toImage().convertToFormat(QImage.Format.Format_BGR888)
+            w, h = img.width(), img.height()
+            data = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine())
+            frame = data[:, :w * 3].reshape(h, w, 3)
+            geo = self.projector.geometry
+            geo.update_viewport_from_image(frame)
+            goal = geo.overlay_right_goal(w, h)
+            if goal or geo.board_mirrored(w, h):
+                return goal or "right"
+            return "shifted" if geo.bench_shifted_right(w, h) else ""
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
+            return ""
+
+    def _refresh_boss_view(self) -> None:
+        state = self._state
+        key = None
+        if self._connection_ok and state["round"] in (14, 15) and not state["empty"]:
+            key = (state["round"], state["map_id"], self._last_match.render_hwnd, state["play_mode"])
+        if key != self._boss_key:
+            self._boss_key = key
+            self._side_choice = "auto"
+            self._btn_side.setText("方位自动")
+            self._btn_side.setVisible(key is not None)
+            self._toolbar.adjustSize()
+            self._boss_hint = ""
+            self._next_side_sample = 0.0
+        if key is None:
+            return
+        if state["board_mirrored"]:
+            self._boss_hint = "battle" if state["is_battle"] else "right"
+        elif state["bench_shifted_right"]:
+            self._boss_hint = "shifted"
+        now = time.monotonic()
+        if (state["perception_mode"] == "packet_fast" and state["play_mode"] == "coop"
+                and self._boss_hint != "battle" and not state["board_mirrored"]
+                and self._side_choice == "auto" and self.isVisible() and not self._user_hidden
+                and now >= self._next_side_sample):
+            self._next_side_sample = now + 0.6
+            self._boss_hint = self._sample_boss_view() or self._boss_hint
+
+    def _apply_view_layout(self, w: int, h: int) -> bool:
+        state = self._state
+        mirrored = self._boss_hint in ("right", "battle", "expanded")
+        shifted = self._boss_hint == "shifted"
+        if self._side_choice != "auto":
+            mirrored = self._side_choice == "right"
+            shifted = not mirrored
+        battle = state["is_battle"] or (mirrored and self._boss_hint == "battle")
+        self.projector.set_layout(w, h, mirrored=mirrored, shifted=shifted, battle=battle)
+        return state["shop_expanded"] and not battle
+
     def set_overlay_state(self, raw_state: Any, *, connection_ok: bool = True, error: str = "") -> None:
         self._state = normalize_overlay_state(raw_state, projector=self.projector)
         self._connection_ok = bool(connection_ok)
         self._connection_error = str(error or "")
         self._apply_remote_overlay_config(self._state.get("overlay_config"))
+        self._refresh_boss_view()
         self.update()
 
     def apply_click_through(self, enabled: bool) -> None:
@@ -1479,7 +1602,7 @@ class StrongholdOverlayWindow(QWidget):
 
     def render_overlay(self, painter: QPainter, w: int, h: int) -> None:
         state = self._state
-        shop_expanded = bool(state.get("shop_expanded", False))
+        shop_expanded = self._apply_view_layout(w, h)
         vx, vy, vw, vh = self.projector.active_viewport(w, h)
 
         # 解锁态绘制高可见对齐虚线框

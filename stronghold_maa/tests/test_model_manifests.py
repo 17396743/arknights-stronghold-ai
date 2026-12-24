@@ -30,6 +30,25 @@ def test_original_manifest_is_an_indivisible_release(legacy):
             runtime._original_version(mixed)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_stable_model_set_matches_its_own_runner(legacy):
+    commit, weights, version = (
+        (runtime.LEGACY_COMMIT, runtime.LEGACY_WEIGHTS, runtime.LEGACY_VERSION)
+        if legacy else (runtime.COMMIT, runtime.WEIGHTS, runtime.VERSION)
+    )
+    hashes = {**dict.fromkeys(runtime._COMMON_REQUIRED, "fixture"), **weights}
+    doc = dict(api=1, commit=commit, variant="stable", sha256=hashes)
+    assert runtime._stable_version(doc) == version
+    for invalid in [
+        {**doc, "variant": None},
+        {**doc, "variant": "bloodwolf"},
+        {**doc, "commit": runtime.COMMIT if legacy else runtime.LEGACY_COMMIT},
+        {**doc, "sha256": {**hashes, next(iter(weights)): "bad"}},
+    ]:
+        with pytest.raises(runtime.AlphaArkError):
+            runtime._stable_version(invalid)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only CPU runner")
 @pytest.mark.parametrize("variant", ["stable", "bloodwolf", "damaztic"])
 def test_legacy_specialist_clean_missing_and_tampered(tmp_path, monkeypatch, variant):
@@ -99,7 +118,15 @@ def test_install_preserves_both_upstream_notices_and_their_hashes(tmp_path, monk
     else:
         for name in tables:
             write(source / "ark" / name, json.dumps({"table": name}).encode())
-        fn(source, work, dest)
+        stable_dest = tmp_path / "also_stable"
+        with pytest.raises(ValueError):
+            fn(source, work, dest, stable_dst=dest / "nested")
+        fn(source, work, dest, stable_dst=stable_dest)
+        orig = json.loads((dest / "manifest.json").read_bytes())
+        paired = json.loads((stable_dest / "manifest.json").read_bytes())
+        assert "variant" not in orig and paired == {**orig, "variant": "stable"}
+        for name, digest in paired["sha256"].items():
+            assert hashlib.sha256((stable_dest / name).read_bytes()).hexdigest() == digest
 
     digests = json.loads((dest / "manifest.json").read_bytes())["sha256"]
     if not stable:

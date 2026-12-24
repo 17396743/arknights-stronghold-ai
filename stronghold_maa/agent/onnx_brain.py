@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import contextmanager
 import copy
@@ -2142,19 +2143,23 @@ class OnnxStrongholdBrain:
         """实机升本失败时在本回合剩余步骤内封锁升本动作，避免无效连点。"""
         self.upgrade_blocked_round = int(self.env.round_num)
 
-    def remove_shadow_unit(self, name: str) -> bool:
+    def remove_shadow_unit(self, name: str, *, from_bench: bool = False, elite: bool | None = None) -> bool:
         """实机满员换人卖掉场上干员时，同步从影子环境移除该干员并退回装备，避免影子残留误导后续搜卡。"""
         if not name:
             return False
-        for container in (self.env.board, self.env.bench):
-            matches = [u for u in container if u.spec.name == name]
+        # 实机腾位只可能出售整备区实例，不能删除同名场上干员或提前自动补位。
+        containers = (self.env.bench,) if from_bench else (self.env.board, self.env.bench)
+        for container in containers:
+            matches = [u for u in container if u.spec.name == name
+                       and (elite is None or bool(u.elite) == elite)]
             if matches:
                 target = min(matches, key=lambda u: 1 if u.elite else 0)
                 container.remove(target)
                 for eq_u in target.equips:
                     if len(self.env.equip_bag) < EQUIP_BAG_CAPACITY:
                         self.env.equip_bag.append(eq_u)
-                self.env._auto_select_roster()
+                if not from_bench:
+                    self.env._auto_select_roster()
                 return True
         return False
 
@@ -2247,18 +2252,19 @@ class OnnxStrongholdBrain:
         board_unit_meta: dict[tuple[int, int], dict[str, Any]] | None = None,
         *,
         verified_empty: bool = False,
+        existing_only: bool = False,
     ) -> bool:
         """
         将影子环境的 env.board / env.bench 与实机已确认站位（board_unit_records）逐名对齐：
           - 防止 env._auto_select_roster() 把实机仍在整备区未拖上场的干员虚记为「已在场」，导致影子站位与实机严重脱节；
           - 保留既有精锐态与装备属性，未上场的影子干员退回 env.bench（受 BENCH_CAPACITY 上限保护）；
-          - 若用户已手动锁定 board，则不覆盖。
+          - 手动锁定任一区域时不挪动干员。采购期 existing_only 只移动已有实例，不补造干员。
         """
-        if "board" in self._override_locked_fields:
+        if {"board", "bench"} & self._override_locked_fields:
             return False
         if not board_unit_records:
             # 只有 HUD 确认全空且整备仍在时才撤销规划器的预排阵容。
-            if (not verified_empty or "bench" in self._override_locked_fields
+            if (not verified_empty
                     or len(self.env.bench) + len(self.env.board) > BENCH_CAPACITY):
                 return False
             self.env.bench.extend(self.env.board)
@@ -2277,11 +2283,23 @@ class OnnxStrongholdBrain:
 
         pool_board = list(self.env.board)
         pool_bench = list(self.env.bench)
+        # 在任何对象被改写前验证容量。缺失格不能导致超过整备上限的干员被截掉。
+        held = Counter(u.spec.name for u in pool_board + pool_bench)
+        placed = Counter(name for _, name, _ in live_entries)
+        if sum((held - placed).values()) > BENCH_CAPACITY:
+            return False
+        if existing_only:
+            if len(live_entries) != len(board_unit_records) or placed - held:
+                return False
+            # 已知精锐的副本先匹配，避免未知格提前占走唯一同名精锐。
+            live_entries.sort(key=lambda item: not isinstance(item[2].get("elite"), bool))
         new_board: list[UnitInst] = []
         placed_units: list[PlacedUnit] = []
 
         def _pop_match(pool: list[UnitInst], name: str, want_elite: bool | None) -> UnitInst | None:
-            cands = [i for i, u in enumerate(pool) if u.spec.name == name]
+            cands = [i for i, u in enumerate(pool) if u.spec.name == name and (
+                not existing_only or want_elite is None or bool(u.elite) == want_elite
+            )]
             if not cands:
                 return None
             if want_elite is not None:
@@ -2294,12 +2312,14 @@ class OnnxStrongholdBrain:
             if u is None:
                 u = _pop_match(pool_bench, nm, want_elite)
             if u is None:
+                if existing_only:
+                    return False
                 spec = self.env.catalog.operators[nm]
                 u = UnitInst(spec=spec, elite=bool(want_elite) if want_elite is not None else False)
-            elif want_elite is not None:
+            elif not existing_only and want_elite is not None:
                 u.elite = bool(want_elite)
             raw_eqs = meta.get("equips") or []
-            if raw_eqs and not u.equips:
+            if not existing_only and raw_eqs and not u.equips:
                 for eq_raw in raw_eqs:
                     eq_obj = self._parse_equip_item(eq_raw)
                     if eq_obj is not None and len(u.equips) < MAX_EQUIPS_PER_UNIT:
@@ -2332,10 +2352,7 @@ class OnnxStrongholdBrain:
                 )
 
         # 原先在 env.board 但实机并未在场的干员，安全放回 env.bench 保留所有权
-        rem_bench = list(pool_bench)
-        for leftover in pool_board:
-            if len(rem_bench) < BENCH_CAPACITY:
-                rem_bench.append(leftover)
+        rem_bench = pool_bench + pool_board
 
         self.env.board = new_board
         self.env.bench = rem_bench

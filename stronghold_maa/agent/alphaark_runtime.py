@@ -115,7 +115,15 @@ def alphaark_status() -> dict[str, Any]:
     return {"available": True, "error": "", **version}
 
 
-def _check_stable_install(*, force: bool = False) -> None:
+def _stable_version(meta: dict[str, Any]) -> dict[str, str]:
+    # Stable applies its swap penalties at request time. Each installation must
+    # use a complete, pinned set of original weights and a matching runner.
+    if meta.get("variant") != "stable" or meta.get("commit") not in (COMMIT, LEGACY_COMMIT):
+        raise AlphaArkError("原版低换位 AlphaArk 清单或权重校验不符")
+    return _original_version({**meta, "variant": None})
+
+
+def _check_stable_install(*, force: bool = False) -> dict[str, str]:
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
     manifest = STABLE_ROOT / "manifest.json"
@@ -123,14 +131,7 @@ def _check_stable_install(*, force: bool = False) -> None:
         raise AlphaArkError("缺少 models/alphaark_stable，未安装原版低换位衍生版")
     meta = json.loads(manifest.read_bytes())
     hashes = meta["sha256"]
-    if (
-        meta.get("api") != 1
-        or meta.get("commit") != LEGACY_COMMIT
-        or meta.get("variant") != "stable"
-        or not _LEGACY_REQUIRED.issubset(hashes)
-        or any(hashes.get(k) != v for k, v in LEGACY_WEIGHTS.items())
-    ):
-        raise AlphaArkError("原版低换位 AlphaArk 清单或权重校验不符")
+    version = _stable_version(meta)
     with _verify_lock:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
@@ -146,15 +147,16 @@ def _check_stable_install(*, force: bool = False) -> None:
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 raise AlphaArkError(f"原版低换位组件校验失败 {name}")
             _verified[path] = key
+    return version
 
 
 def stable_status() -> dict[str, Any]:
     """查询独立并存的原版低换位 AlphaArk 衍生版是否就绪。"""
     try:
-        _check_stable_install()
+        version = _check_stable_install()
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"available": False, "error": str(exc)}
-    return {"available": True, "error": "", "variant": "stable", **LEGACY_VERSION}
+    return {"available": True, "error": "", "variant": "stable", **version}
 
 
 def _check_bloodwolf_install(*, force: bool = False) -> None:
@@ -355,7 +357,7 @@ class AlphaArkRuntime:
 
 
 runtime = AlphaArkRuntime()
-stable_runtime = AlphaArkRuntime(root=STABLE_ROOT, checker=_check_stable_install, expected_version=LEGACY_VERSION)
+stable_runtime = AlphaArkRuntime(root=STABLE_ROOT, checker=_check_stable_install)
 bloodwolf_runtime = AlphaArkRuntime(
     root=BLOODWOLF_ROOT,
     checker=_check_bloodwolf_install,

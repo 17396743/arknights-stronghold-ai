@@ -49,6 +49,31 @@ from agent.vision import (
 )
 
 
+def test_force_continue_defaults_and_manual_override(tmp_path):
+    from web_ui import StrongholdWebController
+
+    web = StrongholdWebController(root_dir=tmp_path)
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "debug/preview.png", control_path=web.control_file)
+    assert web.get_manual_control()["force_continue"] is True
+    assert ctrl._is_force_continue() is True
+
+    # 升级前没有这个字段的文件应沿用默认值，已保存的手动关闭应保留。
+    ctrl._write_manual_control({"paused": False})
+    assert web.get_manual_control()["force_continue"] is True
+    assert ctrl._is_force_continue() is True
+    assert web.update_manual_control({"force_continue": False})[0]
+    reopened = StrongholdWebController(root_dir=tmp_path)
+    assert reopened.get_manual_control()["force_continue"] is False
+    assert ctrl._is_force_continue() is False
+
+    # 人工暂停优先，交还后沿用用户选择。
+    assert reopened.update_manual_control({"paused": True, "force_continue": True})[0]
+    assert ctrl.read_manual_control()["paused"] is True
+    assert ctrl._is_force_continue() is False
+    assert reopened.update_manual_control({"paused": False})[0]
+    assert ctrl._is_force_continue() is True
+
+
 class _DummyJob:
     def __init__(self, result: Any = True):
         self._result = result

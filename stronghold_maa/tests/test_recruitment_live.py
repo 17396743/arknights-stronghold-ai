@@ -314,7 +314,8 @@ def test_single_equip_recruitment_skips_when_no_valid_recipient(game):
 
 
 @pytest.mark.parametrize("popup_kind", ["promo_popup", "overlay_popup"])
-def test_single_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_kind):
+@pytest.mark.parametrize("force_continue", [False, True])
+def test_single_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_kind, force_continue):
     ctrl, brain, device = game
     brain.env.level = 6
     brain.env.board.clear()
@@ -322,7 +323,7 @@ def test_single_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_k
     _setup_board_unit(ctrl, brain, (2, 2), op_a)
     brain.env.equip_bag = [EquipInst(spec=brain.env.catalog.equipments["寻呼模块"], elite=False)]
 
-    ctrl._write_manual_control({**ctrl.DEFAULT_MANUAL_CONTROL, "auto_equip": True})
+    ctrl._write_manual_control({**ctrl.DEFAULT_MANUAL_CONTROL, "auto_equip": True, "force_continue": force_continue})
     ctrl._last_turn_round = 4
     ctrl._last_observed_ocr_round = 4
     ctrl._inspected_equip_cache[3] = DetailPanelReading("寻呼模块", "equipment", 1.0, equip_role="special")
@@ -349,7 +350,7 @@ def test_single_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_k
     ctrl.execute_rest_turn(object(), device, {**CFG, "auto_ready": False, "max_actions_per_round": 2})
 
     assert len(device.swipes) == 1
-    assert ctrl.read_manual_control()["paused"] is True
+    assert ctrl.read_manual_control()["paused"] is (not force_continue)
     assert ctrl._inspected_equip_cache[3].name == "寻呼模块"
     assert len(brain.env.equip_bag) == 1
     assert ctrl.board_unit_meta[(2, 2)]["equips"] == []
@@ -430,14 +431,15 @@ def test_bulk_equip_skips_unusable_recruitment_without_blocking_normal_gear(game
 
 
 @pytest.mark.parametrize("popup_kind", ["promo_popup", "overlay_popup"])
-def test_bulk_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_kind):
+@pytest.mark.parametrize("force_continue", [False, True])
+def test_bulk_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_kind, force_continue):
     ctrl, brain, device = game
     brain.env.level = 6
     brain.env.board.clear()
     op_a = _find_op_by_first_covenant(brain, "谢拉格")
     _setup_board_unit(ctrl, brain, (2, 2), op_a)
 
-    ctrl._write_manual_control({**ctrl.DEFAULT_MANUAL_CONTROL, "auto_equip": True})
+    ctrl._write_manual_control({**ctrl.DEFAULT_MANUAL_CONTROL, "auto_equip": True, "force_continue": force_continue})
     ctrl._last_observed_ocr_round = 4
     ctrl._inspected_equip_cache[4] = DetailPanelReading("寻呼模块", "equipment", 1.0, equip_role="special")
     ctrl.vision.has_facing_prompt = Mock(return_value=False)
@@ -461,7 +463,7 @@ def test_bulk_equip_recruitment_popup_pauses_and_preserves_cache(game, popup_kin
         )
 
     assert len(device.swipes) == 1
-    assert ctrl.read_manual_control()["paused"] is True
+    assert ctrl.read_manual_control()["paused"] is (not force_continue)
     assert ctrl._inspected_equip_cache[4].name == "寻呼模块"
     assert ctrl._last_auto_equip_recruitment_item is None
     assert ctrl.board_unit_meta[(2, 2)]["equips"] == []

@@ -129,6 +129,8 @@ let alphaArkMeta = {
   error: "",
   stable_available: false,
   stable_error: "",
+  stable_economy_version: "",
+  stable_placement_version: "",
   bloodwolf_available: false,
   bloodwolf_error: "",
   portable_default: false,

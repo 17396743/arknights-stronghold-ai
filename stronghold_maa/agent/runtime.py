@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 _PROJECT = Path(__file__).resolve().parents[1]
+DEFAULT_FORCE_CONTINUE = True
 
 
 def debug_dir(root: Path = _PROJECT) -> Path:

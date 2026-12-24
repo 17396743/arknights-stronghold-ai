@@ -58,7 +58,7 @@
               <button class="mode-opt active" data-mode="check" onclick="selectMode('check')"><i data-icon="scan"></i><b>画面自检</b><small>仅识别</small></button>
               <button class="mode-opt" data-mode="dry" onclick="selectMode('dry')"><i data-icon="eye"></i><b>演练预览</b><small>推演下一步</small></button>
               <button class="mode-opt" data-mode="single" onclick="selectMode('single')"><i data-icon="step"></i><b>单回合辅助</b><small>就绪前暂停</small></button>
-              <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>异常时暂停</small></button>
+              <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>遇障强制继续</small></button>
               <button class="mode-opt" data-mode="advisor" onclick="selectMode('advisor')"><i data-icon="radar"></i><b>手操监听</b><small>仅提供预测和建议</small></button>
             </div>
 
@@ -331,7 +331,7 @@
         </div>
         <div class="toggles inline">
           <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停等我纠正</label>
-          <label><input type="checkbox" id="chkForceContinue" onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
+          <label title="先清理遮挡并重试。同回合再次遇障时，核实画面、回合和就绪按钮后才可跳过剩余操作。手动暂停仍然有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
           <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
           <label><input type="checkbox" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" /> 自动选奖励与悬赏</label>
           <label><input type="checkbox" id="chkAutoPickStrategy" checked onchange="updateManualSetting({auto_pick_strategy: this.checked})" /> 自动识图选开局策略 (2/3)</label>
@@ -568,8 +568,9 @@
         </div>
         <div class="field">
           <select id="selDevice" aria-label="通道优先" onchange="scanDevices()">
-            <option value="auto">自动（优先 ADB / MuMu）</option>
-            <option value="adb">仅 ADB / 模拟器</option>
+            <option value="auto">自动（MuMu 优先增强）</option>
+            <option value="adb">仅模拟器（MuMu 优先增强）</option>
+            <option value="adb-native">原生 ADB（兼容模式）</option>
             <option value="ldplayer9">雷电 9（增强截图）</option>
             <option value="adb-generic">通用 ADB（安卓模拟器）</option>
             <option value="win32">仅 PC 官服 Win32 窗口</option>
@@ -607,6 +608,28 @@
 
     <details class="rail-fold" open>
       <summary>
+        <span>战斗推演摆位</span>
+        <span class="fold-meta">AlphaArk 原版<span class="fold-caret" aria-hidden="true">▾</span></span>
+      </summary>
+      <div class="rail-fold-body">
+        <div class="toggles">
+          <label class="remember"><input type="checkbox" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />深度思考</label>
+        </div>
+        <div class="field settings-scale-row">
+          <label for="selBattleSimLevel">思考等级</label>
+          <select id="selBattleSimLevel" class="sel-inline" onchange="updateManualSetting({battle_sim_level: this.value})">
+            <option value="auto">自动 · 单人深入 / 联机快速</option>
+            <option value="fast">快速 · 40 次 / 1 秒</option>
+            <option value="balanced">均衡 · 160 次 / 4 秒</option>
+            <option value="deep">深入 · 400 次 / 10 秒</option>
+          </select>
+        </div>
+        <div class="context-note is-passive">仅原版普通回合生效。次数和时长都是上限，联机会为摆位和就绪预留时间。</div>
+      </div>
+    </details>
+
+    <details class="rail-fold" open>
+      <summary>
         <span>触控与缩放偏好</span>
         <span class="fold-meta">快捷键 · 启动偏好<span class="fold-caret" aria-hidden="true">▾</span></span>
       </summary>
@@ -614,7 +637,6 @@
         <div class="toggles">
           <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / F 冻结 / X 卖牌）</label>
           <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
-          <label class="remember" title="仅 AlphaArk 原版普通回合。单人推演预算 10 秒，联机 1 秒，临近就绪时跳过。需要支持候选阵型的引擎。"><input type="checkbox" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />战斗推演摆位（AlphaArk 原版）</label>
           <label class="remember" title="跳过正常两帧确认格的回合初重复点查，仅核对高危/异常格；人口不符自动升级全量"><input type="checkbox" id="chkBoardVerifyHighRisk" onchange="updateManualSetting({board_verify_mode: this.checked ? 'high_risk' : 'full'})" />仅高危格回核·提速</label>
         </div>
         <div class="field settings-scale-row">

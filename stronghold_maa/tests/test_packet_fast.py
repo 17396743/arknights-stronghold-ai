@@ -2295,8 +2295,8 @@ def test_sold_out_shop_marks_active_columns_buy_confirm_point_and_alphaark_obser
     assert any("AlphaArk 观测未通过" in m for m in status_logs)
 
 
-def test_mumu_adb_input_methods_strips_emulator_extras_keeps_maatouch() -> None:
-    """回归测试：MuMu12 v5+ 必须保留高速截屏并屏蔽 EmulatorExtras (display_id=2)，非 MuMu 设备原样透传。"""
+def test_mumu_prefers_enhanced_input_without_touch_helpers() -> None:
+    """能同时提供增强截图与输入时选用增强触控。其他 ADB 设备保留原配置。"""
     import types
     import run_live
 
@@ -2329,10 +2329,11 @@ def test_mumu_adb_input_methods_strips_emulator_extras_keeps_maatouch() -> None:
     assert run_live._is_mumu_adb_target(mumu_by_cfg) is True
     assert run_live._is_mumu_adb_target(other_adb) is False
 
-    mumu_in = int(run_live._resolve_adb_input_methods(mumu_by_name))
-    assert (mumu_in & 8) == 0, f"MuMu 触控必须屏蔽 EmulatorExtras(8)，实际={mumu_in}"
-    assert (mumu_in & 4) != 0, f"MuMu 触控必须包含 MaaTouch(4)，实际={mumu_in}"
-    assert mumu_in == 7
+    from maa.controller import MaaAdbInputMethodEnum as Input
+    for target in (mumu_by_name, mumu_by_cfg):
+        assert run_live._resolve_adb_input_methods(target) == Input.EmulatorExtras
+        target.input_methods = Input.Default
+        assert run_live._resolve_adb_input_methods(target) == Input.AdbShell
     assert run_live._resolve_adb_input_methods(other_adb) == -1
 
 
@@ -6267,3 +6268,26 @@ def test_passive_safety_audit_and_no_ascii_tilde_redline() -> None:
     for rel in ("agent/packet_capture.py", "agent/packet_fast.py", "tests/test_packet_fast.py"):
         text = (maa_root / rel).read_text(encoding="utf-8")
         assert bad_byte not in text, f"{rel} 存在禁止的裸 ASCII 波浪号"
+
+
+@pytest.mark.parametrize("stage", ["click", "dismiss_detail_safe", "ensure_shop_closed"])
+@pytest.mark.parametrize("manual", [True, False])
+def test_packet_overlay_recovery_propagates_interrupted_touch(stage, manual):
+    from unittest.mock import Mock
+    from agent.actions import AutoInputStopped, InputChannelError
+    from agent.vision import LiveScreenState
+
+    actor = Mock()
+    exc = AutoInputStopped if manual else InputChannelError
+    getattr(actor, stage).side_effect = exc("中止触控")
+    pf = PacketFastController(source=Mock(), owner=None, actor=actor)
+    pf._last_probe_cancel_btn = (581, 229) if stage == "click" else None
+    pf._probe_live_frame_ui = Mock(return_value=(True, True))
+    pf._probe_live_shop_expanded = Mock(return_value=True)
+    st = LiveScreenState(width=1280, height=720, shop_expanded=True)
+    with pytest.raises(exc, match="中止触控"):
+        if stage == "ensure_shop_closed":
+            pf._ensure_live_shop_closed_if_needed(st)
+        else:
+            pf._dismiss_live_detail_if_open(st)
+    assert st.shop_expanded and len(actor.method_calls) == 1

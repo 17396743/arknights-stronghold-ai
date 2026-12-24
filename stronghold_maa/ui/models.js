@@ -577,6 +577,15 @@ function isOnnxPureModelMode() {
   return supportsDecisionMode() && selectedDecisionMode() === "model";
 }
 
+function syncAutoModeHint() {
+  const hint = document.querySelector('[data-mode="auto"] small');
+  if (!hint) return;
+  const strictModel = isOnnxPureModelMode() || isAlphaArkSelected() || document.body.classList.contains("alphaark-only");
+  hint.textContent = byId("chkForceContinue")?.checked
+    ? "遇障强制继续"
+    : strictModel ? "异常时暂停" : "异常自动恢复";
+}
+
 function syncDecisionModeUI() {
   const supported = supportsDecisionMode();
   const hybrid = isHybridSelection();
@@ -612,8 +621,7 @@ function syncDecisionModeUI() {
   const isAssisted = supported && mode === "assisted";
   const isAlpha = isAlphaArkSelected() || document.body.classList.contains("alphaark-only");
 
-  const autoHint = document.querySelector('[data-mode="auto"] small');
-  if (autoHint) autoHint.textContent = isRawModel || isAlpha ? "异常时暂停" : "异常自动恢复";
+  syncAutoModeHint();
   document.body.classList.toggle("decision-model-raw", isRawModel);
   document.body.classList.toggle("decision-assisted", isAssisted);
 
@@ -650,7 +658,7 @@ function syncDecisionModeUI() {
   if (manualNote) {
     if (isRawModel) {
       manualNote.hidden = false;
-      manualNote.textContent = "保留手动接管与安全暂停。装备优先名单不参与模型动作。自动选奖和悬赏由选奖开关单独控制。";
+      manualNote.textContent = "可随时手动接管。装备优先名单不参与模型动作。自动选奖和悬赏由选奖开关单独控制。";
       manualNote.className = "context-note is-passive";
     } else if (isAssisted) {
       manualNote.hidden = false;
@@ -814,7 +822,10 @@ function setBrainZone(zone, preferredModelId, opts) {
 }
 
 function alphaArkVersions(id) {
-  if (id === ALPHAARK_STABLE_ID) return ["v0.3.0", "v0.1.0-stable"];
+  if (id === ALPHAARK_STABLE_ID) return [
+    alphaArkMeta.stable_economy_version || "v0.3.0",
+    alphaArkMeta.stable_placement_version || "v0.1.0-stable"
+  ];
   if (id === ALPHAARK_BLOODWOLF_ID) return ["v0.3.0-bloodwolf-p2-speedstack", "v0.1.0"];
   if (id === "alphaark_damaztic") return ["v0.3.0-bloodwolf-damaztic", "v0.1.0"];
   return [alphaArkMeta.economy_version || "v0.3.2", alphaArkMeta.placement_version || "v0.2.0"];

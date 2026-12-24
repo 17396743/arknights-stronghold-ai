@@ -386,7 +386,9 @@ for _p in (str(_ROOT), str(_RL_DIR)):
 
 from agent import generic_adb
 from agent import ldplayer9 as ld
-from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
+from agent.runtime import (
+    DEFAULT_FORCE_CONTINUE, control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control,
+)
 from agent.roi_preview import RoiPreview  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
@@ -399,6 +401,7 @@ from agent.onnx_brain import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
+from agent.alphaark_sim_rerank import LEVEL_LABELS, normalize_battle_sim_level
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_ALPHAARK_DEFAULT_FALLBACKS,
@@ -431,7 +434,7 @@ ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通�
 ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
 ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
-ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 v0.3.0 / 极小换位惩罚 + 防互换摆位 v0.1.0"
+ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 {econ} / 极小换位惩罚 + 防互换摆位 {placement}"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DESC = (
@@ -440,13 +443,9 @@ ALPHAARK_DESC = (
     "未出现或被抢时由原版权重直接按顺位顺延运行。"
 )
 ALPHAARK_STABLE_DESC = (
-    "基于原版 AlphaArk 完全相同的 4 份神经网络权重（零修改原版权重与原版目录），"
-    "针对实机重复换位与无效摆位关联做了四项改进：当前棋盘入池评分、同名同装备干员零损防互换、"
-    "极小换位惩罚（移动 0.05 / 原地转向 0.04 / 置换环 0.03）与上场增量对齐评分。"
-    "5090 256 局配对盲测：屏蔽无效 link 零损失（R14 98.83% / R15 98.05%，均差 +0.00%，每局省 8.6 步），"
-    "精确惩罚档 p05（0.05 / 0.04 / 0.03）R14 99.61% / R15 98.83% / Hid 99.22% / Dead 0.39%（均高于原版基线 99.22% / 98.05%）；"
-    "6 图残局回放换位拖动 258 次降至 47 次（下降 81.8%），不变阵容保持率 83.3%，刚上场再拖 5/6 降至 0/6。"
-    "支持单人 20 难与联机通用。"
+    "沿用原版经济网络（{econ}）和摆位生成器（{placement}），支持单人 20 难与联机。"
+    "每轮把当前棋盘纳入候选，优先保留同名同装备干员的位置，减少互换与来回转向。"
+    "此版本不进行额外的战斗推演。"
 )
 ALPHAARK_BLOODWOLF_DESC = (
     "已升级为 P2 速杀超叠电表倒转版（p2_speedstack net_007，配套 P2 引擎 SH_LAYERS_CAP999=1 + ECON_NO_LINK=1）："
@@ -688,12 +687,13 @@ class StrongholdWebController:
         return {
             "paused": False,
             "pause_before_ready": False,
-            "force_continue": False,
+            "force_continue": DEFAULT_FORCE_CONTINUE,
             "auto_equip": True,
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
             "click_inspect_uncertain": True,
             "battle_sim_rerank": True,
+            "battle_sim_level": "auto",
             "board_verify_mode": "full",
             "equip_priority_ops": [],
             "pending_commands": [],
@@ -712,12 +712,13 @@ class StrongholdWebController:
                 if isinstance(raw, dict):
                     state["paused"] = bool(raw.get("paused", False))
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
-                    state["force_continue"] = bool(raw.get("force_continue", False))
+                    state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
+                    state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
                     bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
                     state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
                     pri = raw.get("equip_priority_ops")
@@ -750,6 +751,8 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if "battle_sim_level" in patch:
+                st["battle_sim_level"] = normalize_battle_sim_level(patch["battle_sim_level"])
             if "board_verify_mode" in patch:
                 bv_raw = str(patch.get("board_verify_mode") or "").strip().lower()
                 st["board_verify_mode"] = "high_risk" if bv_raw == "high_risk" else "full"
@@ -782,8 +785,10 @@ class StrongholdWebController:
             self.append_log("info", f"🃏 2/3 开局自动识图选策略：{'已开启' if st['auto_pick_strategy'] else '已关闭（改为手选）'}")
         elif "click_inspect_uncertain" in patch:
             self.append_log("info", f"🔍 识别不清时点击详情栏查名：{'已开启' if st['click_inspect_uncertain'] else '已关闭'}")
-        elif "battle_sim_rerank" in patch:
-            self.append_log("info", "AlphaArk 原版战斗推演摆位" + ("已开启" if st["battle_sim_rerank"] else "已关闭"))
+        elif "battle_sim_rerank" in patch or "battle_sim_level" in patch:
+            level = LEVEL_LABELS[st["battle_sim_level"]]
+            status = f"已开启（{level}档）" if st["battle_sim_rerank"] else "已关闭"
+            self.append_log("info", "AlphaArk 原版深度思考" + status)
         elif "board_verify_mode" in patch:
             self.append_log(
                 "info",
@@ -971,7 +976,7 @@ class StrongholdWebController:
         with self._lock:
             cur_cfg = dict(self._current_cfg)
         device = str(raw_payload.get("device") or cur_cfg.get("device") or "auto").strip()
-        if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
+        if device not in ("auto", "adb", "win32", "adb-generic", "adb-native", "ldplayer9"):
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"未知设备通道：{device}"}
         raw_adb = str(raw_payload.get("adb_address") if "adb_address" in raw_payload else (cur_cfg.get("adb_address") or ""))
         try:
@@ -1501,9 +1506,14 @@ class StrongholdWebController:
             return {"available": False, "error": "AlphaArk 低换位版状态返回值无效"}
         available = bool(raw.get("available", False))
         error = str(raw.get("error") or "").strip()
-        return {"available": available, "error": "" if available else (error or "AlphaArk 低换位版未就绪")}
+        result = {"available": available, "error": "" if available else (error or "AlphaArk 低换位版未就绪")}
+        if available:
+            result.update({key: raw[key] for key in ("econ", "placement", "scorer") if raw.get(key)})
+        return result
 
-    def _build_alphaark_stable_model_entry(self) -> dict[str, Any]:
+    def _build_alphaark_stable_model_entry(self, status: dict[str, Any]) -> dict[str, Any]:
+        econ = "v" + str(status.get("econ") or "0.3.0")
+        placement = "v" + str(status.get("placement") or "0.1.0")
         bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
         return {
             "exists": True,
@@ -1516,7 +1526,7 @@ class StrongholdWebController:
             "model_items": False,
             "id": ALPHAARK_STABLE_ID,
             "display_name": ALPHAARK_STABLE_DISPLAY_NAME,
-            "desc": ALPHAARK_STABLE_DESC,
+            "desc": ALPHAARK_STABLE_DESC.format(econ=econ, placement=placement),
             "preferred_strategies": [bonus_label],
             "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
             "first_choice": bonus_label,
@@ -1524,14 +1534,14 @@ class StrongholdWebController:
             "size_mb": 0.0,
             "obs_dim": 0,
             "num_actions": 0,
-            "arch_label": ALPHAARK_STABLE_ARCH_LABEL,
+            "arch_label": ALPHAARK_STABLE_ARCH_LABEL.format(econ=econ, placement=placement),
             "updated_at": "-",
             "alphaark": {
                 "available": True,
                 "error": "",
                 "variant": "stable",
-                "economy_version": "v0.3.0",
-                "placement_version": "v0.1.0-stable",
+                "economy_version": econ,
+                "placement_version": placement + "-stable",
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": bonus_label,
                 "portable_default": False,
@@ -1837,8 +1847,9 @@ class StrongholdWebController:
         aa_st = self.get_alphaark_status()
         if aa_st.get("available"):
             items.append((0, self._build_alphaark_model_entry(aa_st)))
-        if (not only_aa) and self.get_alphaark_stable_status().get("available"):
-            items.append((1, self._build_alphaark_stable_model_entry()))
+        stable = self.get_alphaark_stable_status() if not only_aa else {}
+        if stable.get("available"):
+            items.append((1, self._build_alphaark_stable_model_entry(stable)))
         if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
             items.append((2, self._build_alphaark_bloodwolf_model_entry()))
         if (not only_aa) and models_dir.is_dir():
@@ -1990,6 +2001,8 @@ class StrongholdWebController:
                 "error": str(aa_st.get("error") or ""),
                 "stable_available": bool(st_st.get("available")),
                 "stable_error": str(st_st.get("error") or ""),
+                "stable_economy_version": "v" + str(st_st.get("econ") or "0.3.0"),
+                "stable_placement_version": "v" + str(st_st.get("placement") or "0.1.0") + "-stable",
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,
@@ -2447,7 +2460,7 @@ class StrongholdWebController:
                 if problem:
                     return False, problem
             device = str(payload.get("device") or "auto")
-            if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
+            if device not in ("auto", "adb", "win32", "adb-generic", "adb-native", "ldplayer9"):
                 return False, "未知的设备通道，请重新选择。"
             try:
                 adb_address = generic_adb.local_address(str(payload.get("adb_address") or ""))
@@ -2461,8 +2474,8 @@ class StrongholdWebController:
                     return False, "无效的雷电 9 触控方式。"
             elif ld_touch != "auto":
                 return False, "只有雷电 9 通道支持指定雷电触控方式。"
-            elif adb_address and device != "adb-generic":
-                return False, "指定模拟器实例时请选择「通用 ADB」或「雷电 9」。"
+            elif adb_address and device not in ("adb-generic", "adb-native"):
+                return False, "指定模拟器实例时请选择「原生 ADB」「通用 ADB」或「雷电 9」。"
             raw_brain = str(payload.get("brain") or "").strip()
             brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
             raw_focus = str(payload.get("focus_faction") or "").strip()
@@ -4696,6 +4709,10 @@ class StrongholdWebController:
                 "map_id": "",
                 "map_locked": False,
                 "shop_expanded": False,
+                "play_mode": "solo",
+                "is_battle": False,
+                "board_mirrored": False,
+                "bench_shifted_right": False,
                 "routes": [],
                 "board_cells": [],
                 "shop_cards": [],
@@ -4751,6 +4768,10 @@ class StrongholdWebController:
             "map_id": map_id,
             "map_locked": map_locked,
             "shop_expanded": bool(ocr.get("shop_expanded", False)),
+            "play_mode": match.get("play_mode") or "solo",
+            "is_battle": ocr.get("is_battle") is True,
+            "board_mirrored": ocr.get("board_mirrored") is True,
+            "bench_shifted_right": ocr.get("bench_shifted_right") is True,
             "routes": routes,
             "board_cells": board_cells,
             "shop_cards": shop_cards,
@@ -4848,12 +4869,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
 
         def _send_json(self, obj: Any, status: int = HTTPStatus.OK) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self._send_bytes(raw, "application/json; charset=utf-8", status)
 
         def _send_bytes(
             self,
@@ -4866,8 +4882,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", cache_control)
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                # 切页或退出时，客户端可能已取消状态轮询。只结束本连接，不重放请求。
+                self.close_connection = True
 
         def _parse_content_length(self) -> int:
             raw_cl = self.headers.get("Content-Length")
@@ -5010,7 +5030,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 device = parse_qs(parsed.query).get("device")
                 if device == ["ldplayer9"]:
                     self._send_json(ctrl.discover_devices(ldplayer9=True))
-                elif device == ["adb-generic"]:
+                elif device in (["adb-generic"], ["adb-native"]):
                     self._send_json(ctrl.discover_devices(generic=True))
                 else:
                     self._send_json(ctrl.discover_devices())

@@ -32,7 +32,7 @@ def clock(monkeypatch):
 def controller(method=Input.Maatouch):
     ctrl = Mock()
     ctrl.info = {"type": "adb", "input_methods": int(method), "config": {"extras": {"ld": {"enable": True}}}}
-    for post in (ctrl.post_touch_down, ctrl.post_touch_move, ctrl.post_touch_up):
+    for post in (ctrl.post_touch_down, ctrl.post_touch_move, ctrl.post_touch_up, ctrl.post_click, ctrl.post_swipe):
         job = post.return_value
         job.wait.return_value = job
         job.succeeded = True
@@ -183,13 +183,11 @@ def test_no_probe_during_preview_or_when_interface_incomplete(clock):
     assert not clock.sleeps
 
 
-@pytest.mark.parametrize("mode", ["win32", "mumu", "generic", "shell", "disabled", "missing", "error"])
+@pytest.mark.parametrize("mode", ["win32", "generic", "shell", "disabled", "missing", "error"])
 def test_other_channels_keep_swipe_fallback_and_move_timing(clock, mode):
     ctrl = controller()
     if mode == "win32":
         ctrl.info["type"] = "win32"
-    elif mode == "mumu":
-        ctrl.info["config"]["extras"] = {"mumu": {"enable": True}}
     elif mode == "generic":
         ctrl.info["input_methods"] = Input.Maatouch | Input.MinitouchAndAdbKey | Input.AdbShell
     elif mode == "shell":
@@ -209,5 +207,101 @@ def test_other_channels_keep_swipe_fallback_and_move_timing(clock, mode):
     ctrl.post_touch_down.return_value.succeeded = True
     clock.monotonic = Mock(side_effect=AssertionError("其他通道不补偿耗时"))
     actor.drag_with_hold(ORIGIN, TILE)
+    if mode == "shell":
+        # 纯 AdbShell 固定使用整段滑动，不能靠分段按下作业的返回值判断支持情况。
+        assert ctrl.post_swipe.call_args_list == [call(10, 20, 70, 80, 360)] * 2
+        ctrl.post_touch_down.assert_not_called()
+        ctrl.post_touch_move.assert_not_called()
+        ctrl.post_touch_up.assert_not_called()
+        assert clock.sleeps == []
+        return
     assert clock.sleeps == pytest.approx([0.110] + [0.060] * 6 + [0.130])
     ctrl.post_touch_up.assert_called_once_with()
+
+
+@pytest.mark.parametrize("method,stage", [
+    (Input.EmulatorExtras, "click"), (Input.EmulatorExtras, "touch_down"),
+    (Input.EmulatorExtras, "touch_move"), (Input.EmulatorExtras, "touch_up"),
+    (Input.AdbShell, "click"), (Input.AdbShell, "swipe"),
+])
+@pytest.mark.parametrize("raises", [True, False])
+def test_known_adb_channel_does_not_replay_failed_input_or_submit_ready(clock, tmp_path, method, stage, raises):
+    ctrl = controller(method)
+    ctrl.info["config"]["extras"] = {"mumu": {"enable": True}}
+    actor = NativeMaaActions(ctrl, Mock(), 1280, 720)
+    post = getattr(ctrl, "post_" + stage)
+    if raises:
+        post.side_effect = RuntimeError("offline")
+    else:
+        post.return_value.succeeded = False
+    core = StrongholdAgentController(preview_path=tmp_path / "debug" / "preview.png")
+    core._write_manual_control({**core.read_manual_control(), "force_continue": True})
+    core._handle_force_continue_turn_error = Mock()
+    core._submit_ready = Mock()
+
+    def run(*_):
+        if stage == "click":
+            actor.click(ORIGIN)
+        else:
+            actor.drag_with_hold(ORIGIN, TILE)
+        pytest.fail("失败的触控不应被当成成功")
+
+    core._run_rest_turn = run
+    result = core.execute_rest_turn(None, ctrl, {"model_path": "alphaark", "auto_ready": True})
+    assert "失败" in result["reason"] and core.read_manual_control()["paused"]
+    core._handle_force_continue_turn_error.assert_not_called()
+    core._submit_ready.assert_not_called()
+    assert post.call_count == 1
+    assert ctrl.post_touch_up.call_count == int(stage.startswith("touch_"))
+    assert ctrl.post_swipe.call_count == int(stage == "swipe")
+
+
+def test_mumu_enhanced_keeps_holds_and_releases_once(clock):
+    ctrl = controller(Input.EmulatorExtras)
+    ctrl.info["config"]["extras"] = {"mumu": {"enable": True}}
+    actor = NativeMaaActions(ctrl, Mock(), 1280, 720)
+    actor.drag_with_hold(ORIGIN, TILE)
+    ctrl.post_touch_down.assert_called_once_with(10, 20)
+    ctrl.post_touch_up.assert_called_once_with()
+    assert ctrl.post_touch_move.call_count == 6
+    assert clock.sleeps == pytest.approx([0.11] + [0.06] * 6 + [0.13])
+    ctrl.post_swipe.assert_not_called()
+
+
+@pytest.mark.parametrize("w,h", [(960, 540), (1280, 720), (1920, 1080)])
+@pytest.mark.parametrize("col,expanded,mirrored", [(2, True, False), (6, False, True), (0, False, False)])
+def test_native_short_board_drag_stays_in_both_tiles(clock, w, h, col, expanded, mirrored):
+    from agent.geometry import StrongholdGeometry
+    from agent.onnx_brain import resolve_data_dir
+    geo = StrongholdGeometry(resolve_data_dir(), roi_config_path=None)
+    geo._shifted_hand_frame = (w, h)
+    geo.board_mirrored = Mock(return_value=mirrored)
+    ctrl = controller(Input.AdbShell)
+    actor = NativeMaaActions(ctrl, geo, w, h)
+    row = 1 if expanded else 0
+    source = geo.board_cell_point(col, row, w, h, shop_expanded=expanded, is_drag_start=True)
+    dest = geo.deploy_drag_target(col, 0, w, h, shop_expanded=expanded)
+    actor.move_board_unit(col, row, col, 0, shop_expanded=expanded)
+    assert ctrl.post_swipe.call_count == 1
+    x0, y0, x1, y1, duration = ctrl.post_swipe.call_args.args
+    assert duration == 360 and y0 == source.y and y1 == dest.y
+    assert abs(x1 - x0) >= 0.042 * h
+    for pt, x, y, is_exp, start in [(source, x0, row, expanded, True), (dest, x1, 0, False, False)]:
+        adjacent = geo.board_cell_point(col + (1 if col < 6 else -1), y, w, h,
+                                        shop_expanded=is_exp, is_drag_start=start)
+        assert abs(x - pt.x) <= round(abs(adjacent.x - pt.x) / 4)
+    ctrl.post_click.assert_not_called()
+    ctrl.post_touch_down.assert_not_called()
+    ctrl.post_touch_up.assert_not_called()
+
+
+def test_native_long_board_drag_keeps_both_centers(clock):
+    from agent.geometry import StrongholdGeometry
+    from agent.onnx_brain import resolve_data_dir
+    geo = StrongholdGeometry(resolve_data_dir(), roi_config_path=None)
+    ctrl = controller(Input.AdbShell)
+    actor = NativeMaaActions(ctrl, geo, 1280, 720)
+    source = geo.board_cell_point(0, 3, 1280, 720, shop_expanded=True, is_drag_start=True)
+    dest = geo.deploy_drag_target(2, 1, 1280, 720, shop_expanded=True)
+    actor.move_board_unit(0, 3, 2, 1, shop_expanded=True)
+    ctrl.post_swipe.assert_called_once_with(source.x, source.y, dest.x, dest.y, 360)

@@ -34,7 +34,9 @@ def test_all_reference_cameras_with_renderer_color_shift(core):
             assert core.vision.recognize_board_map(frame, shop_expanded=expanded)[0] == mid, (mid, camera)
 
 
-def test_missing_map_still_stops_before_drag(core):
+@pytest.mark.parametrize("force_continue", [False, True])
+def test_missing_map_still_stops_before_drag(core, force_continue):
+    core._write_manual_control({**core.read_manual_control(), "force_continue": force_continue})
     ice = tinted_board(core, "m11")
     hidden = tinted_board(core, "m09")
     for image in (cv2.addWeighted(ice, 0.5, hidden, 0.5, 0), ice[:, ::-1].copy(),
@@ -48,7 +50,8 @@ def test_missing_map_still_stops_before_drag(core):
     with pytest.raises(_AutoInputStopped, match="未能锁定地图"):
         _BoardDeployment(core, object(), device, actor, brain, state, 1.0, set(), lambda _: True)
     actor.deploy_from_bench.assert_not_called()
-    assert not device.clicks and not device.swipes and core.read_manual_control()["paused"]
+    assert not device.clicks and not device.swipes
+    assert core.read_manual_control()["paused"] is (not force_continue)
     snap = json.loads(core._state_path.read_text(encoding="utf-8"))
     assert not snap["match"]["map_locked"] and not snap["match"]["map_id"]
     assert all(not c["deployable"] and c["terrain_kind"] == "unknown" for c in snap["board"]["cells"])

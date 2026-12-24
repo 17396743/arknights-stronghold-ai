@@ -442,3 +442,153 @@ def test_packet_fallback_to_vision_never_waives_free_roll_payment_check(demo, mo
         turn._verify_previous(st)
     assert turn._pending_refresh
     turn.actor.refresh_shop.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "success", "missing_identity", "empty", "locked", "manual", "changed", "round", "elite",
+    "item", "no_pick", "cannot_inspect", "pending", "mismatch", "other_slot", "no_money",
+    "flicker", "full_mismatch", "stale", "no_model_sale", "disabled", "paid", "repeat",
+])
+def test_full_offer_sell_once_after_model_ranking_and_fresh_check(demo, monkeypatch, case):
+    from agent.main import _AutoInputStopped
+
+    o, brain, runner, _, device = demo
+    st = screen(
+        round_num=12, level=5, in_promo_pick=True, hand_full=True, money=6, remaining_deploy=0,
+        shop_cards={3: ShopSlotReading(3, "深靛", "operator", price=0),
+                    4: ShopSlotReading(4, "拜松", "operator", price=0)},
+    )
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": case != "cannot_inspect",
+                             "force_continue": case != "disabled"})
+    # 控制器在每一步调用模型前都会用本帧更新商店。
+    brain.sync_live_state(st, map_id="m10")
+    o.live_bench_slots = [(0, "伊桑"), (1, "角峰"), (2, "霜叶"), (8, "慕斯")]
+    o.live_bench_meta = {i: dict(name=name, elite=i == 1, equips=["维式重锤"] if i == 2 else [])
+                         for i, name in o.live_bench_slots}
+    o._last_detected_bench_occ = [0, 1, 2, 8]
+    if case == "empty":
+        o.live_bench_slots.clear()
+    if case == "repeat":
+        o._alpha_offer_sale_round = 12
+    turn = AlphaArkTurn(o, brain, object(), device, 1.0, [])
+    actor = Mock(w=1280, h=720, dry_run=False)
+    calls = []
+    def rank(op, q):
+        assert op == "rank"
+        calls.append(deepcopy(q))
+        if q["promo"]:
+            # 有六张卡没有读出名字，不能当空位。腾出一格后才允许选卡。
+            size = len(q["bench"]) + len(q["unknown_bench"])
+            rows = [{"kind": "skipOffer"}] if size == 10 or case == "no_pick" else [{"kind": "offer", "idx": 0}]
+        else:
+            assert q["shop"] == []
+            ids = [q["board"][0]["uid"], 100, 101, 102, 105]
+            if case != "no_model_sale":
+                ids.append(108)
+            rows = [dict(kind="sell", uid=i) for i in ids]
+        return dict(phase="offer" if q["promo"] else "econ", ranked=[dict(logit=1.0, **r) for r in rows],
+                    value=0.1, tokens=20)
+
+    monkeypatch.setattr(runner, "request", rank)
+    def fresh(*a, **kw):
+        now = deepcopy(st)
+        if case == "changed":
+            now.in_promo_pick = False
+        elif case == "round":
+            now.round_num += 1
+        elif case == "stale" and o.inspect_point_via_detail.called:
+            now.shop_cards[3].name = "角峰"
+        elif case == "paid":
+            now.shop_cards[3].price = 2
+        return now
+    def inspect(*a, **kw):
+        if case == "pending":
+            o._write_manual_control({**o.read_manual_control(), "pending_commands": [{"cmd": "click_ready"}]})
+        elif case == "manual":
+            o._write_manual_control({**o.read_manual_control(), "paused": True})
+        return DetailPanelReading(
+            name="角峰" if case == "mismatch" else "慕斯", kind="operator", confidence=1.0,
+            elite=None if case == "missing_identity" else int(case == "elite"), panel_opened=True,
+            equips=["维式重锤"] if case == "item" else [],
+        )
+    def occupied(*a, **kw):
+        if not actor.sell_bench_unit.called:
+            return list(range(9 if case == "full_mismatch" else 10))
+        if case == "flicker" and o.vision.read_money.called:
+            return list(range(10))
+        return sorted(set(range(10)) - {9 if case == "other_slot" else 8})
+    o.inspect_point_via_detail = Mock(side_effect=inspect)
+    o.vision.read_state = Mock(side_effect=fresh)
+    o.vision.detect_occupied_bench_slots = Mock(side_effect=occupied)
+    o.vision.read_money = Mock(return_value=6 if case == "no_money" else 7)
+    args = (actor, st, device.image, {"bench"} if case == "locked" else set(), set(), "m10", lambda _: True)
+    if case == "success":
+        result = turn.step(*args)
+        assert result.money == 7
+        assert len(calls) == 3 and o.vision.read_money.call_count == 2
+        assert o._last_detected_bench_occ == sorted(set(range(10)) - {8})
+        assert (8, "慕斯") not in o.live_bench_slots
+        assert o._alpha_offer_sale_round == 12
+        actor.sell_bench_unit.assert_called_once_with(8, shop_expanded=True)
+    else:
+        with pytest.raises((AlphaArkError, _AutoInputStopped)):
+            turn.step(*args)
+        if case in ("other_slot", "no_money", "flicker"):
+            actor.sell_bench_unit.assert_called_once_with(8, shop_expanded=True)
+            assert (8, "慕斯") in o.live_bench_slots and o.read_manual_control()["paused"]
+        else:
+            actor.sell_bench_unit.assert_not_called()
+    actor.click.assert_not_called()
+    actor.click_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["updated", "stale", "different_round", "changed_credit", "intruder", "no_credit", "occupied"])
+def test_full_bench_delayed_deploy_count_after_overlap_sale(demo, case):
+    from agent.vision import BoardScan
+
+    owner, brain, _, st, device = demo
+    owner._write_manual_control({**owner.read_manual_control(), "click_inspect_uncertain": True})
+    owner.board_unit_records = {(3, 1): "拜松", (3, 2): "角峰"}
+    owner.occupied_board_cells = set(owner.board_unit_records)
+    st.money, st.remaining_deploy, st.hand_full = 6, 0, True
+    turn = AlphaArkTurn(owner, brain, object(), device, 1.0, [])
+    turn.actor = Mock(w=1280, h=720)
+    turn.st = st
+    turn.current = Mock(return_value=device.image)
+    turn._confirm = Mock()
+    turn._hand = Mock(return_value=set(range(10)))
+    dep = Mock()
+    dep._grid_frame.return_value = BoardScan((), {}, {(3, 1): .89, (3, 2): .96})
+    turn._deployment = Mock(return_value=dep)
+    owner.vision.read_money = Mock(return_value=6 if case == "no_credit" else 7)
+    if case == "changed_credit":
+        owner.vision.read_money.side_effect = [7, 8] * 4
+    def detail(*args, **kwargs):
+        if "相邻" in kwargs.get("label", ""):
+            name = "霜叶" if case == "intruder" else "角峰"
+            return DetailPanelReading(name, "operator", confidence=1.0, elite=0, panel_opened=True)
+        return DetailPanelReading(None, None, panel_opened=case == "occupied")
+    owner.inspect_point_via_detail = Mock(side_effect=detail)
+
+    def state(*args, **kwargs):
+        after = owner.inspect_point_via_detail.called and case != "stale"
+        return screen(round_num=st.round_num + int(case == "different_round"), money=7,
+                      remaining_deploy=int(after), hand_full=True)
+
+    owner.vision.read_state = Mock(side_effect=state)
+    piece = dict(name="拜松", uid=brain.board_uid((3, 1)), cell=[3, 1], elite=False, items=[])
+    if case == "updated":
+        turn._remove(piece, sale=True)
+        assert owner.board_unit_records == {(3, 2): "角峰"}
+        assert owner.vision.read_money.call_count == 4
+        assert owner.inspect_point_via_detail.call_count == 2
+    else:
+        with pytest.raises(AlphaArkError):
+            turn._remove(piece, sale=True)
+        assert owner.board_unit_records[(3, 1)] == "拜松"
+        if case in ("different_round", "no_credit", "changed_credit"):
+            owner.inspect_point_via_detail.assert_not_called()
+        elif case in ("intruder", "stale"):
+            owner.inspect_point_via_detail.assert_called_once()
+    turn.actor.sell_board_unit.assert_called_once()
+    turn.actor.sell_bench_unit.assert_not_called()

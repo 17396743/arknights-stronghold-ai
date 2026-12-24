@@ -61,7 +61,15 @@ class RecordedGesture:
     coords: tuple[int, ...] = ()
 
 
-class LDPlayerTouchError(RuntimeError):
+class AutoInputStopped(Exception):
+    """暂停、手动接管或已离开休整期，不得继续模拟后续动作。"""
+
+
+class InputChannelError(RuntimeError):
+    """触控结果未知，必须停止本轮输入，避免重复购买、拖动或就绪。"""
+
+
+class LDPlayerTouchError(InputChannelError):
     """雷电输入结果不确定，暂停自动操作，避免补发手势或直接就绪。"""
 
 
@@ -123,31 +131,57 @@ class NativeMaaActions:
         self._touch("滑动", self.ctrl.post_swipe, p0.x, p0.y, p1.x, p1.y, duration_ms)
 
     @cached_property
-    def _ldplayer_fine_touch(self) -> bool:
-        """Tasker 会重新包装控制器，按实际连接配置识别雷电的两个单一输入模式。"""
+    def _adb_info(self) -> dict[str, Any]:
+        """Tasker 会重新包装控制器，使用实际连接的配置判断输入能力。"""
         try:
             info = self.ctrl.info
-            if not isinstance(info, dict) or info.get("type") != "adb":
-                return False
-            if info["config"]["extras"]["ld"]["enable"] is not True:
-                return False
         except (AttributeError, KeyError, TypeError, RuntimeError, ValueError, OSError):
+            return {}
+        return info if isinstance(info, dict) and info.get("type") == "adb" else {}
+
+    @cached_property
+    def _ldplayer_fine_touch(self) -> bool:
+        try:
+            if self._adb_info["config"]["extras"]["ld"]["enable"] is not True:
+                return False
+        except (KeyError, TypeError):
             return False
         from maa.controller import MaaAdbInputMethodEnum as Input
-        return info.get("input_methods") in (Input.Maatouch, Input.MinitouchAndAdbKey)
+        return self._adb_info.get("input_methods") in (Input.Maatouch, Input.MinitouchAndAdbKey)
+
+    @cached_property
+    def _adb_shell_only(self) -> bool:
+        """原生 ADB 只支持整段滑动，跳过不支持的分段按下。"""
+        if not self._adb_info:
+            return False
+        from maa.controller import MaaAdbInputMethodEnum as Input
+        return self._adb_info.get("input_methods") == Input.AdbShell
+
+    @cached_property
+    def _emulator_extras_touch(self) -> bool:
+        if not self._adb_info:
+            return False
+        from maa.controller import MaaAdbInputMethodEnum as Input
+        return self._adb_info.get("input_methods") == Input.EmulatorExtras
 
     def _touch(self, stage: str, post: Callable[..., Any], *coords: int) -> Any:
-        if not self._ldplayer_fine_touch:
+        if self._ldplayer_fine_touch:
+            error = LDPlayerTouchError
+            message = f"雷电分段触控{stage}失败，请停止任务后切换触控方式或改用通用 ADB。"
+        elif self._emulator_extras_touch or self._adb_shell_only:
+            error = InputChannelError
+            channel = "模拟器增强触控" if self._emulator_extras_touch else "原生 ADB 触控"
+            message = f"{channel}{stage}失败，已暂停。请检查模拟器连接与当前画面，确认操作结果后再继续。"
+        else:
             job = post(*coords)
             return job.wait() if job is not None and hasattr(job, "wait") else None
-        message = f"雷电分段触控{stage}失败，请停止任务后切换触控方式或改用通用 ADB。"
         try:
             job = post(*coords).wait()
             succeeded = job.succeeded
         except Exception as exc:
-            raise LDPlayerTouchError(message) from exc
+            raise error(message) from exc
         if succeeded is not True:
-            raise LDPlayerTouchError(message)
+            raise error(message)
         return job
 
     def drag_with_hold(
@@ -166,7 +200,7 @@ class NativeMaaActions:
         1:1 复刻原版 ActionCompiler 黄金三段式拖拽手感（按下停顿 → 平滑插值拖动 → 落点吸附停顿 → 松手）：
           - 彻底解决 Unity 引擎中普通 post_swipe 0ms 起手/0ms 松手导致的「抓不起干员」或「未吸附弹回整备区」问题；
           - 默认 steps=6 在保证拖拽丝滑的同时大幅降低 MuMu IPC 同步调用频次，防止模拟器掉帧卡顿；
-          - 雷电精细模式逐步核对触控结果，其他通道不支持分段触控时回退至 post_swipe。
+          - 增强触控与雷电精细模式逐步核对结果。原生 ADB 只提交一次整段滑动。
         """
         self.history.append(
             RecordedGesture(
@@ -178,13 +212,14 @@ class NativeMaaActions:
         if self.dry_run or self.ctrl is None:
             return
         self._check_input()
-        strict = self._ldplayer_fine_touch
+        strict = self._ldplayer_fine_touch or self._emulator_extras_touch
         has_fine_touch = (
-            hasattr(self.ctrl, "post_touch_down")
+            not self._adb_shell_only
+            and hasattr(self.ctrl, "post_touch_down")
             and hasattr(self.ctrl, "post_touch_move")
             and hasattr(self.ctrl, "post_touch_up")
         )
-        # ADB Shell 也会暴露分段触控接口，只有执行任务后才知道设备是否支持按下。
+        # 通用控制器可能只报告候选列表，保留按下作业失败时的兼容回退。
         if has_fine_touch and not strict:
             down = self.ctrl.post_touch_down(p0.x, p0.y)
             if down is not None and hasattr(down, "wait"):
@@ -193,16 +228,16 @@ class NativeMaaActions:
                 has_fine_touch = False
                 self._check_input()
         if not has_fine_touch:
-            if strict:
+            if self._ldplayer_fine_touch:
                 raise LDPlayerTouchError("雷电分段触控接口不可用，请检查 MaaFramework 版本或改用通用 ADB。")
-            job = self.ctrl.post_swipe(p0.x, p0.y, p1.x, p1.y, max(120, move_ms))
-            if job is not None and hasattr(job, "wait"):
-                job.wait()
+            if self._emulator_extras_touch:
+                raise InputChannelError("模拟器增强触控接口不可用，请停止任务后改用原生 ADB。")
+            self._touch("滑动", self.ctrl.post_swipe, p0.x, p0.y, p1.x, p1.y, max(120, move_ms))
             return
 
         completed = False
         try:
-            # 雷电按下作业即使未返回成功，设备也可能已收到按下，仍需尝试松手。
+            # 即使按下作业未返回成功，设备也可能已收到按下，仍需尝试松手。
             if strict:
                 self._touch("按下", self.ctrl.post_touch_down, p0.x, p0.y)
             if hold_start_ms > 0:
@@ -220,7 +255,7 @@ class NativeMaaActions:
                 ]
                 step_sleep = (move_ms / 1000.0) / len(waypoints) if move_ms > 0 else 0.0
                 for idx_w, (cx, cy) in enumerate(waypoints):
-                    started = time.monotonic() if strict and step_sleep > 0 else None
+                    started = time.monotonic() if self._ldplayer_fine_touch and step_sleep > 0 else None
                     self._check_input()
                     self._touch("移动", self.ctrl.post_touch_move, cx, cy)
                     delay = step_sleep if started is None else step_sleep - (time.monotonic() - started)
@@ -234,7 +269,7 @@ class NativeMaaActions:
                     t = i / n_steps
                     cx = int(round(p0.x + (p1.x - p0.x) * t))
                     cy = int(round(p0.y + (p1.y - p0.y) * t))
-                    started = time.monotonic() if strict and step_sleep > 0 else None
+                    started = time.monotonic() if self._ldplayer_fine_touch and step_sleep > 0 else None
                     self._check_input()
                     self._touch("移动", self.ctrl.post_touch_move, cx, cy)
                     # 只扣除本步耗时，慢帧不挤占下一步，也不缩短首尾停顿。
@@ -705,9 +740,27 @@ class NativeMaaActions:
         if (shop_expanded or (from_col == to_col and from_row == to_row)) and dist < max(36.0, self.h * 0.06):
             # 展开态 (col, row) 与收起态 (col, row-1) 像素几乎重合（如首领战 (2,1)->(2,0) 仅 2px），
             # 直接插值达不到 Unity 拖拽阈值、不会收起商店而误触详情栏。先绕行触发拖拽收起商店，再落回目标格心。
-            detour_dy = max(48, int(round(self.h * 0.09)))
-            via_y = origin.y - detour_dy if origin.y - detour_dy >= int(self.h * 0.14) else origin.y + detour_dy
-            via = PixelPoint(origin.x, via_y)
+            if self._adb_shell_only:
+                # 原生 ADB 一次只能直滑。用两种镜头下各自的格距，向相反方向各偏移至多
+                # 1/4 格。两端仍在原格和目标格的中间一半内，镜像、缩放和校准同样适用。
+                def pitch(col, row, expanded, pt, start):
+                    adjacent = self.geo.board_cell_point(
+                        col + (1 if col < 6 else -1), row, self.w, self.h,
+                        shop_expanded=expanded, is_drag_start=start,
+                    )
+                    return abs(adjacent.x - pt.x)
+
+                a = pitch(from_col, from_row, shop_expanded, origin, True)
+                b = pitch(to_col, to_row, False, target, False)
+                dx = target.x - origin.x
+                shift = max(0.0, 0.25 - abs(dx) / max(1, a + b))
+                direction = 1 if dx >= 0 else -1
+                origin = PixelPoint(origin.x - direction * round(a * shift), origin.y)
+                target = PixelPoint(target.x + direction * round(b * shift), target.y)
+            else:
+                detour_dy = max(48, int(round(self.h * 0.09)))
+                via_y = origin.y - detour_dy if origin.y - detour_dy >= int(self.h * 0.14) else origin.y + detour_dy
+                via = PixelPoint(origin.x, via_y)
         self.drag_with_hold(
             origin,
             target,
