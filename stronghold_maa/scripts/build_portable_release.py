@@ -599,22 +599,10 @@ def _stage_alphaark_variant(
     (dst / "README.md").write_text(variant_readme, encoding="utf-8", newline="\n")
 
 
-def _customize_complete(stage_root: Path) -> None:
-    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续）并默认开启仅高危格回核提速，保留全部单人/联机通用引擎。"""
+def _enable_portable_high_risk_verification(stage_root: Path) -> None:
+    """便携版只调整棋盘回核范围。遇障强制继续沿用控制台与执行器的共同默认值。"""
     p_web = stage_root / "stronghold_maa" / "web_ui.py"
     txt_web = p_web.read_text(encoding="utf-8")
-    txt_web = _replace_once(
-        txt_web,
-        '"force_continue": False,',
-        '"force_continue": True,',
-        "便携版 web_ui 默认关闭安全遮罩(默认值)",
-    )
-    txt_web = _replace_once(
-        txt_web,
-        'bool(raw.get("force_continue", False))',
-        'bool(raw.get("force_continue", True))',
-        "便携版 web_ui 默认关闭安全遮罩(缺省读值)",
-    )
     txt_web = _replace_once(
         txt_web,
         '"board_verify_mode": "full",',
@@ -633,18 +621,6 @@ def _customize_complete(stage_root: Path) -> None:
     txt_main = p_main.read_text(encoding="utf-8")
     txt_main = _replace_once(
         txt_main,
-        '"force_continue": False,',
-        '"force_continue": True,',
-        "便携版 main 默认关闭安全遮罩(默认值)",
-    )
-    txt_main = _replace_once(
-        txt_main,
-        'bool(raw.get("force_continue", False))',
-        'bool(raw.get("force_continue", True))',
-        "便携版 main 默认关闭安全遮罩(缺省读值)",
-    )
-    txt_main = _replace_once(
-        txt_main,
         '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
         '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
         "便携版 main 默认开启仅高危格回核(默认值)",
@@ -656,6 +632,11 @@ def _customize_complete(stage_root: Path) -> None:
         "便携版 main 默认开启仅高危格回核(缺省读值)",
     )
     p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+
+
+def _customize_complete(stage_root: Path) -> None:
+    """完整便携版：默认选中 AlphaArk、默认关闭安全暂停遮罩（开启遇障强制继续）并默认开启仅高危格回核提速，保留全部单人/联机通用引擎。"""
+    _enable_portable_high_risk_verification(stage_root)
 
     bat = (
         '@echo off\r\ncd /d "%~dp0"\r\nchcp 65001 >nul\r\n'
@@ -762,47 +743,13 @@ def _customize_alphaark(stage_root: Path) -> None:
 def _customize_full_experience(stage_root: Path) -> None:
     """
     V8.3.1 全内容桌面体验版：
-      - 保留「关闭安全遮罩 · 遇障强制继续」默认关闭（force_continue=False，保留安全暂停护栏）；
+      - 默认开启「遇障强制继续」，可在「人工接管」中关闭；
       - 默认开启「仅高危格回核·提速」（board_verify_mode=high_risk，用于 OCR 模式提速）；
       - 内置独立桌面端窗口（PySide6 + WebEngine）、棋盘透明悬浮窗（出怪路线 + 建议箭头 + 能天使 HUD）、
         纯被动本地旁路抓包快速模式（stronghold_cap.exe）、AI 战斗预测与手操辅助建议、能天使主题、
         全 61 策略自动选策，以及 AlphaArk 原版 / 稳态低换位版 / 血狼 P2 超叠版 + 3 款通用 3M + 2 套纯规则。
     """
-    p_web = stage_root / "stronghold_maa" / "web_ui.py"
-    txt_web = p_web.read_text(encoding="utf-8")
-    if '"force_continue": False,' not in txt_web or 'bool(raw.get("force_continue", False))' not in txt_web:
-        raise RuntimeError("全内容版校验失败：web_ui.py 中 force_continue 必须保持默认 False（关闭安全遮罩默认关着）")
-    txt_web = _replace_once(
-        txt_web,
-        '"board_verify_mode": "full",',
-        '"board_verify_mode": "high_risk",',
-        "全内容版 web_ui 默认开启仅高危格回核(默认值)",
-    )
-    txt_web = _replace_once(
-        txt_web,
-        'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
-        'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
-        "全内容版 web_ui 默认开启仅高危格回核(缺省读值)",
-    )
-    p_web.write_text(txt_web, encoding="utf-8", newline="\n")
-
-    p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
-    txt_main = p_main.read_text(encoding="utf-8")
-    if '"force_continue": False,' not in txt_main or 'bool(raw.get("force_continue", False))' not in txt_main:
-        raise RuntimeError("全内容版校验失败：agent/main.py 中 force_continue 必须保持默认 False（关闭安全遮罩默认关着）")
-    txt_main = _replace_once(
-        txt_main,
-        '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
-        '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
-        "全内容版 main 默认开启仅高危格回核(默认值)",
-    )
-    txt_main = _replace_once(
-        txt_main,
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
-        "全内容版 main 默认开启仅高危格回核(缺省读值)",
-    )
-    p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+    _enable_portable_high_risk_verification(stage_root)
 
     # 便携版专用管理员自提权脚本（仅调用包内便携 Python，彻底消除启动 ETW 抓包时的重复 UAC 弹窗）
     ps1_admin = (
@@ -961,7 +908,7 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 点顶部「悬浮窗」查看棋盘，点日志下方「实机画面」「人工接管」「局内详情」打开相应工具。「预设」「校准」「纠错」各自独立成页。
 
-悬浮窗支持 `Ctrl+Shift+O` 显隐和 `Ctrl+Shift+L` 切换鼠标穿透。在「人工接管」中可以查看暂停原因。建议保留默认安全暂停，确认画面后再继续。
+悬浮窗支持 `Ctrl+Shift+O` 显隐和 `Ctrl+Shift+L` 切换鼠标穿透。「遇障强制继续」默认开启。首次遇障会尝试清理遮挡并重读画面，同一回合再次遇障可能跳过剩余操作并就绪。需要逐步核对时，可在「人工接管」中取消勾选。手动暂停仍然有效。
 
 ## 内置模型
 

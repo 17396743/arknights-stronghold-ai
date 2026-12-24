@@ -386,7 +386,9 @@ for _p in (str(_ROOT), str(_RL_DIR)):
 
 from agent import generic_adb
 from agent import ldplayer9 as ld
-from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
+from agent.runtime import (
+    DEFAULT_FORCE_CONTINUE, control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control,
+)
 from agent.roi_preview import RoiPreview  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
@@ -688,7 +690,7 @@ class StrongholdWebController:
         return {
             "paused": False,
             "pause_before_ready": False,
-            "force_continue": False,
+            "force_continue": DEFAULT_FORCE_CONTINUE,
             "auto_equip": True,
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
@@ -712,7 +714,7 @@ class StrongholdWebController:
                 if isinstance(raw, dict):
                     state["paused"] = bool(raw.get("paused", False))
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
-                    state["force_continue"] = bool(raw.get("force_continue", False))
+                    state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
@@ -971,7 +973,7 @@ class StrongholdWebController:
         with self._lock:
             cur_cfg = dict(self._current_cfg)
         device = str(raw_payload.get("device") or cur_cfg.get("device") or "auto").strip()
-        if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
+        if device not in ("auto", "adb", "win32", "adb-generic", "adb-native", "ldplayer9"):
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"未知设备通道：{device}"}
         raw_adb = str(raw_payload.get("adb_address") if "adb_address" in raw_payload else (cur_cfg.get("adb_address") or ""))
         try:
@@ -2447,7 +2449,7 @@ class StrongholdWebController:
                 if problem:
                     return False, problem
             device = str(payload.get("device") or "auto")
-            if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
+            if device not in ("auto", "adb", "win32", "adb-generic", "adb-native", "ldplayer9"):
                 return False, "未知的设备通道，请重新选择。"
             try:
                 adb_address = generic_adb.local_address(str(payload.get("adb_address") or ""))
@@ -2461,8 +2463,8 @@ class StrongholdWebController:
                     return False, "无效的雷电 9 触控方式。"
             elif ld_touch != "auto":
                 return False, "只有雷电 9 通道支持指定雷电触控方式。"
-            elif adb_address and device != "adb-generic":
-                return False, "指定模拟器实例时请选择「通用 ADB」或「雷电 9」。"
+            elif adb_address and device not in ("adb-generic", "adb-native"):
+                return False, "指定模拟器实例时请选择「原生 ADB」「通用 ADB」或「雷电 9」。"
             raw_brain = str(payload.get("brain") or "").strip()
             brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
             raw_focus = str(payload.get("focus_faction") or "").strip()
@@ -4848,12 +4850,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
 
         def _send_json(self, obj: Any, status: int = HTTPStatus.OK) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self._send_bytes(raw, "application/json; charset=utf-8", status)
 
         def _send_bytes(
             self,
@@ -4866,8 +4863,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", cache_control)
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                # 切页或退出时，客户端可能已取消状态轮询。只结束本连接，不重放请求。
+                self.close_connection = True
 
         def _parse_content_length(self) -> int:
             raw_cl = self.headers.get("Content-Length")
@@ -5010,7 +5011,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 device = parse_qs(parsed.query).get("device")
                 if device == ["ldplayer9"]:
                     self._send_json(ctrl.discover_devices(ldplayer9=True))
-                elif device == ["adb-generic"]:
+                elif device in (["adb-generic"], ["adb-native"]):
                     self._send_json(ctrl.discover_devices(generic=True))
                 else:
                     self._send_json(ctrl.discover_devices())

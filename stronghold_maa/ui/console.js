@@ -85,8 +85,10 @@ function syncControls() {
   }
   const modeHint = byId("modeHint");
   if (modeHint) {
-    const autoRawHint = currentMode === "auto" && isOnnxPureModelMode()
-      ? "按 ONNX 原始决策操作，保留合法性校验与安全暂停"
+    const forceContinue = byId("chkForceContinue")?.checked;
+    const autoModel = isOnnxPureModelMode() || document.body.classList.contains("use-alphaark");
+    const idleHint = currentMode === "auto" && autoModel
+      ? (forceContinue ? "遇障先重试，复核当前回合后再就绪" : "按模型指令操作，无法确认时暂停")
       : modes[currentMode][1];
     modeHint.textContent = !connected
       ? "等待本地服务连接"
@@ -95,10 +97,12 @@ function syncControls() {
         : unavailable
           ? "引擎不可用，请检查压缩包是否完整解压"
           : running
-            ? manualBadgeState(lastTaskStatus, lastTaskMode, { paused: manualPaused })[0]
-            : channelIssue || (currentMode === "auto" && document.body.classList.contains("use-alphaark")
-              ? "按模型指令操作，无法确认时暂停"
-              : autoRawHint);
+            ? manualBadgeState(lastTaskStatus, lastTaskMode, {
+                paused: manualPaused,
+                pause_before_ready: byId("chkPauseBeforeReady")?.checked,
+                force_continue: forceContinue,
+              })[0]
+            : channelIssue || idleHint;
   }
   const repeat = byId("chkAutoNext");
   const mode = running ? lastTaskMode : currentMode;
@@ -430,6 +434,10 @@ async function loadConfiguration() {
   syncControls();
 }
 
+function usesAdbAddress(device) {
+  return device === "adb-native" || device === "adb-generic";
+}
+
 function selectedDevice() {
   const device = byId("selDevice").value;
   if (device === "ldplayer9") {
@@ -437,13 +445,16 @@ function selectedDevice() {
     if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电 9 实例");
     return { device, adb_address: choice.value, ld_touch: byId("selLdTouch").value };
   }
-  return device === "adb-generic" ? { device, adb_address: byId("adbAddress").value.trim() } : { device };
+  return usesAdbAddress(device) ? { device, adb_address: byId("adbAddress").value.trim() } : { device };
 }
 
 async function scanDevices() {
   const sequence = ++scanSequence;
   const device = byId("selDevice").value;
-  const generic = device === "adb-generic";
+  const generic = usesAdbAddress(device);
+  byId("adbHelp").textContent = device === "adb-native"
+    ? "截图和触控都走原生 ADB。请开启本地 ADB 调试，多开时点选实例或填写端口。"
+    : "请在模拟器中开启本地 ADB 调试。多开时点选下方实例，或填写端口号。";
   const ld = device === "ldplayer9";
   byId("genericAdbField").hidden = !generic;
   byId("ldTouchField").hidden = !ld;
@@ -613,7 +624,8 @@ function applyManualState(mc) {
   }
   const setC = (id, val) => { const el = byId(id); if (el) el.checked = val; };
   setC("chkPauseBeforeReady", Boolean(mc.pause_before_ready));
-  setC("chkForceContinue", Boolean(mc.force_continue));
+  setC("chkForceContinue", mc.force_continue !== false);
+  syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
@@ -636,6 +648,7 @@ async function updateManualSetting(patch) {
     });
     const data = await res.json();
     applyManualState(data.manual);
+    syncControls();
     showToast(data.message || "已更新手动纠正配置");
   } catch (_e) {
     showToast("更新手动纠正配置失败");

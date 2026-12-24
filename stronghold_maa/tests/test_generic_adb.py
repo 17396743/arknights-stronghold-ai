@@ -146,15 +146,160 @@ def test_cli_address_implies_generic(monkeypatch):
         assert run.call_args.kwargs["adb_address"] == "127.0.0.1:62001"
 
 
-def test_web_capture_passes_validated_instance_to_child(tmp_path):
+@pytest.mark.parametrize("channel", ["adb-generic", "adb-native"])
+def test_web_capture_passes_validated_instance_to_child(tmp_path, channel):
     web = StrongholdWebController(root_dir=tmp_path)
     web._job_guard = Mock()
     with patch("web_ui.subprocess.Popen") as start, patch("web_ui.threading.Thread"):
-        assert not web.capture_frame("adb-generic", "host:5555")[0]
+        assert not web.capture_frame(channel, "host:5555")[0]
         assert not web.capture_frame("win32", "5555")[0]
         start.assert_not_called()
         start.return_value.poll.return_value = None
-        assert web.capture_frame("adb-generic", "62001")[0]
+        assert web.capture_frame(channel, "62001")[0]
         args = start.call_args.args[0]
-        assert args[args.index("--device") + 1] == "adb-generic"
+        assert args[args.index("--device") + 1] == channel
         assert args[args.index("--adb-address") + 1] == "127.0.0.1:62001"
+
+
+def mumu_device(**kwargs):
+    values = dict(name="MuMuPlayer v5+", adb_path="adb", address="127.0.0.1:16384",
+                  config={"extras": {"mumu": {"enable": True, "index": 0, "path": "MuMu"}}},
+                  screencap_methods=Shot.EmulatorExtras, input_methods=Input.All)
+    return SimpleNamespace(**{**values, **kwargs})
+
+
+@pytest.mark.parametrize("channel", ["auto", "adb"])
+def test_mumu_enhanced_pair_is_the_only_first_choice(channel, fake_adb, capsys):
+    execute, create = fake_adb
+    target = mumu_device(screencap_methods=Shot.All)
+    create.return_value = controller()
+    assert run_live._connect_target(channel, [object()], [target]) == ("adb", create.return_value, 0)
+    execute.assert_not_called()
+    create.assert_called_once()
+    opts = create.call_args.kwargs
+    assert opts["input_methods"] == Input.EmulatorExtras
+    assert opts["screencap_methods"] == Shot.EmulatorExtras
+    assert opts["config"]["extras"] == target.config["extras"]
+    assert "command" not in target.config
+    assert opts["config"]["command"]["KillServer"][-1] == "get-state"
+    assert "增强截图 + 增强触控" in capsys.readouterr().out
+
+
+def assert_native(opts, serial):
+    assert opts["address"] == serial
+    assert opts["input_methods"] == Input.AdbShell
+    assert opts["screencap_methods"] & Shot.Encode
+    assert not opts["screencap_methods"] & Shot.EmulatorExtras
+    assert "extras" not in opts["config"]
+
+
+@pytest.mark.parametrize("failure", ["constructor", "connect", "black", "capture"])
+def test_mumu_enhancement_failure_uses_only_native_adb_on_same_instance(failure, fake_adb, capsys):
+    execute, create = fake_adb
+    execute.return_value.stdout = "127.0.0.1:16448\tdevice\n127.0.0.1:16384\tdevice\n"
+    target = mumu_device()
+    enhanced, blank, ok = controller(frame=False), controller(frame=False), controller()
+    if failure == "connect":
+        enhanced.post_connection.return_value.wait.return_value.succeeded = False
+    elif failure == "capture":
+        enhanced.post_screencap.return_value.wait.return_value.succeeded = False
+    create.side_effect = [RuntimeError() if failure == "constructor" else enhanced, blank, ok]
+    assert run_live._connect_target("auto", [object()], [target]) == ("adb-native", ok, 0)
+    attempts = [call.kwargs for call in create.call_args_list]
+    assert attempts[0]["input_methods"] == Input.EmulatorExtras
+    assert len(attempts) == 3
+    for opts in attempts[1:]:
+        assert_native(opts, target.address)
+    out = capsys.readouterr().out
+    assert "ADB Shell 触控" in out and "增强截图 + 增强触控" not in out
+    for ctrl in (enhanced, blank, ok):
+        ctrl.post_click.assert_not_called()
+        ctrl.post_touch_down.assert_not_called()
+
+
+@pytest.mark.parametrize("attrs", [
+    {"input_methods": Input.Default}, {"input_methods": Input.Maatouch},
+    {"screencap_methods": Shot.Encode}, {"input_methods": None}, {"screencap_methods": 0},
+])
+def test_mumu_incomplete_capabilities_bypass_enhancement(attrs, fake_adb):
+    execute, create = fake_adb
+    execute.return_value.stdout = "127.0.0.1:16384\tdevice\n"
+    target = mumu_device(**attrs)
+    create.return_value = controller()
+    assert run_live._connect_target("adb", [], [target]) == ("adb-native", create.return_value, 0)
+    create.assert_called_once()
+    assert_native(create.call_args.kwargs, target.address)
+
+
+def test_mumu_generic_selection_uses_original_device_metadata_not_shared_adb_path(fake_adb):
+    execute, create = fake_adb
+    execute.return_value.stdout = "127.0.0.1:16448\tdevice\n127.0.0.1:16384\tdevice\n"
+    devices = [SimpleNamespace(name="other", address="127.0.0.1:16448"),
+               mumu_device(name="Android", address="localhost:16384")]
+    create.return_value = controller()
+    assert run_live._connect_target("adb-generic", [], devices, "16384")[0] == "adb-native"
+    assert_native(create.call_args.kwargs, "127.0.0.1:16384")
+    assert run_live._connect_target("adb-generic", [], devices, "16448")[0] == "adb-generic"
+    assert create.call_args.kwargs["input_methods"] & Input.Maatouch
+
+
+def test_mumu_fallback_cannot_pick_different_instance_or_window(fake_adb):
+    execute, create = fake_adb
+    execute.return_value.stdout = "127.0.0.1:16448\tdevice\n"
+    create.return_value = controller(frame=False)
+    assert run_live._connect_target("auto", [object()], [mumu_device()])[1:] == (None, 2)
+    create.assert_called_once()
+    assert run_live._connect_target("auto", [object()], [mumu_device(address="")])[1:] == (None, 2)
+    create.assert_called_once()
+
+
+def test_native_adb_forced_even_for_unidentified_instance(fake_adb):
+    execute, create = fake_adb
+    execute.return_value.stdout = "emulator-5554\tdevice\n127.0.0.1:16384\tdevice\n"
+    assert run_live._connect_target("adb-native", [], [mumu_device()])[1:] == (None, 2)
+    create.assert_not_called()
+    create.return_value = controller()
+    assert run_live._connect_target("adb-native", [], [], "emulator-5554") == ("adb-native", create.return_value, 0)
+    assert_native(create.call_args.kwargs, "emulator-5554")
+
+
+def test_native_adb_drag_skips_unsupported_touch_down():
+    ctrl = Mock(info={"type": "adb", "input_methods": Input.AdbShell})
+    ctrl.post_swipe.return_value.wait.return_value.succeeded = True
+    actor = NativeMaaActions(ctrl, Mock(), 1280, 720)
+    actor.drag_with_hold(PixelPoint(10, 20), PixelPoint(30, 40), move_ms=360)
+    ctrl.post_swipe.assert_called_once_with(10, 20, 30, 40, 360)
+    ctrl.post_touch_down.assert_not_called()
+    ctrl.post_touch_move.assert_not_called()
+    ctrl.post_touch_up.assert_not_called()
+
+
+def test_cli_native_adb_preserves_selected_mode_and_port(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["run_live.py", "--mode", "check", "--device", "adb-native",
+                                     "--adb-address", "16384"])
+    with patch("run_live.run_task", return_value=0) as run:
+        assert run_live.main() == 0
+        assert run.call_args.kwargs["prefer_device"] == "adb-native"
+        assert run.call_args.kwargs["adb_address"] == "127.0.0.1:16384"
+
+
+def test_single_online_mumu_still_prefers_enhancement_after_rescan(fake_adb):
+    execute, create = fake_adb
+    execute.return_value.stdout = "127.0.0.1:16448\toffline\n127.0.0.1:16384\tdevice\n"
+    devices = [mumu_device(address="127.0.0.1:16448"), mumu_device()]
+    create.return_value = controller()
+    assert run_live._connect_target("auto", [], devices) == ("adb", create.return_value, 0)
+    create.assert_called_once()
+    assert create.call_args.kwargs["address"] == devices[1].address
+    assert create.call_args.kwargs["input_methods"] == Input.EmulatorExtras
+
+
+def test_same_port_with_conflicting_mumu_indices_cannot_select_wrong_extras(fake_adb):
+    execute, create = fake_adb
+    execute.return_value.stdout = "127.0.0.1:16384\tdevice\n"
+    devices = [mumu_device(), mumu_device(address="localhost:16384")]
+    devices[1].config["extras"]["mumu"]["index"] = 1
+    create.return_value = controller()
+    assert run_live._connect_target("auto", [], devices) == ("adb-native", create.return_value, 0)
+    create.assert_called_once()
+    assert_native(create.call_args.kwargs, "127.0.0.1:16384")

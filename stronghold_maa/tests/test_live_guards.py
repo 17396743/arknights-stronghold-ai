@@ -35,7 +35,11 @@ def screen(**changes):
 @pytest.fixture
 def game(tmp_path, monkeypatch):
     ctrl = StrongholdAgentController(preview_path=tmp_path / "debug" / "preview.png")
-    ctrl._write_manual_control({**ctrl.DEFAULT_MANUAL_CONTROL, "auto_equip": False, "click_inspect_uncertain": False})
+    # 这些用例验证关闭强制继续后的严格暂停，避免依赖便携版的初始偏好。
+    ctrl._write_manual_control({
+        **ctrl.DEFAULT_MANUAL_CONTROL, "force_continue": False,
+        "auto_equip": False, "click_inspect_uncertain": False,
+    })
     monkeypatch.setattr(NativeMaaActions, "_sleep", lambda *args: None)
     monkeypatch.setattr(ctrl, "_save_ai_memory_snapshot", lambda *a, **kw: None)
     monkeypatch.setattr(ctrl, "_save_live_preview", lambda *a, **kw: None)
@@ -1229,6 +1233,61 @@ def test_r3_stale_decision_never_selects_a_card(game, fault):
     assert not fake.clicks and not fake.swipes
 
 
+@pytest.mark.parametrize("case", [
+    "left_consumed", "right_consumed", "reversed_order", "unrelated_change",
+    "before_missing", "both_visible", "board_copy", "manual_lock", "unknown_copy",
+])
+def test_receipt_r14_bench_merge_follows_the_only_surviving_copy(game, case):
+    """R14 买入后整备 #4 空了，#8 留下精锐。此前 #4 被误记为精锐，直到下一次查名。"""
+    ctrl, brain, fake = game
+    name = "艾雅法拉"
+    slots = [8, 4] if case == "reversed_order" else [4, 8]
+    if case == "board_copy":
+        ctrl.board_unit_records[(1, 1)] = name
+        ctrl.occupied_board_cells.add((1, 1))
+        slots = [4]
+    ctrl.live_bench_slots = [(i, name) for i in slots] + [(1, "真理")]
+    ctrl.live_bench_meta = {
+        i: {"name": name, "elite": False, "equips": ["迅捷作战粮"] if i == 4 else [],
+            "uncertain": case == "unknown_copy" and i == 8} for i in slots
+    }
+    tx, _, _, bought = _r3_purchase(game, name=name, price=3, money=16)
+    tx.roster_locked = case == "manual_lock"
+    before = {1, *slots}
+    after = before - ({8} if case in ("right_consumed", "reversed_order") else {4})
+    if case == "unrelated_change":
+        after.discard(1)
+    if case == "before_missing":
+        before.discard(4)
+    if case == "both_visible":
+        after = before
+    tx.before_slots = frozenset(before)
+    ctrl._last_detected_bench_occ = sorted(before)
+    ctrl.vision.detect_occupied_bench_slots.side_effect = lambda *args, **kwargs: sorted(after)
+    brain.sync_live_state(tx.state, map_id="m10")
+    brain.apply_shadow_action = Mock()
+    receipt = tx._observe(bought, 1)
+    assert receipt.confirmed and receipt.debit and receipt.new_slot is None
+    tx.commit(receipt, brain)
+    brain.apply_shadow_action.assert_called_once_with(ACT_BUY_START + tx.card.slot)
+    assert not fake.clicks
+    assert (1, "真理") in ctrl.live_bench_slots
+    if case == "board_copy":
+        assert ctrl.board_unit_meta[(1, 1)]["elite"]
+        assert ctrl.live_bench_slots == [(1, "真理")]
+        return
+    # 整备变化不唯一、只看到一份、人工锁定或身份不明时，不得据此改选别的格子。
+    kept = 8 if case == "left_consumed" else 4
+    assert [i for i, nm in ctrl.live_bench_slots if nm == name] == [kept]
+    assert ctrl.live_bench_meta[kept]["elite"]
+    assert ctrl.live_bench_meta[kept]["equips"] == ["迅捷作战粮"]
+    tentative = case in ("unrelated_change", "before_missing", "both_visible", "unknown_copy")
+    assert ctrl.live_bench_meta[kept]["uncertain"] is tentative
+    assert ctrl.live_bench_meta[kept]["inspect_status"] == ("uninspected" if tentative else "confirmed")
+    assert set(ctrl._last_detected_bench_occ) == (after if case != "manual_lock" else {1, kept})
+    assert (set(slots) - {kept}).isdisjoint(ctrl.live_bench_meta)
+
+
 def test_r3_free_promo_and_merge_need_independent_evidence(game):
     ctrl, brain, fake = game
     ctrl.board_unit_records = {(1, 1): "折桠", (1, 2): "折桠"}
@@ -2255,6 +2314,65 @@ def test_move_with_below_neighbor_keeping_source_lit_verifies_dest_and_empty_sou
     assert ctrl.read_manual_control()["paused"]
 
 
+@pytest.mark.parametrize("case", [
+    "three_portraits", "two_terrain", "three_terrain", "unseen_neighbours", "wrong_identity", "lost_piece",
+])
+def test_tall_move_r13_stationary_portraits_require_visible_neighbours_and_verified_target(game, case):
+    """雪原冰面 R13，异客横移，华法琳、卡涅利安和佩佩的立绘同时点亮上方格。"""
+    from agent.main import _AutoInputStopped, _BoardDeployment
+
+    ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.match_map_id = "m11"
+    brain.set_map(ctrl.match_map_id)
+    src, dst = (1, 2), (0, 2)
+    ctrl.board_unit_records = {
+        src: "异客", (1, 1): "华法琳", (2, 0): "纯烬艾雅法拉", (2, 1): "艾雅法拉",
+        (2, 3): "隐德来希", (3, 1): "卡涅利安", (3, 2): "塔露拉", (4, 1): "佩佩",
+    }
+    ctrl.occupied_board_cells = set(ctrl.board_unit_records)
+    ctrl.board_unit_meta = {src: {"name": "异客", "elite": True}}
+    fixed = ctrl.occupied_board_cells - {src}
+    if case == "unseen_neighbours":
+        fixed -= {(1, 1), (3, 1), (4, 1)}
+    fixed |= {(1, 0), (3, 0), (4, 0)}
+    if case in ("two_terrain", "three_terrain"):
+        fixed |= {(4, 2), (4, 3)}
+    if case == "three_terrain":
+        fixed.add((0, 3))
+    prior = _board_image(ctrl, src, *fixed)
+    moved = _board_image(ctrl, dst, (0, 1), *fixed)
+    final = _board_image(ctrl, dst, (0, 1), *(fixed - {(4, 1)})) if case == "lost_piece" else moved
+    actor = NativeMaaActions(fake, ctrl.geo, 1280, 720, dry_run=False)
+    state = screen(round_num=13, remaining_deploy=0, raw_ready="准备就绪")
+    session = _BoardDeployment(ctrl, object(), fake, actor, brain, state, 1.0, set(), lambda st: st.is_rest_phase)
+    fake.image = prior
+    frames = iter([prior, moved, final])
+    session.frame = Mock(side_effect=lambda: next(frames, final))
+    actor.move_board_unit = Mock(side_effect=lambda *a, **kw: setattr(fake, "image", moved))
+    session.scan = Mock(side_effect=lambda **kw: (setattr(session, "last_scan_frame", moved) or (True, [1, 6])))
+    ctrl.vision.detect_occupied_bench_slots.return_value = [1, 6]
+    ctrl.vision.read_state = lambda *a, **kw: state
+    read_name = "艾雅法拉" if case == "wrong_identity" else "异客"
+    ctrl.inspect_point_via_detail = Mock(return_value=DetailPanelReading(
+        read_name, "operator", 1.0, elite=1, panel_opened=True,
+    ))
+
+    if case in ("three_portraits", "two_terrain"):
+        actual, _, _ = session.place(None, "异客", dst, "right", source=src)
+        assert actual == dst
+        assert not ctrl.read_manual_control()["paused"]
+    else:
+        with pytest.raises(_AutoInputStopped):
+            session.place(None, "异客", dst, "right", source=src)
+        assert ctrl.read_manual_control()["paused"]
+    actor.move_board_unit.assert_called_once()
+    if case in ("unseen_neighbours", "three_terrain"):
+        ctrl.inspect_point_via_detail.assert_not_called()
+    else:
+        ctrl.inspect_point_via_detail.assert_called_once()
+
+
 def test_tall_move_ignores_transient_attempt0_conflict_and_static_mire_noise(game):
     from agent.main import _AutoInputStopped, _BoardDeployment
 
@@ -2597,7 +2715,8 @@ def test_low_contrast_ice_source_reposition_and_bounce_diagnostic_log(game, caps
     assert "src_score=" in out_b and "dst_score=" in out_b and "overlay=" in out_b and "exp=" in out_b
 
 
-def test_alphaark_same_exc_auto_reconcile_stops_after_two_heals_even_across_force_continue(game, monkeypatch):
+@pytest.mark.parametrize("auto_ready", [True, False])
+def test_alphaark_same_exc_auto_reconcile_stops_after_two_heals_even_across_force_continue(game, monkeypatch, auto_ready):
     """#7 P1-4：同回合内连续 2 次对账后仍触发完全相同的 str(exc) 立即止损，跨 force_continue 重入也不再空跑 3+3=6 次。"""
     from agent.alphaark_live import AlphaArkTurn
     from agent.alphaark_runtime import AlphaArkError
@@ -2636,20 +2755,25 @@ def test_alphaark_same_exc_auto_reconcile_stops_after_two_heals_even_across_forc
     res1 = ctrl.execute_rest_turn(
         None,
         fake,
-        {"brain": "onnx", "model_path": "alphaark", "map_id": "m11", "auto_ready": False},
+        {"brain": "onnx", "model_path": "alphaark", "map_id": "m11", "auto_ready": auto_ready},
     )
-    assert res1.get("force_continued") is True
+    assert not res1["clicked"]
+    assert bool(res1.get("force_continued")) is auto_ready
     assert ctrl._self_heal_alphaark_state.call_count == 2
 
     # 第 2 次重入同一 R9 仍遇完全相同异常 -> 0 次额外对账（总计仍为 2 次，而非 3+3=6 次），直接进强推就绪
     res2 = ctrl.execute_rest_turn(
         None,
         fake,
-        {"brain": "onnx", "model_path": "alphaark", "map_id": "m11", "auto_ready": False},
+        {"brain": "onnx", "model_path": "alphaark", "map_id": "m11", "auto_ready": auto_ready},
     )
-    assert res2.get("clicked") is True
+    assert res2.get("clicked") is auto_ready
     assert ctrl._self_heal_alphaark_state.call_count == 2
-    ctrl._force_submit_ready_continue.assert_called_once()
+    if auto_ready:
+        ctrl._force_submit_ready_continue.assert_called_once()
+    else:
+        ctrl._force_submit_ready_continue.assert_not_called()
+        ctrl._clear_screen_overlays_for_force_continue.assert_not_called()
 
 
 def test_question_round_log_eliminates_rnone_and_pending_merge_skips_early_merge(game, monkeypatch, capsys):
@@ -2689,3 +2813,392 @@ def test_question_round_log_eliminates_rnone_and_pending_merge_skips_early_merge
     assert ctrl.board_unit_meta[(1, 1)]["elite"] is True
     assert ctrl.live_bench_slots == [(9, "折桠")]
 
+
+@pytest.mark.parametrize("level,allowed", [("规程等级20", True), ("极速模拟", False), ("", False)])
+def test_start_split_button_still_requires_selected_solo_level(game, level, allowed):
+    ctrl, _, device = game
+    ctrl.vision._custom_ocr_fn = lambda *_: [
+        OcrBox("模拟", 1170, 652, 60, 30), OcrBox("开始", 1104, 650, 60, 30),
+        OcrBox(level, 20, 660, 110, 30),
+    ]
+    result = ctrl.execute_match_flow(None, device, {"step": "start_sim"})
+    assert result["clicked"] is allowed
+    assert device.clicks == ([(1167, 666)] if allowed else [])
+
+
+@pytest.mark.parametrize("retry,problem", [
+    (False, "ad"), (True, "ad"), (True, "empty_retry"), (True, "empty_final"),
+    (False, "resize"), (False, "outside"), (True, "ambiguous"),
+])
+def test_confirm_info_does_not_click_stale_box_after_scan(game, retry, problem):
+    ctrl, _, device = game
+    ctrl.detect_and_store_bans = Mock(return_value=(not retry, set(), set()))
+    initial = device.image
+    final = np.full_like(initial, 92)
+    frames = [initial]
+    if retry:
+        frames.append(None if problem == "empty_retry" else initial)
+    frames.append({"empty_final": None, "resize": final[:540]}.get(problem, final))
+    device.on_screencap = lambda dev: setattr(dev, "image", frames.pop(0))
+    button = OcrBox("准备就绪", 1010, 642, 145, 30)
+    def ocr(img, roi):
+        if img is initial:
+            return [button]
+        if problem == "outside":
+            return [OcrBox("准备就绪", 1010, 70, 145, 30)]
+        if problem == "ambiguous":
+            return [button, button]
+        return [OcrBox("立即下载", 1010, 642, 145, 30)]
+    ctrl.vision._custom_ocr_fn = ocr
+    res = ctrl.execute_match_flow(None, device, {"step": "confirm_info"}, box=(1002, 631, 165, 52))
+    assert not res["clicked"] and not device.clicks
+    assert all(call.args[1] is not None for call in ctrl.detect_and_store_bans.call_args_list)
+
+
+@pytest.mark.parametrize("method", ["ocr", "split", "template"])
+def test_confirm_info_uses_only_new_button_and_works_without_bans(game, method):
+    from types import SimpleNamespace
+    ctrl, _, device = game
+    ctrl.detect_and_store_bans = Mock(return_value=(False, set(), set()))
+    context = None
+    if method == "template":
+        context = Mock()
+        context.run_recognition.side_effect = [
+            SimpleNamespace(hit=False, box=None),
+            SimpleNamespace(hit=True, box=SimpleNamespace(x=1000, y=640, w=140, h=36)),
+        ]
+    else:
+        ctrl.vision._custom_ocr_fn = lambda *_: (
+            [OcrBox("准备", 1000, 640, 65, 36), OcrBox("就绪", 1075, 640, 65, 36)]
+            if method == "split" else [OcrBox("准备就绪", 1000, 640, 140, 36)]
+        )
+    result = ctrl.execute_match_flow(context, device, {"step": "confirm_info"}, box=(1, 2, 3, 4))
+    assert result["clicked"] and device.clicks == [(1070, 658)]
+    assert ctrl.detect_and_store_bans.call_count == 2
+
+
+@pytest.fixture
+def force_recovery(game, monkeypatch):
+    ctrl, brain, device = game
+    ctrl._unattended = True
+    ctrl._last_observed_ocr_round = 11
+    ctrl._active_brain = brain
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "force_continue": True})
+    ctrl.vision.read_equip_replace_cancel = Mock(return_value=None)
+    ctrl.vision.read_facing_cancel = Mock(return_value=None)
+    ctrl.vision.has_detail_panel = Mock(return_value=False)
+    ctrl.vision.has_facing_prompt = Mock(return_value=False)
+    ctrl.vision.read_state = Mock(return_value=screen(round_num=11, raw_ready="准备就绪"))
+    ctrl.read_live_state = Mock(side_effect=AssertionError("恢复不能依赖抓包投影"))
+    ctrl._submit_ready = Mock()
+    monkeypatch.setattr("agent.main.time.sleep", lambda *_: None)
+    return ctrl, brain, device
+
+
+@pytest.mark.parametrize("case", [
+    "blank", "ad", "detail_ad", "unknown", "round_change", "no_button", "wait", "already_ready",
+    "battle", "promo", "sell", "empty_board", "disabled", "before_ready", "manual", "pending", "pause_late",
+])
+def test_force_recovery_rejects_unsafe_or_stale_ready(force_recovery, case):
+    ctrl, brain, device = force_recovery
+    values = {
+        "ad": dict(is_rest_phase=False), "detail_ad": dict(is_rest_phase=False),
+        "unknown": dict(round_num=None), "no_button": dict(raw_ready=""),
+        "wait": dict(raw_ready="等待就绪"), "already_ready": dict(is_ready=True),
+        "battle": dict(is_battle=True), "promo": dict(in_promo_pick=True),
+        "empty_board": dict(remaining_deploy=brain.env.deploy_cap, money=7),
+    }
+    ctrl.vision.read_state.return_value = screen(**{
+        "round_num": 11, "raw_ready": "准备就绪", **values.get(case, {}),
+    })
+    if case == "detail_ad":
+        ctrl.vision.has_detail_panel.return_value = True
+    elif case == "blank":
+        frames = iter([device.image, None])
+        device.on_screencap = lambda d: setattr(d, "image", next(frames))
+    elif case == "round_change":
+        ctrl.vision.read_state.side_effect = [
+            screen(round_num=r, raw_ready="准备就绪") for r in (11, 12)
+        ]
+    elif case == "sell":
+        ctrl.vision.is_sell_overlay_visible.return_value = True
+    elif case in ("manual", "before_ready", "pending"):
+        flags = {"paused": case == "manual", "pause_before_ready": case == "before_ready",
+                 "pending_commands": [{"cmd": "click_ready"}] if case == "pending" else []}
+        ctrl._write_manual_control({**ctrl.read_manual_control(), **flags})
+    elif case == "pause_late":
+        def read_state(*a, **kw):
+            if ctrl.vision.read_state.call_count == 2:
+                ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": True})
+            return screen(round_num=11, raw_ready="准备就绪")
+        ctrl.vision.read_state.side_effect = read_state
+    result = ctrl._force_submit_ready_continue(None, device, {**CFG, "auto_ready": case != "disabled"})
+    assert not result["clicked"] and not device.clicks
+    ctrl._submit_ready.assert_not_called()
+    assert ctrl._finish_only_round is None
+    assert ctrl.read_manual_control()["paused"] is (case in ("manual", "pause_late"))
+
+
+@pytest.mark.parametrize("question", [True, False])
+def test_force_recovery_needs_two_visual_frames_and_resets_after_match(force_recovery, question):
+    ctrl, _, device = force_recovery
+    if question:
+        ctrl._last_observed_question_only = True
+        ctrl.vision.read_state.return_value = screen(
+            round_num=None, is_question_round=True, raw_ready="准备就绪",
+        )
+    expected = "?" if question else 11
+    ctrl._force_continue_round, ctrl._force_continue_hits = expected, 1
+    result = ctrl._handle_force_continue_turn_error(None, device, CFG, engine="AlphaArk", reason="重试")
+    assert result["clicked"] and ctrl.vision.read_state.call_count == 2
+    ctrl._submit_ready.assert_called_once()
+    assert ctrl._submit_ready.call_args.args[-1] == expected
+    ctrl.reset_match_state()
+    assert ctrl._force_continue_hits == 0 and ctrl._force_continue_round is None
+
+
+def _live_roster_purchase(game, *, full=False, locked=False):
+    from agent.main import _PurchaseReceipt, _ShopPurchase
+    from env import UnitInst
+    ctrl, brain, device = game
+    offer = ShopSlotReading(slot=0, name="银灰", kind="operator", bought=False, price=4)
+    st = screen(round_num=11, level=4, money=12, remaining_deploy=0, shop_cards={0: offer})
+    brain.begin_rest_turn(11)
+    brain.sync_live_state(st)
+    env = brain.env
+    members = ["伊桑", "慕斯", "截云", "地灵", "角峰", "拜松", "真理", "幽灵鲨"]
+    members = members[:env.deploy_cap] if full else members[:1]
+    env.board = [UnitInst(env.catalog.operators[name], elite=False) for name in members]
+    env.bench = []
+    st.remaining_deploy = env.deploy_cap - len(members)
+    ctrl.board_unit_records = {(idx % 4 + 1, idx // 4 + 2): name for idx, name in enumerate(members)}
+    ctrl.occupied_board_cells = set(ctrl.board_unit_records)
+    original = list(env.board)
+    if locked:
+        brain._override_locked_fields.add("bench")
+    actor = NativeMaaActions(device, ctrl.geo, 1280, 720, prefer_hotkeys=False)
+    tx = _ShopPurchase(ctrl, object(), actor, device.post_screencap, st, offer, device.image, 4, set(), None)
+    receipt = _PurchaseReceipt(confirmed=True, debit=True, new_slot=7, occupied=frozenset({7}))
+    tx.commit(receipt, brain)
+    assert tx.committed and ctrl.live_bench_slots == [(7, "银灰")]
+    with pytest.raises(RuntimeError):
+        tx.commit(receipt, brain)
+    return original
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_live_purchase_keeps_confirmed_operators_on_board(game, full):
+    ctrl, brain, device = game
+    original = _live_roster_purchase(game, full=full)
+    assert {id(u) for u in brain.env.board} == {id(u) for u in original}
+    assert [u.spec.name for u in brain.env.bench] == ["银灰"]
+    assert brain.env.shop[0].bought
+    assert not device.swipes and not device.clicks
+
+
+@pytest.mark.parametrize("block", ["board", "bench", "pending", "incomplete", "uncertain", "overflow"])
+def test_realign_live_shop_never_rebuilds_partial_or_locked_rosters(game, block):
+    from env import UnitInst, BENCH_CAPACITY
+    ctrl, brain, _ = game
+    env = brain.env
+    env.board = [UnitInst(env.catalog.operators["银灰"], elite=False)]
+    env.bench = [UnitInst(env.catalog.operators["伊桑"], elite=False)]
+    ctrl.board_unit_records = {(1, 2): "伊桑"}
+    if block in ("board", "bench"):
+        brain._override_locked_fields.add(block)
+    elif block == "pending":
+        ctrl._pending_board_merges["伊桑"] = ((1, 2), (2, 2))
+    elif block == "incomplete":
+        ctrl.occupied_board_cells = {(1, 2), (2, 2)}
+    elif block == "uncertain":
+        ctrl.board_unit_meta[(1, 2)] = {"name": "伊桑", "uncertain": True}
+    elif block == "overflow":
+        env.board.append(UnitInst(env.catalog.operators["地灵"], elite=False))
+        env.bench.extend(UnitInst(env.catalog.operators["角峰"], elite=False) for _ in range(BENCH_CAPACITY - 1))
+    before = (list(env.board), list(env.bench))
+    assert not ctrl._realign_live_shop_roster(brain, screen(remaining_deploy=None))
+    assert (env.board, env.bench) == before
+
+
+def test_live_shop_realign_preserves_both_elite_and_ordinary_copy(game):
+    from env import UnitInst
+    ctrl, brain, _ = game
+    op = brain.env.catalog.operators["慕斯"]
+    normal, elite = UnitInst(op, elite=False), UnitInst(op, elite=True)
+    brain.env.board, brain.env.bench = [normal], [elite]
+    ctrl.board_unit_records = {(2, 1): "慕斯"}
+    ctrl.board_unit_meta[(2, 1)] = {"name": "慕斯", "elite": True}
+    assert ctrl._realign_live_shop_roster(brain, screen(remaining_deploy=None))
+    assert brain.env.board[0] is elite and elite.elite
+    assert brain.env.bench[0] is normal and not normal.elite
+
+
+def test_reconcile_does_not_mask_touch_failure(game):
+    from agent.actions import InputChannelError
+    from agent.geometry import PixelPoint
+
+    ctrl, brain, device = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "click_inspect_uncertain": True})
+    ctrl.vision.read_equip_replace_cancel = Mock(return_value=PixelPoint(1220, 180))
+    actor = Mock(w=1280, h=720)
+    actor.click.side_effect = InputChannelError("连接中断")
+    with pytest.raises(InputChannelError, match="连接中断"):
+        ctrl._self_heal_alphaark_state(None, device, actor, brain, 1.0, set(), 11, reason="回核", heal_idx=1)
+    actor.click.assert_called_once()
+
+
+@pytest.mark.parametrize("confirmed_hand", [True, False])
+def test_stale_board_seller_never_drags_anonymous_slot_and_replans(game, monkeypatch, confirmed_hand):
+    from env import UnitInst
+    ctrl, brain, device = game
+    brain.begin_rest_turn(11)
+    env = brain.env
+    env.bench = [UnitInst(env.catalog.operators["慕斯"], elite=False)]
+    env.board = [UnitInst(env.catalog.operators["银灰"], elite=False)]
+    ctrl.board_unit_records = {(2, 2): "慕斯"}
+    ctrl.occupied_board_cells = {(2, 2)}
+    if confirmed_hand:
+        ctrl.live_bench_slots = [(7, "银灰")]
+        ctrl.live_bench_meta = {7: {"name": "银灰", "elite": False, "equips": []}}
+    ctrl.vision.detect_occupied_bench_slots.return_value = [7]
+    ctrl.vision.read_state = Mock(return_value=screen(
+        round_num=11, money=5, remaining_deploy=env.deploy_cap-1, shop_cards={},
+    ))
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    before = []
+    def decide():
+        before.append(([u.spec.name for u in env.bench], bool(env.action_mask()[ACT_SELL_START])))
+        return (ACT_SELL_START if len(before) == 1 else ACT_END_TURTLE, 1.0)
+    brain.predict_action = decide
+    sold = Mock()
+    monkeypatch.setattr(NativeMaaActions, "sell_bench_unit", sold)
+    ctrl.execute_rest_turn(None, device, {**CFG, "auto_ready": False, "max_actions_per_round": 2})
+    sold.assert_not_called()
+    assert before[0][0] == ["慕斯"]
+    assert before[1] == (["银灰"], True)
+
+
+def test_bench_sale_keeps_identical_field_copy_and_other_bench_units(game):
+    from env import UnitInst
+    ctrl, brain, _ = game
+    normal = UnitInst(brain.env.catalog.operators["慕斯"], elite=False)
+    elite = UnitInst(normal.spec, elite=True)
+    spare = UnitInst(normal.spec, elite=False)
+    brain.env.board = [normal]
+    brain.env.bench = [spare, elite]
+    ctrl.live_bench_slots = [(2, "慕斯"), (8, "慕斯")]
+    ctrl.live_bench_meta = {2: {"elite": True}, 8: {"elite": False}}
+    ctrl._record_bench_sale(brain, 2, "慕斯")
+    assert len(brain.env.board) == 1 and brain.env.board[0] is normal
+    assert len(brain.env.bench) == 1 and brain.env.bench[0] is spare
+    assert ctrl.live_bench_slots == [(8, "慕斯")]
+    ctrl._record_bench_sale(brain, 8, "慕斯")
+    assert not brain.env.bench
+    assert len(brain.env.board) == 1 and brain.env.board[0] is normal
+    assert not brain.remove_shadow_unit("慕斯", from_bench=True)
+
+
+@pytest.mark.parametrize("meta", [{"uncertain": True}, {"name": "银灰"}])
+def test_full_bench_does_not_sell_unnamed_or_uncertain_cards(game, meta):
+    ctrl, brain, _ = game
+    assert ctrl._choose_bench_sale(brain, [2, 3, 7], "rule:auto") is None
+    ctrl.live_bench_slots = [(2, "慕斯")]
+    ctrl.live_bench_meta = {2: meta}
+    assert ctrl._choose_bench_sale(brain, [2, 3, 7], "rule:auto") is None
+
+
+@pytest.mark.parametrize("case", ["missing", "ad", "next_round", "found", "unknown", "ethan", "elite_mismatch", "pause", "command"])
+def test_full_hand_never_guesses_slot_and_rescans_before_selling(game, monkeypatch, case, capsys):
+    from env import UnitInst
+    ctrl, brain, device = game
+    brain.begin_rest_turn(11)
+    env = brain.env
+    target = "伊桑" if case == "ethan" else "慕斯"
+    env.bench = [UnitInst(env.catalog.operators[target], elite=False)]
+    env.board = []
+    st = screen(round_num=11, hand_full=True, remaining_deploy=env.deploy_cap, shop_cards={})
+    ctrl._recover_missing_roster = Mock(return_value=False)
+    if case != "unknown":
+        ctrl.live_bench_slots = [(7, "慕斯")]
+        ctrl.live_bench_meta = {7: {"name": "慕斯", "elite": case == "elite_mismatch", "equips": []}}
+    def read_phase(*a, **kw):
+        if kw.get("controls_only"):
+            if case == "ad":
+                return screen(is_rest_phase=False, round_num=None)
+            if case == "next_round":
+                return screen(round_num=12)
+        return st
+    ctrl.vision.read_state = Mock(side_effect=read_phase)
+    scans = iter([[], [7]])
+    read_control = ctrl.read_manual_control
+    def scan(*a, **kw):
+        # 初次观测独立于决策后的卖牌复核。
+        if not brain.predict_action.called or case == "missing":
+            return []
+        slots = [7] if case == "pause" else next(scans, [7])
+        if slots and case in ("pause", "command"):
+            pending = dict(read_control(), paused=case == "pause", pending_commands=int(case == "command"))
+            # 手动接管可能在识别整备区时到达，下一次读取就应该阻止卖牌。
+            once = [pending]
+            ctrl.read_manual_control = lambda: once.pop() if once else read_control()
+        return slots
+
+    ctrl._scan_bench_slots_safe = Mock(side_effect=scan)
+    decisions = iter([ACT_SELL_START, ACT_END_TURTLE])
+    brain.predict_action = Mock(side_effect=lambda: (next(decisions, ACT_END_TURTLE), 1.0))
+    sold = Mock()
+    monkeypatch.setattr(NativeMaaActions, "sell_bench_unit", sold)
+    ctrl.execute_rest_turn(None, device, {**CFG, "auto_ready": False, "max_actions_per_round": 2})
+    if case == "found":
+        assert sold.call_count == 1 and sold.call_args.args[0] == 7
+    else:
+        sold.assert_not_called()
+    if case == "ethan":
+        assert "[伊桑安全跳过]" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("step", ["dialog", "wheel"])
+def test_force_recovery_stops_after_frame_resize(game, step):
+    from agent.geometry import PixelPoint
+    ctrl, _, device = game
+    actor = NativeMaaActions(device, ctrl.geo, 1280, 720, prefer_hotkeys=False)
+    smaller = np.zeros((540, 960, 3), np.uint8)
+    device.on_screencap = lambda d: setattr(d, "image", smaller)
+    if step == "dialog":
+        ctrl.vision.read_ready_confirm_dialog = Mock(return_value=PixelPoint(720, 345))
+        ctrl._submit_ready(object(), device, actor, 11, verify_exit=True)
+        ctrl.vision.read_ready_confirm_dialog.assert_not_called()
+        assert device.clicks == [(1200, 103)]
+    else:
+        ctrl.vision.read_equip_replace_cancel = Mock(return_value=PixelPoint(420, 415))
+        ctrl.vision.read_facing_cancel = Mock(return_value=PixelPoint(505, 227))
+        ctrl._clear_screen_overlays_for_force_continue(None, device, actor, device.image)
+        ctrl.vision.read_facing_cancel.assert_not_called()
+        assert device.clicks == [(420, 415)]
+
+
+@pytest.mark.parametrize("case", ["ad", "empty", "changed", "valid", "valid_toggle_off", "unknown"])
+def test_force_recovery_manual_skip_uses_fresh_board(force_recovery, case):
+    ctrl, brain, device = force_recovery
+    ctrl._unattended = False
+    ctrl._write_manual_control({
+        **ctrl.read_manual_control(), "force_continue": case != "valid_toggle_off",
+        "pending_commands": [{"cmd": "force_continue_now", "skip_to_ready": True}],
+    })
+    if case == "unknown":
+        ctrl._last_observed_ocr_round = None
+    def verify(*a, **kw):
+        return screen(
+            round_num=12 if case == "changed" and ctrl.vision.read_state.call_count > 1 else 11,
+            is_rest_phase=case != "ad", raw_ready="准备就绪",
+            remaining_deploy=brain.env.deploy_cap if case == "empty" else 0,
+        )
+    ctrl.vision.read_state = Mock(side_effect=verify)
+    result = ctrl._run_manual_control(None, device, CFG)
+    submitted = case in ("valid", "valid_toggle_off")
+    assert result["clicked_ready"] is submitted
+    assert ctrl._submit_ready.call_count == int(submitted)
+    if submitted:
+        assert ctrl.vision.read_state.call_count >= 2
+    assert not ctrl._unattended
+    assert ctrl.read_manual_control()["force_continue"] is (case != "valid_toggle_off")

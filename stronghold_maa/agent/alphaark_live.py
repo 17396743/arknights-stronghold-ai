@@ -5,7 +5,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .alphaark_policy import AlphaArkBrain, AlphaArkPriceMismatch, Choice, Seat
+from .actions import AutoInputStopped, InputChannelError
+from .alphaark_policy import AlphaArkBrain, AlphaArkOfferFull, AlphaArkPriceMismatch, Choice, Seat
 from .alphaark_runtime import AlphaArkError
 from .board_swap import select_next_board_reposition_move
 from .main import (
@@ -579,6 +580,8 @@ class AlphaArkTurn:
                         fresh = o.read_live_state(
                             self.context, img_now, read_shop=False, controls_only=True, k=self.k,
                         )
+                    except (AutoInputStopped, InputChannelError):
+                        raise
                     except Exception:
                         break
                     if fresh is None:
@@ -599,6 +602,86 @@ class AlphaArkTurn:
         self._unreadable.clear()
         self._resolved.clear()
         self.deployment = None
+
+    def _promo_frame(self):
+        """晋升腾位只认同一回合、同一批免费牌和实际满员的整备区。"""
+        o, st = self.owner, self.st
+        self.check()
+        o._check_recovery_input()
+        o._check_auto_input("click_inspect_uncertain")
+        img = self.frame()
+        fresh = o.vision.read_state(self.context, img, read_shop=True, k=self.k)
+        if (not fresh.is_rest_phase or fresh.is_ready or fresh.is_battle or not fresh.in_promo_pick
+                or not fresh.hand_full or fresh.money is None or fresh.money != st.money
+                or o._state_round_token(fresh) != o._state_round_token(st)
+                or fresh.shop_layout_conflict or fresh.uncertain_shop_slots
+                or self._shop_sig(fresh) != self._shop_sig(st)
+                or not 1 <= len(fresh.shop_cards) <= 3
+                or any(c.kind != "operator" or c.bought or c.uncertain or c.price != 0
+                       or c.tap_point != st.shop_cards[i].tap_point for i, c in fresh.shop_cards.items())
+                or o.vision.has_detail_panel(img) or o.vision.is_sell_overlay_visible(self.context, img)
+                or set(o.vision.detect_occupied_bench_slots(img, k=self.k)) != set(range(10))):
+            raise _UnconfirmedShopAction("晋升牌面、回合或整备区已变化，未卖牌")
+        return img
+
+    def _free_promo_slot(self, seat, blocked):
+        o, st = self.owner, self.st
+        rnd = o._state_round_token(st)
+        if (rnd is None or o._alpha_offer_sale_round == rnd or not o._is_force_continue()
+                or {"money", "shop", "bench"} & self.locked):
+            raise _UnconfirmedShopAction("晋升未确认可腾位，请手动处理，未重复出售")
+        if not seat.state["bench"] or (not seat.state["board"] and st.remaining_deploy == 0):
+            raise AlphaArkError("晋升满员，先核对当前场上和整备区名单")
+        plan = self.brain.promo_bench_sale(seat, st, locked=self.locked, blocked=blocked)
+        if plan is None:
+            raise _UnconfirmedShopAction("晋升满员，没有可安全出售并换取免费卡的整备干员")
+        piece, pick = plan
+        slot, name = piece["slot"], piece["name"]
+        if (slot in o.live_bench_summon_slots or (slot, name) not in o.live_bench_slots
+                or o.live_bench_meta.get(slot, {}).get("uncertain")):
+            raise _UnconfirmedShopAction("晋升腾位目标身份不可靠，未出售")
+        img = self._promo_frame()
+        rd = o.inspect_point_via_detail(
+            self.context, self.controller, self.actor, self._point(piece),
+            expected_kind="operator", before_image=img, shop_expanded=True,
+            label=f"晋升腾位整备#{slot}",
+        )
+        if (rd is None or rd.kind != "operator" or rd.name != name or rd.panel_opened is False
+                or rd.confidence < 0.80 or rd.elite is None or rd.elite or rd.equips):
+            raise AlphaArkError(f"晋升腾位整备#{slot}「{name}」身份、精锐或装备未确认，未出售")
+        self._promo_frame()
+        self.check()
+        o._check_recovery_input()
+        # 在触控前记下本次尝试。即使响应超时或控制器重建 AlphaArkTurn，也不能再卖一名。
+        o._alpha_offer_sale_round = rnd
+        _safe_print(f"  [晋升腾位] R{rnd} 原版模型预演可{pick.label}，先卖整备#{slot}「{name}」")
+        self.actor.sell_bench_unit(slot, shop_expanded=True)
+        expected = set(range(10)) - {slot}
+        last_balance = None
+        for _ in range(6):
+            self.actor._sleep(180)
+            frame = self.frame()
+            now = o.vision.read_state(self.context, frame, read_shop=False, controls_only=True, k=self.k)
+            if (now.is_battle or now.is_ready or o._state_round_token(now) not in (rnd, None)):
+                break
+            if (not now.is_rest_phase or o._state_round_token(now) != rnd
+                    or set(o.vision.detect_occupied_bench_slots(frame, k=self.k)) != expected):
+                last_balance = None
+                continue
+            balance = o.vision.read_money(self.context, frame, k=self.k)
+            if balance is not None and balance > st.money and balance == last_balance:
+                self.check()
+                o._consume_bench_slot(slot)
+                o._last_detected_bench_occ = sorted(expected)
+                o._rebuild_unit_equipped_items(name)
+                self.brain.record("sell", uid=piece["uid"], dest=None)
+                self._unreadable.clear()
+                self.actions.append(f"晋升腾位 · 卖出整备 #{slot}「{name}」")
+                _safe_print(f"  [晋升腾位确认] 整备#{slot} 已空，余额 {st.money} → {balance}，重新读取晋升牌")
+                return Step(money=balance)
+            last_balance = balance
+        o._pause_control()
+        raise _UnconfirmedShopAction(f"晋升腾位整备#{slot} 出售结果不明，已暂停，未重试")
 
     def step(self, actor, st, img, locked, blocked, map_id, same_rest, *, preview=False):
         self.actor, self.st, self.locked = actor, st, set(locked)
@@ -626,6 +709,13 @@ class AlphaArkTurn:
             brain.sync_live_state(st, map_id=None if "map_id" in locked else map_id)
         except Exception:
             pass
+        # 满员时查不出名字的槽也不能当作空位。以真实画面核对，不能靠满员横幅猜十个槽。
+        full_offer = bool(not preview and st.in_promo_pick and st.hand_full and "bench" not in locked)
+        if full_offer:
+            visible = set(o.vision.detect_occupied_bench_slots(img, k=self.k))
+            if visible != set(range(10)):
+                raise AlphaArkError("免费晋升满员与整备区识别不一致，重新核对")
+            o._last_detected_bench_occ = sorted(visible)
         seat = brain.observe(o, st, locked, map_id=map_id)
         if not preview and self._resolve_unread(seat):
             return Step()
@@ -677,6 +767,10 @@ class AlphaArkTurn:
             choice = brain.decide(seat, st, locked=locked, blocked=decision_blocked,
                                   auto_equip=o.read_manual_control()["auto_equip"],
                                   rejected_equips=effective_rejected)
+        except AlphaArkOfferFull:
+            if not full_offer or not o._is_force_continue():
+                raise
+            return self._free_promo_slot(seat, decision_blocked)
         except AlphaArkPriceMismatch as exc:
             if preview:
                 raise
@@ -828,6 +922,7 @@ class AlphaArkTurn:
         self._unreadable.clear()
         self.actions.append(choice.label)
         if st.in_promo_pick:
+            o._alpha_offer_sale_round = None
             self._last_offer = self._shop_sig(st)
         self._snapshot("AlphaArk 成交 · " + choice.label)
         return Step(bought_operator=purchase.operator, money=st.money-price if receipt.debit else None)
@@ -971,6 +1066,8 @@ class AlphaArkTurn:
         # If only the second stable frame or a delayed deployment counter
         # is missing at the normal limit, allow at most two more read-only frames.
         checks = valid_frames = 0
+        stale_count = None
+        checked_neighbour = False
         while checks < 6 or (
             checks < 8 and valid_frames <= 1
             and (previous is not None or last_fail_reason.startswith("rem_deploy_mismatch"))
@@ -1079,6 +1176,35 @@ class AlphaArkTurn:
                 if rem_now is None or self.st.remaining_deploy is None or rem_now != self.st.remaining_deploy + 1:
                     ok = False
                     last_fail_reason = f"rem_deploy_mismatch({self.st.remaining_deploy}->{rem_now})"
+                    # 满手牌时 HUD 偶尔保留旧人口直到详情页开合。仅当卖款与棋盘连续两帧一致，
+                    # 核对一次挡住原格的相邻干员。仍须等人口 +1、两帧稳定，再核对原格为空。
+                    neighbour = (src[0], src[1] + 1)
+                    if (sale and not checked_neighbour and checks <= 5 and hand == after == set(range(10))
+                            and self.st.hand_full and rem_now == self.st.remaining_deploy == 0
+                            and neighbour in visible and neighbour in o.board_unit_records
+                            and neighbour not in o.summon_board_cells
+                            and not o.board_unit_meta.get(neighbour, {}).get("uncertain")
+                            and rem_st.is_rest_phase and not rem_st.is_ready and not rem_st.is_battle
+                            and not rem_st.in_promo_pick and rem_st.shop_expanded
+                            and o._state_round_token(self.st) is not None
+                            and o._state_round_token(rem_st) == o._state_round_token(self.st)):
+                        key = (balance, frozenset(visible))
+                        if stale_count == (checks - 1, key):
+                            self.check()
+                            o._check_auto_input("click_inspect_uncertain")
+                            checked_neighbour = True
+                            target = o.geo.board_cell_point(*neighbour, a.w, a.h, shop_expanded=True)
+                            detail = o.inspect_point_via_detail(
+                                self.context, self.controller, a, target, expected_kind="operator",
+                                before_image=img, shop_expanded=True, label=f"离场相邻格核对{neighbour}",
+                                avoid_cells=last_visible | o.occupied_board_cells,
+                            )
+                            if (detail is None or detail.kind != "operator" or detail.panel_opened is False
+                                    or detail.name != o.board_unit_records[neighbour] or detail.confidence < 0.80):
+                                raise AlphaArkError("离场相邻格身份不符，已停止核验，未重复出售")
+                            self.check()
+                            _safe_print(f"  [离场复核] 已确认相邻格{neighbour}「{detail.name}」，重读部署名额")
+                        stale_count = (checks, key)
             obs_key = (after_eff, frozenset(visible) if src is not None else None, below_overlap, balance if sale else None)
             if ok and previous == obs_key:
                 need_below_verify = below_overlap
@@ -1314,12 +1440,12 @@ class AlphaArkTurn:
         after_img,
         pre_normal_board: list[tuple[int, int]],
         pre_normal_bench: list[int],
-    ) -> None:
+    ) -> set[tuple[int, int]]:
         """精锐博士投影或拟态物质(持有>=2名初始副本触发三合一)消耗后，按实机详情等级同步精锐状态与消失整备槽。"""
         o = self.owner
         op_name = tgt.get("name")
         if not op_name:
-            return
+            return set()
         is_instant_promo = (item_name == "博士投影" and bool(eq.get("elite")))
         is_mimic_merge = (
             item_name == "拟态物质"
@@ -1371,6 +1497,8 @@ class AlphaArkTurn:
                         _safe_print(
                             f"  [神器合精锐同步] {item_name} 后实机确认 {loc_kind}={loc_key}「{op_name}」已晋升精锐({lv_s})"
                         )
+        except (AutoInputStopped, InputChannelError):
+            raise
         except Exception:
             pass
         return verified_board_cells

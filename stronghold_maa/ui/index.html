@@ -58,7 +58,7 @@
               <button class="mode-opt active" data-mode="check" onclick="selectMode('check')"><i data-icon="scan"></i><b>画面自检</b><small>仅识别</small></button>
               <button class="mode-opt" data-mode="dry" onclick="selectMode('dry')"><i data-icon="eye"></i><b>演练预览</b><small>推演下一步</small></button>
               <button class="mode-opt" data-mode="single" onclick="selectMode('single')"><i data-icon="step"></i><b>单回合辅助</b><small>就绪前暂停</small></button>
-              <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>异常时暂停</small></button>
+              <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>遇障强制继续</small></button>
               <button class="mode-opt" data-mode="advisor" onclick="selectMode('advisor')"><i data-icon="radar"></i><b>手操监听</b><small>仅提供预测和建议</small></button>
             </div>
 
@@ -331,7 +331,7 @@
         </div>
         <div class="toggles inline">
           <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停等我纠正</label>
-          <label><input type="checkbox" id="chkForceContinue" onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
+          <label title="先清理遮挡并重试。同回合再次遇障时，核实画面、回合和就绪按钮后才可跳过剩余操作。手动暂停仍然有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
           <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
           <label><input type="checkbox" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" /> 自动选奖励与悬赏</label>
           <label><input type="checkbox" id="chkAutoPickStrategy" checked onchange="updateManualSetting({auto_pick_strategy: this.checked})" /> 自动识图选开局策略 (2/3)</label>
@@ -568,8 +568,9 @@
         </div>
         <div class="field">
           <select id="selDevice" aria-label="通道优先" onchange="scanDevices()">
-            <option value="auto">自动（优先 ADB / MuMu）</option>
-            <option value="adb">仅 ADB / 模拟器</option>
+            <option value="auto">自动（MuMu 优先增强）</option>
+            <option value="adb">仅模拟器（MuMu 优先增强）</option>
+            <option value="adb-native">原生 ADB（兼容模式）</option>
             <option value="ldplayer9">雷电 9（增强截图）</option>
             <option value="adb-generic">通用 ADB（安卓模拟器）</option>
             <option value="win32">仅 PC 官服 Win32 窗口</option>

@@ -101,6 +101,10 @@ _ACT_AUTOCHESS_PREFIX_RE = re.compile(r"^act\d+autochess_", re.IGNORECASE)
 _MAP_ID_CANDIDATE_RE = re.compile(r"^m\d+$", re.IGNORECASE)
 
 
+class AlphaArkOfferFull(AlphaArkError):
+    """满员时模型只能跳过，但实机没有跳过按钮。"""
+
+
 class AlphaArkPriceMismatch(AlphaArkError):
     reason_code = "shop_price_conflict"
 
@@ -1912,4 +1916,44 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 phase=result["phase"], tokens=result["tokens"], engine=ID,
             )
             return choice
+        if (seat.state["promo"] and st.hand_full and result["ranked"]
+                and all(row["kind"] == "skipOffer" for row in result["ranked"])):
+            raise AlphaArkOfferFull("免费晋升时整备区已满，模型仅返回跳过选卡")
         raise AlphaArkError("没有可安全执行的原版候选动作。" + " / ".join(reasons))
+
+    def promo_bench_sale(self, seat, st, *, locked, blocked):
+        """只预演一笔整备出售。先确认腾位后有合法的免费选项，绝不按旧卡号直接买。"""
+        q = seat.state
+        if (not q["promo"] or not st.hand_full or not seat.slots
+                or {"bench", "shop", "money"} & set(locked) or self.custom_preset
+                or len(q["bench"]) + len(q["unknown_bench"]) != 10):
+            return None
+        # 晋升模型在满员时没有卖牌动作。单独对当前名单做一次经济排序，屏蔽整个商店。
+        economy = dict(q, promo=False, shop=[], width=6 if q["level"] >= 4 else 4 if q["level"] == 1 else 5)
+        if self.variant == STABLE_ID and STABLE_NO_LINK:
+            economy["no_link"] = True
+        ranked = self.runner.request("rank", economy)
+        if ranked.get("phase") != "econ":
+            return None
+        bench = {p["uid"]: p for p in q["bench"]}
+        for row in ranked["ranked"]:
+            piece = bench.get(row.get("uid"))
+            if (row["kind"] != "sell" or not piece or piece["elite"] or piece["items"]
+                    or piece["name"] == "伊桑"):
+                continue
+            # 伊桑离场会再补一张牌。场上、未知、召唤物、精锐和带装干员均不能用于腾位。
+            after = dict(q, bench=[p for p in q["bench"] if p["uid"] != piece["uid"]])
+            offers = self.runner.request("rank", after)
+            if offers.get("phase") != "offer":
+                return None
+            for option in offers["ranked"]:
+                if option["kind"] != "offer" or option.get("idx") not in seat.slots:
+                    continue
+                pick = self._candidate(option, seat, st, set(locked), blocked, False)
+                if isinstance(pick, Choice):
+                    card = st.shop_cards[pick.slot]
+                    if card.kind == "operator" and card.price == 0 and not card.uncertain and not card.bought:
+                        return piece, pick
+            # 同一组晋升卡不可选时不能继续尝试牺牲其他干员。
+            break
+        return None

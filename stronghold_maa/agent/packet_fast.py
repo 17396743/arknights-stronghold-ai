@@ -28,6 +28,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from .actions import AutoInputStopped, InputChannelError
 from .board_swap import select_next_board_reposition_move
 from .alphaark_sim_rerank import format_layout_rerank_note
 from .geometry import PixelPoint, shop_upgrade_center
@@ -2358,6 +2359,8 @@ class PacketFastController:
                 self.actor.click(PixelPoint(cancel_pt[0], cancel_pt[1]), "点击取消选朝向")
                 self._last_probe_cancel_btn = None
                 time.sleep(0.34)
+            except (AutoInputStopped, InputChannelError):
+                raise
             except Exception:
                 pass
             return True
@@ -2381,6 +2384,8 @@ class PacketFastController:
                 elif hasattr(self.actor, "dismiss_detail"):
                     self.actor.dismiss_detail()
                     time.sleep(0.28)
+        except (AutoInputStopped, InputChannelError):
+            raise
         except Exception:
             pass
         return True
@@ -2419,6 +2424,8 @@ class PacketFastController:
                             "收起商店",
                         )
                         time.sleep(0.45)
+            except (AutoInputStopped, InputChannelError):
+                raise
             except Exception:
                 pass
         st.shop_expanded = False
@@ -2561,6 +2568,8 @@ class PacketFastController:
                     p0, aim_end = geo.facing_aim_segment(fc, fr, fdir, w_cur, h_cur)
                     self.actor.aim_on_tile(p0, aim_end, label=f"补滑朝向:{action_label}")
                     self.trace.actions_executed += 1
+                except (AutoInputStopped, InputChannelError):
+                    raise
                 except Exception:
                     pass
                 if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event,
@@ -2616,6 +2625,8 @@ class PacketFastController:
                                 time.sleep(0.20)
                             else:
                                 time.sleep(0.22)
+                    except (AutoInputStopped, InputChannelError):
+                        raise
                     except Exception:
                         pass
             elif on_status is not None:
