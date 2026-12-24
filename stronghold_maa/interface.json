@@ -57,7 +57,8 @@
         "ONNX 决策模式",
         "买卖牌操作模式",
         "执行模式",
-        "自动点击准备就绪"
+        "自动点击准备就绪",
+        "信息来源"
       ],
       "doc": "自动监测每回合休整期 → 原生高速识图 + 满手牌防呆 → 本地 ONNX 模型或纯规则引擎决策 → MAA 原生触控/快捷键完成买卡、升本、刷店、卖牌、穿装备与逐格部署定朝向（适配 2.8.01）。"
     },
@@ -68,7 +69,8 @@
         "决策大脑",
         "ONNX 决策模式",
         "买卖牌操作模式",
-        "执行模式"
+        "执行模式",
+        "信息来源"
       ],
       "doc": "仅接管当前这一个休整回合，买牌、穿装并把阵型摆好后自动停止，交由博士人工复核后手动点就绪。"
     },
@@ -355,6 +357,42 @@
             "Stronghold_ExecuteRestTurn": {
               "custom_action_param": {
                 "auto_ready": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "信息来源": {
+      "type": "select",
+      "default_case": "纯视觉识别（原行为，不使用抓包）",
+      "cases": [
+        {
+          "name": "纯视觉识别（原行为，不使用抓包）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "info_source": "vision"
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "info_source": "vision"
+              }
+            }
+          }
+        },
+        {
+          "name": "Node.js 抓包（实验，异常回退视觉）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "info_source": "packet"
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "info_source": "packet"
               }
             }
           }

@@ -41,6 +41,19 @@ class PixelPoint:
     y: int
 
 
+def shop_upgrade_center(geo: Any, slots: int, w: int, h: int, *, k: float = 1.0,
+                        theme: str = "terminal") -> tuple[int, int]:
+    """The upgrade card is immediately left of the full, right-aligned shelf."""
+    if slots not in (4, 5, 6):
+        raise ValueError("unsupported shop capacity")
+    first = geo.shop_card_rect(6 - slots, w, h, k=k, theme=theme)
+    x = int(round(first.center.x - first.w * 192.0 / 208.0))
+    y = int(round(first.center.y))
+    if not (0 <= x < first.x and x < w and 0 <= y < h):
+        raise ValueError("upgrade card outside the viewport")
+    return x, y
+
+
 @dataclass(frozen=True)
 class PixelRect:
     x: int
@@ -195,6 +208,7 @@ class StrongholdGeometry:
         # 自动黑边检测缓存：(frame_w, frame_h, vx, vy, vw, vh)
         self._auto_vp_cache: tuple[int, int, int, int, int, int] | None = None
         self._shifted_hand_frame: tuple[int, int] | None = None
+        self._mirrored_board_frame: tuple[int, int] | None = None
 
     def get_roi_config(self) -> dict[str, Any]:
         if self._manual_roi_cfg is not None:
@@ -207,12 +221,14 @@ class StrongholdGeometry:
         """在内存中覆盖 ROI 配置（传入 None 则恢复跟随磁盘 presets/roi_overrides.json）。"""
         if raw_cfg is None:
             self._shifted_hand_frame = None
+            self._mirrored_board_frame = None
             self._manual_roi_cfg = None
             return self.get_roi_config()
         norm, err = normalize_and_validate_roi_config(raw_cfg)
         if err is not None or norm is None:
             raise ValueError(err or "非法 ROI 配置")
         self._shifted_hand_frame = None
+        self._mirrored_board_frame = None
         self._manual_roi_cfg = norm
         return norm
 
@@ -224,14 +240,79 @@ class StrongholdGeometry:
         h = max(1, min(fh - y, int(vh)))
         self._auto_vp_cache = (fw, fh, x, y, w, h)
         self._shifted_hand_frame = None
+        self._mirrored_board_frame = None
 
     def clear_active_viewport(self) -> None:
         self._auto_vp_cache = None
         self._shifted_hand_frame = None
+        self._mirrored_board_frame = None
 
     def bench_shifted_right(self, w: int, h: int) -> bool:
         """当前展开态镜头是否右移半格，导致第 9 格右半边被冻结按钮遮挡。"""
         return self._shifted_hand_frame == (w, h)
+
+    def board_mirrored(self, w: int, h: int) -> bool:
+        """当前帧是否为联机首领战右侧镜像棋盘（Boss 在画面左侧，棋盘与装备格绕整备中心 x=2.0 水平镜像，整备区不镜像）。"""
+        return self._mirrored_board_frame == (w, h)
+
+    @staticmethod
+    def _board_mirrored_left_boss(image: np.ndarray, vx: int, vy: int, vw: int, vh: int) -> bool:
+        """
+        零 OCR 检测联机首领战右侧镜像布局（<1ms）：
+        当玩家被分配至 Boss 右侧战场时，Boss 本体及其细长红色血条位于画面左侧（x ∈ [4%, 32%]，
+        y ∈ [30%, 62%]，单行连续红条宽度 >= 8.5% 视口宽且纵向连续高度 2..20px@720p），
+        而右侧对称区域无更长红条。
+        """
+        if image.ndim != 3 or image.shape[2] < 3 or image.dtype != np.uint8 or vw < 160 or vh < 90:
+            return False
+
+        def _scan_bar(x_frac_0: float, x_frac_1: float) -> tuple[int, int]:
+            x0 = vx + int(vw * x_frac_0)
+            x1 = vx + int(vw * x_frac_1)
+            y0 = vy + int(vh * 0.30)
+            y1 = vy + int(vh * 0.62)
+            roi = image[y0:y1, x0:x1, :3]
+            if roi.size == 0:
+                return 0, 0
+            b = roi[:, :, 0]
+            g = roi[:, :, 1]
+            r = roi[:, :, 2]
+            gb_max = np.maximum(g, b).astype(np.int16)
+            red = ((r >= 130) & (g <= 75) & (b <= 75) & (r.astype(np.int16) - gb_max >= 80)).astype(np.uint8)
+            k = max(3, int(round(3.0 * vw / 1280.0)))
+            bridged = cv2.morphologyEx(red, cv2.MORPH_CLOSE, np.ones((1, k), dtype=np.uint8))
+            min_w = max(20, int(round(vw * 0.085)))
+            row_sums = bridged.sum(axis=1)
+            best_run = 0
+            cur_streak = 0
+            max_streak = 0
+            for r_idx in range(bridged.shape[0]):
+                if int(row_sums[r_idx]) < min_w:
+                    cur_streak = 0
+                    continue
+                row = bridged[r_idx]
+                padded = np.concatenate(([0], row, [0]))
+                diffs = np.diff(padded.astype(np.int8))
+                starts = np.nonzero(diffs == 1)[0]
+                ends = np.nonzero(diffs == -1)[0]
+                mx = int((ends - starts).max()) if len(starts) else 0
+                if mx >= min_w:
+                    cur_streak += 1
+                    if cur_streak > max_streak:
+                        max_streak = cur_streak
+                    if mx > best_run:
+                        best_run = mx
+                else:
+                    cur_streak = 0
+            return best_run, max_streak
+
+        left_run, left_h = _scan_bar(0.04, 0.32)
+        min_bar_w = max(20, int(round(vw * 0.085)))
+        max_bar_h = max(14, int(round(22.0 * vh / 720.0)))
+        if left_run < min_bar_w or not (2 <= left_h <= max_bar_h):
+            return False
+        right_run, _right_h = _scan_bar(0.66, 0.96)
+        return right_run < int(left_run * 0.6)
 
     @staticmethod
     def _hand_shifted_right(image: np.ndarray, hand: PixelRect) -> bool:
@@ -305,6 +386,7 @@ class StrongholdGeometry:
     def update_viewport_from_image(self, image: Any, *, k: float = 1.0) -> tuple[int, int, int, int]:
         """从实机截图刷新自动黑边视口缓存，并返回最终生效的 (vx, vy, vw, vh)。"""
         self._shifted_hand_frame = None
+        self._mirrored_board_frame = None
         if not isinstance(image, np.ndarray) or image.ndim < 2 or not image.size:
             return (0, 0, 1280, 720)
         h, w = image.shape[:2]
@@ -316,10 +398,14 @@ class StrongholdGeometry:
                 det = (0, 0, w, h)
             if det is not None:
                 self.set_active_viewport(w, h, *det)
-        if (not (cfg.get("rois") or {}).get("hand_area")
+        vx, vy, vw, vh = self.resolve_viewport(w, h)
+        if self._board_mirrored_left_boss(image, vx, vy, vw, vh):
+            # 联机首领战右侧镜像棋盘：Boss 在左侧、整备区保持原位不右移、棋盘与装备区绕 x=2.0 水平镜像
+            self._mirrored_board_frame = (w, h)
+        elif (not (cfg.get("rois") or {}).get("hand_area")
                 and self._hand_shifted_right(image, self.roi_hand_area(w, h, k))):
             self._shifted_hand_frame = (w, h)
-        return self.resolve_viewport(w, h)
+        return (vx, vy, vw, vh)
 
     def resolve_viewport(self, width: int, height: int, *, ignore_overrides: bool = False) -> tuple[int, int, int, int]:
         """解析当前帧的有效 16:9 游戏视口 (vx, vy, vw, vh)。标准 16:9 无覆盖时恒返回 (0, 0, width, height)。"""
@@ -363,15 +449,36 @@ class StrongholdGeometry:
             return 0.5
         return 0.0
 
+    def _map_board_x(
+        self,
+        x: float,
+        w: int,
+        h: int,
+        *,
+        shop_expanded: bool,
+        ignore_override: bool = False,
+    ) -> float:
+        """
+        将规范化棋盘/装备世界坐标 x 映射为当前投影坐标：
+          - 联机首领战右侧镜像棋盘（Boss 在左侧）：整个 3D 棋盘与第 4 行装备区绕整备中心 x=2.0 水平镜像（x' = 4.0 - x）；
+          - 单人/左侧首领战：展开态整体右移 +0.5 格；
+          - 普通回合：原值不变。
+        """
+        if self.board_mirrored(w, h):
+            return 4.0 - x
+        return x + self._expanded_col_shift(w, h, shop_expanded=shop_expanded, ignore_override=ignore_override)
+
     def _raw_board_bbox(self, w: int, h: int, *, shop_expanded: bool) -> PixelRect:
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
+        x0 = self._map_board_x(0.0, w, h, shop_expanded=shop_expanded)
+        x1 = self._map_board_x(7.0, w, h, shop_expanded=shop_expanded)
+        xl, xr = min(x0, x1), max(x0, x1)
         pts = (
-            cam.project_px(0 + dx, 0, vw, vh, offset_x=vx, offset_y=vy),
-            cam.project_px(7 + dx, 0, vw, vh, offset_x=vx, offset_y=vy),
-            cam.project_px(7 + dx, 4, vw, vh, offset_x=vx, offset_y=vy),
-            cam.project_px(0 + dx, 4, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(xl, 0, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(xr, 0, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(xr, 4, vw, vh, offset_x=vx, offset_y=vy),
+            cam.project_px(xl, 4, vw, vh, offset_x=vx, offset_y=vy),
         )
         return self._clamp_rect(
             min(p.x for p in pts),
@@ -503,10 +610,13 @@ class StrongholdGeometry:
         return PixelPoint(r.x + r.w // 2, int(round(r.y + r.h * 0.64)))
 
     def upgrade_btn_fallback(self, w: int, h: int, k: float = 1.0, theme: str = "terminal") -> PixelPoint:
+        """升级卡槽位 0 的默认点击点（对齐 LEVEL/「升级」文字中心，不能偏到槽位 0 左侧空白处）。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         first = self.shop_card_rect(0, w, h, k, theme)
-        s = self.base_scale(vw, vh) * max(0.75, float(k) / 0.9)
-        return PixelPoint(int(round(first.x - 85.0 * s)), int(round(vy + vh - 140.0 * s)))
+        s_ui = self.base_scale(vw, vh) * max(0.75, float(k))
+        x = int(round(first.x + first.w * 0.63))
+        y = int(round(vy + vh - 100.0 * s_ui))
+        return PixelPoint(x, y)
 
     # ── 棋盘格 / 整备区 / 第 4 行装备区坐标 ──────────────────────────────────────
     def board_cell_point(
@@ -526,22 +636,22 @@ class StrongholdGeometry:
         """
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
-        pt = cam.project_px(col + 0.5 + dx, row + (0.38 if is_drag_start else 0.50), vw, vh, offset_x=vx, offset_y=vy)
+        gx = self._map_board_x(col + 0.5, w, h, shop_expanded=shop_expanded)
+        pt = cam.project_px(gx, row + (0.38 if is_drag_start else 0.50), vw, vh, offset_x=vx, offset_y=vy)
         return self._remap_board_pt(pt, w, h, shop_expanded=shop_expanded)
 
     def bench_slot_point(self, bench_idx: int, w: int, h: int, *, shop_expanded: bool, k: float = 1.0) -> PixelPoint:
         """整备区 0..9 号位（从左到右，游戏新买干员默认从最右 9 号位向左排队）身体正中坐标。"""
         idx = max(0, min(9, int(bench_idx)))
-        hand = self.roi_hand_area(w, h, k, shop_expanded=shop_expanded)
-        slot_w = hand.w / 10.0
-        cx = hand.x + int(round((idx + 0.5) * slot_w))
         if shop_expanded:
+            hand = self.roi_hand_area(w, h, k, shop_expanded=True)
+            slot_w = hand.w / 10.0
+            cx = hand.x + int(round((idx + 0.5) * slot_w))
             cy = hand.y + int(round(hand.h * 0.55))
             return PixelPoint(cx, cy)
-        _vx, vy, _vw, vh = self.resolve_viewport(w, h)
-        cy = vy + int(round(vh * 0.84))
-        return PixelPoint(cx, cy)
+        # 收起态 3D 镜头拉远加宽整备区（1920x1080: x=205 + idx*149.5, y=906），
+        # 直接复用与 ActionCompiler.cs 对齐的收起态格心，消除边缘槽位（#0/#9）高达 57px 的横向偏移。
+        return self.recall_bench_drop_point(idx, w, h)
 
     def recall_bench_drop_point(self, bench_idx: int, w: int, h: int) -> PixelPoint:
         """
@@ -561,8 +671,8 @@ class StrongholdGeometry:
                 return PixelPoint(ovr.x + int(round((idx + 0.5) * sw)), ovr.y + ovr.h // 2)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
-        return cam.project_px((idx + 1) + 0.5 + dx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
+        gx = self._map_board_x((idx + 1) + 0.5, w, h, shop_expanded=shop_expanded)
+        return cam.project_px(gx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
 
     def deploy_drag_target(
         self,
@@ -587,19 +697,26 @@ class StrongholdGeometry:
         w: int,
         h: int,
     ) -> tuple[PixelPoint, PixelPoint]:
-        """计算干员落格后沿 2.5D 透视网格方向原地滑出的定朝向起终点（1080p 下拉出 210–225px / 720p 约 140–150px）。"""
+        """计算干员落格后沿 2.5D 透视网格方向原地滑出的定朝向起终点（1080p 下拉出 360–430px / 720p 约 240–287px，稳稳越过白菱形边界；联机右侧镜像棋盘自动翻转 left/right）。"""
         f_norm = (facing or "right").strip().lower()
         if f_norm not in ("left", "right", "up", "down"):
             f_norm = "right"
+        mirrored = self.board_mirrored(w, h)
+        if mirrored:
+            if f_norm == "left":
+                f_norm = "right"
+            elif f_norm == "right":
+                f_norm = "left"
         dc = -1 if f_norm == "left" else (1 if f_norm == "right" else 0)
         dr = -1 if f_norm == "up" else (1 if f_norm == "down" else 0)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         p0 = self.deploy_drag_target(col, row, w, h, shop_expanded=False)
-        adjacent = self.collapsed.project_px(col + 0.5 + dc, row + 0.5 + dr, vw, vh, offset_x=vx, offset_y=vy)
+        gx = self._map_board_x(col + 0.5, w, h, shop_expanded=False)
+        adjacent = self.collapsed.project_px(gx + dc, row + 0.5 + dr, vw, vh, offset_x=vx, offset_y=vy)
         dx, dy = adjacent.x - p0.x, adjacent.y - p0.y
         norm = max(1e-6, math.hypot(dx, dy))
-        dist_px = (210.0 if dc == 0 else 225.0) * self.base_scale(vw, vh)
-        pad = max(1, round(24 * self.base_scale(vw, vh)))
+        dist_px = (360.0 if dc == 0 else 430.0) * self.base_scale(vw, vh)
+        pad = max(1, round(16 * self.base_scale(vw, vh)))
         tx = max(vx + pad, min(vx + vw - pad, int(round(p0.x + dx / norm * dist_px))))
         ty = max(vy + pad, min(vy + vh - pad, int(round(p0.y + dy / norm * dist_px))))
         return p0, PixelPoint(tx, ty)
@@ -699,24 +816,25 @@ class StrongholdGeometry:
         return self.shop_card_rect(slot, w, h, k, theme=theme).to_norm_rect(w, h)
 
     def board_corners(self, w: int, h: int, *, shop_expanded: bool) -> tuple[PixelPoint, ...]:
-        """7×4 棋盘在当前视口的左上、右上、右下、左下四角，含手动校准。"""
+        """7×4 棋盘在当前视口的左上、右上、右下、左下四角，含手动校准与联机右侧镜像适配。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
+        x0 = self._map_board_x(0.0, w, h, shop_expanded=shop_expanded)
+        x1 = self._map_board_x(7.0, w, h, shop_expanded=shop_expanded)
+        xl, xr = min(x0, x1), max(x0, x1)
         return tuple(
-            self._remap_board_pt(cam.project_px(x + dx, y, vw, vh, offset_x=vx, offset_y=vy),
+            self._remap_board_pt(cam.project_px(x, y, vw, vh, offset_x=vx, offset_y=vy),
                                  w, h, shop_expanded=shop_expanded)
-            for x, y in ((0, 0), (7, 0), (7, 4), (0, 4))
+            for x, y in ((xl, 0), (xr, 0), (xr, 4), (xl, 4))
         )
 
     def board_cell_rect(self, col: int, row: int, w: int, h: int, *, shop_expanded: bool = True) -> PixelRect:
         """单应投影棋盘格 (col 0..6, row 0..3) 四角外接矩形。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded)
         corners = tuple(
             self._remap_board_pt(
-                cam.project_px(cc + dx, rr, vw, vh, offset_x=vx, offset_y=vy),
+                cam.project_px(self._map_board_x(float(cc), w, h, shop_expanded=shop_expanded), rr, vw, vh, offset_x=vx, offset_y=vy),
                 w,
                 h,
                 shop_expanded=shop_expanded,
@@ -733,16 +851,18 @@ class StrongholdGeometry:
     def bench_slot_rect(self, bench_idx: int, w: int, h: int, *, shop_expanded: bool = True, k: float = 1.0) -> PixelRect:
         """整备区 0..9 号位边界矩形。"""
         idx = max(0, min(9, int(bench_idx)))
-        hand = self.roi_hand_area(w, h, k, shop_expanded=shop_expanded)
-        slot_w = hand.w / 10.0
-        x1 = hand.x + int(round(idx * slot_w))
-        x2 = hand.x + int(round((idx + 1) * slot_w))
         if shop_expanded:
+            hand = self.roi_hand_area(w, h, k, shop_expanded=True)
+            slot_w = hand.w / 10.0
+            x1 = hand.x + int(round(idx * slot_w))
+            x2 = hand.x + int(round((idx + 1) * slot_w))
             return self._clamp_rect(x1, hand.y, x2, hand.y + hand.h, w, h)
         _vx, _vy, vw, vh = self.resolve_viewport(w, h)
-        pt = self.bench_slot_point(idx, w, h, shop_expanded=False, k=k)
-        half_h = max(16, int(round(70.0 * self.base_scale(vw, vh) * k)))
-        return self._clamp_rect(x1, pt.y - half_h, x2, pt.y + half_h, w, h)
+        pt = self.recall_bench_drop_point(idx, w, h)
+        s = self.base_scale(vw, vh)
+        half_w = max(16, int(round(74.75 * s)))
+        half_h = max(16, int(round(70.0 * s * k)))
+        return self._clamp_rect(pt.x - half_w, pt.y - half_h, pt.x + half_w, pt.y + half_h, w, h)
 
     def bench_slot_norm_rect(self, bench_idx: int, w: int, h: int, *, shop_expanded: bool = True, k: float = 1.0) -> list[float]:
         return self.bench_slot_rect(bench_idx, w, h, shop_expanded=shop_expanded, k=k).to_norm_rect(w, h)
@@ -775,12 +895,13 @@ class StrongholdGeometry:
                 return ovr
         vx, vy, vw, vh = self.resolve_viewport(w, h, ignore_overrides=_ignore_override)
         cam = self.expanded if shop_expanded else self.collapsed
-        dx = self._expanded_col_shift(w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
         s = self.base_scale(vw, vh)
         half_w = max(14, int(round(44.0 * s)))
         half_h = max(14, int(round(34.0 * s)))
-        p_left = cam.project_px(1.5 + dx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
-        p_right = cam.project_px(5.5 + dx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
+        xa = self._map_board_x(1.5, w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
+        xb = self._map_board_x(5.5, w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
+        p_left = cam.project_px(min(xa, xb), 4.22, vw, vh, offset_x=vx, offset_y=vy)
+        p_right = cam.project_px(max(xa, xb), 4.22, vw, vh, offset_x=vx, offset_y=vy)
         return self._clamp_rect(p_left.x - half_w, min(p_left.y, p_right.y) - half_h, p_right.x + half_w, max(p_left.y, p_right.y) + half_h, w, h)
 
     # ── 局内顶栏状态与详情栏固定左栏 ROI ─────────────────────────────────────

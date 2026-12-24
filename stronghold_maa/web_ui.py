@@ -1,11 +1,11 @@
 """
 ===============================================================================
-StrongholdMAA V7 本地桌面与图形控制台后端服务（web_ui.py）
+StrongholdMAA 本地桌面与图形控制台后端服务（web_ui.py）
 ===============================================================================
 零第三方 Web 框架依赖（纯 Python 标准库 ThreadingHTTPServer），提供：
   - 明日方舟 PRTS 暗黑战术风图形界面（ui/index.html）
   - 实时探测本机 MuMu/ADB 模拟器与《明日方舟》PC 窗口
-  - 15 大官方被动策略 + 2.8.01 主动策略、10 张官方地图、10 核心阵营可选避开多选（默认全开放）
+  - 全量 61 个官方策略（被动/主动/混合）、10 张官方地图、10 核心阵营可选避开多选（默认全开放）
   - 实时子进程管理 run_live.py（启动、紧急停止、毫秒级彩色日志流、实时截屏预览）
   - 实时 AI 记忆透视与手动纠错热覆盖同步（POST /api/ai-memory）
   - 一键从本机配置的训练机同步 ONNX 模型
@@ -377,6 +377,7 @@ class _WindowsJobGuard:
             pass
 
 _ROOT = Path(__file__).resolve().parent
+_RELEASE_HINT = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
 _WORKSPACE = _ROOT.parent
 _RL_DIR = _WORKSPACE / "stronghold_rl_ai"
 for _p in (str(_ROOT), str(_RL_DIR)):
@@ -408,6 +409,10 @@ from agent.coop_support import (
     normalize_play_mode,
     parse_strategy_fallbacks,
 )
+from agent.strategy_catalog import (  # noqa: E402
+    ALL_STRATEGY_IDS,
+    load_strategy_catalog,
+)
 from agent.strategy_preferences import (
     FIRST_CHOICE,
     LABELS,
@@ -418,18 +423,30 @@ from agent.strategy_preferences import (
 
 
 ALPHAARK_MODEL_ID = "alphaark"
+ALPHAARK_STABLE_ID = "alphaark_stable"
 ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
 ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
 ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
+ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）"
 ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
-ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 v0.3.0 / 摆位 + 评分 v0.1.0"
+ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
+ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 v0.3.0 / 极小换位惩罚 + 防互换摆位 v0.1.0"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DESC = (
-    "原版 AlphaArk 经济决策（v0.3.0）与摆位 + 评分（v0.1.0），支持单人 20 难与联机通用。"
+    "原版 AlphaArk 经济决策（{econ}）与站位生成（{placement}）+ 评分（v0.1.0），支持单人 20 难与联机通用。"
     "已解除复奏锁定，默认优先「二重奏(复奏)」(band_bonus)，也可自由指定或锁定任意策略，"
     "未出现或被抢时由原版权重直接按顺位顺延运行。"
+)
+ALPHAARK_STABLE_DESC = (
+    "基于原版 AlphaArk 完全相同的 4 份神经网络权重（零修改原版权重与原版目录），"
+    "针对实机重复换位与无效摆位关联做了四项改进：当前棋盘入池评分、同名同装备干员零损防互换、"
+    "极小换位惩罚（移动 0.05 / 原地转向 0.04 / 置换环 0.03）与上场增量对齐评分。"
+    "5090 256 局配对盲测：屏蔽无效 link 零损失（R14 98.83% / R15 98.05%，均差 +0.00%，每局省 8.6 步），"
+    "精确惩罚档 p05（0.05 / 0.04 / 0.03）R14 99.61% / R15 98.83% / Hid 99.22% / Dead 0.39%（均高于原版基线 99.22% / 98.05%）；"
+    "6 图残局回放换位拖动 258 次降至 47 次（下降 81.8%），不变阵容保持率 83.3%，刚上场再拖 5/6 降至 0/6。"
+    "支持单人 20 难与联机通用。"
 )
 ALPHAARK_BLOODWOLF_DESC = (
     "已升级为 P2 速杀超叠电表倒转版（p2_speedstack net_007，配套 P2 引擎 SH_LAYERS_CAP999=1 + ECON_NO_LINK=1）："
@@ -461,15 +478,16 @@ from agent.roi_store import (  # noqa: E402
 )
 from env import STRAT_META, V5_PASSIVE_STRATEGIES, GameCatalog  # noqa: E402
 
-# 血狼多策略权重额外支持的 4 个官方策略（与 strategy_preferences.LABELS / alphaark_policy.BLOODWOLF_BANDS 对齐）
+# 血狼多策略权重额外支持的 4 个官方策略（与 strategy_catalog / alphaark_policy.BLOODWOLF_BANDS 对齐）
 BLOODWOLF_EXTRA_STRATEGIES: dict[str, tuple[str, int, str, bool, bool]] = {
     "band_harold": (LABELS.get("band_harold", "人才盲盒(哈洛德)"), 23, "维多利亚", True, False),
     "band_damaztic": (LABELS.get("band_damaztic", "变形同构(变形者集群)"), 22, "", True, True),
-    "band_bond": (LABELS.get("band_bond", "精诚合作(贾维)"), 24, "叙拉古", True, False),
-    "band_pepe": (LABELS.get("band_pepe", "流沙掘金(佩佩)"), 23, "萨尔贡", True, False),
+    "band_bond": (LABELS.get("band_bond", "团伙行动(贾维)"), 24, "叙拉古", True, False),
+    "band_pepe": (LABELS.get("band_pepe", "博学多通(佩佩)"), 23, "萨尔贡", True, False),
 }
 VALID_STRATEGY_IDS: frozenset[str] = frozenset(
-    set(STRAT_META)
+    set(ALL_STRATEGY_IDS)
+    | set(STRAT_META)
     | set(EXTRA_ACTIVE_STRATEGIES)
     | set(BLOODWOLF_SUPPORTED_SET)
     | set(BLOODWOLF_EXTRA_STRATEGIES)
@@ -503,6 +521,67 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 
+VALID_PERCEPTION_MODES: tuple[str, ...] = ("ocr", "packet_fast")
+ALLOWED_PACKET_SOURCE_PREFIXES: tuple[str, ...] = (
+    "live://",
+    "replay://",
+    "pcap://",
+    "ws://",
+    "udp://",
+    "http_tap://",
+    "passive://",
+)
+MAX_PACKET_SOURCE_LEN = 512
+ALLOWED_THEME_ASSETS: tuple[str, ...] = (
+    "exusiai_idle.svg",
+    "exusiai_battle.svg",
+    "exusiai_alert.svg",
+    "exusiai_victory.svg",
+    "pl_halo_emblem.svg",
+    "exusiai_idle.png",
+    "exusiai_battle.png",
+    "exusiai_alert.png",
+    "exusiai_victory.png",
+    "pl_halo_emblem.png",
+    "exusiai_chibi_full.png",
+)
+
+
+def _validate_packet_source(raw: Any) -> tuple[str | None, str | None]:
+    if raw is None:
+        return "", None
+    if not isinstance(raw, str):
+        return None, "packet_source 必须为字符串"
+    src = raw.strip()
+    if len(src) > MAX_PACKET_SOURCE_LEN:
+        return None, f"packet_source 长度不能超过 {MAX_PACKET_SOURCE_LEN} 字符"
+    if any(ch in src for ch in ("\x00", "\r", "\n", ";", "|", "&", "`", "$")):
+        return None, "packet_source 包含非法控制或注入字符"
+    if src in ("", "auto"):
+        return src, None
+    low = src.lower()
+    if not any(low.startswith(pfx) for pfx in ALLOWED_PACKET_SOURCE_PREFIXES):
+        return None, "不支持的 packet_source 协议前缀"
+    body = src.split("://", 1)[1].strip()
+    if not body:
+        return None, "packet_source 协议地址不能为空"
+    return src, None
+
+
+def _check_overlay_available(root_dir: Path) -> bool:
+    script = root_dir / "overlay_window.py"
+    if not script.is_file():
+        script = _ROOT / "overlay_window.py"
+    if not script.is_file():
+        return False
+    try:
+        import overlay_window
+
+        return bool(overlay_window.overlay_available())
+    except Exception:
+        return False
+
+
 class StrongholdWebController:
     """前端共享状态管理器：管设备探测、子进程启停、模型检测、同步与实时日志流。"""
 
@@ -515,6 +594,7 @@ class StrongholdWebController:
         self.ai_state_file = self.debug_dir / "ai_memory_state.json"
         self.override_file = self.debug_dir / "memory_override.json"
         self.control_file = self.debug_dir / "manual_control.json"
+        self.overlay_config_file = self.debug_dir / "overlay_config.json"
         self.presets_file = self.root_dir / "presets" / "custom_presets.json"
         self.roi_file = self.root_dir / "presets" / "roi_overrides.json"
         self.model_path = self.root_dir / "models" / "best.onnx"
@@ -547,11 +627,15 @@ class StrongholdWebController:
         self._job_guard = _WindowsJobGuard()
         self._proc: subprocess.Popen[bytes] | None = None
         self._log_reader: threading.Thread | None = None
+        self._overlay_proc: subprocess.Popen[bytes] | None = None
+        self._overlay_config: dict[str, Any] = self._default_overlay_config()
+        self._overlay_error: str = ""
         self._sync_proc: subprocess.Popen[bytes] | None = None
         self._syncing: bool = False
         self._model_inspect_cache: dict[tuple[str, int, int, int, int, int, int], dict[str, Any]] = {}
         self._status: str = "idle"  # idle | running | stopping
         self._current_cfg: dict[str, Any] = {}
+        self._task_started_at: float | None = None
         self._logs: list[dict[str, Any]] = []
         self._log_seq: int = 0
         self._log_session = f"{os.getpid()}-{time.time_ns()}"
@@ -574,7 +658,10 @@ class StrongholdWebController:
         if reset_memory_on_init and not live_task_running(self.debug_dir):
             self.reset_session_memory(reason="程序启动自动重置", log_if_empty=False)
         self._get_debug_cache_mb(force=True)
-        self.append_log("system", "作战台已就绪。选择任务模式后即可启动。")
+        self.append_log(
+            "system",
+            f"作战台已就绪。本工具免费，无需付费激活。许可与源码见设置。{_RELEASE_HINT}",
+        )
 
     def _default_manual_control(self) -> dict[str, Any]:
         return {
@@ -957,58 +1044,25 @@ class StrongholdWebController:
         }
 
     def _load_static_meta(self) -> dict[str, Any]:
-        # 1. 15 大官方被动策略 + 2.8.01 专属主动策略（拜松/耶拉/克莱门莎）
+        # 1. 全量 61 个官方策略（基于单一策略权威目录 strategy_catalog 按官方 sortId 排序）
         strategies = [
             {
-                "id": sid,
-                "name": cn,
-                "hp": hp,
-                "linked_cov": cov or "",
-                "is_eco": is_eco,
-                "is_cbt": is_cbt,
+                "id": entry.id,
+                "name": entry.label,
+                "strategy_name": entry.name,
+                "initiator": entry.initiator,
+                "hp": int(entry.hp),
+                "type": entry.strategy_type,
+                "linked_cov": entry.linked_cov or "",
+                "inactive_modes": list(entry.inactive_modes),
+                "coop_only": bool(entry.coop_only),
+                "modeled_in_onnx": bool(entry.modeled_in_onnx),
+                "sort_id": int(entry.sort_id),
+                "is_eco": bool(entry.is_eco),
+                "is_cbt": bool(entry.is_cbt),
             }
-            for sid, cn, hp, cov, is_eco, is_cbt in V5_PASSIVE_STRATEGIES
+            for entry in load_strategy_catalog(self.data_dir)
         ]
-        existing_ids = {s["id"] for s in strategies}
-        for sid, (cn, hp, cov, is_eco, is_cbt) in EXTRA_ACTIVE_STRATEGIES.items():
-            if sid not in existing_ids:
-                strategies.append(
-                    {
-                        "id": sid,
-                        "name": cn,
-                        "hp": hp,
-                        "linked_cov": cov or "",
-                        "is_eco": is_eco,
-                        "is_cbt": is_cbt,
-                    }
-                )
-                existing_ids.add(sid)
-        for sid, (cn, hp, cov, is_eco, is_cbt) in BLOODWOLF_EXTRA_STRATEGIES.items():
-            if sid not in existing_ids:
-                strategies.append(
-                    {
-                        "id": sid,
-                        "name": cn,
-                        "hp": hp,
-                        "linked_cov": cov or "",
-                        "is_eco": is_eco,
-                        "is_cbt": is_cbt,
-                    }
-                )
-                existing_ids.add(sid)
-        for sid in sorted(BLOODWOLF_SUPPORTED_SET):
-            if sid not in existing_ids:
-                strategies.append(
-                    {
-                        "id": sid,
-                        "name": LABELS.get(sid, sid),
-                        "hp": 25,
-                        "linked_cov": "",
-                        "is_eco": False,
-                        "is_cbt": False,
-                    }
-                )
-                existing_ids.add(sid)
         # 2. 10 张官方地图（附带 5x12 网格、敌军路径、特殊地形与视角四角用于纯网页代码实时沙盘与预设摆阵）
         gm_doc = json.loads((self.data_dir / "garrison_maps.json").read_text(encoding="utf-8"))
         maps_raw = gm_doc.get("maps") or []
@@ -1349,12 +1403,15 @@ class StrongholdWebController:
                 seg in (
                     ALPHAARK_MODEL_ID,
                     f"{ALPHAARK_MODEL_ID}.onnx",
+                    ALPHAARK_STABLE_ID,
+                    f"{ALPHAARK_STABLE_ID}.onnx",
                     ALPHAARK_BLOODWOLF_ID,
                     f"{ALPHAARK_BLOODWOLF_ID}.onnx",
                     ALPHAARK_DAMAZTIC_ID,
                     f"{ALPHAARK_DAMAZTIC_ID}.onnx",
                 )
                 or seg.startswith(f"{ALPHAARK_MODEL_ID}:")
+                or seg.startswith(f"{ALPHAARK_STABLE_ID}:")
                 or seg.startswith(f"{ALPHAARK_BLOODWOLF_ID}:")
                 or seg.startswith(f"{ALPHAARK_DAMAZTIC_ID}:")
             ):
@@ -1391,7 +1448,69 @@ class StrongholdWebController:
         error = str(raw.get("error") or "").strip()
         if not available and not error:
             error = "AlphaArk 模型或运行环境未就绪"
-        return {"available": available, "error": "" if available else error}
+        result = {"available": available, "error": "" if available else error}
+        if available:
+            result.update({key: raw[key] for key in ("econ", "placement", "scorer") if raw.get(key)})
+        return result
+
+    def get_alphaark_stable_status(self) -> dict[str, Any]:
+        """懒加载查询独立并存的 AlphaArk 原版低换位衍生版状态；未安装时静默返回不可用，不影响原版。"""
+        st_dir = self.root_dir / "models" / ALPHAARK_STABLE_ID
+        if not (st_dir / "manifest.json").is_file():
+            return {"available": False, "error": "未安装 models/alphaark_stable"}
+        try:
+            import importlib
+
+            mod = importlib.import_module("agent.alphaark_runtime")
+            engine_dir = getattr(mod, "STABLE_ROOT", None)
+            if engine_dir is not None and engine_dir.resolve() != st_dir.resolve():
+                return {"available": False, "error": "当前工作台与 AlphaArk 低换位版目录不同"}
+            status_fn = getattr(mod, "stable_status", None)
+            if not callable(status_fn):
+                return {"available": False, "error": "agent.alphaark_runtime 缺少 stable_status()"}
+            raw = status_fn()
+        except Exception as exc:
+            return {"available": False, "error": f"AlphaArk 低换位版状态检查异常：{exc}"}
+        if not isinstance(raw, dict):
+            return {"available": False, "error": "AlphaArk 低换位版状态返回值无效"}
+        available = bool(raw.get("available", False))
+        error = str(raw.get("error") or "").strip()
+        return {"available": available, "error": "" if available else (error or "AlphaArk 低换位版未就绪")}
+
+    def _build_alphaark_stable_model_entry(self) -> dict[str, Any]:
+        bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "category": "universal",
+            "supports_solo": True,
+            "supports_coop": True,
+            "model_facing": False,
+            "model_items": False,
+            "id": ALPHAARK_STABLE_ID,
+            "display_name": ALPHAARK_STABLE_DISPLAY_NAME,
+            "desc": ALPHAARK_STABLE_DESC,
+            "preferred_strategies": [bonus_label],
+            "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+            "first_choice": bonus_label,
+            "name": ALPHAARK_STABLE_ID,
+            "size_mb": 0.0,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": ALPHAARK_STABLE_ARCH_LABEL,
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": "stable",
+                "economy_version": "v0.3.0",
+                "placement_version": "v0.1.0-stable",
+                "preferred_strategy_id": "band_bonus",
+                "preferred_strategy_label": bonus_label,
+                "portable_default": False,
+            },
+        }
 
     def get_alphaark_bloodwolf_status(self) -> dict[str, Any]:
         """懒加载查询独立并存的 AlphaArk 血狼破军版状态；未安装时静默返回不可用，不影响原版。"""
@@ -1508,7 +1627,10 @@ class StrongholdWebController:
             },
         }
 
-    def _build_alphaark_model_entry(self) -> dict[str, Any]:
+    def _build_alphaark_model_entry(self, aa_st: dict[str, Any] | None = None) -> dict[str, Any]:
+        aa_st = aa_st if aa_st is not None else self.get_alphaark_status()
+        econ = "v" + str(aa_st.get("econ") or "0.3.1")
+        placement = "v" + str(aa_st.get("placement") or "0.2.0")
         bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
         return {
             "exists": True,
@@ -1521,7 +1643,7 @@ class StrongholdWebController:
             "model_items": False,
             "id": ALPHAARK_MODEL_ID,
             "display_name": ALPHAARK_DISPLAY_NAME,
-            "desc": ALPHAARK_DESC,
+            "desc": ALPHAARK_DESC.format(econ=econ, placement=placement),
             "preferred_strategies": [bonus_label],
             "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
             "first_choice": bonus_label,
@@ -1529,13 +1651,13 @@ class StrongholdWebController:
             "size_mb": 0.0,
             "obs_dim": 0,
             "num_actions": 0,
-            "arch_label": ALPHAARK_ARCH_LABEL,
+            "arch_label": ALPHAARK_ARCH_LABEL.format(econ=econ, placement=placement),
             "updated_at": "-",
             "alphaark": {
                 "available": True,
                 "error": "",
-                "economy_version": "v0.3.0",
-                "placement_version": "v0.1.0",
+                "economy_version": econ,
+                "placement_version": placement,
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": bonus_label,
                 "portable_default": self._is_alphaark_portable_default(),
@@ -1561,12 +1683,13 @@ class StrongholdWebController:
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
         if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in (
             ALPHAARK_MODEL_ID,
+            ALPHAARK_STABLE_ID,
             ALPHAARK_BLOODWOLF_ID,
             ALPHAARK_DAMAZTIC_ID,
         ):
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark 或 alphaark_bloodwolf。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark 或 alphaark_bloodwolf，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable 或 alphaark_bloodwolf。"
+            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable 或 alphaark_bloodwolf，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
@@ -1591,6 +1714,8 @@ class StrongholdWebController:
             aa_st = self.get_alphaark_damaztic_status()
         elif raw_model == ALPHAARK_BLOODWOLF_ID:
             aa_st = self.get_alphaark_bloodwolf_status()
+        elif raw_model == ALPHAARK_STABLE_ID:
+            aa_st = self.get_alphaark_stable_status()
         else:
             aa_st = self.get_alphaark_status()
         if not aa_st.get("available"):
@@ -1612,6 +1737,8 @@ class StrongholdWebController:
             return None
         if txt == ALPHAARK_MODEL_ID:
             return ALPHAARK_MODEL_ID if self.get_alphaark_status().get("available") else None
+        if txt == ALPHAARK_STABLE_ID:
+            return ALPHAARK_STABLE_ID if self.get_alphaark_stable_status().get("available") else None
         if txt == ALPHAARK_BLOODWOLF_ID:
             return ALPHAARK_BLOODWOLF_ID if self.get_alphaark_bloodwolf_status().get("available") else None
         if txt == ALPHAARK_DAMAZTIC_ID:
@@ -1658,6 +1785,8 @@ class StrongholdWebController:
             return "自动按Ban选绝活"
         if str(model_rel or "").strip() == ALPHAARK_MODEL_ID:
             return ALPHAARK_DISPLAY_NAME
+        if str(model_rel or "").strip() == ALPHAARK_STABLE_ID:
+            return ALPHAARK_STABLE_DISPLAY_NAME
         if str(model_rel or "").strip() == ALPHAARK_BLOODWOLF_ID:
             return ALPHAARK_BLOODWOLF_DISPLAY_NAME
         if str(model_rel or "").strip() == ALPHAARK_DAMAZTIC_ID:
@@ -1679,10 +1808,13 @@ class StrongholdWebController:
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        if self.get_alphaark_status().get("available"):
-            items.append((0, self._build_alphaark_model_entry()))
+        aa_st = self.get_alphaark_status()
+        if aa_st.get("available"):
+            items.append((0, self._build_alphaark_model_entry(aa_st)))
+        if (not only_aa) and self.get_alphaark_stable_status().get("available"):
+            items.append((1, self._build_alphaark_stable_model_entry()))
         if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
-            items.append((1, self._build_alphaark_bloodwolf_model_entry()))
+            items.append((2, self._build_alphaark_bloodwolf_model_entry()))
         if (not only_aa) and models_dir.is_dir():
             for fname in UNIVERSAL_ONNX_FILENAMES:
                 fp = models_dir / fname
@@ -1765,6 +1897,19 @@ class StrongholdWebController:
             self._live_metrics["money"] = m_step.group(3)
             self._live_metrics["level"] = m_step.group(4)
             self._live_metrics["last_action"] = "拟执行 " + m_step.group(5).strip()
+        # The AlphaArk runner writes one structured line per proposed action.
+        # Keep the roll-up useful between memory snapshots and after rejoining.
+        action = re.match(r"^\s*\[AlphaArk\]\s+R(\d+|\?)\s+([^|\r\n]+)", line)
+        state = re.match(r"^\s*\[抓包读取\]\s+生效中[：:]\s*R(\d+)\s+钱=(\d+)\s+本=(\d+)", line)
+        if action or state:
+            rd = (action or state).group(1)
+            if str(self._live_metrics.get("round")) != rd:
+                self._live_metrics.update(round=rd, steps=0, money="-", level="-", last_action="等待决策")
+            if state:
+                self._live_metrics.update(money=state.group(2), level=state.group(3))
+            if action:
+                self._live_metrics["steps"] += 1
+                self._live_metrics["last_action"] = "拟执行 " + action.group(2).strip()
         if "[已发送]" in line or "[已中断]" in line or "[跳过" in line or "未生效]" in line:
             self._live_metrics["last_action"] = line.strip()
         if "[StrongholdMAA 自检报告]" in line:
@@ -1791,6 +1936,7 @@ class StrongholdWebController:
 
     def get_meta(self) -> dict[str, Any]:
         aa_st = self.get_alphaark_status()
+        st_st = self.get_alphaark_stable_status()
         bw_st = self.get_alphaark_bloodwolf_status()
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
@@ -1805,6 +1951,7 @@ class StrongholdWebController:
             "universal_models": True,
             "default_coop_fallbacks": {
                 ALPHAARK_MODEL_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+                ALPHAARK_STABLE_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
                 ALPHAARK_BLOODWOLF_ID: list(COOP_BLOODWOLF_DEFAULT_FALLBACKS),
                 "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
             },
@@ -1815,11 +1962,13 @@ class StrongholdWebController:
                 "display_name": ALPHAARK_DISPLAY_NAME,
                 "available": bool(aa_st.get("available")),
                 "error": str(aa_st.get("error") or ""),
+                "stable_available": bool(st_st.get("available")),
+                "stable_error": str(st_st.get("error") or ""),
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,
-                "economy_version": "v0.3.0",
-                "placement_version": "v0.1.0",
+                "economy_version": "v" + str(aa_st.get("econ") or "0.3.1"),
+                "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),
             },
@@ -2070,7 +2219,31 @@ class StrongholdWebController:
         self.append_log("ok", msg)
         return True, msg, stats
 
+    def _live_packet_status(self, snap: dict[str, Any] | None) -> dict[str, Any] | None:
+        """上局快照用于连打和复盘，只有本次进程写出的通道读数可用于实时告警。"""
+        if not snap or snap.get("empty") or snap.get("perception_mode") != "packet_fast":
+            return None
+        packet = snap.get("packet_status")
+        if not isinstance(packet, dict) or not packet:
+            return None
+        with self._lock:
+            if (
+                self._status != "running"
+                or self._current_cfg.get("perception_mode") != "packet_fast"
+                or self._proc is None
+                or self._proc.poll() is not None
+                or self._task_started_at is None
+            ):
+                return None
+            started = self._task_started_at
+        try:
+            ts = float(snap.get("ts"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return packet if math.isfinite(ts) and ts >= started else None
+
     def get_status(self, since_seq: int = 0) -> dict[str, Any]:
+        snap = self.get_ai_memory_state()
         with self._lock:
             alive = self._proc is not None and self._proc.poll() is None
             if not alive and self._status != "idle":
@@ -2086,6 +2259,7 @@ class StrongholdWebController:
             metrics = dict(self._live_metrics)
             cfg = dict(self._current_cfg)
             status = self._status
+            live_packet_status = self._live_packet_status(snap)
             last_seq = self._log_seq
         shot_ts = 0
         shot_time = ""
@@ -2106,7 +2280,8 @@ class StrongholdWebController:
             "manual": self.get_manual_control(),
             "preset_summary": build_preset_summary(preset_state),
             "active_preset": extract_active_preset(preset_state),
-            "ai_memory": self.get_ai_memory_state(),
+            "ai_memory": snap,
+            "live_packet_status": live_packet_status,
             "cache_mb": self._get_debug_cache_mb(),
             "screenshot_ts": shot_ts,
             "screenshot_time": shot_time,
@@ -2216,8 +2391,30 @@ class StrongholdWebController:
                 return False, "另一个实机任务正在运行，已保留其对局和暂停状态。"
 
             mode = str(payload.get("mode") or "check")
-            if mode not in ("check", "dry", "single", "auto"):
+            if mode not in ("check", "dry", "single", "auto", "advisor"):
                 return False, f"非法运行模式：{mode}"
+            perception_mode = str(payload.get("perception_mode") or "ocr").strip().lower()
+            if perception_mode not in VALID_PERCEPTION_MODES:
+                return False, f"非法感知模式：{perception_mode}"
+            packet_source, ps_err = _validate_packet_source(payload.get("packet_source"))
+            if ps_err is not None or packet_source is None:
+                return False, ps_err or "非法的抓包数据源参数"
+            if perception_mode == "packet_fast" and packet_source in ("", "auto"):
+                packet_source = "live://auto"
+            packet_engine = str(payload.get("packet_engine") or "native").strip().lower()
+            if packet_engine not in ("native", "node"):
+                return False, "不支持的抓包后端，请选择原生或 Node.js。"
+            if perception_mode != "packet_fast":
+                packet_engine = "native"
+            if packet_engine == "node":
+                from agent.packet_bridge import node_backend, probe_node_sidecar
+                try:
+                    node_backend(packet_source)
+                except ValueError as exc:
+                    return False, str(exc)
+                probe = probe_node_sidecar()
+                if not probe["available"]:
+                    return False, f"Node.js {probe['message']}，请补齐组件或切回原生。"
             device = str(payload.get("device") or "auto")
             if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
                 return False, "未知的设备通道，请重新选择。"
@@ -2269,7 +2466,7 @@ class StrongholdWebController:
                 if err_msg:
                     return False, err_msg
                 brain = "onnx"
-                if model_sel not in (ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID):
+                if model_sel not in (ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID):
                     model_sel = ALPHAARK_MODEL_ID
             try:
                 selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
@@ -2299,6 +2496,7 @@ class StrongholdWebController:
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
             selectable = brain == "onnx" and model_sel not in (
                 ALPHAARK_MODEL_ID,
+                ALPHAARK_STABLE_ID,
                 ALPHAARK_BLOODWOLF_ID,
                 ALPHAARK_DAMAZTIC_ID,
             )
@@ -2351,6 +2549,9 @@ class StrongholdWebController:
             ]
             if selectable:
                 cmd.extend(["--decision-mode", selected_mode])
+            cmd.extend(["--perception-mode", perception_mode])
+            if packet_source:
+                cmd.extend(["--packet-source", packet_source])
             if adb_address:
                 cmd.extend(["--adb-address", adb_address])
             if device == "ldplayer9":
@@ -2371,6 +2572,8 @@ class StrongholdWebController:
                     cmd.extend(["--strategy-fallbacks", ",".join(strategy_fallbacks)])
             if map_id:
                 cmd.extend(["--map", map_id])
+            if packet_engine == "node":
+                cmd.extend(["--packet-engine", "node"])
 
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
@@ -2390,6 +2593,8 @@ class StrongholdWebController:
                     self._write_manual_control(mc_reset)
             except OSError as exc:
                 return False, f"初始化手动控制失败：{exc}"
+            # 与 agent 的快照 ts 使用相同的毫秒精度。
+            started_at = round(time.time(), 3)
             self._proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.root_dir),
@@ -2402,9 +2607,12 @@ class StrongholdWebController:
                 creationflags=creationflags,
             )
             self._job_guard.bind(self._proc)
+            self._task_started_at = started_at
             self._status = "running"
             self._current_cfg = {
                 "mode": mode,
+                "perception_mode": perception_mode,
+                "packet_source": packet_source,
                 "device": device,
                 "brain": brain,
                 **({"decision_mode": selected_mode} if selectable else {}),
@@ -2414,6 +2622,7 @@ class StrongholdWebController:
                 "auto_next": auto_next,
                 "reset_memory": reset_memory,
                 "ui_scale": ui_scale,
+                "packet_engine": packet_engine,
                 "play_mode": play_mode,
                 "strategy_id": strategy_id,
                 "lock_strategy": lock_strategy,
@@ -2464,9 +2673,10 @@ class StrongholdWebController:
             r"\[(?:ERR|ERROR|FTL|FATAL)\]|\berror\b|\w+Error:", line, re.I
         ):
             return "error"
-        if any(k in line for k in ("⚠️", "[WRN]", "防呆", "熔断", "🛑", "跳过", "未生效", "待复核", "已中断")):
+        if any(k in line for k in ("⚠️", "[WRN]", "防呆", "熔断", "🛑", "跳过", "未生效", "待复核", "已中断",
+                                   "[安全暂停]", "[自动对账触发]", "[抓包回退]", "取消触控")):
             return "warn"
-        if any(k in line for k in ("✅", "自检报告", "[升本已确认]", "[对局结算]")):
+        if any(k in line for k in ("✅", "自检报告", "[升本已确认]", "[对局结算]", "[自动对账自愈]")):
             return "ok"
         return "info"
 
@@ -2486,6 +2696,12 @@ class StrongholdWebController:
                 except OSError:
                     pass
             code = proc.wait()
+            try:
+                from agent.packet_capture import signal_active_live_capture_stop
+
+                signal_active_live_capture_stop(debug_dir=self.debug_dir, wait_timeout=0.5)
+            except Exception:
+                pass
             with self._lock:
                 try:
                     self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
@@ -2504,10 +2720,26 @@ class StrongholdWebController:
             proc = self._proc
             if proc is None:
                 self._status = "idle"
-                return True, "当前没有运行中的任务。"
-            reader = self._log_reader
-            self._status = "stopping"
+            else:
+                reader = self._log_reader
+                self._status = "stopping"
+        if proc is None:
+            try:
+                if not live_task_running(self.debug_dir):
+                    from agent.packet_capture import signal_active_live_capture_stop
+
+                    signal_active_live_capture_stop(debug_dir=self.debug_dir, wait_timeout=0.5)
+            except Exception:
+                pass
+            return True, "当前没有运行中的任务。"
         self.append_log("warn", "🛑 正在紧急停止实机任务...")
+        try:
+            from agent.packet_capture import signal_active_live_capture_stop
+
+            if signal_active_live_capture_stop(debug_dir=self.debug_dir, wait_timeout=1.2):
+                self.append_log("info", "📡 已向原生抓包器下发停止信号（live.stop），确保安全释放抓包会话。")
+        except Exception:
+            pass
         try:
             # Popen 持有原进程句柄，避免根据可复用的 PID 终止无关进程。
             if proc.poll() is None:
@@ -3947,7 +4179,7 @@ class StrongholdWebController:
             )
             if err_msg:
                 raise ValueError(err_msg)
-            target_aa = cfg_mp if cfg_mp in (ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID) else ALPHAARK_MODEL_ID
+            target_aa = cfg_mp if cfg_mp in (ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID) else ALPHAARK_MODEL_ID
             if eff_diff:
                 return ctrl._get_brain("onnx", target_aa, difficulty_mode=eff_diff)
             return ctrl._get_brain("onnx", target_aa)
@@ -4220,6 +4452,341 @@ class StrongholdWebController:
         self.append_log("ok", f"📐 已重置全部识别区为默认配置（比例={mode}）")
         return True, int(HTTPStatus.OK), self.get_roi_config_payload()
 
+    @staticmethod
+    def _default_overlay_config() -> dict[str, Any]:
+        return {
+            "offset_x": 0,
+            "offset_y": 0,
+            "click_through": True,
+            "target_filter": "",
+        }
+
+    def get_overlay_config(self) -> dict[str, Any]:
+        with self._lock:
+            cfg = dict(self._overlay_config)
+            try:
+                if self.overlay_config_file.is_file():
+                    raw = json.loads(self.overlay_config_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        ox = self._strict_int(raw.get("offset_x"))
+                        oy = self._strict_int(raw.get("offset_y"))
+                        if ox is not None:
+                            cfg["offset_x"] = max(-2000, min(2000, ox))
+                        if oy is not None:
+                            cfg["offset_y"] = max(-2000, min(2000, oy))
+                        if "click_through" in raw and isinstance(raw["click_through"], bool):
+                            cfg["click_through"] = bool(raw["click_through"])
+                        if "target_filter" in raw and isinstance(raw["target_filter"], str):
+                            cfg["target_filter"] = raw["target_filter"].strip()[:120]
+                        self._overlay_config = dict(cfg)
+            except Exception:
+                pass
+            return cfg
+
+    def update_overlay_config(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        if not isinstance(raw_payload, dict) or not raw_payload:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "请求体必须为非空 JSON 对象"}
+        allowed_keys = {"offset_x", "offset_y", "click_through", "target_filter"}
+        if not any(k in allowed_keys for k in raw_payload):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "未提供有效悬浮窗配置字段"}
+        with self._lock:
+            cfg = self.get_overlay_config()
+            if "offset_x" in raw_payload:
+                ox = self._strict_int(raw_payload.get("offset_x"))
+                if ox is None or not (-2000 <= ox <= 2000):
+                    return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "offset_x 必须为 -2000 到 2000 的整数"}
+                cfg["offset_x"] = ox
+            if "offset_y" in raw_payload:
+                oy = self._strict_int(raw_payload.get("offset_y"))
+                if oy is None or not (-2000 <= oy <= 2000):
+                    return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "offset_y 必须为 -2000 到 2000 的整数"}
+                cfg["offset_y"] = oy
+            if "click_through" in raw_payload:
+                ct = self._strict_bool(raw_payload.get("click_through"))
+                if ct is None:
+                    return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "click_through 必须为布尔值"}
+                cfg["click_through"] = ct
+            if "target_filter" in raw_payload:
+                tf = raw_payload.get("target_filter")
+                if tf is None:
+                    cfg["target_filter"] = ""
+                elif not isinstance(tf, str) or any(c in tf for c in ("\x00", "\r", "\n")) or len(tf.strip()) > 120:
+                    return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "target_filter 非法或超过长度上限"}
+                else:
+                    cfg["target_filter"] = tf.strip()
+            self._overlay_config = dict(cfg)
+            self.overlay_config_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.overlay_config_file.with_name(f"{self.overlay_config_file.stem}.tmp.{os.getpid()}.json")
+            try:
+                tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(str(tmp), str(self.overlay_config_file))
+            finally:
+                if tmp.is_file():
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+        return True, int(HTTPStatus.OK), {"ok": True, "config": cfg, "status": self.get_overlay_status()}
+
+    def get_overlay_status(self) -> dict[str, Any]:
+        cfg = self.get_overlay_config()
+        avail = _check_overlay_available(self.root_dir)
+        with self._lock:
+            proc = self._overlay_proc
+            running = proc is not None and proc.poll() is None
+            if proc is not None and not running:
+                self._overlay_proc = None
+            err = self._overlay_error
+        if not avail and not err:
+            err = "当前环境未安装 PySide6，透明悬浮窗不可用"
+        elif avail and err == "当前环境未安装 PySide6，透明悬浮窗不可用":
+            err = ""
+        return {
+            "available": bool(avail),
+            "running": bool(running),
+            "click_through": bool(cfg.get("click_through", True)),
+            "window_match_kind": "active" if running else "not_found",
+            "offset_x": int(cfg.get("offset_x", 0)),
+            "offset_y": int(cfg.get("offset_y", 0)),
+            "target_filter": str(cfg.get("target_filter", "")),
+            "error": str(err),
+        }
+
+    def stop_overlay(self) -> None:
+        with self._lock:
+            proc = self._overlay_proc
+            self._overlay_proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+            except Exception:
+                pass
+
+    def toggle_overlay(self, raw_payload: Any = None, *, api_url: str = "") -> tuple[bool, int, dict[str, Any]]:
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        action = str(payload.get("action") or "").strip().lower()
+        enabled_opt = payload.get("enabled")
+        with self._lock:
+            proc = self._overlay_proc
+            is_running = proc is not None and proc.poll() is None
+            if proc is not None and not is_running:
+                self._overlay_proc = None
+
+        if action == "stop" or enabled_opt is False or (not action and enabled_opt is None and is_running):
+            self.stop_overlay()
+            return True, int(HTTPStatus.OK), {
+                "ok": True,
+                "running": False,
+                "status": self.get_overlay_status(),
+            }
+
+        if is_running:
+            return True, int(HTTPStatus.OK), {
+                "ok": True,
+                "running": True,
+                "status": self.get_overlay_status(),
+            }
+
+        if not _check_overlay_available(self.root_dir):
+            msg = "当前环境未安装 PySide6，透明悬浮窗不可用"
+            with self._lock:
+                self._overlay_error = msg
+            return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
+                "ok": False,
+                "running": False,
+                "error": msg,
+                "status": self.get_overlay_status(),
+            }
+
+        script = self.root_dir / "overlay_window.py"
+        if not script.is_file():
+            script = _ROOT / "overlay_window.py"
+        cfg = self.get_overlay_config()
+        eff_api = str(api_url or "http://127.0.0.1:8765").rstrip("/")
+        cmd = [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(script),
+            "--api",
+            eff_api,
+            "--offset-x",
+            str(int(cfg["offset_x"])),
+            "--offset-y",
+            str(int(cfg["offset_y"])),
+        ]
+        if cfg.get("target_filter"):
+            cmd.extend(["--target-filter", str(cfg["target_filter"])])
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc_new = subprocess.Popen(
+                cmd,
+                cwd=str(script.parent),
+                stdin=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            self._job_guard.bind(proc_new)
+        except Exception as exc:
+            msg = f"启动悬浮窗子进程失败：{exc}"
+            with self._lock:
+                self._overlay_error = msg
+            return False, int(HTTPStatus.INTERNAL_SERVER_ERROR), {
+                "ok": False,
+                "running": False,
+                "error": msg,
+                "status": self.get_overlay_status(),
+            }
+        with self._lock:
+            self._overlay_proc = proc_new
+            self._overlay_error = ""
+        return True, int(HTTPStatus.OK), {
+            "ok": True,
+            "running": True,
+            "status": self.get_overlay_status(),
+        }
+
+    def get_overlay_state(self) -> dict[str, Any]:
+        snap = self.get_ai_memory_state()
+        cfg_pm = str(self._current_cfg.get("perception_mode") or "ocr")
+        ov_cfg = self.get_overlay_config()
+        if not isinstance(snap, dict):
+            return {
+                "empty": True,
+                "round": None,
+                "map_id": "",
+                "map_locked": False,
+                "shop_expanded": False,
+                "routes": [],
+                "board_cells": [],
+                "shop_cards": [],
+                "bench_slots": [],
+                "battle_prediction": None,
+                "hand_advice": None,
+                "exusiai_mood": "idle",
+                "perception_mode": cfg_pm,
+                "packet_status": None,
+                "packet_trace": None,
+                "overlay_config": ov_cfg,
+            }
+
+        match = snap.get("match") if isinstance(snap.get("match"), dict) else {}
+        ocr = snap.get("ocr") if isinstance(snap.get("ocr"), dict) else {}
+        board = snap.get("board") if isinstance(snap.get("board"), dict) else {}
+        map_id = str(match.get("map_id") or "").strip()
+        map_locked = bool(match.get("map_locked", bool(map_id)))
+        routes: list[dict[str, Any]] = []
+        if map_id:
+            for m_item in self._meta_cache.get("maps") or ():
+                if isinstance(m_item, dict) and str(m_item.get("id") or "") == map_id:
+                    routes = list(m_item.get("routes") or ())
+                    break
+        board_cells = board.get("cells") if isinstance(board.get("cells"), list) else []
+        shop_cards = snap.get("shop") if isinstance(snap.get("shop"), list) else []
+        bench_slots = snap.get("bench_slots") if isinstance(snap.get("bench_slots"), list) else []
+        battle_prediction = snap.get("battle_prediction") if isinstance(snap.get("battle_prediction"), dict) else None
+        hand_advice = snap.get("hand_advice") if isinstance(snap.get("hand_advice"), dict) else None
+        exusiai_mood = str(snap.get("exusiai_mood") or "idle")
+        perception_mode = str(snap.get("perception_mode") or cfg_pm or "ocr")
+        packet_status = self._live_packet_status(snap)
+        if packet_status is None and snap.get("packet_status"):
+            exusiai_mood = "idle"
+        packet_trace = snap.get("packet_trace") if isinstance(snap.get("packet_trace"), dict) else None
+        rnd = ocr.get("round")
+
+        has_board_units = any(isinstance(c, dict) and (c.get("live_occupied") or c.get("name")) for c in board_cells)
+        has_shop = any(isinstance(s, dict) and not s.get("bought", True) and s.get("name") for s in shop_cards)
+        has_bench = any(isinstance(b, dict) and (b.get("occupied") or b.get("name")) for b in bench_slots)
+        empty = not (
+            bool(map_id)
+            or has_board_units
+            or has_shop
+            or has_bench
+            or battle_prediction is not None
+            or hand_advice is not None
+            or rnd is not None
+        )
+        return {
+            "empty": empty,
+            "round": rnd,
+            "map_id": map_id,
+            "map_locked": map_locked,
+            "shop_expanded": bool(ocr.get("shop_expanded", False)),
+            "routes": routes,
+            "board_cells": board_cells,
+            "shop_cards": shop_cards,
+            "bench_slots": bench_slots,
+            "battle_prediction": battle_prediction,
+            "hand_advice": hand_advice,
+            "exusiai_mood": exusiai_mood,
+            "perception_mode": perception_mode,
+            "packet_status": packet_status,
+            "packet_trace": packet_trace,
+            "overlay_config": ov_cfg,
+        }
+
+    def probe_packet_capture(self, *, force: bool = False) -> dict[str, Any]:
+        """探测本机实机纯被动抓包环境（Npcap / ETW / TUN 隧道 / 模拟器），供前端免填端口自动展示。"""
+        try:
+            from agent.packet_capture import probe_live_capture_environment
+
+            native = dict(probe_live_capture_environment(force=bool(force)))
+            try:
+                from agent.packet_bridge import probe_node_sidecar
+                native["node"] = probe_node_sidecar()
+            except (OSError, ImportError) as exc:
+                native["node"] = {"available": False, "message": f"可选组件未就绪，{exc}"}
+            return native
+        except Exception as exc:
+            return {
+                "ok": False,
+                "capturer_ready": False,
+                "npcap_ready": False,
+                "etw_ready": False,
+                "is_admin": False,
+                "recommended_backend": "auto",
+                "recommended_source": "live://auto",
+                "recommended_if": "",
+                "recommended_label": "抓包环境自检失败，建议切换 OCR 模式",
+                "ports_spec": "6000-6009,6100-6109",
+                "egress_ip": "",
+                "tun_detected": False,
+                "tun_name": "",
+                "emulator_detected": False,
+                "emulator_name": "",
+                "proxy_proc": "Arknights.exe",
+                "adapters": [],
+                "error": str(exc),
+            }
+
+    def read_theme_asset(self, raw_name: Any) -> tuple[bytes | None, int, str]:
+        name = str(raw_name or "").strip()
+        if (
+            not name
+            or any(tok in name for tok in ("/", "\\", "..", "\x00"))
+            or name not in ALLOWED_THEME_ASSETS
+        ):
+            return None, int(HTTPStatus.BAD_REQUEST), "非法的主题资源名称"
+        for base_dir in (self.ui_dir / "assets", _ROOT / "ui" / "assets"):
+            if not base_dir.is_dir():
+                continue
+            try:
+                base_res = base_dir.resolve()
+                cand = base_dir / name
+                if not cand.exists() or cand.is_symlink() or not cand.is_file():
+                    continue
+                if cand.resolve().parent != base_res:
+                    continue
+                return cand.read_bytes(), int(HTTPStatus.OK), ""
+            except OSError:
+                continue
+        return None, int(HTTPStatus.NOT_FOUND), f"主题资源不存在：{name}"
+
 
 class _StrongholdHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
@@ -4425,6 +4992,28 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             if path == "/api/ai-memory":
                 self._send_json(ctrl.get_ai_memory_state() or {"empty": True})
                 return
+            if path == "/api/overlay-state":
+                self._send_json(ctrl.get_overlay_state())
+                return
+            if path == "/api/overlay/status":
+                self._send_json(ctrl.get_overlay_status())
+                return
+            if path == "/api/packet/probe":
+                qs = parse_qs(parsed.query)
+                raw_ref = (qs.get("refresh") or qs.get("force") or ["0"])[0].strip().lower()
+                force_probe = raw_ref in ("1", "true", "yes")
+                self._send_json(ctrl.probe_packet_capture(force=force_probe))
+                return
+            if path == "/api/theme-asset":
+                qs = parse_qs(parsed.query)
+                asset_name = (qs.get("name") or [""])[0]
+                data, code, err_msg = ctrl.read_theme_asset(asset_name)
+                if data is None:
+                    self._send_json({"ok": False, "error": err_msg}, code)
+                    return
+                mime = "image/png" if asset_name.lower().endswith(".png") else "image/svg+xml; charset=utf-8"
+                self._send_bytes(data, mime, HTTPStatus.OK, cache_control="public, max-age=3600")
+                return
             if path == "/api/presets":
                 qs = parse_qs(parsed.query)
                 mid = (qs.get("map_id") or [""])[0]
@@ -4606,6 +5195,41 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     _ok, status_code, resp_obj = ctrl.reset_roi_config(raw_obj)
                     self._send_json(resp_obj, status_code)
                     return
+                if path == "/api/overlay/toggle":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    length = self._parse_content_length()
+                    body: dict[str, Any] = {}
+                    if length > 0:
+                        raw_bytes = self.rfile.read(length)
+                        try:
+                            parsed_body = json.loads(raw_bytes.decode("utf-8"))
+                        except Exception:
+                            self._send_json({"ok": False, "error": "请求体不是合法的 UTF-8 JSON"}, HTTPStatus.BAD_REQUEST)
+                            return
+                        if not isinstance(parsed_body, dict):
+                            self._send_json({"ok": False, "error": "请求体顶层必须为 JSON 对象"}, HTTPStatus.BAD_REQUEST)
+                            return
+                        body = parsed_body
+                    srv_host, srv_port = self.server.server_address[:2]
+                    conn_host = "127.0.0.1" if str(srv_host) in ("", "0.0.0.0", "*") else str(srv_host)
+                    _ok, status_code, resp_obj = ctrl.toggle_overlay(body, api_url=f"http://{conn_host}:{int(srv_port)}")
+                    self._send_json(resp_obj, status_code)
+                    return
+                if path == "/api/overlay/config":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.update_overlay_config(raw_obj)
+                    self._send_json(resp_obj, status_code)
+                    return
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
             except _BadHttpRequest as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
@@ -4623,7 +5247,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="StrongholdMAA V7 图形前端控制台")
+    parser = argparse.ArgumentParser(description="StrongholdMAA 图形前端控制台")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址")
     parser.add_argument("--port", type=int, default=8765, help="监听端口")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
@@ -4633,8 +5257,9 @@ def main() -> int:
     server = create_server(args.host, args.port, controller=ctrl)
     atexit.register(lambda: server.controller.stop_task())  # type: ignore[attr-defined]
     url = f"http://{args.host}:{args.port}/"
+    atexit.register(lambda: server.controller.stop_overlay())  # type: ignore[attr-defined]
     print("=" * 68, flush=True)
-    print(f"🐱 StrongholdMAA V7 图形控制台已启动：{url}", flush=True)
+    print(f"🐱 StrongholdMAA 图形控制台已启动：{url}", flush=True)
     print("   默认全十阵营开放（不避开任何阵营）；关闭本窗口即可安全退出。", flush=True)
     print("=" * 68, flush=True)
 
@@ -4646,7 +5271,10 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\n🛑 正在关闭控制台并安全停止后台任务...", flush=True)
         server.controller.stop_task()  # type: ignore[attr-defined]
+        server.controller.stop_overlay()  # type: ignore[attr-defined]
         server.shutdown()
+    finally:
+        server.controller.stop_overlay()  # type: ignore[attr-defined]
     return 0
 
 

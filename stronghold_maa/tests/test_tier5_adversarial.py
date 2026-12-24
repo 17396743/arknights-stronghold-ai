@@ -126,6 +126,7 @@ class TestTier5Adversarial(unittest.TestCase):
             app = _get_qt_app()
             browser = QtBrowserDriver(app)
             self.assertTrue(browser.open(srv_ctx["base_url"] + "/"))
+            self.assertTrue(browser.click("#btnViewShot"))
             browser.wait_for(
                 "typeof safeNormRect === 'function' && typeof renderAiMemory === 'function' "
                 "&& typeof getRenderedImageBox === 'function' && getRenderedImageBox() !== null"
@@ -220,6 +221,7 @@ class TestTier5Adversarial(unittest.TestCase):
             app = _get_qt_app()
             browser = QtBrowserDriver(app)
             self.assertTrue(browser.open(srv_ctx["base_url"] + "/"))
+            self.assertTrue(browser.click("#dtabEditor"))
             browser.wait_for("document.getElementById('edMoney').value === '10' && document.getElementById('edLayers').value.includes('炎:3')")
 
             # 1) 仅修改 #edMoney，不应将 frozen 或 layers 加入锁定字段，也不应发送 layers_replace
@@ -247,12 +249,18 @@ class TestTier5Adversarial(unittest.TestCase):
             # 3) 修正为合法 #edLayers，应成功覆盖为新盟约层数，随后主动清空也可清除 layers
             self.assertTrue(browser.set_value("#edLayers", "谢拉格:5"))
             self.assertTrue(browser.click("#btnApplyAiMemoryOnly"))
+            self.assertTrue(browser.click("#tabMain"))
+            self.assertTrue(browser.click("#btnDetails"))
             browser.wait_for("document.getElementById('memSummaryBar').textContent.includes('谢拉格:5')")
             mem3 = srv_ctx["client"].get("/api/ai-memory").json()
             self.assertEqual(mem3["match"]["layers"], {"谢拉格": 5})
 
+            self.assertTrue(browser.click("#utilityDock .icon-btn"))
+            self.assertTrue(browser.click("#dtabEditor"))
             self.assertTrue(browser.set_value("#edLayers", ""))
             self.assertTrue(browser.click("#btnApplyAiMemoryOnly"))
+            self.assertTrue(browser.click("#tabMain"))
+            self.assertTrue(browser.click("#btnDetails"))
             browser.wait_for("!document.getElementById('memSummaryBar').textContent.includes('谢拉格:5')")
             mem4 = srv_ctx["client"].get("/api/ai-memory").json()
             self.assertEqual(mem4["match"]["layers"], {})
@@ -496,6 +504,8 @@ class TestTier5Adversarial(unittest.TestCase):
             expected_virtual: list[str] = []
             if meta.get("alphaark", {}).get("available"):
                 expected_virtual.append("alphaark")
+            if (not only_aa) and wctrl.get_alphaark_stable_status().get("available"):
+                expected_virtual.append("alphaark_stable")
             if (not only_aa) and wctrl.get_alphaark_bloodwolf_status().get("available"):
                 expected_virtual.append("alphaark_bloodwolf")
             self.assertEqual(virtual, expected_virtual)

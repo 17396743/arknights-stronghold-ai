@@ -165,8 +165,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertEqual(aa_entry["display_name"], ALPHAARK_DISPLAY_NAME)
                 self.assertEqual(aa_entry["preferred_strategies"], ["二重奏(复奏)"])
                 self.assertEqual(aa_entry["first_choice"], "二重奏(复奏)")
-                self.assertIn("v0.3.0", aa_entry["desc"])
-                self.assertIn("v0.1.0", aa_entry["desc"])
+                self.assertIn("v0.3.1", aa_entry["desc"])
+                self.assertIn("v0.2.0", aa_entry["desc"])
                 self.assertEqual(wctrl._model_display_label(ALPHAARK_MODEL_ID), ALPHAARK_DISPLAY_NAME)
                 self.assertEqual(wctrl._resolve_allowed_model_rel(ALPHAARK_MODEL_ID), ALPHAARK_MODEL_ID)
 
@@ -409,8 +409,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         # 1) 前端文案与交互契约
         for token in (
             "AlphaArk · 原版（单人/联机通用）",
-            "v0.3.0",
-            "v0.1.0",
+            "v0.3.1",
+            "v0.2.0",
             "band_bonus",
             "二重奏(复奏)",
             "血狼电表倒转",
@@ -463,7 +463,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             "<body>",
             'const soloPackage = document.body.dataset.soloPackage === "true";',
             'const next = !soloPackage && zone === "coop" ? "coop" : "solo";',
-            'function hasSpecialistOptions() {',
+            '<script src="/ui/workbench.js"></script>',
         )
         for anchor in html_anchors:
             self.assertEqual(html.count(anchor), 1, f"ui/index.html 锚点未精确命中 1 次:\n{anchor}")
@@ -478,8 +478,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             expected = {
                 "band_harold": "人才盲盒(哈洛德)",
                 "band_damaztic": "变形同构(变形者集群)",
-                "band_bond": "精诚合作(贾维)",
-                "band_pepe": "流沙掘金(佩佩)",
+                "band_bond": "团伙行动(贾维)",
+                "band_pepe": "博学多通(佩佩)",
             }
             for sid, label in expected.items():
                 self.assertIn(sid, strat_map, f"meta.strategies 缺失血狼扩展策略: {sid}")
@@ -518,6 +518,63 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             self.assertEqual(shadow_ctrl.match_strategy_id, "band_harold")
             self.assertEqual(shadow_ctrl._play_mode, "coop")
             self.assertEqual(shadow_ctrl._match_alphaark_handoff_model, "alphaark_bloodwolf")
+
+    def test_meta_exposes_all_61_strategies_and_ai_memory_whitelist_full(self) -> None:
+        """/api/meta 必须输出全 61 官方策略（30 passive / 30 active / 1 hybrid、band_protect 仅联机、band_jesica 22血），/api/ai-memory 全放通且拒未知 ID。"""
+        from agent.strategy_catalog import ALL_STRATEGY_IDS, load_strategy_catalog
+
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td)
+            wctrl = StrongholdWebController(root_dir=root)
+            meta = wctrl.get_meta()
+            strategies = meta["strategies"]
+            catalog = load_strategy_catalog(wctrl.data_dir)
+
+            self.assertEqual(len(strategies), 61)
+            self.assertEqual(len(ALL_STRATEGY_IDS), 61)
+            self.assertEqual([s["id"] for s in strategies], [e.id for e in catalog])
+
+            strat_map = {s["id"]: s for s in strategies}
+            type_counts: dict[str, int] = {}
+            required_keys = (
+                "id", "name", "strategy_name", "initiator", "hp", "type",
+                "linked_cov", "inactive_modes", "coop_only", "modeled_in_onnx",
+                "sort_id", "is_eco", "is_cbt",
+            )
+            for item in strategies:
+                for key in required_keys:
+                    self.assertIn(key, item, f"meta.strategies 缺少字段 {key}: {item}")
+                self.assertNotIn("\x7e", item["name"])
+                self.assertFalse(item["name"].startswith("band_"), f"策略展示名不得退化为裸 ID: {item}")
+                type_counts[item["type"]] = type_counts.get(item["type"], 0) + 1
+
+            self.assertEqual(type_counts, {"passive": 30, "active": 30, "hybrid": 1})
+            self.assertEqual(strat_map["band_equipment"]["type"], "hybrid")
+            self.assertEqual([s["id"] for s in strategies if s["coop_only"]], ["band_protect"])
+            self.assertTrue(strat_map["band_protect"]["coop_only"])
+            self.assertTrue(
+                {f"mode_single_{n}" for n in range(1, 21)}.issubset(set(strat_map["band_protect"]["inactive_modes"]))
+            )
+            self.assertEqual(strat_map["band_jesica"]["name"], "集结指示(杰西卡)")
+            self.assertEqual(strat_map["band_jesica"]["hp"], 22)
+            self.assertEqual(strat_map["band_bond"]["name"], "团伙行动(贾维)")
+            self.assertEqual(strat_map["band_pepe"]["name"], "博学多通(佩佩)")
+
+            # /api/ai-memory 必须放通全部 61 个官方策略，并拒绝未知策略 ID（400）
+            for entry in catalog:
+                ok, code, resp = wctrl.apply_ai_memory_patch(
+                    {"match": {"strategy_id": entry.id}, "trigger_predict": False}
+                )
+                self.assertTrue(ok, f"/api/ai-memory 应接受官方策略 {entry.id}: {resp}")
+                self.assertEqual(code, 200)
+
+            for bad_sid in ("band_unknown_62", "not_a_valid_strategy"):
+                ok_bad, code_bad, resp_bad = wctrl.apply_ai_memory_patch(
+                    {"match": {"strategy_id": bad_sid}, "trigger_predict": False}
+                )
+                self.assertFalse(ok_bad)
+                self.assertEqual(code_bad, 400)
+                self.assertIn("未知策略 ID", resp_bad["error"])
 
     def test_coop_predict_brain_routing_solo_cli_gating_and_check_play_mode(self) -> None:
         """校验联机预测难度/热切感知、单人不拼联机 CLI 开关，以及画面自检 play_mode 透传。"""

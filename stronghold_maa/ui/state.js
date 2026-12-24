@@ -2,15 +2,22 @@
 const byId = id => document.getElementById(id);
 
 const ALPHAARK_MODEL_ID = "alphaark";
+const ALPHAARK_STABLE_ID = "alphaark_stable";
 const ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf";
-const ALPHAARK_MODEL_IDS = new Set([ALPHAARK_MODEL_ID, ALPHAARK_BLOODWOLF_ID]);
+const ALPHAARK_MODEL_IDS = new Set([ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID]);
 const ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）";
+const ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）";
 const ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）";
 
 const COOP_UI_STORAGE_KEY = "stronghold_coop_ui_prefs_v1";
 
 const DEFAULT_COOP_FALLBACKS = {
   alphaark: [
+    "band_bonus", "band_amiya", "band_ioleta", "band_sarkazb", "band_weakness",
+    "band_cannot", "band_smith", "band_lmlee", "band_harold", "band_damaztic",
+    "band_jesica", "band_kjerag", "band_mlynar", "band_pepe", "band_bond",
+  ],
+  alphaark_stable: [
     "band_bonus", "band_amiya", "band_ioleta", "band_sarkazb", "band_weakness",
     "band_cannot", "band_smith", "band_lmlee", "band_harold", "band_damaztic",
     "band_jesica", "band_kjerag", "band_mlynar", "band_pepe", "band_bond",
@@ -79,27 +86,10 @@ const PROF_ORDER = ["先锋", "近卫", "重装", "狙击", "术师", "医疗", 
 const SPECIAL_CN = { infection: "源石", speedup: "加速", mire: "沼泽", hide: "隐匿" };
 const TERRAIN_TAG = { high: "H", sealed: "S", route: "G", obstacle: "X" };
 
-const DEFAULT_CAMERA_CORNERS = {
-  expanded: [
-    [0.346875, 0.2222222222222222],
-    [0.6484375, 0.2222222222222222],
-    [0.32890625, 0.5388888888888889],
-    [0.6765625, 0.5388888888888889],
-  ],
-  collapsed: [
-    [0.35, 0.2833333333333333],
-    [0.70703125, 0.2833333333333333],
-    [0.32890625, 0.6666666666666666],
-    [0.740625, 0.6666666666666666],
-  ],
-};
-
 // ── 全局运行状态（供各模块与离屏回归测试直接读取） ──
 let currentMode = "check";
 let avoidSet = new Set();
 let metaAvoidInitialized = false;
-let lastSeq = 0;
-let logSession = null;
 let lastShotTs = 0;
 let latestAvailableShotTs = 0;
 let loadingShotTs = 0;
@@ -113,9 +103,10 @@ let metadataReady = false;
 let scanSequence = 0;
 let lastLdAddress = "";
 
-let liveViewMode = "twin"; // "twin" (纯网页战术沙盘) | "shot" (按需实机原图)
-let activeMainTab = "main"; // "main" | "preset"
-let activeDockTab = "logs"; // "logs" | "manual" | "shadow" | "editor" | "model"
+let activeMainTab = "main";
+let activeDockTab = "shadow";
+let latestShotTime = "";
+let capturePending = false;
 let brainZone = "solo"; // "solo" (单人模式) | "coop" (联机模式)
 let decisionMode = "model"; // "model" (AI 原始决策) | "assisted" (规则辅助)
 let lastSoloModelId = "";
@@ -123,7 +114,6 @@ let lastCoopModelId = "";
 
 let availableModels = [];
 let coopModels = [];
-let coopTierFilter = "all";
 let defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS };
 let coopCustomFallbacks = {}; // 按模型 ID 分桶保存联机备选策略列表，切模型不串味
 let manualLockStrategy = false; // 是否锁定人工指定的开局策略刷（优先级高于 AI）
@@ -137,11 +127,13 @@ let alphaArkMeta = {
   display_name: ALPHAARK_DISPLAY_NAME,
   available: false,
   error: "",
+  stable_available: false,
+  stable_error: "",
   bloodwolf_available: false,
   bloodwolf_error: "",
   portable_default: false,
-  economy_version: "v0.3.0",
-  placement_version: "v0.1.0",
+  economy_version: "v0.3.1",
+  placement_version: "v0.2.0",
   preferred_strategy_id: "band_bonus",
   preferred_strategy_label: "二重奏(复奏)",
 };
@@ -152,7 +144,6 @@ let allStrategies = [];
 let rulePrefMap = {};
 let allMaps = [];
 let mapById = new Map();
-let mapCameras = {};
 let allOperators = [];
 let opByName = new Map();
 let allEquipments = [];
@@ -167,9 +158,13 @@ let lastTaskMode = "";
 let aimEquipMode = false;
 let equipPrioritySynced = false;
 let showShotOverlay = true;
-let memPanelCollapsed = false;
 let latestAiMemory = null;
 let lastMemSig = "";
+let currentPerceptionMode = "ocr";
+let latestOverlayState = null;
+let latestAdvisorData = null;
+let overlayAvailable = false;
+let overlayRunning = false;
 
 // ── AI 记忆可视化纠错状态 ──
 let memEditorDirty = false;
@@ -296,32 +291,10 @@ function safeNormRect(item, fbW = 0.06, fbH = 0.08) {
   return null;
 }
 
-function estimateCellNormPoint(col, row, shopExpanded) {
-  const key = shopExpanded ? "expanded" : "collapsed";
-  const raw = mapCameras && Array.isArray(mapCameras[key]) ? mapCameras[key] : null;
-  let corners = DEFAULT_CAMERA_CORNERS[key];
-  if (raw && raw.length >= 4) {
-    const parsed = raw.map(pair => (Array.isArray(pair) && Array.isArray(pair[1]) ? pair[1] : null));
-    if (parsed.every(pt => pt && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))) {
-      corners = parsed.map(pt => [Number(pt[0]), Number(pt[1])]);
-    }
-  }
-  const [p00, p60, p04, p64] = corners;
-  const u = (Number(col) + 0.5) / 6;
-  const v = (Number(row) + 0.5) / 4;
-  const topX = p00[0] + (p60[0] - p00[0]) * u;
-  const topY = p00[1] + (p60[1] - p00[1]) * u;
-  const botX = p04[0] + (p64[0] - p04[0]) * u;
-  const botY = p04[1] + (p64[1] - p04[1]) * u;
-  const nx = Math.max(0.02, Math.min(0.98, topX + (botX - topX) * v));
-  const ny = Math.max(0.02, Math.min(0.98, topY + (botY - topY) * v));
-  return [nx, ny];
-}
-
 function showToast(msg) {
   const el = byId("toast");
   if (!el) return;
-  (document.querySelector("dialog[open]") || document.body).appendChild(el);
+  (document.querySelector("dialog:modal") || document.body).appendChild(el);
   el.textContent = String(msg || "");
   el.classList.add("show");
   if (toastTimer) clearTimeout(toastTimer);
@@ -375,24 +348,4 @@ function computeRotatedRange(col, row, offsets, facing) {
     }
   });
   return out;
-}
-
-function highlightBoardRange(gridId, col, row, opName, facing) {
-  const grid = byId(gridId);
-  if (!grid) return;
-  grid.querySelectorAll(".in-range").forEach(el => el.classList.remove("in-range"));
-  if (!opName) return;
-  const op = opByName.get(opName);
-  if (!op || !Array.isArray(op.range_offsets) || !op.range_offsets.length) return;
-  const cells = computeRotatedRange(col, row, op.range_offsets, facing || "right");
-  cells.forEach(key => {
-    const el = grid.querySelector(`[data-xy="${key}"]`);
-    if (el) el.classList.add("in-range");
-  });
-}
-
-function clearBoardRange(gridId) {
-  const grid = byId(gridId);
-  if (!grid) return;
-  grid.querySelectorAll(".in-range").forEach(el => el.classList.remove("in-range"));
 }

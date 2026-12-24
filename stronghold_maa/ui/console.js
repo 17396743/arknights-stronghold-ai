@@ -1,7 +1,7 @@
 // ── 控制台主引导：图标库、运行模式、元数据、设备扫描、启停、手动接管、日志与状态轮询 ──
 
 const symbols = {
-  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  terminal: "m4 6 6 6-6 6m9 0h7",
   layers: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
   settings: "M3 6h9m4 0h5M3 18h3m4 0h11M14 4a2 2 0 1 0 .1 0M8 16a2 2 0 1 0 .1 0",
   screen: "M3 4h18v13H3zM8 21h8m-4-4v4",
@@ -29,6 +29,8 @@ const symbols = {
   sliders: "M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4",
   refresh: "M21 12a9 9 0 1 1-2.64-6.36L21 8m0-5v5h-5",
   info: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m0 9v5m0-8h.01",
+  overlay: "M3 5h18v12H3zM7 20h10M9 9h6v4H9z",
+  radar: "M12 12m-8 0a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 2v3",
 };
 
 function icon(name) {
@@ -46,6 +48,7 @@ const modes = {
   dry: ["开始演练", "模拟决策，不操作游戏"],
   single: ["启动单回合", "自动买牌和部署，由你确认就绪"],
   auto: ["启动托管", "自动买牌、部署和就绪，异常时自动恢复"],
+  advisor: ["开始手操监听", "旁路实时预测与 Top-3 建议，零触控"],
 };
 
 function selectMode(mode) {
@@ -67,7 +70,8 @@ function syncControls() {
   if (startBtn) startBtn.disabled = !connected || !metadataReady || running || stopping || Boolean(pendingTask) || unavailable;
   if (stopBtn) stopBtn.disabled = !running || pendingTask === "stop";
   if (topStop) {
-    topStop.hidden = !running || activeMainTab === "main";
+    const expanded = matchMedia("(max-width: 860px)").matches && byId("toggleSetup").getAttribute("aria-expanded") === "true";
+    topStop.hidden = !running || (activeMainTab === "main" && !expanded);
     topStop.disabled = stopBtn ? stopBtn.disabled : true;
   }
   const startLabel = byId("startLabel");
@@ -91,6 +95,13 @@ function syncControls() {
               ? "按模型指令操作，无法确认时暂停"
               : autoRawHint);
   }
+  const repeat = byId("chkAutoNext");
+  const mode = running ? lastTaskMode : currentMode;
+  repeat.disabled = running || stopping || Boolean(pendingTask);
+  byId("repeatHint").textContent = mode !== "auto" ? "自动托管时生效" :
+    repeat.checked ? "优先沿用上局策略" : "结算后停止";
+  byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
+    + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
   if (qPause) qPause.style.display = running && ["auto", "single"].includes(lastTaskMode) ? "" : "none";
   document.querySelectorAll(".mode-opt").forEach(el => {
@@ -120,6 +131,7 @@ async function submitTask(kind, payload) {
     if (start && payload.reset_memory) clearAiMemoryView(true);
     lastTaskStatus = start ? "running" : "stopping";
     if (start) lastTaskMode = payload.mode;
+    syncPacketTask({ status: lastTaskStatus, config: payload });
     showToast(data.message || (start ? "任务已启动" : "正在停止"));
   } catch (e) {
     if (e.name === "TimeoutError") {
@@ -150,8 +162,14 @@ async function startTask() {
     showToast(alphaArkErr);
     return;
   }
+  const pktSourceEl = byId("inpPacketSource");
   const payload = {
     mode: currentMode,
+    perception_mode: typeof currentPerceptionMode === "string" ? currentPerceptionMode : "ocr",
+    packet_engine: (typeof selectedPacketEngine !== "undefined" && currentPerceptionMode === "packet_fast")
+      ? selectedPacketEngine : "native",
+    packet_source: typeof resolveEffectivePacketSource === "function"
+      ? resolveEffectivePacketSource() : (pktSourceEl ? String(pktSourceEl.value || "").trim() : ""),
     ...target,
     ...brainCfg,
     strategy_id: byId("selStrategy").value,
@@ -186,8 +204,8 @@ async function captureFrame() {
     const data = await res.json();
     showToast(data.message || "正在抓取实机画面…");
     if (res.ok && data.ok) {
-      if (memPanelCollapsed) toggleMemoryPanel();
-      setLiveViewMode("shot");
+      capturePending = true;
+      if (!screenshotVisible()) switchDockTab("shot");
     }
     pollStatus();
   } catch (e) {
@@ -210,18 +228,6 @@ async function resetMemoryNow() {
     pollStatus();
   } catch (_e) {
     showToast("重置记忆请求失败，请检查本地控制台服务");
-  }
-}
-
-async function clearLogs() {
-  try {
-    const result = await fetch("/api/clear-logs", { method: "POST" });
-    if (!result.ok) throw new Error();
-    statusEpoch++;
-    byId("terminal").replaceChildren();
-    pollStatus();
-  } catch (_e) {
-    showToast("清屏失败，请检查本地服务");
   }
 }
 
@@ -253,7 +259,6 @@ async function loadMeta() {
   rulePrefMap = data.rule_preferences || {};
   allMaps = Array.isArray(data.maps) ? data.maps : [];
   mapById = new Map(allMaps.map(m => [m.id, m]));
-  mapCameras = data.map_cameras || {};
   covThresholds = data.cov_thresholds || {};
   coreCovenants = Array.isArray(data.core_covenants) && data.core_covenants.length
     ? data.core_covenants
@@ -304,18 +309,8 @@ async function loadMeta() {
     syncCustomSelect(selPresetMap);
   }
 
-  const edStrat = byId("edStrategyId");
-  if (edStrat) {
-    const oldEdS = edStrat.value;
-    edStrat.innerHTML = '<option value="">保持当前/不修改</option>';
-    allStrategies.forEach(s => {
-      const opt = document.createElement("option");
-      opt.value = s.id;
-      opt.textContent = s.name;
-      edStrat.appendChild(opt);
-    });
-    if (oldEdS) edStrat.value = oldEdS;
-    syncCustomSelect(edStrat);
+  if (typeof renderEdStrategyOptions === "function") {
+    renderEdStrategyOptions();
   }
 
   const edMap = byId("edMapId");
@@ -360,11 +355,13 @@ async function loadMeta() {
     display_name: String(aa.display_name || ALPHAARK_DISPLAY_NAME),
     available: Boolean(aa.available),
     error: String(aa.error || ""),
+    stable_available: Boolean(aa.stable_available),
+    stable_error: String(aa.stable_error || ""),
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
     portable_default: Boolean(aa.portable_default),
-    economy_version: String(aa.economy_version || "v0.3.0"),
-    placement_version: String(aa.placement_version || "v0.1.0"),
+    economy_version: String(aa.economy_version || "v0.3.1"),
+    placement_version: String(aa.placement_version || "v0.2.0"),
     preferred_strategy_id: String(aa.preferred_strategy_id || "band_bonus"),
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };
@@ -401,8 +398,8 @@ async function loadMeta() {
     renderPresetAll();
   }
   renderEmptySlotsPlaceholders();
-  renderLiveBoardTwin(latestAiMemory);
-  if (latestAiMemory) renderSupplies(latestAiMemory);
+
+  if (latestAiMemory && byId("utilityDock").open && activeDockTab === "shadow") renderSupplies(latestAiMemory);
   renderEdAllVisual();
 }
 
@@ -520,7 +517,7 @@ async function onSelMapChange() {
     edMap.value = mid;
     syncCustomSelect(edMap);
   }
-  renderLiveBoardTwin(latestAiMemory);
+
   if (lastTaskStatus === "running") {
     try {
       const body = mid ? { match: { map_id: mid } } : { unlock: ["map_id"] };
@@ -567,9 +564,8 @@ function openSettingsPanel(id) {
 }
 
 function openEquipPanel() {
-  switchDockTab("manual");
-  const btn = byId("btnAimEquip");
-  if (btn) btn.focus({ preventScroll: true });
+  switchDockTab("shot");
+  byId("btnAimEquip").focus({ preventScroll: true });
 }
 
 function manualBadgeState(status, mode, mc) {
@@ -581,6 +577,7 @@ function manualBadgeState(status, mode, mc) {
   if (mc.pause_before_ready) return ["摆完暂停等纠正", "var(--accent)"];
   if (mode === "single") return ["单回合辅助中", "var(--ok)"];
   if (mode === "auto") return [mc.force_continue ? "强制继续托管中" : "自动托管中", "var(--ok)"];
+  if (mode === "advisor") return ["手操监听建议中", "var(--ok)"];
   return ["运行中", "var(--ink-dim)"];
 }
 
@@ -659,28 +656,28 @@ async function sendManualCmd(cmd, extra = {}) {
   }
 }
 
-function toggleAimEquip() {
-  aimEquipMode = !aimEquipMode;
-  const box = byId("shotBox");
+function setAimEquip(value) {
+  aimEquipMode = Boolean(value);
+  byId("shotBox").classList.toggle("aim-mode", aimEquipMode);
   const btn = byId("btnAimEquip");
-  if (box) box.classList.toggle("aim-mode", aimEquipMode);
-  if (btn) {
-    btn.textContent = aimEquipMode ? "点格穿装中（点干员即拖装）" : "开启点格穿装";
-    btn.className = aimEquipMode ? "btn btn-xs btn-sync" : "btn btn-xs";
-  }
-  renderLiveBoardTwin(latestAiMemory);
-  if (aimEquipMode) {
-    const vp = byId("stageViewport");
-    if (vp) vp.scrollIntoView({ block: "center" });
-  }
-  showToast(aimEquipMode ? "已开启点格穿装：直接点击沙盘或原图中的干员格位即可拖装" : "已关闭点格穿装");
+  btn.textContent = aimEquipMode ? "关闭点图穿装" : "开启点图穿装";
+  btn.setAttribute("aria-pressed", String(aimEquipMode));
+  btn.className = aimEquipMode ? "btn btn-xs btn-sync" : "btn btn-xs";
+}
+
+function toggleAimEquip() {
+  if (!aimEquipMode && !getRenderedImageBox()) return showToast("请先抓取实机画面");
+  if (!aimEquipMode && lastShotTs !== latestAvailableShotTs) return showToast("请刷新画面后再点图穿装");
+  setAimEquip(!aimEquipMode);
+  showToast(aimEquipMode ? "点击原图中的干员穿装，关闭画面后自动退出" : "已关闭点图穿装");
 }
 
 function onShotBoxClick(ev) {
   if (!aimEquipMode) return;
+  if (lastShotTs !== latestAvailableShotTs || loadingShotTs) return showToast("请等画面刷新后再点击");
   const geom = getRenderedImageBox();
   if (!geom) {
-    showToast("暂无实机画面，请先点击「抓一帧」或切回战术沙盘点格穿装");
+    showToast("暂无实机画面，请先点击「抓一帧」");
     return;
   }
   const { box, baseX, baseY, boxRect, renderW, renderH } = geom;
@@ -699,52 +696,7 @@ function onShotBoxClick(ev) {
   sendManualCmd("manual_equip", { eq_slot: eqSlot, norm_x: nx, norm_y: ny });
 }
 
-function appendLogs(logs) {
-  if (!logs || !logs.length) return;
-  const term = byId("terminal");
-  if (!term) return;
-  const nearBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 60;
-  const frag = document.createDocumentFragment();
-  logs.forEach(item => {
-    const div = document.createElement("div");
-    div.className = `log-line lvl-${item.level || "info"}`;
-    const t = document.createElement("span");
-    t.className = "log-time";
-    t.textContent = `[${item.time}]`;
-    div.appendChild(t);
-    div.appendChild(document.createTextNode(item.text));
-    frag.appendChild(div);
-  });
-  term.appendChild(frag);
-  while (term.childElementCount > 800) term.removeChild(term.firstElementChild);
-  if (nearBottom) term.scrollTop = term.scrollHeight;
-}
-
-function renderDecision(mem, metrics) {
-  const preview = mem?.preview;
-  const info = byId("previewInfo");
-  if (info) {
-    info.hidden = !preview;
-    if (preview) {
-      const funds = preview.money_after_refresh ?? preview.money;
-      const placement = preview.placement_note ? preview.placement_note + "  ·  " : "";
-      info.textContent = "演练预览 · " + placement + ((preview.actions || []).join(" → ") || "未执行动作")
-        + "  ·  预计余 " + funds + " 金  ·  " + preview.reason + "  ·  未操作游戏";
-    }
-  }
-  const d = preview ? preview.decision : mem?.decision;
-  const valid = d?.label && !mem?.ocr?.unrecognized_check && (!mem.ocr?.round || d.round === Number(mem.ocr.round));
-  const note = valid ? d.label + " · " + d.reason : "暂无本回合决策记录";
-  const noteEl = byId("decisionNote");
-  if (noteEl) noteEl.textContent = note;
-  const display = byId("kpiAction");
-  if (display) {
-    display.textContent = valid ? (preview ? "模拟 · " : "") + d.label : (metrics.last_action || "等待启动");
-    display.title = valid ? note : display.textContent;
-  }
-}
-
-// ── 轻量状态轮询（默认沙盘模式仅同步 KB 级 JSON） ──
+// 日志、游标和计数由同一份状态快照驱动，旧请求不能覆盖刚提交的任务。
 async function pollStatus() {
   if (pollingInFlight || pendingTask) return;
   const epoch = statusEpoch;
@@ -752,33 +704,22 @@ async function pollStatus() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch("/api/status?since=" + lastSeq, { signal: controller.signal, cache: "no-store" });
-    if (!res.ok) throw new Error(String(res.status));
-    const d = await res.json();
-    if (epoch !== statusEpoch) return;
-    const restarted = (logSession && d.log_session && d.log_session !== logSession)
-      || (Number.isFinite(d.last_seq) && d.last_seq < lastSeq);
-    logSession = d.log_session || null;
-    if (restarted) {
-      lastSeq = 0;
-      if (d.last_seq && (!d.logs?.length || d.logs[0].seq > 1)) {
-        const replay = await fetch("/api/status?since=0", { signal: controller.signal, cache: "no-store" });
-        if (!replay.ok) throw new Error(String(replay.status));
-        Object.assign(d, await replay.json());
-        logSession = d.log_session || null;
-      }
-    }
+    const d = await Workbench.readStatus(controller.signal);
     if (epoch !== statusEpoch) return;
     connected = true;
-    if (restarted) byId("terminal").replaceChildren();
-    const freshLogs = (d.logs || []).filter(item => (item.seq || 0) > lastSeq);
-    lastSeq = d.last_seq ?? freshLogs.at(-1)?.seq ?? lastSeq;
-    appendLogs(freshLogs);
-
+    const restarted = Workbench.acceptStatus(d);
+    if (restarted) {
+      lastMemSig = "";
+      resetScreenshot();
+    }
     lastTaskStatus = String(d.status || "idle");
     lastTaskMode = String(d.config?.mode || "");
+    syncPacketTask(d);
     const running = d.status === "running";
     const stopping = d.status === "stopping";
+    if ((running || stopping) && lastTaskMode === "auto" && typeof d.config?.auto_next === "boolean") {
+      byId("chkAutoNext").checked = d.config.auto_next;
+    }
     if (d.config && typeof syncCoopConfigFromStatus === "function") {
       syncCoopConfigFromStatus(d.config, running || stopping);
     }
@@ -804,14 +745,10 @@ async function pollStatus() {
           presetsState.presets = [...others, activePresetLive];
         }
         syncPresetStatusBadges();
-        renderLiveBoardTwin(latestAiMemory);
-        if (latestAiMemory) renderSupplies(latestAiMemory);
+
+        if (latestAiMemory && byId("utilityDock").open && activeDockTab === "shadow") renderSupplies(latestAiMemory);
       }
     }
-
-    const m = d.metrics || {};
-    const stepsEl = byId("kpiSteps");
-    if (stepsEl) stepsEl.textContent = String(m.steps || 0);
 
     if (d.manual) applyManualState(d.manual);
 
@@ -821,27 +758,29 @@ async function pollStatus() {
         : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop]);
       if (sig !== lastMemSig) {
         lastMemSig = sig;
-        renderAiMemory(d.ai_memory);
+        renderAiMemory(d.ai_memory, true);
       }
     } else if (latestAiMemory !== null) {
       clearAiMemoryView(false);
     }
 
-    renderLiveCounters(d.ai_memory?.ocr, m);
-    renderDecision(d.ai_memory, m);
     syncControls();
-    if (d.screenshot_ts) {
-      latestAvailableShotTs = d.screenshot_ts;
-      const autoStream = Boolean((byId("chkShotAutoStream") || {}).checked !== false);
-      if (lastShotTs === 0) {
-        fetchScreenshotFrame(d.screenshot_ts, d.screenshot_time || "", false);
-      } else if (liveViewMode === "shot" && autoStream && d.screenshot_ts !== lastShotTs) {
-        fetchScreenshotFrame(d.screenshot_ts, d.screenshot_time || "", true);
-      }
+    if (typeof syncAdvisorWithMemory === "function" && (!d.ai_memory || d.ai_memory.empty)) {
+      syncAdvisorWithMemory(null);
     }
+    const tick = statusPollTick++;
+    if (typeof pollOverlayState === "function" && (running || (tick % 3 === 0 && (!d.ai_memory || d.ai_memory.empty || !d.ai_memory.battle_prediction)))) {
+      pollOverlayState();
+    }
+    if (typeof pollOverlayStatus === "function" && (tick % 4 === 0)) {
+      pollOverlayStatus();
+    }
+    syncScreenshot(d.screenshot_ts, d.screenshot_time);
   } catch (e) {
     if (epoch === statusEpoch) {
       connected = false;
+      Workbench.disconnect();
+      syncPacketTask(null);
       const dot = byId("statusDot");
       const stTxt = byId("statusText");
       if (dot) dot.className = "dot offline";
@@ -860,7 +799,7 @@ async function pollStatus() {
 window.addEventListener("resize", () => {
   renderShotOverlay(latestAiMemory);
   const roiDlg = byId("roiEditorDialog");
-  if (roiDlg && roiDlg.open) _updateRoiStageAspect();
+  if (roiDlg && roiDlg.open && activeMainTab === "calibration") _updateRoiStageAspect();
 });
 
 const quickOpInput = byId("quickOperator");
@@ -892,11 +831,15 @@ if (quickOpInput) {
   });
 }
 
+let statusPollTick = 0;
+
+Workbench.mount(() => switchDockTab("shadow"));
 hydrateIcons();
 enhanceAllSelects();
-initMainTabs();
 initMemEditor();
+initMainTabs();
 if (typeof loadCoopUiPrefs === "function") loadCoopUiPrefs();
+if (typeof initExusiaiThemeUI === "function") initExusiaiThemeUI();
 syncDecisionModeUI();
 renderEmptySlotsPlaceholders();
 selectMode("check");

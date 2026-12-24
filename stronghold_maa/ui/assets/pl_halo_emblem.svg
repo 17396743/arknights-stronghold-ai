@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="pl-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222536"/>
+      <stop offset="100%" stop-color="#0d0e13"/>
+    </linearGradient>
+    <linearGradient id="pl-red" x1="12" y1="16" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff7875"/>
+      <stop offset="100%" stop-color="#ff4d4f"/>
+    </linearGradient>
+    <linearGradient id="pl-gold" x1="16" y1="8" x2="48" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffe58f"/>
+      <stop offset="50%" stop-color="#ffb84d"/>
+      <stop offset="100%" stop-color="#fa8c16"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#pl-bg)" stroke="#2d3244" stroke-width="2"/>
+  <path d="M12 20 L32 10 L52 20 L52 38 C52 48 42 54 32 57 C22 54 12 48 12 38 Z" fill="#161822" stroke="url(#pl-red)" stroke-width="2"/>
+  <ellipse cx="32" cy="17.5" rx="14" ry="4" stroke="url(#pl-gold)" stroke-width="2.6" stroke-dasharray="18 4 12 4"/>
+  <path d="M17 31 L29 25 L26 35 L19 37 Z" fill="url(#pl-red)"/>
+  <path d="M47 31 L35 25 L38 35 L45 37 Z" fill="url(#pl-red)"/>
+  <path d="M32 23 L38 35 L32 49 L26 35 Z" fill="url(#pl-gold)"/>
+  <circle cx="32" cy="34" r="3" fill="#0d0e13" stroke="#fff3d6" stroke-width="1.5"/>
+  <path d="M22 43 L32 50 L42 43" stroke="#ff7875" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

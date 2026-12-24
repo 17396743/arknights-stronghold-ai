@@ -13,21 +13,36 @@ import threading
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
+STABLE_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_stable"
 BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloodwolf"
 DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaztic"
-COMMIT = "393a6cae23bc9e83455260c50568ac8325348459"
-VERSION = {"econ": "0.3.0", "placement": "0.1.0", "scorer": "0.1.0"}
+COMMIT = "48cda56acf9d1679130f1b853212dd436e85515c"
+VERSION = {"econ": "0.3.1", "placement": "0.2.0", "scorer": "0.1.0"}
+LEGACY_COMMIT = "393a6cae23bc9e83455260c50568ac8325348459"
+LEGACY_VERSION = {"econ": "0.3.0", "placement": "0.1.0", "scorer": "0.1.0"}
 WEIGHTS = {
-    "econ-v0.3.0": "ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131",
-    "econ-v0.3.0.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "econ-v0.3.1": "bb2f8abaf42d01757da0d2415dad76da78fa77188a2cc0dfcc4f9372c853b82d",
+    "econ-v0.3.1.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "placement-v0.2.0.genrs": "f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a",
+    "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
+}
+# 血狼 / 变形者专精版未随本次升级，仍绑定冻结的原版 0.1.0 摆位器与评分器
+BLOODWOLF_FROZEN_WEIGHTS = {
     "placement-v0.1.0.genrs": "5f449997f31c390c1328ca00ab5b4b262f62efa0a02b05f505e9ab26c34a1c7b",
     "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
 }
-_REQUIRED = set(WEIGHTS) | {
+LEGACY_WEIGHTS = {
+    "econ-v0.3.0": "ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131",
+    "econ-v0.3.0.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    **BLOODWOLF_FROZEN_WEIGHTS,
+}
+_COMMON_REQUIRED = {
     "alphaark_cpu.exe", "tables_v3_1_1.json", "diy_v3_1_1.json", "data/config.json",
     "data/stages.json", "data/chess.json", "data/items.json", "data/choices.json",
     "training/econ/versions/v3_1_1/full/vocab.json",
 }
+_REQUIRED = _COMMON_REQUIRED | set(WEIGHTS)
+_LEGACY_REQUIRED = _COMMON_REQUIRED | set(LEGACY_WEIGHTS)
 _verified: dict[Path, tuple[int, int, int, str]] = {}
 _verify_lock = threading.Lock()
 
@@ -36,7 +51,24 @@ class AlphaArkError(RuntimeError):
     """A missing observation, incompatible engine or unsupported action. Never fall back."""
 
 
-def _check_install(*, force: bool = False) -> None:
+def _original_version(meta: dict[str, Any]) -> dict[str, str]:
+    # A manifest selects one complete pinned set. Never mix two releases or accept a variant here.
+    commit = meta.get("commit")
+    if commit == COMMIT:
+        required, weights, version = _REQUIRED, WEIGHTS, VERSION
+    elif commit == LEGACY_COMMIT:
+        required, weights, version = _LEGACY_REQUIRED, LEGACY_WEIGHTS, LEGACY_VERSION
+    else:
+        raise AlphaArkError("未知的 AlphaArk 原版提交")
+    hashes = meta["sha256"]
+    if (meta.get("api") != 1 or meta.get("variant") or not isinstance(hashes, dict)
+            or not required.issubset(hashes)
+            or any(hashes.get(k) != v for k, v in weights.items())):
+        raise AlphaArkError("版本或权重清单不符，请重新解压")
+    return version
+
+
+def _check_install(*, force: bool = False) -> dict[str, str]:
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
     manifest = ROOT / "manifest.json"
@@ -44,9 +76,7 @@ def _check_install(*, force: bool = False) -> None:
         raise AlphaArkError("缺少 models/alphaark，需解压完整的 AlphaArk 版本")
     meta = json.loads(manifest.read_bytes())
     hashes = meta["sha256"]
-    if (meta.get("api") != 1 or meta.get("commit") != COMMIT or not _REQUIRED.issubset(hashes)
-            or any(hashes.get(k) != v for k, v in WEIGHTS.items())):
-        raise AlphaArkError("版本或权重清单不符，请重新解压")
+    version = _original_version(meta)
     with _verify_lock:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
@@ -62,15 +92,58 @@ def _check_install(*, force: bool = False) -> None:
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 raise AlphaArkError(f"组件校验失败 {name}，请重新解压")
             _verified[path] = key
+    return version
 
 
 def alphaark_status() -> dict[str, Any]:
     """Listing engines must not launch a process, download anything or open a device."""
     try:
-        _check_install()
+        version = _check_install()
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"available": False, "error": str(exc)}
-    return {"available": True, "error": "", **VERSION}
+    return {"available": True, "error": "", **version}
+
+
+def _check_stable_install(*, force: bool = False) -> None:
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = STABLE_ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/alphaark_stable，未安装原版低换位衍生版")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (
+        meta.get("api") != 1
+        or meta.get("commit") != LEGACY_COMMIT
+        or meta.get("variant") != "stable"
+        or not _LEGACY_REQUIRED.issubset(hashes)
+        or any(hashes.get(k) != v for k, v in LEGACY_WEIGHTS.items())
+    ):
+        raise AlphaArkError("原版低换位 AlphaArk 清单或权重校验不符")
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            path = STABLE_ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"原版低换位组件校验失败 {name}")
+            _verified[path] = key
+
+
+def stable_status() -> dict[str, Any]:
+    """查询独立并存的原版低换位 AlphaArk 衍生版是否就绪。"""
+    try:
+        _check_stable_install()
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    return {"available": True, "error": "", "variant": "stable", **LEGACY_VERSION}
 
 
 def _check_bloodwolf_install(*, force: bool = False) -> None:
@@ -83,14 +156,14 @@ def _check_bloodwolf_install(*, force: bool = False) -> None:
     hashes = meta["sha256"]
     if (
         meta.get("api") != 1
-        or meta.get("commit") != COMMIT
+        or meta.get("commit") != LEGACY_COMMIT
         or meta.get("variant") != "bloodwolf"
-        or not _REQUIRED.issubset(hashes)
+        or not _LEGACY_REQUIRED.issubset(hashes)
     ):
         raise AlphaArkError("血狼破军版 AlphaArk 清单不符")
     # 冻结原版摆位器与评分器校验，仅允许 econ-v0.3.0 为微调权重
     for fixed_k in ("placement-v0.1.0.genrs", "placement-scorer-v0.1.0.bin"):
-        if hashes.get(fixed_k) != WEIGHTS[fixed_k]:
+        if hashes.get(fixed_k) != BLOODWOLF_FROZEN_WEIGHTS[fixed_k]:
             raise AlphaArkError(f"血狼破军版摆位/评分组件校验不符：{fixed_k}")
     with _verify_lock:
         for name, expected in hashes.items():
@@ -115,7 +188,7 @@ def bloodwolf_status() -> dict[str, Any]:
         _check_bloodwolf_install()
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"available": False, "error": str(exc)}
-    return {"available": True, "error": "", "variant": "bloodwolf", **VERSION}
+    return {"available": True, "error": "", "variant": "bloodwolf", **LEGACY_VERSION}
 
 
 def _check_damaztic_install(*, force: bool = False) -> None:
@@ -128,13 +201,13 @@ def _check_damaztic_install(*, force: bool = False) -> None:
     hashes = meta["sha256"]
     if (
         meta.get("api") != 1
-        or meta.get("commit") != COMMIT
+        or meta.get("commit") != LEGACY_COMMIT
         or meta.get("variant") != "damaztic"
-        or not _REQUIRED.issubset(hashes)
+        or not _LEGACY_REQUIRED.issubset(hashes)
     ):
         raise AlphaArkError("血狼变形者集群专精版 AlphaArk 清单不符")
     for fixed_k in ("placement-v0.1.0.genrs", "placement-scorer-v0.1.0.bin"):
-        if hashes.get(fixed_k) != WEIGHTS[fixed_k]:
+        if hashes.get(fixed_k) != BLOODWOLF_FROZEN_WEIGHTS[fixed_k]:
             raise AlphaArkError(f"血狼变形者集群专精版摆位/评分组件校验不符：{fixed_k}")
     with _verify_lock:
         for name, expected in hashes.items():
@@ -159,7 +232,7 @@ def damaztic_status() -> dict[str, Any]:
         _check_damaztic_install()
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"available": False, "error": str(exc)}
-    return {"available": True, "error": "", "variant": "damaztic", **VERSION}
+    return {"available": True, "error": "", "variant": "damaztic", **LEGACY_VERSION}
 
 
 def _read_frames(stream, inbox: queue.Queue) -> None:
@@ -184,18 +257,21 @@ class AlphaArkRuntime:
         root: Path | None = None,
         checker=None,
         extra_env: dict[str, str] | None = None,
+        expected_version: dict[str, str] | None = None,
     ):
         self.timeout = timeout
         self._root = ROOT if root is None else root
         self._checker = _check_install if checker is None else checker
         self._extra_env = dict(extra_env or {})
+        self._expected_version = VERSION if expected_version is None else expected_version
         self._lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
         self._inbox = queue.Queue()
         self._reader: threading.Thread | None = None
 
     def _start(self):
-        self._checker(force=True)
+        installed = self._checker(force=True)
+        expected_version = installed if isinstance(installed, dict) else self._expected_version
         env = {k: v for k, v in os.environ.items() if k.upper() in {
             "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
         env.update(self._extra_env)
@@ -210,7 +286,7 @@ class AlphaArkRuntime:
         self._reader.start()
         try:
             info = self._exchange({"op": "status"})
-            if any(info.get(k) != v for k, v in VERSION.items()):
+            if any(info.get(k) != v for k, v in expected_version.items()):
                 raise AlphaArkError("引擎版本不匹配")
         except Exception:
             self.close()
@@ -268,12 +344,15 @@ class AlphaArkRuntime:
 
 
 runtime = AlphaArkRuntime()
+stable_runtime = AlphaArkRuntime(root=STABLE_ROOT, checker=_check_stable_install, expected_version=LEGACY_VERSION)
 bloodwolf_runtime = AlphaArkRuntime(
     root=BLOODWOLF_ROOT,
     checker=_check_bloodwolf_install,
     extra_env={"SH_LAYERS_CAP999": "1", "ECON_NO_LINK": "1"},
+    expected_version=LEGACY_VERSION,
 )
-damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install)
+damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install, expected_version=LEGACY_VERSION)
 atexit.register(runtime.close)
+atexit.register(stable_runtime.close)
 atexit.register(bloodwolf_runtime.close)
 atexit.register(damaztic_runtime.close)

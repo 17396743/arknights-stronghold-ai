@@ -635,6 +635,7 @@ function onEdShopDrop(ev, slot, el) {
 }
 
 function renderEdVisualPicker() {
+  if (activeMainTab !== "editor") return;
   const dimWrap = byId("edPickerDimTabs");
   const poolWrap = byId("edPickerPoolFilter");
   const subBar = byId("edPickerSubBar");
@@ -763,39 +764,6 @@ function pickEditorBoardIndex(idx) {
   fEl.value = item.facing || "right";
   syncCustomSelect(fEl);
   byId("edBoardEquips").value = (item.equips || []).join(", ");
-}
-
-function pickBoardCellForEditor(col, row) {
-  const colEl = byId("edBoardCol");
-  const rowEl = byId("edBoardRow");
-  const nameEl = byId("edBoardName");
-  const eliteEl = byId("edBoardElite");
-  const facingEl = byId("edBoardFacing");
-  const eqEl = byId("edBoardEquips");
-  if (!colEl || !rowEl) return;
-  colEl.value = col;
-  rowEl.value = row;
-  const existing = edBoardItems.find(x => x.col === col && x.row === row);
-  if (existing) {
-    if (nameEl) nameEl.value = existing.name || "";
-    if (eliteEl) eliteEl.checked = Boolean(existing.elite);
-    if (facingEl) { facingEl.value = existing.facing || "right"; syncCustomSelect(facingEl); }
-    if (eqEl) eqEl.value = (existing.equips || []).join(", ");
-  } else if (latestAiMemory && latestAiMemory.board && Array.isArray(latestAiMemory.board.cells)) {
-    const cell = latestAiMemory.board.cells.find(c => c.col === col && c.row === row);
-    if (cell && (cell.name || cell.live_unit)) {
-      if (nameEl) nameEl.value = cell.name || cell.live_unit || "";
-      if (eliteEl) eliteEl.checked = Boolean(cell.elite !== undefined && cell.elite !== null ? cell.elite : cell.live_elite);
-      if (facingEl) { facingEl.value = cell.facing || cell.live_facing || "right"; syncCustomSelect(facingEl); }
-      if (eqEl) eqEl.value = Array.isArray(cell.equips) ? cell.equips.join(", ") : "";
-    } else {
-      if (nameEl) nameEl.value = "";
-      if (eliteEl) eliteEl.checked = false;
-      if (eqEl) eqEl.value = "";
-    }
-  }
-  setEdTarget({ kind: "board", col, row }, "op");
-  showToast(`已选中棋盘 (${col}, ${row}) 到可视化记忆纠错`);
 }
 
 function upsertEditorBoardCell() {

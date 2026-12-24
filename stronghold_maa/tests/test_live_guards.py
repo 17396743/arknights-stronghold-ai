@@ -1542,6 +1542,33 @@ def test_auto_next_ignores_old_quick_box_and_clears_stale_round_once(game, step)
     assert ctrl._matches_finished == 0
 
 
+def test_solo_button_ocr_accepts_only_adjacent_exact_fragments(game):
+    ctrl, _, fake = game
+    boxes = [OcrBox("模拟", 1168, 649, 64, 34), OcrBox("独立", 1100, 650, 62, 34)]
+    ctrl.vision._custom_ocr_fn = lambda *_: boxes
+    cfg = {**CFG, "step": "enter_solo", "auto_next": True}
+    assert ctrl.execute_match_flow(None, fake, cfg, box=(735, 640, 110, 60))["clicked"]
+    assert fake.clicks == [(1166, 666)]
+
+
+@pytest.mark.parametrize("boxes", [
+    [OcrBox("极速", 1100, 650, 62, 34), OcrBox("模拟", 1168, 649, 64, 34)],
+    [OcrBox("联合", 1100, 650, 62, 34), OcrBox("模拟", 1168, 649, 64, 34)],
+    [OcrBox("独立", 1100, 639, 62, 28), OcrBox("模拟", 1168, 673, 64, 28)],
+    [OcrBox("独立", 1100, 650, 36, 34), OcrBox("模拟", 1200, 649, 60, 34)],
+    [OcrBox("独立", 1100, 650, 62, 34), OcrBox("模拟", 1168, 649, 64, 34, score=0.5)],
+    [OcrBox("独立模拟", 1100, 650, 124, 34), OcrBox("联合模拟", 1100, 650, 124, 34)],
+    [OcrBox("独立模拟", 1100, 650, 124, 34), OcrBox("独立模拟", 1100, 650, 124, 34)],
+])
+def test_solo_button_ocr_rejects_other_modes_or_ambiguous_fragments(game, boxes):
+    ctrl, _, fake = game
+    ctrl.vision._custom_ocr_fn = lambda *_: boxes
+    cfg = {**CFG, "step": "enter_solo", "auto_next": True}
+    result = ctrl.execute_match_flow(None, fake, cfg, box=(1104, 650, 136, 36))
+    assert not result["clicked"] and result["reason"] == "solo_unconfirmed"
+    assert not fake.clicks
+
+
 @pytest.mark.parametrize("level", ["极速模拟", "标准模拟", "规程等级0", "", "规程等级21"])
 def test_auto_start_requires_current_solo_level(game, level):
     ctrl, _, fake = game
@@ -1752,6 +1779,27 @@ def test_self_check_keeps_low_hp_in_combat_and_locked_hp(game):
     ctrl.apply_memory_override({"hp": 9})
     locked = ctrl.build_ai_memory_snapshot(phase="画面自检")["ocr"]
     assert not locked["unrecognized_check"] and locked["hp"] == brain.env.hp == 9
+
+
+def test_model_logs_update_workbench_metrics_and_distinguish_ocr_fallback(tmp_path):
+    web = StrongholdWebController(root_dir=tmp_path)
+    assert web._process_log_level("感知: Node.js 抓包辅助（npcap，数据缺失时使用 OCR）") == "info"
+    assert web._process_log_level("[抓包回退] 快照未就绪或已超龄") == "warn"
+    assert web._process_log_level("[抓包] sidecar 启动异常") == "error"
+    assert web._process_log_level("[自动对账触发] R9 第 1 次尝试") == "warn"
+    assert web._process_log_level("[自动对账自愈] R9 对账完成") == "ok"
+    web.append_log("info", "  [抓包读取] 生效中：R9 钱=0 本=4 场上=8人")
+    web.append_log("info", "  [AlphaArk] R9 刷新商店(0金) | AlphaArk 原版候选排序 | #1 logit=1.2")
+    web.append_log("info", "  [AlphaArk] R9 冻结商店 | AlphaArk 原版候选排序")
+    values = web.get_status()["metrics"]
+    assert [values[k] for k in ("round", "money", "level", "steps", "last_action")] == [
+        "9", "0", "4", 2, "拟执行 冻结商店"]
+    web.append_log("info", "[抓包读取] 生效中：R10 钱=11 本=4 场上=8人")
+    values = web.get_status()["metrics"]
+    assert values["last_action"] == "等待决策" and values["steps"] == 0
+    web.append_log("info", "[AlphaArk] R1 免费领取干员 | AlphaArk 原版候选排序")
+    values = web.get_status()["metrics"]
+    assert (values["round"], values["money"], values["level"], values["steps"]) == ("1", "-", "-", 1)
 
 
 def test_logs_and_strategy_preferences(tmp_path):

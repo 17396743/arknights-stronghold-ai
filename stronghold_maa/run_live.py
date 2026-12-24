@@ -21,7 +21,11 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import json
 import os
+import signal
+import threading
+import time
 from functools import wraps
 import sys
 from pathlib import Path
@@ -122,6 +126,44 @@ def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any
     return windows, adb_devices
 
 
+def _is_mumu_adb_target(target_obj: Any) -> bool:
+    """判断 Maa Toolkit 发现的 ADB 目标是否为 MuMu 模拟器（含 MuMuPlayer v5+）。"""
+    name = str(getattr(target_obj, "name", "") or "").lower()
+    if "mumu" in name:
+        return True
+    cfg = getattr(target_obj, "config", None)
+    if isinstance(cfg, dict):
+        extras = cfg.get("extras")
+        if isinstance(extras, dict):
+            mumu = extras.get("mumu")
+            if isinstance(mumu, dict) and bool(mumu.get("enable")):
+                return True
+    adb_path = str(getattr(target_obj, "adb_path", "") or "").lower()
+    return "mumu" in adb_path
+
+
+def _resolve_adb_input_methods(target_obj: Any) -> Any:
+    """
+    为 MuMu12 v5+ 规避 MuMuPlayerExtras (display_id=2) 静默吞触控问题：
+    保留其 MuMu IPC 高速截屏（screencap_methods），但触控屏蔽 EmulatorExtras，
+    改走经实机验证稳定的 MaaTouch | MinitouchAndAdbKey | AdbShell。
+    """
+    raw_methods = getattr(target_obj, "input_methods", None)
+    if not _is_mumu_adb_target(target_obj):
+        return raw_methods
+    try:
+        from maa.controller import MaaAdbInputMethodEnum as Input
+
+        safe_methods = Input.Maatouch | Input.MinitouchAndAdbKey | Input.AdbShell
+        print(
+            "[MuMu 触控优化] 保留 MuMu IPC 高速截屏，触控改走 MaaTouch / Minitouch（避开 display_id=2 静默吞触控）",
+            flush=True,
+        )
+        return safe_methods
+    except Exception:
+        return 7
+
+
 def _build_controller(target_kind: str, target_obj: Any):
     from maa.controller import (
         AdbController,
@@ -135,7 +177,7 @@ def _build_controller(target_kind: str, target_obj: Any):
             adb_path=target_obj.adb_path,
             address=target_obj.address,
             screencap_methods=target_obj.screencap_methods,
-            input_methods=target_obj.input_methods,
+            input_methods=_resolve_adb_input_methods(target_obj),
             config=target_obj.config,
         )
 
@@ -464,12 +506,32 @@ def run_task(
     decision_mode: str | None = None,
     model_path: str = "models/best.onnx",
     focus_faction: str | None = None,
+    packet_engine: str = "native",
+    packet_ref_root: str | None = None,
     auto_next: bool = True,
+    perception_mode: str = "ocr",
+    packet_source: str = "",
     on_tasker_created: Any = None,
 ) -> int:
-    from maa.tasker import Tasker
-
     global _CLEANUP_EXIT_REGISTERED
+    eff_perception_mode = str(perception_mode or "ocr").strip().lower()
+    if eff_perception_mode not in ("ocr", "packet_fast"):
+        raise ValueError(f"不支持的感知模式：{perception_mode}")
+    if mode not in ("check", "dry", "single", "auto", "advisor"):
+        raise ValueError(f"不支持的运行模式：{mode}")
+
+    use_node = eff_perception_mode == "packet_fast" and packet_engine == "node"
+    use_native = eff_perception_mode == "packet_fast" and not use_node
+    if packet_engine not in ("native", "node"):
+        raise ValueError("抓包后端只支持 native 或 node")
+    if use_node:
+        from agent.packet_bridge import node_backend, probe_node_sidecar
+        backend = node_backend(packet_source)
+        probe = probe_node_sidecar(ref_root=packet_ref_root)
+        if not probe["available"]:
+            print(f"[Node.js] {probe['message']}，请补齐组件或在抓包加速中选择原生后端。", flush=True)
+            return 4
+
     res_clean = cleanup_debug_cache()
     if res_clean["freed_mb"] >= 1.0:
         print(f"[自动清理] 已回收过期调试日志/截图 {res_clean['freed_mb']:.2f} MB", flush=True)
@@ -483,6 +545,7 @@ def run_task(
         raise ValueError("此便携版本仅支持 AlphaArk 模式")
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
+    core._perception_mode = eff_perception_mode
     core.set_play_mode(eff_play_mode)
     if brain_mode in ("astra", "nana"):
         prefix = f"{brain_mode}:"
@@ -493,7 +556,7 @@ def run_task(
     selected_mode = route_decision_mode(brain_mode, model_path, decision_mode)
     if selected_mode == MODEL:
         avoid_list = []
-    if mode != "check":
+    if mode not in ("check", "advisor"):
         core.configure_runtime_lock(
             model_path=model_path,
             play_mode=eff_play_mode,
@@ -515,14 +578,17 @@ def run_task(
         decision_mode=selected_mode,
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
-    if mode != "check" and selected_mode == MODEL and brain.session is None:
+    if mode not in ("check", "advisor") and selected_mode == MODEL and brain.session is None:
         print(f"AI 原始决策无法加载 {preview_model_path}，未连接设备。请检查模型或切换规则辅助。", flush=True)
         return 4
     brain.set_avoid_covenants(avoid_list)
     print("=" * 72, flush=True)
     cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in (*RULE_BRAIN_MODES, "teacher") else model_path
     mode_tag = "联机模式（低延时 · 6选项动态识别 · 禁进单人）" if eff_play_mode == PLAY_MODE_COOP else "单人模式"
-    print(f"🐱 StrongholdMAA 实机助手 | 玩法: {mode_tag} | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
+    perc_tag = "抓包快速模式" if use_native else "OCR 识图模式"
+    if use_node:
+        perc_tag = f"Node.js 抓包辅助（{backend}，数据缺失时使用 OCR）"
+    print(f"🐱 StrongholdMAA 实机助手 | 感知: {perc_tag} | 玩法: {mode_tag} | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
     eff_lock_strategy = bool(lock_strategy and strategy_id and str(strategy_id).strip().lower() not in ("auto", "default"))
     strat_desc = (f"{strategy_id} (已锁定)" if eff_lock_strategy else strategy_id) if strategy_id else "默认"
     print(
@@ -531,6 +597,29 @@ def run_task(
         flush=True,
     )
     print("=" * 72, flush=True)
+
+    pkt_src_low = str(packet_source or "").strip().lower()
+    is_offline_pkt = (
+        pkt_src_low.startswith(("replay://", "pcap://"))
+        or (bool(pkt_src_low) and "://" not in pkt_src_low and pkt_src_low.endswith((".jsonl", ".pcap", ".pcapng")))
+    )
+    use_hybrid_packet_auto = (use_native and mode == "auto" and not is_offline_pkt)
+
+    if use_native and not use_hybrid_packet_auto:
+        return _run_packet_fast_task(
+            mode=mode,
+            core=core,
+            brain=brain,
+            packet_source=packet_source,
+            prefer_device=prefer_device,
+            adb_address=adb_address,
+            ld_touch=ld_touch,
+            prefer_hotkeys=prefer_hotkeys,
+            ui_scale=ui_scale,
+            eff_play_mode=eff_play_mode,
+        )
+
+    from maa.tasker import Tasker
 
     windows, adb_devices = _discover_targets()
     print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个")
@@ -560,10 +649,32 @@ def run_task(
         "allow_model_handoff": bool(allow_model_handoff),
         "map_id": map_id,
         "avoid_covenants": avoid_list,
+        "info_source": "packet" if use_node else "vision",
+        **({"packet_backend": backend} if use_node else {}),
+        **({"packet_ref_root": packet_ref_root} if use_node and packet_ref_root else {}),
     }
 
     if on_tasker_created is not None:
         on_tasker_created(tasker)
+
+    if mode == "advisor":
+        entry = "Stronghold_ScreenSelfCheck"
+        override = _build_check_override(ui_scale, strategy_id, play_mode=eff_play_mode)
+        print(f"[只读手操顾问 · {perc_tag}] 已启动只读识别与战斗预测（零触控）。", flush=True)
+        try:
+            if use_node:
+                core.configure_info_source(common_param)
+            while True:
+                job = tasker.post_task(entry, override)
+                job.wait()
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            print("\n🛑 收到手动停止信号，已退出只读手操顾问。", flush=True)
+            tasker.post_stop().wait()
+            return 0
+        finally:
+            if use_node:
+                core.close_packet_bridge()
 
     if mode == "check":
         entry = "Stronghold_ScreenSelfCheck"
@@ -599,8 +710,53 @@ def run_task(
             play_mode=eff_play_mode,
         )
 
+    packet_bridge = None
+    if use_hybrid_packet_auto:
+        from agent.packet_capture import create_packet_source
+        from agent.packet_fast import BackgroundPacketBridge
+
+        pkt_src = create_packet_source(packet_source)
+        packet_bridge = BackgroundPacketBridge(
+            pkt_src,
+            owner=core,
+            brain=brain,
+            ack_timeout_sec=4.5,
+            round_entry_settle_sec=1.5,
+            ack_timeout_retries=1,
+            pause_on_ack_timeout=True,
+            on_status=lambda msg: print(msg, flush=True),
+        )
+        # 首帧零 OCR 地图预热（<5ms RGB 模板匹配，收到开局 s2c:300 后将以协议为准）
+        try:
+            boot_job = ctrl.post_screencap().wait()
+            boot_img = boot_job.get() if getattr(boot_job, "succeeded", False) else None
+            if boot_img is not None and getattr(boot_img, "shape", None) is not None and len(boot_img.shape) >= 2:
+                packet_bridge.set_screen_size(int(boot_img.shape[1]), int(boot_img.shape[0]))
+            vis = getattr(core, "vision", None)
+            if boot_img is not None and vis is not None and hasattr(vis, "recognize_board_map"):
+                for exp_flag in (True, False):
+                    try:
+                        det_mid, _sc, _mg = vis.recognize_board_map(boot_img, shop_expanded=exp_flag)
+                    except Exception:
+                        det_mid = None
+                    if det_mid:
+                        packet_bridge.seed_initial_map(str(det_mid).strip())
+                        print(f"[地图预热] 首帧零 OCR 颜色匹配识别地图={det_mid}（收到开局协议帧 s2c:300 后将以协议为准）", flush=True)
+                        break
+        except Exception:
+            pass
+        core._perception_mode = "packet_fast"
+        core._packet_bridge = packet_bridge
+        packet_bridge.start()
+        print(
+            f"🚀 已启动混合全托管模式 [局内纯抓包极速执行 + 局外/弹窗 OCR 托管]（源={packet_source or 'live://auto'}）...",
+            flush=True,
+        )
+
     print(f"🚀 已启动任务 [{entry}]（按 Ctrl+C 可随时安全停止）...\n")
     try:
+        if use_node:
+            core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
         job.wait()
         if not job.succeeded:
@@ -612,6 +768,184 @@ def run_task(
         print("\n🛑 收到手动停止信号，正在安全终止任务...")
         tasker.post_stop().wait()
         return 0
+    finally:
+        if use_node:
+            core.close_packet_bridge()
+        if packet_bridge is not None:
+            try:
+                packet_bridge.close()
+            except Exception:
+                pass
+            core._packet_bridge = None
+
+
+def _run_packet_fast_task(
+    *,
+    mode: str,
+    core: StrongholdAgentController,
+    brain: Any,
+    packet_source: str,
+    prefer_device: str,
+    adb_address: str,
+    ld_touch: str,
+    prefer_hotkeys: bool,
+    ui_scale: float,
+    eff_play_mode: str,
+) -> int:
+    """抓包快速模式专用运行入口（绝不注册或触发 OCR 节点，check/dry/advisor 零触控）。"""
+    from agent.actions import ActionTimings, COOP_ACTION_TIMINGS, NativeMaaActions
+    from agent.packet_capture import JsonlReplaySource, PcapReplaySource, create_packet_source
+    from agent.packet_fast import PacketFastController
+
+    source = create_packet_source(packet_source)
+    is_live_stream = not isinstance(source, (JsonlReplaySource, PcapReplaySource))
+    stop_event = threading.Event()
+    prev_int = signal.getsignal(signal.SIGINT)
+    prev_term = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+
+    def _on_sig(_signum, _frame):
+        stop_event.set()
+
+    def _log_status(msg: str) -> None:
+        print(msg, flush=True)
+
+    try:
+        signal.signal(signal.SIGINT, _on_sig)
+        if prev_term is not None:
+            signal.signal(signal.SIGTERM, _on_sig)
+    except Exception:
+        pass
+
+    actor = None
+    boot_map_id = ""
+    try:
+        if mode in ("single", "auto"):
+            windows, adb_devices = _discover_targets()
+            print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个", flush=True)
+            target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
+            if error or ctrl is None:
+                return error or 3
+            w, h = 1280, 720
+            try:
+                cap_job = ctrl.post_screencap().wait()
+                img = cap_job.get() if getattr(cap_job, "succeeded", False) else None
+                if img is not None and getattr(img, "shape", None) is not None and len(img.shape) >= 2:
+                    h, w = int(img.shape[0]), int(img.shape[1])
+                    vis = getattr(core, "vision", None)
+                    if vis is not None and hasattr(vis, "recognize_board_map"):
+                        for expanded_flag in (True, False):
+                            try:
+                                det_mid, _score, _margin = vis.recognize_board_map(img, shop_expanded=expanded_flag)
+                            except Exception:
+                                det_mid = None
+                            if det_mid:
+                                boot_map_id = str(det_mid).strip()
+                                break
+            except Exception:
+                pass
+            timings = COOP_ACTION_TIMINGS if eff_play_mode == PLAY_MODE_COOP else ActionTimings()
+            actor = NativeMaaActions(
+                ctrl,
+                core.geo,
+                w,
+                h,
+                dry_run=False,
+                ui_scale=ui_scale,
+                prefer_hotkeys=(prefer_hotkeys if target_kind == "win32" else False),
+                timings=timings,
+                before_input=core._check_auto_input,
+            )
+
+        pf = PacketFastController(
+            source,
+            owner=core,
+            brain=brain,
+            actor=actor,
+            ack_timeout_sec=(4.5 if is_live_stream else 2.5),
+        )
+        if mode in ("single", "auto") and boot_map_id:
+            pf.state.map_id = boot_map_id
+            core.match_map_id = boot_map_id
+            print(f"[地图预热] 首帧零 OCR 颜色匹配识别地图={boot_map_id}（收到开局协议帧 s2c:300 后将以协议为准）", flush=True)
+        print(f"🚀 已启动抓包快速模式 [mode={mode}]（源={packet_source or 'auto'} · 零 OCR / 零点击查名）...", flush=True)
+        if mode == "check":
+            res = pf.run_check_or_dry(
+                dry_run=False,
+                wait_ready_sec=(20.0 if is_live_stream else 0.0),
+                stop_event=stop_event,
+                on_status=_log_status,
+            )
+        elif mode == "dry":
+            res = pf.run_check_or_dry(
+                dry_run=True,
+                wait_ready_sec=(20.0 if is_live_stream else 0.0),
+                stop_event=stop_event,
+                on_status=_log_status,
+            )
+        elif mode == "advisor":
+            res = pf.run_advisor_loop(
+                stop_event=stop_event,
+                exit_on_eof=True,
+                exit_on_unreadable=True,
+                on_status=_log_status,
+            )
+        elif mode == "single":
+            res = pf.execute_rest_turn_packet_fast(
+                {
+                    "mode": "single",
+                    "dry_run": False,
+                    "auto_ready": False,
+                    "pause_before_ready": True,
+                    "wait_for_rest_phase": is_live_stream,
+                    "round_entry_settle_sec": (1.5 if is_live_stream else 0.0),
+                    "ack_timeout_retries": (1 if is_live_stream else 0),
+                    "pause_on_ack_timeout": is_live_stream,
+                },
+                stop_event=stop_event,
+                on_status=_log_status,
+            )
+        else:
+            res = pf.run_auto_loop(
+                {
+                    "mode": "auto",
+                    "dry_run": False,
+                    "auto_ready": True,
+                    "live_wait": is_live_stream,
+                    "round_entry_settle_sec": (1.5 if is_live_stream else 0.0),
+                    "ack_timeout_retries": (1 if is_live_stream else 0),
+                    "pause_on_ack_timeout": is_live_stream,
+                },
+                stop_event=stop_event,
+                on_status=_log_status,
+            )
+
+        pkt_st = res.get("packet_status") or {}
+        trace_d = res.get("trace") or {}
+        print(
+            f"[抓包快速报告] {json.dumps({'ok': res.get('ok'), 'mode': mode, 'packet_status': pkt_st, 'trace': trace_d}, ensure_ascii=False)}",
+            flush=True,
+        )
+        if pkt_st.get("fallback_recommended"):
+            print(
+                f"⚠️ 抓包通道受限（{pkt_st.get('state')}: {pkt_st.get('last_error')}），建议切换回 --perception-mode ocr。",
+                flush=True,
+            )
+        return 0 if res.get("ok") else 6
+    except KeyboardInterrupt:
+        stop_event.set()
+        print("\n🛑 收到手动停止信号，正在安全关闭抓包通道...", flush=True)
+        return 0
+    finally:
+        try:
+            source.close()
+        except Exception:
+            pass
+        try:
+            signal.signal(signal.SIGINT, prev_int)
+            if prev_term is not None:
+                signal.signal(signal.SIGTERM, prev_term)
+        except Exception:
+            pass
 
 
 def main() -> int:
@@ -620,9 +954,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=title)
     parser.add_argument(
         "--mode",
-        choices=["menu", "check", "dry", "single", "auto"],
+        choices=["menu", "check", "dry", "single", "auto", "advisor"],
         default="menu",
-        help="运行模式：check=画面自检 / dry=演练预览 / single=单回合辅助 / auto=全自动托管",
+        help="运行模式：check=画面自检 / dry=演练预览 / single=单回合辅助 / auto=全自动托管 / advisor=只读手操建议监听",
+    )
+    parser.add_argument(
+        "--perception-mode",
+        choices=["ocr", "packet_fast"],
+        default="ocr",
+        help="感知模式：ocr=传统识图模式（默认） / packet_fast=纯被动旁路抓包快速模式（零点查/零复核）",
+    )
+    parser.add_argument(
+        "--packet-source",
+        default="",
+        help="抓包数据源 URI（如 auto / replay://path.jsonl / pcap://path.pcapng / udp://127.0.0.1:19850 / ws://... / passive://...）",
     )
     parser.add_argument("--device", choices=["auto", "win32", "adb", "ldplayer9", "adb-generic"], default="auto", help="设备类型")
     parser.add_argument("--adb-address", default="", help="雷电 9 的 emulator-序列号，或通用 ADB 的本机端口、地址、序列号")
@@ -633,7 +978,7 @@ def main() -> int:
     parser.add_argument(
         "--strategy",
         default=None,
-        help="开局策略ID（留空自动优先复奏，未出现时顺延其他可用策略；如 band_bonus / band_amiya / band_ioleta / band_kjerag2）",
+        help="开局策略ID（支持全部 61 个官方 band_* 策略；留空自动优先复奏，未出现时顺延其他可用策略，如 band_bonus / band_amiya / band_ursus / band_kjerag2）",
     )
     parser.add_argument(
         "--lock-strategy",
@@ -679,7 +1024,7 @@ def main() -> int:
     parser.add_argument(
         "--strategy-fallbacks",
         default="",
-        help="联机只从此列表按顺序选策，留空使用模型默认列表。首选也须在列表中，如 band_bonus,band_amiya,band_ioleta",
+        help="联机备选策略顺位（逗号分隔，支持全部 61 个官方 band_* 策略；留空使用模型默认列表；默认池内停用策略不会被 --strategy 复活，默认池外显式 --strategy 自动排首位，如 band_bonus,band_amiya,band_ursus）",
     )
     parser.add_argument(
         "--no-model-handoff",
@@ -687,6 +1032,8 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
+    parser.add_argument("--packet-engine", choices=["native", "node"], default="native", help="抓包加速后端，默认原生。node 为可选 Node.js 实验后端")
+    parser.add_argument("--packet-ref-root", default=None, help="参考仓 arknights-live-ref 根目录（需含 data/ 协议映射表，也可用环境变量 STRONGHOLD_REF_ROOT）")
     args = parser.parse_args()
     if args.ld_touch != "auto" and args.device != "ldplayer9":
         parser.error("--ld-touch 请搭配 --device ldplayer9 使用")
@@ -741,6 +1088,10 @@ def main() -> int:
         model_path=args.model,
         focus_faction=args.focus_faction,
         auto_next=not args.no_auto_next,
+        perception_mode=args.perception_mode,
+        packet_source=args.packet_source,
+        packet_engine=args.packet_engine,
+        packet_ref_root=args.packet_ref_root,
     )
 
 

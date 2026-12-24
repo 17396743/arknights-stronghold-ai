@@ -1,15 +1,18 @@
 """Execute one confirmed AlphaArk decision at a time through the existing input backend."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
 from .alphaark_policy import AlphaArkBrain, Choice, Seat
 from .alphaark_runtime import AlphaArkError
+from .board_swap import select_next_board_reposition_move
 from .main import (
     TARGET_ITEMS, _BoardDeployment, _CardChangedBeforeTouch, _ShopPurchase, _safe_print,
 )
 from .onnx_brain import ACT_BUY_START
+from .vision import DetailPanelReading
 
 _EQUIP_REJECTED = object()
 _BOARD_IDENTITY_CONSUMABLES: frozenset[str] = frozenset({"拟态物质", "博士投影"})
@@ -66,7 +69,12 @@ class AlphaArkTurn:
     def current(self, *, wait_expand: bool = False, allow_promo: bool = False):
         img = self.frame()
         v = self.owner.vision
-        now = v.read_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
+        # On a missing packet the same call falls back to vision. A phase-only
+        # read omits shop_expanded, so it cannot authorize a shop gesture.
+        if getattr(self.owner, "info_source", "vision") != "vision":
+            now = self.owner.read_live_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
+        else:
+            now = v.read_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
         same_round = self.owner._state_round_token(now) == self.owner._state_round_token(self.st)
         if allow_promo and getattr(now, "in_promo_pick", False):
             raw_ready = str(getattr(now, "raw_ready", "") or "")
@@ -128,6 +136,9 @@ class AlphaArkTurn:
                 return None
             raise AlphaArkError(f"{area} #{piece['slot']} 已变化")
         if item:
+            rd_eq = self._packet_equip_at(piece)
+            if rd_eq is not None:
+                return rd_eq
             occluded_slot = any(
                 int(getattr(r, "slot", -1)) == piece["slot"] and getattr(r, "occluded", False)
                 for r in getattr(self.owner, "_last_equip_readings", ())
@@ -138,6 +149,23 @@ class AlphaArkTurn:
                 label=f"AlphaArk 复核 {piece.get('name', '')}",
                 occluded=occluded_slot,
             )
+        pk_row = self._packet_operator_at(piece)
+        if pk_row is not None:
+            eq_names = list(pk_row.get("equips") or [])
+            rd_pk = DetailPanelReading(
+                str(pk_row.get("name")), "operator", 1.0,
+                elite=1 if pk_row.get("elite") else 0,
+                equips=eq_names, panel_opened=True,
+            )
+            if hasattr(self.owner, "_sync_detail_reading_equips"):
+                self.owner._sync_detail_reading_equips(
+                    rd_pk,
+                    cell=tuple(piece["cell"]) if "cell" in piece else None,
+                    bench_slot=piece.get("slot") if "cell" not in piece else None,
+                    brain=self.brain,
+                )
+            self.check()
+            return rd_pk
         return self.owner.inspect_point_via_detail(
             self.context, self.controller, self.actor, self._point(piece, item=False),
             expected_kind="operator", before_image=img,
@@ -217,10 +245,73 @@ class AlphaArkTurn:
         return rd
 
     def _hand(self, img):
+        pk = self.owner._packet_bench_slots() if hasattr(self.owner, "_packet_bench_slots") else None
+        if isinstance(pk, set):
+            return set(pk)
         return set(self.owner.vision.detect_occupied_bench_slots(img, k=self.k))
+
+    def _packet_operator_at(self, piece) -> dict | None:
+        """抓包新鲜时核对指定手牌槽/棋盘格的干员名字是否与目标一致；一致返回 meta，不一致返回 None。"""
+        o = self.owner
+        if getattr(o, "info_source", "vision") == "vision":
+            return None
+        if o._packet_in_rest_fresh() is not True:
+            return None
+        snap = o._packet_fresh_snapshot(st_need_prep=True)
+        if not isinstance(snap, dict):
+            return None
+        name = piece.get("name")
+        if "cell" in piece:
+            c0, r0 = int(piece["cell"][0]), int(piece["cell"][1])
+            for u in snap.get("board") or []:
+                if isinstance(u, dict) and int(u.get("col", -1)) == c0 and int(u.get("row", -1)) == r0:
+                    if str(u.get("name") or "") == name:
+                        return u
+                    return None
+            return None
+        from agent.packet_adapter import packet_bench_entries
+        bench = packet_bench_entries(snap)
+        row = bench.get(int(piece["slot"]))
+        if row is not None and row.get("name") == name:
+            return row
+        return None
+
+    def _packet_equip_at(self, piece) -> DetailPanelReading | None:
+        """抓包新鲜时直接按协议 beq 核对装备槽名字（几何槽 = 4 - beq.slot），避免立绘遮挡详情栏导致误暂停。"""
+        o = self.owner
+        if getattr(o, "info_source", "vision") == "vision":
+            return None
+        if o._packet_in_rest_fresh() is not True:
+            return None
+        snap = o._packet_fresh_snapshot(st_need_prep=True)
+        if not isinstance(snap, dict):
+            return None
+        slot = int(piece["slot"])
+        for e in snap.get("beq") or []:
+            if not isinstance(e, dict):
+                continue
+            geom_slot = 4 - int(e.get("slot", -1))
+            if geom_slot != slot:
+                continue
+            full = str(e.get("name") or "").strip()
+            short = str(e.get("shortName") or "").strip()
+            want = str(piece.get("name") or "").strip()
+            if want and (want == full or want == short):
+                # beq 未直接给精锐标记，elite 置 None 交由消费后核验，避免普通/精锐误比对
+                return DetailPanelReading(want, "equipment", 1.0, elite=None, panel_opened=True, raw_text="packet")
+            return None
+        return None
 
     def _bag(self, img):
         o = self.owner
+        if getattr(o, "info_source", "vision") != "vision" and o._packet_in_rest_fresh() is True:
+            snap = o._packet_fresh_snapshot(st_need_prep=True)
+            if isinstance(snap, dict):
+                return {
+                    4 - int(e.get("slot", -1))
+                    for e in (snap.get("beq") or [])
+                    if isinstance(e, dict) and 0 <= 4 - int(e.get("slot", -1)) <= 4
+                }
         vis = set(o._scan_equip_slots_safe(
             img, shop_expanded=True, k=self.k, occupied_bench_slots=list(self._hand(img))))
         occluded_now = {
@@ -319,24 +410,83 @@ class AlphaArkTurn:
         return tuple((i, c.kind, c.name, c.bought) for i, c in sorted(st.shop_cards.items()))
 
     def _verify_previous(self, st):
+        o = self.owner
+        packet_mode = getattr(o, "info_source", "vision") != "vision"
         if self._pending_freeze:
             if st.frozen is not True:
                 raise AlphaArkError("未确认冻结成功，不重复切换")
             self._pending_freeze = False
         if self._pending_refresh:
             balance, free, old = self._pending_refresh
-            if st.in_promo_pick or st.money is None:
-                raise AlphaArkError("刷新后无法确认余额")
-            if free and st.money < balance:
-                raise AlphaArkError("免费刷新后检测到扣款，请核对")
-            if not free and st.money >= balance:
-                raise AlphaArkError("刷新后未确认扣款，已阻止重复刷新")
-            if self._shop_sig(st) == old and st.free_refreshes >= free:
-                raise AlphaArkError("刷新后商品未更新，已阻止重复操作")
+
+            def _check(cur):
+                if cur.in_promo_pick or cur.money is None:
+                    return "刷新后无法确认余额"
+                shop_moved = self._shop_sig(cur) != old
+                if packet_mode:
+                    # 抓包引擎收到客户端刷新请求(315)时会先「乐观」扣 1 金；
+                    # 免费刷新（奇迹盟约概率赠送的免费券）实际不扣钱，要等服务器回执(306/354)才回填真实余额。
+                    # 所以抓包模式只要货架已经更新，就认定刷新成功，不被临时的 -1 金误导。
+                    if shop_moved:
+                        return None
+                    # 货架还没变：可能是回执未到（下面会重试），也可能刷新没生效。
+                    if free and cur.money < balance:
+                        return "免费刷新后检测到扣款，请核对"
+                    if not free and cur.money >= balance:
+                        return "刷新后未确认扣款，已阻止重复刷新"
+                    return "刷新后商品未更新，已阻止重复操作"
+                if free and cur.money < balance:
+                    return "免费刷新后检测到扣款，请核对"
+                if not free and cur.money >= balance:
+                    return "刷新后未确认扣款，已阻止重复刷新"
+                if not shop_moved and cur.free_refreshes >= free:
+                    return "刷新后商品未更新，已阻止重复操作"
+                return None
+
+            err = _check(st)
+            if err and packet_mode:
+                # 服务器刷新回执到达 Python 可能晚于下一步决策：
+                # 循环重读最新抓包快照，等新货架/真实余额落地，避免误报后触发数秒的全盘自动对账。
+                for _ in range(8):
+                    time.sleep(0.20)
+                    try:
+                        img_now = self.frame()
+                        fresh = o.read_live_state(
+                            self.context, img_now, read_shop=False, controls_only=True, k=self.k,
+                        )
+                    except Exception:
+                        break
+                    if fresh is None or fresh.money is None:
+                        continue
+                    st = fresh
+                    err = _check(st)
+                    if not err:
+                        break
+            if err:
+                raise AlphaArkError(err)
             self._pending_refresh = None
         if st.in_promo_pick and self._last_offer == self._shop_sig(st):
-            raise AlphaArkError("晋升页面未变化，已阻止重复领牌")
+            # 已确认领取的三选一，服务器还没把普通商店推回来时抓包快照会短暂保留候选卡；
+            # 引擎标记 picked 非空时先等一小会儿让商店恢复，避免误报“晋升页面未变化”触发全盘对账。
+            if getattr(st, "promo_picked", False) and packet_mode:
+                for _ in range(8):
+                    time.sleep(0.20)
+                    try:
+                        img_now = self.frame()
+                        fresh = o.read_live_state(
+                            self.context, img_now, read_shop=False, controls_only=True, k=self.k,
+                        )
+                    except Exception:
+                        break
+                    if fresh is None:
+                        continue
+                    st = fresh
+                    if not st.in_promo_pick or self._shop_sig(st) != self._last_offer:
+                        break
+            if st.in_promo_pick and self._last_offer == self._shop_sig(st):
+                raise AlphaArkError("晋升页面未变化，已阻止重复领牌")
         self._last_offer = None
+        return st
 
     def reset_after_reconcile(self):
         """全盘对账自愈后清理本步暂态标记，避免旧状态误拦截下一轮模型决策。"""
@@ -350,8 +500,14 @@ class AlphaArkTurn:
     def step(self, actor, st, img, locked, blocked, map_id, same_rest, *, preview=False):
         self.actor, self.st, self.locked = actor, st, set(locked)
         self.deployment, self.same_rest = None, same_rest
-        self._verify_previous(st)
+        st = self._verify_previous(st)
+        self.st = st
         brain, o = self.brain, self.owner
+        # 刷新回执重试可能拿到了比主循环传入时更新的状态，重新同步影子商店，防止拿旧货架决策。
+        try:
+            brain.sync_live_state(st, map_id=None if "map_id" in locked else map_id)
+        except Exception:
+            pass
         seat = brain.observe(o, st, locked, map_id=map_id)
         if not preview and self._resolve_unread(seat):
             return Step()
@@ -427,6 +583,11 @@ class AlphaArkTurn:
             self.current()
             actor.refresh_shop(shop_expanded=True, button_center=st.refresh_button_center)
             o._invalidate_after_recruitment_use("refresh")
+            clear_free_cache = getattr(o, "_invalidate_free_refresh_cache", None)
+            if callable(clear_free_cache):
+                # 刷新会消耗免费次数（也可能因奇迹盟约重新获得），必须强制下一帧重新 OCR，
+                # 不能沿用刷新前的免费券记忆继续按 0 金决策。
+                clear_free_cache()
             self._pending_refresh = (st.money, seat.state["free"], self._shop_sig(st))
             blocked.difference_update(range(ACT_BUY_START, ACT_BUY_START + 6))
             brain.record("refresh")
@@ -472,7 +633,12 @@ class AlphaArkTurn:
         """联机回合倒计时收口：先完成上步交易回执校验，在不空场前提下安全结束采购并决定是否执行重排。"""
         self.actor, self.st, self.locked = actor, st, set(locked)
         self.deployment, self.same_rest = None, same_rest
-        self._verify_previous(st)
+        st = self._verify_previous(st)
+        self.st = st
+        try:
+            self.brain.sync_live_state(st, map_id=None if "map_id" in locked else map_id)
+        except Exception:
+            pass
         seat = self.brain.observe(self.owner, st, locked, map_id=map_id)
         if seat.unknown_board or not seat.state["board"]:
             return False
@@ -679,11 +845,28 @@ class AlphaArkTurn:
                 last_fail_reason = "promo_wait_confirm"
                 continue
             after = self._hand(img)
+            pk_snap = None
+            if o.info_source != "vision" and o._packet_in_rest_fresh() is True:
+                _s = o._packet_fresh_snapshot(st_need_prep=True)
+                if isinstance(_s, dict):
+                    pk_snap = _s
             # 仅忽略已知召唤物的帧间闪现重现（after - hand），不放过非关联召唤物的异常消失（hand - after）
             after_eff = after - ((after - hand) & ignore_bench)
             below_overlap = False
             visible: set[tuple[int, int]] = set()
-            if src is not None:
+            if src is not None and pk_snap is not None:
+                visible = {
+                    (int(u["col"]), int(u["row"])) for u in (pk_snap.get("board") or [])
+                    if isinstance(u, dict) and u.get("col") is not None and u.get("row") is not None
+                }
+                gone_cleanly = src not in visible
+                if gone_cleanly:
+                    pass
+                else:
+                    last_fail_reason = f"packet_src_still_present={src}"
+                    previous = None
+                    continue
+            elif src is not None:
                 visible = set(dep._grid_frame(img).scores)
                 last_visible = visible
                 if src_visually_untracked:
@@ -731,7 +914,7 @@ class AlphaArkTurn:
                     last_fail_reason = f"recall_bench_mismatch(added={sorted(added)},vanished={sorted(hand - after_eff)})"
             else:
                 expected = hand if src is not None else hand - {p["slot"]}
-                balance = o.vision.read_money(self.context, img, k=self.k)
+                balance = int(pk_snap["gold"]) if (pk_snap is not None and isinstance(pk_snap.get("gold"), (int, float))) else o.vision.read_money(self.context, img, k=self.k)
                 ok = (after_eff <= expected and expected - after_eff <= linked
                       and balance is not None and balance > self.st.money)
                 # Ethan can immediately replace himself. Verify the credit and the
@@ -740,8 +923,8 @@ class AlphaArkTurn:
                     ok |= expected <= after_eff and len(after_eff - expected) == 1
                 if not ok:
                     last_fail_reason = f"sale_post_mismatch(money={self.st.money}->{balance},hand={sorted(hand)}->{sorted(after_eff)})"
-            if ok and below_overlap:
-                rem_st = o.vision.read_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
+            if ok and below_overlap and pk_snap is None:
+                rem_st = o.read_live_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
                 rem_now = getattr(rem_st, "remaining_deploy", None)
                 if rem_now is None or self.st.remaining_deploy is None or rem_now != self.st.remaining_deploy + 1:
                     ok = False
@@ -1036,7 +1219,24 @@ class AlphaArkTurn:
     def _reposition(self, seat):
         """Follow the original layout. A vacant legal buffer can break a cycle or turn a unit."""
         layout = self.brain.layout(seat)
-        _safe_print(f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组")
+        if "kept_current" in layout or "current_score" in layout:
+            cur_s = layout.get("current_score")
+            pick_s = layout.get("picked_raw_score")
+            cur_txt = f"{float(cur_s):.3f}" if isinstance(cur_s, (int, float)) else "-"
+            pick_txt = f"{float(pick_s):.3f}" if isinstance(pick_s, (int, float)) else "-"
+            if layout.get("kept_current"):
+                _safe_print(
+                    f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组"
+                    f" | 保持当前站位 (current={cur_txt}, picked={pick_txt})"
+                )
+            else:
+                _safe_print(
+                    f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组"
+                    f" | 净提升换位 mv={layout.get('moves', 0)} tn={layout.get('turns', 0)} cy={layout.get('cycles', 0)}"
+                    f" (current={cur_txt}, picked={pick_txt})"
+                )
+        else:
+            _safe_print(f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组")
         targets = {x["uid"]: (tuple(x["cell"]), x["dir"]) for x in layout["plan"]}
         pos = {uid: tuple(seat.identity(uid)["cell"]) for uid in targets}
         pending = {uid for uid, (cell, face) in targets.items()
@@ -1047,28 +1247,44 @@ class AlphaArkTurn:
         self._snapshot("AlphaArk · 换位计划")
         dep, o = self._deployment(), self.owner
         legal = {(c, r) for c, r, _ in seat.state["tiles"]}
-        destinations = {cell for cell, _ in targets.values()}
+        cur_dirs = {uid: str(seat.identity(uid)["dir"]) for uid in targets}
+        brain_env = getattr(self.brain, "env", None)
+        has_map = getattr(brain_env, "map_data", None) is not None and getattr(brain_env, "catalog", None) is not None
+
+        def _can_stand(u, cell):
+            if not has_map:
+                return cell == targets[u][0]
+            return bool(o._operator_tile_allowed(self.brain, seat.identity(u)["name"], cell))
+
         buffered = set()
         while pending:
             self.check()
-            occupied = set(pos.values()) | set(o.occupied_board_cells) | set(o.summon_board_cells)
-            moves = [(u, targets[u][0]) for u in sorted(pending) if targets[u][0] not in occupied]
-            if moves:
-                uid, dest = moves[0]
-                pending.remove(uid)
-            else:
-                free = legal - occupied - destinations - dep.visual_blocks()
-                move = next(((u, cell) for u in sorted(pending - buffered) for cell in sorted(free)
-                             if o._operator_tile_allowed(self.brain, seat.identity(u)["name"], cell)), None)
-                if not move:
-                    missing = "、".join(seat.identity(u)["name"] for u in sorted(pending))
-                    note = f"「{missing}」缺少换位空格，保留原位和朝向"
-                    self._placement_notes.append(note)
-                    _safe_print(f"  [AlphaArk] {note}")
-                    break
-                uid, dest = move
+            occupied_extra = set(o.occupied_board_cells) | set(o.summon_board_cells)
+            step = select_next_board_reposition_move(
+                pos,
+                targets,
+                pending,
+                buffered,
+                occupied_extra,
+                legal,
+                _can_stand,
+                cur_dirs=cur_dirs,
+                visual_blocks=dep.visual_blocks(),
+                allow_in_place_turn=False,
+            )
+            if step is None:
+                missing = "、".join(seat.identity(u)["name"] for u in sorted(pending))
+                note = f"「{missing}」缺少换位空格，保留原位和朝向"
+                self._placement_notes.append(note)
+                _safe_print(f"  [AlphaArk] {note}")
+                break
+            uid, dest, direction = step.unit_key, step.dest_cell, step.dest_dir
+            if step.is_final:
+                pending.discard(uid)
+                buffered.discard(uid)
+            elif step.is_buffer:
                 buffered.add(uid)
-            p, source, direction = seat.identity(uid), pos[uid], targets[uid][1]
+            p, source = seat.identity(uid), pos[uid]
             if o.board_unit_records.get(source) != p["name"]:
                 raise AlphaArkError("换位前原格与计划不一致")
             landed, _, _ = dep.place(None, p["name"], dest, direction, source=source)
@@ -1115,6 +1331,7 @@ class AlphaArkTurn:
                 self._full_equip_targets.discard(src_uid)
                 self._full_equip_targets.add(board_uid_fn(landed))
             pos[uid] = landed
+            cur_dirs[uid] = direction
             # 一次规划可能需要多次换位，包括中转格。每次实落后立刻保存，
             # 后续某一步停止时，工作台仍能呈现已核实的站位。
             self._snapshot(f"AlphaArk · 换位确认「{p['name']}」{source} → {landed} {direction}")

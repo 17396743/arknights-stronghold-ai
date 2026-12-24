@@ -11,39 +11,7 @@ function syncPresetStatusBadges() {
     badge.textContent = String(list.length);
     badge.classList.toggle("is-live", isOn);
   }
-  const topChip = byId("topPresetChip");
-  const topTxt = byId("topPresetChipTxt");
-  if (topChip && topTxt) {
-    topChip.classList.toggle("active", isOn);
-    topTxt.textContent = isOn ? `预设: ${active.name}` : "预设未启用";
-  }
-  const railBox = byId("railPresetBox");
-  const railName = byId("railPresetName");
-  const railMeta = byId("railPresetMeta");
-  const railBtn = byId("btnRailPresetToggle");
-  if (railBox && railName && railMeta && railBtn) {
-    railBox.classList.toggle("is-enabled", isOn);
-    if (isOn) {
-      const mTxt = active.mode === "strict" ? "严格搜牌" : "智能辅助";
-      const baseMeta = `${(active.units || []).length} 人落位 · ${(active.reserve_ops || []).length} 候补 · ${mTxt}`;
-      railName.textContent = `预设已启用：${active.name}`;
-      railMeta.textContent = (typeof isOnnxPureModelMode === "function" && isOnnxPureModelMode())
-        ? `${baseMeta}（仅规则辅助生效）`
-        : baseMeta;
-      railBtn.textContent = "关闭";
-      railBtn.className = "btn btn-xs btn-sync";
-    } else if (active) {
-      railName.textContent = `预设待机：${active.name}`;
-      railMeta.textContent = `${(active.units || []).length} 人已保存（未启用）`;
-      railBtn.textContent = "启用";
-      railBtn.className = "btn btn-xs";
-    } else {
-      railName.textContent = "未启用预设阵容";
-      railMeta.textContent = "AI 自主买牌与摆阵";
-      railBtn.textContent = "去摆阵";
-      railBtn.className = "btn btn-xs";
-    }
-  }
+  if (badge) badge.title = isOn ? "已启用 " + active.name : "已保存 " + list.length + " 套预设";
 
   const chkEn = byId("chkPresetEnabled");
   const lblEn = byId("lblPresetEnabled");
@@ -53,17 +21,6 @@ function syncPresetStatusBadges() {
   if (lblEn) lblEn.classList.toggle("is-on", draftIsActiveOn);
   if (txtEn) txtEn.textContent = draftIsActiveOn ? "已启用指导 AI" : "启用指导 AI";
   if (typeof renderAlphaArkInlineCard === "function") renderAlphaArkInlineCard();
-}
-
-async function toggleQuickPresetFromRail() {
-  const list = Array.isArray(presetsState.presets) ? presetsState.presets : [];
-  const active = list.find(p => p.id === presetsState.active_id) || list[0] || null;
-  if (!active) {
-    switchMainTab("preset", false);
-    return;
-  }
-  const nextEnable = !Boolean(presetsState.enabled);
-  await callActivatePreset(active.id, nextEnable);
 }
 
 function populatePresetSelector() {
@@ -159,7 +116,6 @@ function applyPresetsState(st, keepDraft) {
     populatePresetSelector();
     syncPresetStatusBadges();
   }
-  renderLiveBoardTwin(latestAiMemory);
 }
 
 function onSelectPresetChange() {
@@ -849,7 +805,7 @@ function renderPresetBoard() {
       `ondragover="onPresetCellDragOver(event,this)" ondragleave="onPresetCellDragLeave(this)" ` +
       `ondrop="onPresetCellDrop(event,${t.col},${t.row},this)">` +
       `<div class="cell-top"><span>${t.col},${t.row} <span class="terrain-tag">${escHtml(TERRAIN_TAG[t.terrain_kind] || "G")}</span></span><span class="cell-top-right">${spBadge}${topFaceBadge}</span></div>` +
-      `<div class="mem-cell-body">${body}</div></div>`
+      `<div class="preset-cell-body">${body}</div></div>`
     );
   });
   grid.innerHTML = parts.join("");
@@ -1076,6 +1032,7 @@ function onPresetSearchInput() {
 }
 
 function renderPresetOpLibrary() {
+  if (activeMainTab !== "preset") return;
   const subBar = byId("presetSubCatBar");
   const wrap = byId("presetOpGroups");
   const cntEl = byId("presetOpMatchCount");
@@ -1153,6 +1110,7 @@ function renderPresetOpLibrary() {
 }
 
 function renderPresetAll() {
+  if (activeMainTab !== "preset") return;
   renderPresetBrushBanner();
   renderPresetBoard();
   renderPresetSide();

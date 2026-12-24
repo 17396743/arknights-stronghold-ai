@@ -20,9 +20,10 @@ PLAY_MODE_SOLO = "solo"
 PLAY_MODE_COOP = "coop"
 VALID_PLAY_MODES: tuple[str, str] = (PLAY_MODE_SOLO, PLAY_MODE_COOP)
 
-# 单人 / 联机共享展示的 5 款最新通用 AI 模型（旧十阵营与专精保留磁盘权重，仅移出展示表）
+# 单人 / 联机共享展示的最新通用 AI 模型（旧十阵营与专精保留磁盘权重，仅移出展示表）
 UNIVERSAL_ALPHAARK_IDS: tuple[str, ...] = (
     "alphaark",
+    "alphaark_stable",
     "alphaark_bloodwolf",
 )
 UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = (
@@ -229,8 +230,11 @@ COOP_STRATEGY_WAIT_HEADER_TOKENS: tuple[str, ...] = (
 COOP_STRATEGY_LOCKED_TOKENS: tuple[str, ...] = (
     "未解锁",
     "暂未解锁",
+    "尚未解锁",
+    "解锁条件",
     "已禁用",
     "不可用",
+    "本模式不可用",
     "已被禁用",
     "已被选择",
     "已被选",
@@ -321,7 +325,7 @@ def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     low = str(model_path or "").strip().lower()
     if low == "alphaark_bloodwolf":
         return COOP_BLOODWOLF_DEFAULT_FALLBACKS
-    if low == "alphaark":
+    if low in ("alphaark", "alphaark_stable"):
         return COOP_ALPHAARK_DEFAULT_FALLBACKS
     return COOP_ONNX_DEFAULT_FALLBACKS
 
@@ -336,11 +340,13 @@ def build_coop_strategy_priority(
 ) -> tuple[str, ...]:
     """
     构造联机选策有序候选链：
-      - 原版 alphaark 与血狼电表倒转版均已解除复奏锁定，支持自由组合任意 band_* 策略；
+      - 原版 alphaark 与血狼电表倒转版均已解除复奏锁定，支持自由组合全部官方 band_* 策略；
       - allow_model_handoff 形参仅保留向后兼容并忽略，不再锁定复奏或触发跨模型热切；
       - 若开启 lock_strategy 且提供了具体策略，直接返回 (explicit,)，优先级严格高于一切备选顺位与 AI；
-      - 用户提供非空列表时只在该列表内排序，显式首选不能恢复已停用的策略；
-      - 未指定备选时使用模型默认顺位，仍可指定其他首选。
+      - 用户提供非空备选列表时：
+        * 若显式首选属于该模型默认备选池却未出现在用户列表中（即用户显式停用的默认策略），绝不复活；
+        * 若显式首选不在默认备选池中（其余官方策略），或已包含在用户列表中，则排在首位优先尝试；
+      - 未指定备选时使用模型默认顺位，仍可指定任意其他官方策略作为首选。
     """
     del allow_model_handoff
     low = str(model_path or "").strip().lower()
@@ -350,10 +356,13 @@ def build_coop_strategy_priority(
     if lock_strategy and explicit and explicit.startswith("band_"):
         return (explicit,)
     parsed_user = parse_strategy_fallbacks(user_fallbacks)
+    default_chain = default_coop_fallbacks_for_model(low)
+    default_set = frozenset(default_chain)
     raw_chain: list[str] = []
-    if explicit and (not parsed_user or explicit in parsed_user):
-        raw_chain.append(explicit)
-    raw_chain.extend(parsed_user or default_coop_fallbacks_for_model(low))
+    if explicit and explicit.startswith("band_"):
+        if (not parsed_user) or (explicit in parsed_user) or (explicit not in default_set):
+            raw_chain.append(explicit)
+    raw_chain.extend(parsed_user or default_chain)
 
     seen: set[str] = set()
     result: list[str] = []

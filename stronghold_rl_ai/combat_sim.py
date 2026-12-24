@@ -16,13 +16,14 @@
      - mire     （沼泽地段 m06）：干员与踩过的地面敌人每秒叠 1 层（重量>=3 叠 2 层），每层 -5% 攻速（敌人亦 -5% 移速），最多 10 层；
      - hide     （隐匿模块 m09）：干员获得隐匿（免疫敌方远程选中）；地面敌人获得隐匿（未阻挡前无法被选中）；
   3. 分模式回合数值、普通怪组与单人/联机首领固定出怪：
-     - 严格采用联机终极模拟回合增益（R1~R15 血量最高 15.96x / 攻击 2.14x / 攻速+30 / 移速 1.3x）与官方真实移速换算（TilesPerSecond = speed * 0.5）；
+     - 支持按模式回合增益（R1–R15 血量 / 攻击 / 攻速 / 移速）与官方 55 条 aceffect_enemy_* 实时词条合成，并遵守官方真实移速换算（TilesPerSecond = speed * 0.5）；
      - 飞行敌人沿红门→蓝门空中直飞路径，无视地形与阻挡，且仅可被【对空干员】（远程非投掷手 / 领主 / 哨戒铁卫 / 巡空者）攻击！
   4. 全部 54 种官方攻击范围矩阵（operator_profiles.json -> ranges）+ 4 方向旋转 + 真实多目标职业分支攻击/治疗。
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import functools
 import json
 import math
@@ -108,8 +109,8 @@ BOSS_V3_1_1_HP_SCALE: dict[str, float] = {
 }
 # 2.8.01 (V3_1_1) 官方解包：终极模拟（mode_multi_abyss / 模拟强度 +20）全 16 名首领血量相对 mode_single_20 统一上调 1.50x
 ABYSS_V3_1_1_BOSS_HP_MULT: float = 1.50
-# 2.8.01 (2026-12-02) 官方模式参数调整：敌人不再获得攻击速度和移动速度加成
-V3_1_1_DISABLE_ENEMY_SPEED_BUFFS: bool = True
+# 2026-12-23 更新后终极模拟重新启用敌人攻速与移速增益：改为按配置表/实时词条数据驱动（默认 False；显式传 True 仍兼容旧调用）
+V3_1_1_DISABLE_ENEMY_SPEED_BUFFS: bool = False
 # 2.8.01 (V3_1_1) 官方解包 bondeffect_siracusa_2（裁度 6 叙拉古异常真伤强化）
 SIRACUSA_6_BAND_PROB: float = 0.65
 SIRACUSA_BAND_STATUSES = ("stun", "cold", "feared", "attract", "groundBound", "palsy")
@@ -825,19 +826,41 @@ def _number(obj: dict[str, Any], key: str, default: float) -> float:
     return default if value is None else float(value)
 
 
+@dataclass(frozen=True)
+class EnemyEffectSpec:
+    """官方单条 aceffect_enemy_* 敌人强化词条及其按属性分组的 enemy_exclude 例外表。"""
+
+    effect_id: str
+    name: str
+    desc: str
+    atk_mult: float = 1.0
+    hp_mult: float = 1.0
+    aspd_add: float = 0.0
+    mspd_mult: float = 1.0
+    exclude_atk: frozenset[str] = frozenset()
+    exclude_hp: frozenset[str] = frozenset()
+    exclude_aspd: frozenset[str] = frozenset()
+    exclude_mspd: frozenset[str] = frozenset()
+
+
 class WaveCatalog:
-    """从 garrison_spawns.json 加载指定模式的普通怪组、首领和固定随从。"""
+    """从 garrison_spawns.json 加载指定模式的普通怪组、首领、固定随从及官方敌人强化词条表。"""
 
     def __init__(
         self,
         data_dir: Path,
         difficulty_mode: str = "mode_multi_abyss",
         *,
-        disable_enemy_speed_buffs: bool = V3_1_1_DISABLE_ENEMY_SPEED_BUFFS,
+        disable_enemy_speed_buffs: bool | None = None,
     ):
         raw = json.loads((data_dir / "garrison_spawns.json").read_text(encoding="utf-8"))
         self.difficulty_mode = difficulty_mode
-        self.disable_enemy_speed_buffs = bool(disable_enemy_speed_buffs)
+        # 默认为 None 时遵循模块级开关（2026-12-23 起默认 False，按表与实时词条驱动）；显式传 True 保留旧 12-02 兼容行为
+        self.disable_enemy_speed_buffs = (
+            bool(V3_1_1_DISABLE_ENEMY_SPEED_BUFFS)
+            if disable_enemy_speed_buffs is None
+            else bool(disable_enemy_speed_buffs)
+        )
         buffs_all = raw.get("buffs") or {}
         raw_buffs: list[list[float]] = (
             buffs_all.get(difficulty_mode)
@@ -847,13 +870,51 @@ class WaveCatalog:
         self.raw_round_buffs: list[list[float]] = [
             [float(r[0]), float(r[1]), float(r[2]), float(r[3])] for r in raw_buffs
         ]
-        # 2.8.01 (2026-12-02)：敌人不再获得攻速与移速加成，仅保留回合攻击/生命倍率
         if self.disable_enemy_speed_buffs:
             self.round_buffs: list[list[float]] = [
                 [float(r[0]), float(r[1]), 0.0, 1.0] for r in raw_buffs
             ]
         else:
             self.round_buffs = [list(r) for r in self.raw_round_buffs]
+
+        # 加载官方全部 aceffect_enemy_* 词条及其按属性划分的 enemy_exclude 例外表
+        self.enemy_effects: dict[str, EnemyEffectSpec] = {}
+        for eid, info in (raw.get("enemy_effects") or {}).items():
+            if not isinstance(info, Mapping):
+                continue
+            excl = info.get("enemy_exclude") or {}
+            self.enemy_effects[str(eid)] = EnemyEffectSpec(
+                effect_id=str(eid),
+                name=str(info.get("name") or eid),
+                desc=str(info.get("desc") or ""),
+                atk_mult=float(info.get("atk_mult", 1.0)),
+                hp_mult=float(info.get("hp_mult", 1.0)),
+                aspd_add=float(info.get("aspd_add", 0.0)),
+                mspd_mult=float(info.get("mspd_mult", 1.0)),
+                exclude_atk=frozenset(str(x) for x in (excl.get("atk") or ())),
+                exclude_hp=frozenset(str(x) for x in (excl.get("max_hp") or ())),
+                exclude_aspd=frozenset(str(x) for x in (excl.get("attack_speed") or ())),
+                exclude_mspd=frozenset(str(x) for x in (excl.get("move_speed") or ())),
+            )
+
+        # 按模式加载可选的逐回合 aceffect_enemy_* ID 列表（由 sync_game_data.py --apply-pcap-buffs 回填）
+        raw_round_effs = (raw.get("round_enemy_effects") or {}).get(difficulty_mode) or ()
+        self.round_enemy_effects: list[tuple[str, ...]] = [
+            tuple(str(x).strip() for x in (row or ()) if str(x or "").strip())
+            for row in raw_round_effs
+        ]
+
+        # 计算所有官方词条在各属性上共同排除的通用机制怪（如宝箱/气球等 5 敌），用于无逐词条列表时的静态倍率兜底排除
+        self._universal_excludes: dict[str, frozenset[str]] = {}
+        for stat_key, attr_name, active_fn in (
+            ("atk", "exclude_atk", lambda s: abs(s.atk_mult - 1.0) > 1e-9),
+            ("max_hp", "exclude_hp", lambda s: abs(s.hp_mult - 1.0) > 1e-9),
+            ("attack_speed", "exclude_aspd", lambda s: abs(s.aspd_add) > 1e-9),
+            ("move_speed", "exclude_mspd", lambda s: abs(s.mspd_mult - 1.0) > 1e-9),
+        ):
+            sets = [getattr(sp, attr_name) for sp in self.enemy_effects.values() if active_fn(sp)]
+            self._universal_excludes[stat_key] = frozenset.intersection(*sets) if sets else frozenset()
+
         # 单人规程 20 的部分生命加成排除了特定敌人。独立首领血池仍优先。
         self._enemy_hp_overrides: dict[str, tuple[float, ...]] = {}
         for group in (raw.get("enemy_hp_overrides") or {}).get(difficulty_mode, []):
@@ -899,6 +960,144 @@ class WaveCatalog:
                     parsed.append((1.0, acts, True))
             self.groups_by_round[r] = parsed
 
+    def _ensure_compat_state(self) -> None:
+        """兼容恢复旧版（如 2d0bcdf）序列化快照：仅补齐缺失新字段，保留原版速度开关与回合倍率。"""
+        d = self.__dict__
+        if "round_buffs" not in d or "disable_enemy_speed_buffs" not in d:
+            raise ValueError("WaveCatalog 状态损坏：缺少 round_buffs 或 disable_enemy_speed_buffs")
+        if not isinstance(d["disable_enemy_speed_buffs"], bool):
+            raise ValueError("WaveCatalog 状态损坏：disable_enemy_speed_buffs 必须为 bool")
+        if "enemy_effects" not in d:
+            self.enemy_effects = {}
+        if "round_enemy_effects" not in d:
+            self.round_enemy_effects = []
+        if "_universal_excludes" not in d:
+            self._universal_excludes = {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._ensure_compat_state()
+
+    def compose_enemy_effects(
+        self,
+        effect_ids: Sequence[str],
+        *,
+        enemy_key: str | None = None,
+    ) -> tuple[float, float, float, float]:
+        """
+        基于官方 enemy_effects 实时合成一组 aceffect_enemy_* 词条的 [atk_m, hp_m, aspd_add, mspd_m]。
+        保留重复词条叠乘/叠加；传入 enemy_key 时逐词条、逐属性严格遵守 enemy_exclude 例外表。
+        """
+        atk_m = 1.0
+        hp_m = 1.0
+        aspd_add = 0.0
+        mspd_m = 1.0
+        for raw_id in effect_ids:
+            eid = str(raw_id or "").strip()
+            spec = self.enemy_effects.get(eid)
+            if spec is None:
+                continue
+            if enemy_key is None or enemy_key not in spec.exclude_atk:
+                atk_m *= spec.atk_mult
+            if enemy_key is None or enemy_key not in spec.exclude_hp:
+                hp_m *= spec.hp_mult
+            if enemy_key is None or enemy_key not in spec.exclude_aspd:
+                aspd_add += spec.aspd_add
+            if enemy_key is None or enemy_key not in spec.exclude_mspd:
+                mspd_m *= spec.mspd_mult
+        if self.disable_enemy_speed_buffs:
+            aspd_add = 0.0
+            mspd_m = 1.0
+        return atk_m, hp_m, aspd_add, mspd_m
+
+    def resolve_enemy_buffs(
+        self,
+        enemy_key: str,
+        round_num: int,
+        *,
+        live_enemy_effect_ids: Sequence[str] | None = None,
+        round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
+    ) -> tuple[float, float, float, float]:
+        """
+        解析单个敌人在指定回合的最终 [atk_m, hp_m, aspd_add, spd_m]，优先级：
+          1. live_enemy_effect_ids（若含至少 1 条已收录 aceffect_enemy_*，按逐词条 enemy_exclude 精确合成）；
+          2. round_buff_override（显式 4 元组或汇总字典，遵守其携带或通用 enemy_exclude）；
+          3. round_enemy_effects[round_num-1]（若当前模式已通过抓包回填该回合词条序列）；
+          4. 静态 round_buffs[round_num-1] + enemy_hp_overrides + 通用 5 敌机制排除表。
+        """
+        if live_enemy_effect_ids:
+            known_ids = [
+                str(x).strip()
+                for x in live_enemy_effect_ids
+                if str(x or "").strip() in self.enemy_effects
+            ]
+            if known_ids:
+                return self.compose_enemy_effects(known_ids, enemy_key=enemy_key)
+
+        if round_buff_override is not None:
+            excl_map: Mapping[str, Any] = {}
+            if isinstance(round_buff_override, Mapping):
+                atk_m = float(round_buff_override.get("atk_mult", round_buff_override.get("atk", 1.0)))
+                hp_m = float(round_buff_override.get("hp_mult", round_buff_override.get("hp", 1.0)))
+                aspd_add = float(round_buff_override.get("aspd_add", round_buff_override.get("aspd", 0.0)))
+                spd_m = float(
+                    round_buff_override.get(
+                        "mspd_mult",
+                        round_buff_override.get("mspd", round_buff_override.get("speed_mult", 1.0)),
+                    )
+                )
+                raw_ex = round_buff_override.get("enemy_exclude")
+                if isinstance(raw_ex, Mapping):
+                    excl_map = raw_ex
+            else:
+                seq = list(round_buff_override)
+                if len(seq) != 4:
+                    raise ValueError(f"round_buff_override 必须为 4 元组或映射，当前长度={len(seq)}")
+                atk_m, hp_m, aspd_add, spd_m = (float(seq[0]), float(seq[1]), float(seq[2]), float(seq[3]))
+            ex_atk = excl_map.get("atk") if "atk" in excl_map else self._universal_excludes.get("atk", ())
+            ex_hp = excl_map.get("max_hp") if "max_hp" in excl_map else self._universal_excludes.get("max_hp", ())
+            ex_aspd = (
+                excl_map.get("attack_speed")
+                if "attack_speed" in excl_map
+                else self._universal_excludes.get("attack_speed", ())
+            )
+            ex_mspd = (
+                excl_map.get("move_speed")
+                if "move_speed" in excl_map
+                else self._universal_excludes.get("move_speed", ())
+            )
+            if enemy_key in ex_atk:
+                atk_m = 1.0
+            if enemy_key in ex_hp:
+                hp_m = 1.0
+            if enemy_key in ex_aspd:
+                aspd_add = 0.0
+            if enemy_key in ex_mspd:
+                spd_m = 1.0
+            if self.disable_enemy_speed_buffs:
+                aspd_add = 0.0
+                spd_m = 1.0
+            return atk_m, hp_m, aspd_add, spd_m
+
+        b_idx = min(len(self.round_buffs) - 1, max(0, round_num - 1))
+        if b_idx < len(self.round_enemy_effects) and self.round_enemy_effects[b_idx]:
+            effs = self.round_enemy_effects[b_idx]
+            if any(eid in self.enemy_effects for eid in effs):
+                return self.compose_enemy_effects(effs, enemy_key=enemy_key)
+
+        atk_m, hp_m, aspd_add, spd_m = self.round_buffs[b_idx]
+        if enemy_key in self._enemy_hp_overrides:
+            hp_m = self._enemy_hp_overrides[enemy_key][b_idx]
+        if enemy_key in self._universal_excludes.get("atk", ()):
+            atk_m = 1.0
+        if enemy_key in self._universal_excludes.get("max_hp", ()):
+            hp_m = 1.0
+        if enemy_key in self._universal_excludes.get("attack_speed", ()):
+            aspd_add = 0.0
+        if enemy_key in self._universal_excludes.get("move_speed", ()):
+            spd_m = 1.0
+        return float(atk_m), float(hp_m), float(aspd_add), float(spd_m)
+
     def _filter_valid_acts(self, acts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         kept: list[dict[str, Any]] = []
         for a in acts:
@@ -910,11 +1109,23 @@ class WaveCatalog:
             kept.append(a)
         return kept
 
-    def _build_enemy(self, key: str, round_num: int, is_boss_round: bool,
-                     base_hp: float | None = None) -> EnemyTemplate:
+    def _build_enemy(
+        self,
+        key: str,
+        round_num: int,
+        is_boss_round: bool,
+        base_hp: float | None = None,
+        *,
+        live_enemy_effect_ids: Sequence[str] | None = None,
+        round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
+    ) -> EnemyTemplate:
         e = self.enemies_raw[key]
-        b_idx = min(len(self.round_buffs) - 1, max(0, round_num - 1))
-        atk_m, hp_m, aspd_add, spd_m = self.round_buffs[b_idx]
+        atk_m, hp_m, aspd_add, spd_m = self.resolve_enemy_buffs(
+            key,
+            round_num,
+            live_enemy_effect_ids=live_enemy_effect_ids,
+            round_buff_override=round_buff_override,
+        )
 
         # 2.8.01 (V3_1_1) 官方独立 bloodPoint 血池（unaffectedByEnemyScale: true，不乘回合 hp_m！）
         # 官方解包：终极模拟（mode_multi_abyss / ABYSS）全 16 名首领血量相对单人 20 难（mode_single_20）统一 1.50x
@@ -928,8 +1139,6 @@ class WaveCatalog:
         elif bp_map and "ABYSS" in bp_map:
             hp = float(bp_map["ABYSS"])
         else:
-            if key in self._enemy_hp_overrides:
-                hp_m = self._enemy_hp_overrides[key][b_idx]
             boss_hp_scale = BOSS_V3_1_1_HP_SCALE.get(key, 1.0)
             if self.difficulty_mode == "mode_multi_abyss" and (key in BOSS_V3_1_1_HP_SCALE or rank == "BOSS"):
                 boss_hp_scale *= ABYSS_V3_1_1_BOSS_HP_MULT
@@ -976,19 +1185,45 @@ class WaveCatalog:
         rng: random.Random,
         *,
         boss_hp_scale: float = 1.0,
+        live_enemy_effect_ids: Sequence[str] | None = None,
+        round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
     ) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
-        """按联机终极模拟真实回合出怪表随机抽取波次（含地面与飞行怪），支持训练课程 boss_hp_scale 缩放 Boss 血量。"""
+        """按模式回合出怪表随机抽取波次（含地面与飞行怪），支持 boss_hp_scale 与实时敌人强化词条覆盖。"""
         groups = self.groups_by_round.get(round_num) or self.groups_by_round[13]
         weights = [w for w, _, _ in groups]
         _, acts, is_boss_round = rng.choices(groups, weights=weights, k=1)[0]
-        return self._build_wave(round_num, acts, is_boss_round, boss_hp_scale)
+        return self._build_wave(
+            round_num,
+            acts,
+            is_boss_round,
+            boss_hp_scale,
+            live_enemy_effect_ids=live_enemy_effect_ids,
+            round_buff_override=round_buff_override,
+        )
 
-    def forecast_wave(self, round_num: int, enemy_key: str | None = None) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
+    def forecast_wave(
+        self,
+        round_num: int,
+        enemy_key: str | None = None,
+        *,
+        live_enemy_effect_ids: Sequence[str] | None = None,
+        round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
+    ) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
         """实机未知波次时，选取最接近加权平均特征的合法波次，供观测和前瞻共用。"""
         groups = self.groups_by_round.get(round_num) or self.groups_by_round[13]
         if enemy_key:
             groups = [g for g in groups if any(a["enemy"] == enemy_key for a in g[1])] or groups
-        candidates = [self._build_wave(round_num, acts, boss, 1.0) for _, acts, boss in groups]
+        candidates = [
+            self._build_wave(
+                round_num,
+                acts,
+                boss,
+                1.0,
+                live_enemy_effect_ids=live_enemy_effect_ids,
+                round_buff_override=round_buff_override,
+            )
+            for _, acts, boss in groups
+        ]
         if len(candidates) == 1:
             return candidates[0]
         features = [(p.total_hp, p.enemy_count, p.avg_def, p.avg_res, p.max_atk, p.ranged_ratio, p.flying_ratio)
@@ -1004,8 +1239,35 @@ class WaveCatalog:
                 scores[i] += ((value - mean) / span) ** 2
         return candidates[min(range(len(scores)), key=scores.__getitem__)]
 
+    def make_wave_spawns(
+        self,
+        round_num: int,
+        acts: list[dict[str, Any]],
+        is_boss_round: bool = False,
+        boss_hp_scale: float = 1.0,
+        *,
+        live_enemy_effect_ids: Sequence[str] | None = None,
+        round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
+    ) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
+        """公开波次展开接口，支持实时 aceffect_enemy_* 词条与回合倍率覆盖。"""
+        return self._build_wave(
+            round_num,
+            acts,
+            is_boss_round,
+            boss_hp_scale,
+            live_enemy_effect_ids=live_enemy_effect_ids,
+            round_buff_override=round_buff_override,
+        )
+
     def _build_wave(
-        self, round_num: int, acts: list[dict[str, Any]], is_boss_round: bool, boss_hp_scale: float,
+        self,
+        round_num: int,
+        acts: list[dict[str, Any]],
+        is_boss_round: bool,
+        boss_hp_scale: float,
+        *,
+        live_enemy_effect_ids: Sequence[str] | None = None,
+        round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
     ) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
         eff_boss_scale = max(0.05, min(2.0, float(boss_hp_scale)))
         scale_boss = abs(eff_boss_scale - 1.0) > 1e-6
@@ -1017,7 +1279,14 @@ class WaveCatalog:
             ek = str(a["enemy"])
             key = (ek, a.get("baseHp"))
             if key not in cache:
-                tmpl0 = self._build_enemy(ek, round_num, is_boss_round, base_hp=key[1])
+                tmpl0 = self._build_enemy(
+                    ek,
+                    round_num,
+                    is_boss_round,
+                    base_hp=key[1],
+                    live_enemy_effect_ids=live_enemy_effect_ids,
+                    round_buff_override=round_buff_override,
+                )
                 if scale_boss and tmpl0.is_boss:
                     tmpl0 = replace(tmpl0, hp=max(1000.0, tmpl0.hp * eff_boss_scale))
                 cache[key] = tmpl0

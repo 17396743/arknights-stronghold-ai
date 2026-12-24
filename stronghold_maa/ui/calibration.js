@@ -126,6 +126,7 @@ function _loadRoiSnapshotImage() {
     img.style.display = "none";
     img.removeAttribute("src");
     empty.style.display = "flex";
+    _updateRoiStageAspect();
     return;
   }
   const frame = roiState.frameId;
@@ -141,8 +142,10 @@ function _loadRoiSnapshotImage() {
     centerRoiSelection();
   };
   img.onerror = () => {
+    if (frame !== roiState.frameId) return;
     img.style.display = "none";
     empty.style.display = "flex";
+    _updateRoiStageAspect();
   };
   img.src = "/api/roi-frame?id=" + encodeURIComponent(frame);
 }
@@ -466,6 +469,7 @@ async function _fetchRoiConfig(aspectPreview, keepDraft, refresh = false) {
 }
 
 async function openRoiEditor() {
+  if (activeMainTab !== "calibration") return switchMainTab("calibration");
   const dlg = document.getElementById("roiEditorDialog");
   if (!dlg) return;
   if (!dlg._roiCloseBound) {
@@ -475,7 +479,7 @@ async function openRoiEditor() {
     // 等浏览器完成当前布局再写回画布尺寸，切换裁片行数时避免触发同帧嵌套布局。
     let resizeFrame = 0;
     new ResizeObserver(() => {
-      if (!dlg.open || resizeFrame) return;
+      if (!dlg.open || activeMainTab !== "calibration" || resizeFrame) return;
       resizeFrame = requestAnimationFrame(() => {
         resizeFrame = 0;
         if (dlg.open) _updateRoiStageAspect();
@@ -488,12 +492,17 @@ async function openRoiEditor() {
       roiDragState = null;
       clearTimeout(roiPreviewTimer);
       roiRequestId++;
+      if (activeMainTab === "calibration" && !dlg.open) switchMainTab("main", true);
     });
   }
-  if (!dlg.open) dlg.showModal();
+  if (dlg.open) {
+    requestAnimationFrame(_updateRoiStageAspect);
+    return;
+  }
+  dlg.show();
   try {
-    await _fetchRoiConfig("", false);
-    _loadRoiSnapshotImage();
+    const frame = await _fetchRoiConfig("", false);
+    if (frame && dlg.open) _loadRoiSnapshotImage();
   } catch (e) {
     showToast(`读取识别区配置失败：${e.message || e}`);
   }

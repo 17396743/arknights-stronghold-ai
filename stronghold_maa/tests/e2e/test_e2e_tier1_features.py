@@ -202,22 +202,42 @@ def test_t1_f1_04_windows_pythonw_bat_launcher_exists() -> None:
 
 
 def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) -> None:
-    """T1-F1-05: 无 PyTorch 仅 onnxruntime 下 GET /api/meta 返回合法 models 与 obs_dim/num_actions。"""
+    """T1-F1-05: 无 PyTorch 仅 onnxruntime 下 GET /api/meta 返回合法通用 V8 与可用虚拟引擎及维度。"""
+    ensure_maa_import_paths()
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+
     resp = live_server["client"].get("/api/meta")
     assert resp.status_code == 200
     meta = resp.json()
     models = meta.get("models") or []
     assert len(models) >= 1, "models 列表为空"
     assert any(m.get("exists") for m in models), f"未发现任何存在的模型文件: {models}"
-    for item in models:
-        if item.get("virtual"):
-            assert item["id"] == "alphaark" and item["exists"] and meta["alphaark"]["available"]
-            assert (item["obs_dim"], item["num_actions"]) == (0, 0)
-            continue
-        if item.get("exists"):
-            assert (item["obs_dim"], item["num_actions"]) in {
-                (335, 28), (879, 28), (1227, 56), (2119, 56)
-            }, f"模型输入输出维度不匹配: {item}"
+
+    aa_meta = meta.get("alphaark") or {}
+    expected_virtual_ids = [
+        vid
+        for vid, flag_key in (
+            ("alphaark", "available"),
+            ("alphaark_stable", "stable_available"),
+            ("alphaark_bloodwolf", "bloodwolf_available"),
+        )
+        if aa_meta.get(flag_key)
+    ]
+    assert set(expected_virtual_ids).issubset(set(UNIVERSAL_ALPHAARK_IDS))
+    virtual_items = [m for m in models if m.get("virtual")]
+    assert [m["id"] for m in virtual_items] == expected_virtual_ids, (
+        f"虚拟引擎列表与 alphaark 可用状态不一致: got={[m['id'] for m in virtual_items]}, expected={expected_virtual_ids}"
+    )
+    for item in virtual_items:
+        assert item["exists"] is True and item.get("kind") == "alphaark"
+        assert (item["obs_dim"], item["num_actions"]) == (0, 0), f"虚拟引擎维度应为 0/0: {item}"
+
+    onnx_items = [m for m in models if not m.get("virtual")]
+    assert len(onnx_items) >= 1, f"默认模型列表缺少真实通用 V8 ONNX 模型: {models}"
+    for item in onnx_items:
+        assert item.get("exists") is True
+        assert item["name"] in UNIVERSAL_ONNX_FILENAMES, f"默认列表混入非通用 ONNX 模型: {item}"
+        assert (item["obs_dim"], item["num_actions"]) == (2119, 56), f"通用 V8 模型输入输出维度不匹配: {item}"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -488,19 +508,52 @@ def test_t1_f4_03_clementia_strategy_sync_and_snapshot(isolated_root: Path) -> N
 
 
 def test_t1_f4_04_ten_faction_v7_catalog_support(live_server: dict[str, Any]) -> None:
-    """T1-F4-04: web_ui 模型目录与路由支持十阵营 V7（1227维/56动作）命名与标注。"""
+    """T1-F4-04: 默认展示表仅暴露通用 V8 与支持的 AlphaArk，同时保留十阵营 V7 路由与真实 inspect_model 维度解析。"""
     ensure_maa_import_paths()
     import web_ui
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.main import EXTENDED_SPECIALIST_MODEL_CANDIDATES, StrongholdAgentController
 
-    catalog_keys = set(web_ui.MODEL_DISPLAY_CATALOG.keys())
-    expected_factions = ("ursus", "sargon", "kazimierz", "kjerag", "leithanien", "yan", "iberia", "victoria", "siracusa", "aegir")
-    for fac in expected_factions:
-        assert any(fac in k for k in catalog_keys), f"MODEL_DISPLAY_CATALOG 缺少 {fac} 阵营 V7 目录项"
-
+    assert set(web_ui.MODEL_DISPLAY_CATALOG.keys()) == set(UNIVERSAL_ONNX_FILENAMES)
     meta = live_server["client"].get("/api/meta").json()
-    v7_models = [m for m in meta["models"] if m.get("obs_dim") == 1227]
+    for m in meta["models"]:
+        if m.get("virtual"):
+            assert m["id"] in UNIVERSAL_ALPHAARK_IDS and (m["obs_dim"], m["num_actions"]) == (0, 0)
+        else:
+            assert m["name"] in UNIVERSAL_ONNX_FILENAMES and (m["obs_dim"], m["num_actions"]) == (2119, 56)
+
+    expected_factions = ("ursus", "sargon", "kazimierz", "kjerag", "leithanien", "yan", "iberia", "victoria", "siracusa", "aegir")
+    assert len(EXTENDED_SPECIALIST_MODEL_CANDIDATES) == 10
+    inferred_factions = set()
+    for fac in expected_factions:
+        assert any(any(fac in cand for cand in cands) for _, cands in EXTENDED_SPECIALIST_MODEL_CANDIDATES), (
+            f"EXTENDED_SPECIALIST_MODEL_CANDIDATES 缺少 {fac} 阵营 V7 路由项"
+        )
+        fac_cn = StrongholdAgentController._infer_model_focus_faction(f"{fac}_v7_grid.onnx")
+        assert fac_cn, f"未能从 {fac}_v7_grid.onnx 推断核心阵营"
+        inferred_factions.add(fac_cn)
+    assert len(inferred_factions) == 10
+
+    wctrl = live_server["controller"]
+    models_dir = live_server["root_dir"] / "models"
+    v7_files = [
+        models_dir / fn
+        for _fac_cn, cands in EXTENDED_SPECIALIST_MODEL_CANDIDATES
+        for fn in cands
+        if "_v7_" in fn and (models_dir / fn).is_file()
+    ]
+    assert len(v7_files) >= 1, f"models/ 下未找到任何阵营 V7 模型文件: {models_dir}"
+    inspected_specialists = []
+    for fp in v7_files:
+        assert wctrl._resolve_allowed_model_rel(f"models/{fp.name}") == f"models/{fp.name}"
+        info = wctrl.inspect_model(fp)
+        assert info["exists"] is True
+        assert (info["obs_dim"], info["num_actions"]) in {(1227, 56), (2119, 56)}, f"阵营逐格模型维度异常: {info}"
+        inspected_specialists.append(info)
+
+    v7_models = [m for m in inspected_specialists if m.get("obs_dim") == 1227]
     assert len(v7_models) >= 1
-    assert all(m.get("num_actions") == 56 for m in v7_models)
+    assert all(m.get("num_actions") == 56 and "V7 逐格选位" in m.get("arch_label", "") for m in v7_models)
 
 
 def test_t1_f4_05_v7_model_ban_routing_and_legal_action(isolated_root: Path) -> None:
@@ -1139,6 +1192,7 @@ def test_t1_f8_02_browser_renders_shot_overlay_boxes(live_server: dict[str, Any]
     """T1-F8-02: 前端加载带截图与记忆快照后，#shotOverlay 渲染识别框与名称标签。"""
     _write_overlay_fixture(live_server["root_dir"], _sample_rich_snapshot())
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-tag').length >= 3", timeout_sec=8.0)
     txt = qt_browser.eval_js("document.getElementById('shotOverlay').textContent")
     assert "镜匠" in txt and "截云" in txt
@@ -1148,6 +1202,7 @@ def test_t1_f8_03_browser_distinguishes_uncertain_vs_confirmed_badges(live_serve
     """T1-F8-03: #shotOverlay 与商店记忆区区分显示 uninspected 不确定黄标与 confirmed 已确认态。"""
     _write_overlay_fixture(live_server["root_dir"], _sample_rich_snapshot())
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-shop').length >= 2", timeout_sec=8.0)
     has_uncertain = qt_browser.eval_js("Boolean(document.querySelector('#shotOverlay .ar-shop.uncertain'))")
     has_confirmed_cls_or_badge = qt_browser.eval_js(
@@ -1160,17 +1215,19 @@ def test_t1_f8_03_browser_distinguishes_uncertain_vs_confirmed_badges(live_serve
 
 
 def test_t1_f8_04_browser_renders_board_unit_elite_facing_and_equips(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T1-F8-04: 场上干员 (1,2) 的星级/朝向/装备信息在前端叠层与棋盘记忆格均正确展示。"""
+    """T1-F8-04: 场上干员 (1,2) 的星级/朝向/装备信息在前端叠层与局内记录均正确展示。"""
     _write_overlay_fixture(live_server["root_dir"], _sample_rich_snapshot())
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-board-live').length >= 1", timeout_sec=8.0)
     board_live_txt = qt_browser.eval_js("document.querySelector('#shotOverlay .ar-board-live').textContent")
-    grid_txt = qt_browser.eval_js("document.getElementById('memBoardGrid').textContent")
+    assert qt_browser.click("#dtabShadow")
+    grid_txt = qt_browser.eval_js("document.getElementById('currentRoster').textContent")
     assert ("★" in board_live_txt or "精锐" in board_live_txt) and "→" in board_live_txt, (
         f"#shotOverlay 实机棋盘标签未渲染星级与朝向: {board_live_txt!r}"
     )
     assert ("精准狙击镜" in grid_txt or "1装" in grid_txt or "装" in grid_txt) and "→" in grid_txt, (
-        f"#memBoardGrid 未展示实机干员朝向/装备: {grid_txt!r}"
+        f"#currentRoster 未展示实机干员朝向/装备: {grid_txt!r}"
     )
 
 
@@ -1178,7 +1235,9 @@ def test_t1_f8_05_browser_renders_equip_occlusion_and_avoid_border(live_server: 
     """T1-F8-05: 装备区遮挡态 occluded=True 与商店 avoid_blocked=True 在前端正确高亮呈现。"""
     _write_overlay_fixture(live_server["root_dir"], _sample_rich_snapshot())
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-shop.avoid').length >= 1", timeout_sec=8.0)
+    assert qt_browser.click("#dtabShadow")
     eq_txt = qt_browser.eval_js("document.getElementById('memEquipGrid').textContent")
     assert "遮挡" in eq_txt, f"#memEquipGrid 未显示装备槽遮挡标记: {eq_txt!r}"
 
@@ -1192,13 +1251,12 @@ def test_t1_f9_01_browser_renders_full_ai_memory_sections(live_server: dict[str,
     """T1-F9-01: 前端页面完整渲染场上、整备、装备、商店、盟约、HP/资金/回合等记忆状态。"""
     _write_overlay_fixture(live_server["root_dir"], _sample_rich_snapshot())
     assert qt_browser.open(live_server["base_url"] + "/")
-    qt_browser.wait_for("document.getElementById('memBoardGrid').textContent.includes('镜匠')", timeout_sec=8.0)
-    for grid, expected in (("memBoardGrid", "镜匠"), ("memBenchGrid", "诗怀雅"),
+    assert qt_browser.click("#btnDetails")
+    qt_browser.wait_for("document.getElementById('currentRoster').textContent.includes('镜匠')", timeout_sec=8.0)
+    for grid, expected in (("currentRoster", "镜匠"), ("memBenchGrid", "诗怀雅"),
                            ("memShopGrid", "截云"), ("memEquipGrid", "遮挡")):
         assert expected in qt_browser.eval_js(f"document.getElementById('{grid}').innerText")
 
-    # 日志是默认标签。打开局内详情再检查当前策略，避免全页匹配到异步加载的开局策略选项。
-    assert qt_browser.click("#dtabShadow")
     qt_browser.wait_for("!document.getElementById('dpaneShadow').hidden", timeout_sec=8.0)
     summary = qt_browser.eval_js("document.getElementById('memSummaryBar').innerText")
     for expected in ("不融信念", "R5", "11金", "22"):
@@ -1265,6 +1323,7 @@ def test_t1_f9_04_override_money_and_shop_immediately_changes_next_prediction(
     v7_root = make_isolated_root(models_mode="subset", subset_models=("ursus_v7_grid.onnx",))
     srv = live_server_factory(v7_root)
     cli = srv["client"]
+    predict_cfg = {"brain": "onnx", "model_path": "models/ursus_v7_grid.onnx"}
     shop_payload = [
         {"slot": 0, "name": "烈夏", "kind": "operator", "cost": 2, "bought": False},
         {"slot": 1, "name": "截云", "kind": "operator", "cost": 3, "bought": False},
@@ -1277,6 +1336,7 @@ def test_t1_f9_04_override_money_and_shop_immediately_changes_next_prediction(
                 "shop": shop_payload,
                 "shop_replace": True,
             },
+            "predict_config": predict_cfg,
             "trigger_predict": True,
         },
     )
@@ -1295,6 +1355,7 @@ def test_t1_f9_04_override_money_and_shop_immediately_changes_next_prediction(
                 "shop": shop_payload,
                 "shop_replace": True,
             },
+            "predict_config": predict_cfg,
             "trigger_predict": True,
         },
     )

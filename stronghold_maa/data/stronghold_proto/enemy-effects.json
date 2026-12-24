@@ -1,0 +1,1678 @@
+{
+ "source": "ArknightsGameData/zh_CN/gamedata/excel (activity_table.V3_1_1)",
+ "mode": "act3autochess",
+ "version": "V3_1_1",
+ "count": 55,
+ "effects": {
+  "aceffect_enemy_1": {
+   "name": "急行军",
+   "desc": "所有敌人移动速度+30%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.0,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.3,
+   "enemy_exclude": {
+    "move_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_2": {
+   "name": "补给线",
+   "desc": "所有敌人最大生命值+8%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.08,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_2_2": {
+   "name": "补给线II",
+   "desc": "所有敌人最大生命值+30%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.3,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_2_3": {
+   "name": "补给线VI",
+   "desc": "所有敌人最大生命值+20%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_2_4": {
+   "name": "补给线VII",
+   "desc": "所有敌人最大生命值+5%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.05,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_2_5": {
+   "name": "补给线VIII",
+   "desc": "所有敌人最大生命值+10%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.1,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_3": {
+   "name": "攻坚装备",
+   "desc": "所有敌人攻击力+11%，最大生命值+20%",
+   "atk_mult": 1.11,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_4": {
+   "name": "攻坚装备II",
+   "desc": "所有敌人攻击力-20%，最大生命值-20%",
+   "atk_mult": 0.8,
+   "hp_mult": 0.8,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_5": {
+   "name": "攻坚装备III",
+   "desc": "所有敌人攻击力-30%，最大生命值-25%",
+   "atk_mult": 0.7,
+   "hp_mult": 0.75,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_6": {
+   "name": "攻坚装备XIII",
+   "desc": "所有敌人攻击力+10.00%，最大生命值+20.00%，攻击速度+5.00",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 5.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "attack_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_7": {
+   "name": "攻坚装备XIV",
+   "desc": "所有敌人攻击力+10.00%，最大生命值+20.00%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_8": {
+   "name": "攻坚装备XVII",
+   "desc": "所有敌人攻击力+10.00%，最大生命值+20.00%，攻击速度+10.00",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 10.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "attack_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_9": {
+   "name": "攻坚装备XIX",
+   "desc": "所有敌人攻击力+10.00%，最大生命值+20.00%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_10": {
+   "name": "攻坚装备XX",
+   "desc": "所有敌人最大生命值+30.00%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.3,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_11": {
+   "name": "攻坚装备XXV",
+   "desc": "所有敌人最大生命值+20.00%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_12": {
+   "name": "攻坚装备XXVI",
+   "desc": "所有敌人最大生命值+8.00%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.08,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_13": {
+   "name": "攻坚装备XXIX",
+   "desc": "所有敌人攻击力+13.00%，最大生命值+20.00%",
+   "atk_mult": 1.13,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_14": {
+   "name": "攻坚装备XXX",
+   "desc": "所有敌人攻击力+1.00%，最大生命值+20.00%",
+   "atk_mult": 1.01,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_15": {
+   "name": "攻坚装备XXXV",
+   "desc": "所有敌人最大生命值+4.00%，攻击速度+5.00",
+   "atk_mult": 1.0,
+   "hp_mult": 1.04,
+   "aspd_add": 5.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "attack_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_16": {
+   "name": "攻坚装备XXXVII",
+   "desc": "所有敌人最大生命值+25%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.25,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_17": {
+   "name": "攻坚装备XXXVIII",
+   "desc": "所有敌人攻击力-25%，最大生命值-20%",
+   "atk_mult": 0.75,
+   "hp_mult": 0.8,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_18": {
+   "name": "攻坚装备XXXIX",
+   "desc": "所有敌人攻击力+10%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.0,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_19": {
+   "name": "攻坚装备XL",
+   "desc": "所有敌人攻击力+10%，最大生命值+8%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.08,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_20": {
+   "name": "攻坚装备XLI",
+   "desc": "所有敌人攻击力+2%，最大生命值+20%",
+   "atk_mult": 1.02,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_21": {
+   "name": "攻坚装备XLII",
+   "desc": "所有敌人攻击力+10%，最大生命值+10%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.1,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_22": {
+   "name": "攻坚装备XLIII",
+   "desc": "所有敌人攻击力-25%，最大生命值-25%",
+   "atk_mult": 0.75,
+   "hp_mult": 0.75,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_23": {
+   "name": "攻坚装备XLIV",
+   "desc": "所有敌人攻击力+10%，最大生命值-20%",
+   "atk_mult": 1.1,
+   "hp_mult": 0.8,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_24": {
+   "name": "攻坚装备XLV",
+   "desc": "所有敌人攻击力+5%，最大生命值+8%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.08,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_25": {
+   "name": "攻坚装备XLVI",
+   "desc": "所有敌人最大生命值+5%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.05,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_26": {
+   "name": "攻坚装备XLVII",
+   "desc": "所有敌人攻击力+5%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.0,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_27": {
+   "name": "攻坚装备XLVIII",
+   "desc": "所有敌人攻击力+10%，最大生命值+15%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.15,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_28": {
+   "name": "攻坚装备XLIX",
+   "desc": "所有敌人最大生命值+10%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.1,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_29": {
+   "name": "攻坚装备L",
+   "desc": "所有敌人攻击力+10%，最大生命值+5%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.05,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_30": {
+   "name": "攻坚装备LI",
+   "desc": "所有敌人最大生命值+15%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.15,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_31": {
+   "name": "攻坚装备LII",
+   "desc": "所有敌人攻击力-5%，最大生命值-20%",
+   "atk_mult": 0.95,
+   "hp_mult": 0.8,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_32": {
+   "name": "攻坚装备LIII",
+   "desc": "所有敌人攻击力+5%，最大生命值+20%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_33": {
+   "name": "攻坚装备LIV",
+   "desc": "所有敌人攻击力+10%，最大生命值-15%",
+   "atk_mult": 1.1,
+   "hp_mult": 0.85,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_34": {
+   "name": "攻坚装备LV",
+   "desc": "所有敌人攻击力+10%，最大生命值+20%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_35": {
+   "name": "攻坚装备LVI",
+   "desc": "所有敌人攻击力+10%，最大生命值+5%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.05,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_36": {
+   "name": "攻坚装备LVII",
+   "desc": "所有敌人攻击力+10%，最大生命值-10%",
+   "atk_mult": 1.1,
+   "hp_mult": 0.9,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_37": {
+   "name": "攻坚装备LVIII",
+   "desc": "所有敌人攻击力+10%，最大生命值+30%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.3,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_38": {
+   "name": "攻坚装备LIX",
+   "desc": "所有敌人攻击力+10%，最大生命值+25%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.25,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_39": {
+   "name": "攻坚装备LX",
+   "desc": "所有敌人攻击力+10%，最大生命值+10%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.1,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_40": {
+   "name": "攻坚装备LXI",
+   "desc": "所有敌人最大生命值+25%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.25,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_41": {
+   "name": "攻坚装备LXII",
+   "desc": "所有敌人攻击力+5%，最大生命值+20%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_42": {
+   "name": "攻坚装备LXIII",
+   "desc": "所有敌人攻击力+5%，最大生命值+30%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.3,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_43": {
+   "name": "攻坚装备LXIV",
+   "desc": "所有敌人攻击力+10%，最大生命值+20%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_44": {
+   "name": "攻坚装备LXV",
+   "desc": "所有敌人最大生命值+20%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.2,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_45": {
+   "name": "攻坚装备LXVI",
+   "desc": "所有敌人攻击力+10%，最大生命值+10%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.1,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_46": {
+   "name": "攻坚装备LXVII",
+   "desc": "所有敌人最大生命值+7%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.07,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_47": {
+   "name": "攻坚装备LXVIII",
+   "desc": "所有敌人攻击力+10%，最大生命值+20%，攻击速度+5",
+   "atk_mult": 1.1,
+   "hp_mult": 1.2,
+   "aspd_add": 5.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "attack_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_48": {
+   "name": "攻坚装备LXIX",
+   "desc": "所有敌人最大生命值+5%，攻击速度+5，移动速度+15%",
+   "atk_mult": 1.0,
+   "hp_mult": 1.05,
+   "aspd_add": 5.0,
+   "mspd_mult": 1.15,
+   "enemy_exclude": {
+    "attack_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "move_speed": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_49": {
+   "name": "攻坚装备LXX",
+   "desc": "所有敌人攻击力+5%，最大生命值+15%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.15,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_50": {
+   "name": "攻坚装备LXXI",
+   "desc": "所有敌人攻击力+5%，最大生命值+10%",
+   "atk_mult": 1.05,
+   "hp_mult": 1.1,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  },
+  "aceffect_enemy_51": {
+   "name": "攻坚装备LXXII",
+   "desc": "所有敌人攻击力+10%，最大生命值+15%",
+   "atk_mult": 1.1,
+   "hp_mult": 1.15,
+   "aspd_add": 0.0,
+   "mspd_mult": 1.0,
+   "enemy_exclude": {
+    "atk": [
+     "enemy_9012_acloon",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ],
+    "max_hp": [
+     "enemy_1196_msfyin",
+     "enemy_1196_msfyin_2",
+     "enemy_1198_msfshu",
+     "enemy_1198_msfshu_2",
+     "enemy_1200_msfjin",
+     "enemy_1200_msfjin_2",
+     "enemy_1202_msfzhi",
+     "enemy_1202_msfzhi_2",
+     "enemy_1204_msfhu",
+     "enemy_1204_msfhu_2",
+     "enemy_1208_msfji",
+     "enemy_1208_msfji_2",
+     "enemy_1210_msfden",
+     "enemy_1210_msfden_2",
+     "enemy_9012_acloon",
+     "enemy_9016_acstmr",
+     "enemy_9023_acdums",
+     "enemy_9024_acsgnt",
+     "enemy_9025_aclts",
+     "enemy_9026_acltm",
+     "enemy_9038_achest"
+    ]
+   }
+  }
+ }
+}

@@ -18,9 +18,11 @@ from .alphaark_runtime import (
     BLOODWOLF_ROOT,
     DAMAZTIC_ROOT,
     ROOT,
+    STABLE_ROOT,
     bloodwolf_runtime,
     damaztic_runtime,
     runtime,
+    stable_runtime,
 )
 from .onnx_brain import (
     ACT_BUY_START, ACT_FREEZE, ACT_REFRESH, ACT_UPGRADE,
@@ -28,11 +30,18 @@ from .onnx_brain import (
 )
 
 ID = "alphaark"
+STABLE_ID = "alphaark_stable"
 BLOODWOLF_ID = "alphaark_bloodwolf"
 DAMAZTIC_ID = "alphaark_damaztic"
-LABEL = "AlphaArk · 经济 v0.3.0 / 摆位与评分 v0.1.0"
+LABEL = "AlphaArk · 经济 v0.3.1 / 摆位 v0.2.0 / 评分 v0.1.0"
+STABLE_LABEL = "AlphaArk · 原版低换位（原版权重 / 极小换位惩罚 + 防互换）"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
+# 原版低换位衍生版定稿参数（5090 256 局 no_link 与 gate=0.00–0.25 配对曲线 + 6 图 R4–R11 残局实测标定）
+STABLE_MOVE_PENALTY = 0.05
+STABLE_TURN_PENALTY = 0.04
+STABLE_CYCLE_PENALTY = 0.03
+STABLE_NO_LINK = True
 BAND = "band_bonus"
 DAMAZTIC_BAND = "band_damaztic"
 # 保留旧 14 非复奏策略元组供外部导入兼容
@@ -72,6 +81,32 @@ ALPHAARK_DEFAULT_BANDS: tuple[str, ...] = (
 )
 BLOODWOLF_DEFAULT_BAND = BAND
 FACING = {"left", "right", "up", "down"}
+UNSUPPORTED_VERSION_REASON_CODE = "unsupported_version_entry"
+ALPHAARK_SUPPORTED_MAPS: frozenset[str] = frozenset(
+    {"m01", "m02", "m03", "m04", "m05", "m06", "m09", "m10", "m11", "m12"}
+)
+_PLACEHOLDER_ID_RE = re.compile(r"^#\d+$")
+_ACT_AUTOCHESS_PREFIX_RE = re.compile(r"^act\d+autochess_", re.IGNORECASE)
+_MAP_ID_CANDIDATE_RE = re.compile(r"^m\d+$", re.IGNORECASE)
+
+
+class AlphaArkUnsupportedEntryError(AlphaArkError):
+    """新版本表外未知条目异常（模型词表未收录，重拍无法恢复，应直接清晰提示人工接管）。"""
+
+    reason_code: str = UNSUPPORTED_VERSION_REASON_CODE
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        entry_kind: str = "unknown",
+        entries: tuple[str, ...] | list[str] | set[str] = (),
+        reason_code: str = UNSUPPORTED_VERSION_REASON_CODE,
+    ):
+        super().__init__(message)
+        self.reason_code = str(reason_code or UNSUPPORTED_VERSION_REASON_CODE)
+        self.entry_kind = str(entry_kind or "unknown")
+        self.entries = tuple(dict.fromkeys(str(x).strip() for x in (entries or ()) if str(x).strip()))
 
 
 @dataclass
@@ -109,8 +144,21 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     is_alphaark = True
 
-    def __init__(self, *, data_dir=None, runner=None, variant: str = ID):
-        super().__init__(brain_mode="onnx", model_path=None, data_dir=data_dir)
+    def __init__(
+        self,
+        *,
+        data_dir=None,
+        runner=None,
+        variant: str = ID,
+        difficulty_mode: str | None = None,
+    ):
+        clean_diff = str(difficulty_mode or "").strip() or None
+        super().__init__(
+            brain_mode="onnx",
+            model_path=None,
+            data_dir=data_dir,
+            difficulty_mode=clean_diff,
+        )
         self.teacher = None
         self.enable_lookahead_placement = False
         self.auto_flip_ethan = False
@@ -124,6 +172,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = BLOODWOLF_ROOT
             default_runner = bloodwolf_runtime
             init_band = BAND
+        elif variant == STABLE_ID:
+            self.variant = STABLE_ID
+            self._asset_root = STABLE_ROOT
+            default_runner = stable_runtime
+            init_band = BAND
         else:
             self.variant = ID
             self._asset_root = ROOT
@@ -134,15 +187,125 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         names = self.runner.request("catalog")
         self.ops = frozenset(names["operators"])
         self.gear = frozenset(names["items"])
+        self.supported_maps = self._load_supported_maps(names)
         self.diy_names = self._load_diy()
         self._new_round(None)
         self.set_strategy(init_band)
+
+    @staticmethod
+    def _normalize_map_id(raw_map_id: str | None) -> str:
+        text = str(raw_map_id or "").strip()
+        if not text:
+            return ""
+        return _ACT_AUTOCHESS_PREFIX_RE.sub("", text)
+
+    @staticmethod
+    def _is_placeholder_id(name: str | None) -> bool:
+        return bool(_PLACEHOLDER_ID_RE.match(str(name or "").strip()))
+
+    def _is_unsupported_operator(self, name: str | None) -> bool:
+        clean = str(name or "").strip()
+        if not clean or clean in self.ops:
+            return False
+        return self._is_placeholder_id(clean) or (clean in self.env.catalog.operators)
+
+    def _is_unsupported_equipment(self, name: str | None) -> bool:
+        clean = str(name or "").strip()
+        if not clean or clean in self.gear:
+            return False
+        return self._is_placeholder_id(clean) or (clean in self.env.catalog.equipments)
+
+    def _load_supported_maps(self, names: dict[str, Any]) -> frozenset[str]:
+        raw_maps = names.get("maps") if isinstance(names, dict) else None
+        if isinstance(raw_maps, (list, tuple, set)):
+            parsed = {
+                norm
+                for item in raw_maps
+                if (norm := self._normalize_map_id(str(item)))
+            }
+            if parsed:
+                return frozenset(parsed)
+        for root_dir in (self._asset_root, ROOT):
+            stages_path = root_dir / "data" / "stages.json"
+            if not stages_path.is_file():
+                continue
+            try:
+                stages = json.loads(stages_path.read_bytes())
+            except Exception:
+                continue
+            if isinstance(stages, dict):
+                parsed = {
+                    norm
+                    for key in stages
+                    if (norm := self._normalize_map_id(str(key))) and _MAP_ID_CANDIDATE_RE.match(norm)
+                }
+                if parsed:
+                    return frozenset(parsed)
+        return ALPHAARK_SUPPORTED_MAPS
+
+    def _record_unsupported_entry(
+        self,
+        *,
+        entry_kind: str,
+        entries: tuple[str, ...] | list[str] | set[str],
+        message: str,
+        detail: dict[str, Any] | None = None,
+    ) -> AlphaArkUnsupportedEntryError:
+        err = AlphaArkUnsupportedEntryError(
+            message,
+            entry_kind=entry_kind,
+            entries=entries,
+            reason_code=UNSUPPORTED_VERSION_REASON_CODE,
+        )
+        prev = dict(getattr(self, "last_decision", None) or {})
+        self.last_decision = {
+            **prev,
+            "round": int(getattr(self.env, "round_num", 0) or 0),
+            "action": "pause_takeover",
+            "label": "版本表外条目停手",
+            "reason": message,
+            "reason_code": err.reason_code,
+            "entry_kind": err.entry_kind,
+            "unsupported_entries": list(err.entries),
+            "engine": self.variant,
+            **({"unsupported_detail": dict(detail)} if detail else {}),
+        }
+        return err
+
+    def _validate_supported_map(self, mid: str, *, raw_map_id: str = "") -> None:
+        if not mid:
+            return
+        in_catalog = mid in self.env.catalog.maps
+        if mid not in self.supported_maps and (in_catalog or bool(_MAP_ID_CANDIDATE_RE.match(mid))):
+            raise self._record_unsupported_entry(
+                entry_kind="map",
+                entries=(mid,),
+                message=(
+                    f"地图「{mid}」不在当前 AlphaArk 模型支持地图集合中"
+                    f"（新版本地图未收录，reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                    "已停止自动操作，请人工接管"
+                ),
+                detail={
+                    "map_id": mid,
+                    "raw_map_id": raw_map_id or mid,
+                    "in_catalog": in_catalog,
+                    "supported_maps": sorted(self.supported_maps),
+                },
+            )
+        if not in_catalog:
+            raise AlphaArkError("地图与当前版本不匹配")
 
     @property
     def active_engine_name(self):
         if self.variant == DAMAZTIC_ID:
             return DAMAZTIC_LABEL
-        return BLOODWOLF_LABEL if self.variant == BLOODWOLF_ID else LABEL
+        if self.variant == STABLE_ID:
+            return STABLE_LABEL
+        if self.variant == BLOODWOLF_ID:
+            return BLOODWOLF_LABEL
+        if getattr(self, "device_info", {}).get("econ") == "0.3.0":
+            return "AlphaArk · 经济 v0.3.0 / 摆位与评分 v0.1.0"
+        return LABEL
 
     def set_strategy(self, strategy_id: str) -> None:
         """支持 AlphaArk 全量策略（含复奏及任意 band_* 策略），避免被工作台 STRAT_META 白名单静默丢弃。"""
@@ -302,13 +465,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         min_needed = 1 if is_coop_layout else 2
         if len(options) < min_needed or len({o.col_idx for o in options}) != len(options):
             raise AlphaArkError("奖励候选不完整，请手动选择")
-        data = json.loads((ROOT / "data/choices.json").read_bytes())["cards"]
+        data_root = self._asset_root if (self._asset_root / "data/choices.json").is_file() else ROOT
+        data = json.loads((data_root / "data/choices.json").read_bytes())["cards"]
         if reading.kind == "bounty":
             rows = [dict(c, id=c["effectId"], kind="bounty") for c in data["bounty"]]
         else:
             rows = [dict(c, id=c["effectId"], kind="tactic", tacticKind=c.get("kind"))
                     for c in data["tactic"]]
-            items = json.loads((ROOT / "data/items.json").read_bytes())
+            items = json.loads((data_root / "data/items.json").read_bytes())
             rows.extend(dict(kind="item", id=c["id"], name=c["name"], tier=c.get("tier") or 1,
                              desc=c.get("desc", "")) for c in items.values() if c.get("name")
                         and (not c.get("isGolden") or c["name"] != items.get(c["baseId"], {}).get("name")))
@@ -359,8 +523,37 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if hit:
                     matches = hit
             if len(matches) != 1:
+                raw_txt = str(getattr(opt, "raw_text", "") or "").strip()
+                label_txt = str(getattr(opt, "label", "") or "").strip()
+                display_txt = raw_txt or label_txt or f"列#{opt.col_idx + 1}"
+                if len(matches) == 0:
+                    entry_token = (
+                        label_txt
+                        if (label_txt and not label_txt.startswith("奖励卡#"))
+                        else display_txt
+                    )
+                    print(
+                        f"  [奖励版本未收录] 列#{opt.col_idx+1} kind={reading.kind} label={label_txt!r} "
+                        f"raw={raw_txt!r} reason={UNSUPPORTED_VERSION_REASON_CODE}",
+                        flush=True,
+                    )
+                    raise self._record_unsupported_entry(
+                        entry_kind="reward",
+                        entries=(entry_token,),
+                        message=(
+                            f"奖励第 {opt.col_idx+1} 列无法唯一匹配（模型词表 choices/items 未收录该条目，"
+                            f"原文本={display_txt!r}，reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                            "未套用工作台评分，请人工接管手动选择"
+                        ),
+                        detail={
+                            "col": opt.col_idx + 1,
+                            "kind": str(getattr(reading, "kind", "") or ""),
+                            "label": label_txt,
+                            "raw_text": raw_txt,
+                        },
+                    )
                 print(
-                    f"  [奖励匹配失败] 列#{opt.col_idx+1} kind={reading.kind} raw={getattr(opt, 'raw_text', '')!r}",
+                    f"  [奖励匹配失败] 列#{opt.col_idx+1} kind={reading.kind} raw={raw_txt!r} candidates={len(matches)}",
                     flush=True,
                 )
                 raise AlphaArkError(f"奖励第 {opt.col_idx+1} 列无法唯一匹配，未套用工作台评分，请手动选择")
@@ -417,9 +610,28 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         items = []
         for item in meta.get("equip_items") or meta.get("equips") or []:
             entry = item if isinstance(item, dict) else {"name": str(item)}
-            if entry.get("name") not in self.gear:
+            item_name = str(entry.get("name") or "").strip()
+            if item_name not in self.gear:
+                if self._is_unsupported_equipment(item_name):
+                    is_placeholder = self._is_placeholder_id(item_name)
+                    kind_desc = "新版本表外装备占位" if is_placeholder else "新版本装备"
+                    raise self._record_unsupported_entry(
+                        entry_kind="equipment",
+                        entries=(item_name,),
+                        message=(
+                            f"干员「{name}」携带了{kind_desc}「{item_name}」"
+                            f"（当前 AlphaArk 模型词表未收录，reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                            "已停止自动操作，请人工接管"
+                        ),
+                        detail={
+                            "operator": name,
+                            "uid": uid,
+                            "item": item_name,
+                            "is_placeholder": is_placeholder,
+                        },
+                    )
                 raise AlphaArkError(f"「{name}」的装备无法映射，请检查详情")
-            items.append({"name": entry["name"], "elite": bool(entry.get("elite"))})
+            items.append({"name": item_name, "elite": bool(entry.get("elite"))})
         return dict(name=name, uid=uid, elite=bool(meta.get("elite")), items=items)
 
     def _mirror_unit(self, row):
@@ -439,7 +651,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if (name not in self.ops or name not in self.env.catalog.operators or meta.get("uncertain")
                     or meta.get("name") not in (None, "", name)):
                 blocked.add(cell)
-                seat.notes.append(f"场上 {cell} 的「{name or '?'}」身份待核对")
+                if (not meta.get("uncertain") and meta.get("name") in (None, "", name)
+                        and self._is_unsupported_operator(name)):
+                    tag = "新版本表外占位干员" if self._is_placeholder_id(name) else "新版本干员"
+                    seat.notes.append(f"场上 {cell} 的「{name}」为{tag}（模型词表未收录，已保留占位）")
+                else:
+                    seat.notes.append(f"场上 {cell} 的「{name or '?'}」身份待核对")
                 continue
             if mp is not None and cell not in mp.tiles:
                 raise AlphaArkError(f"记录的「{name}」不在当前地图内，请重新识别地图")
@@ -459,7 +676,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 continue
             if (name not in self.ops or name not in self.env.catalog.operators or meta.get("uncertain")
                     or meta.get("name") not in (None, "", name)):
-                seat.notes.append(f"整备 #{slot} 的「{name or '?'}」待核对")
+                if (not meta.get("uncertain") and meta.get("name") in (None, "", name)
+                        and self._is_unsupported_operator(name)):
+                    tag = "新版本表外占位干员" if self._is_placeholder_id(name) else "新版本干员"
+                    seat.notes.append(f"整备 #{slot} 的「{name}」为{tag}（模型词表未收录，已保留占位）")
+                else:
+                    seat.notes.append(f"整备 #{slot} 的「{name or '?'}」待核对")
                 continue
             seat.add("bench", dict(self._unit(name, 100 + slot, meta), slot=slot))
         q["unknown_bench"] = sorted(occ.difference(x["slot"] for x in q["bench"]))
@@ -492,9 +714,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if slot in probe_occluded:
                 continue
             rd = owner._inspected_equip_cache.get(slot)
-            if (rd is not None and rd.kind == "equipment" and rd.name in self.gear
+            if (rd is not None and rd.kind == "equipment"
                     and owner._equip_inspect_status.get(slot) not in {"failed", "uncertain"}):
-                seat.add("bag", dict(name=rd.name, slot=slot, uid=300 + slot, elite=bool(rd.elite)))
+                if rd.name in self.gear:
+                    seat.add("bag", dict(name=rd.name, slot=slot, uid=300 + slot, elite=bool(rd.elite)))
+                elif self._is_unsupported_equipment(rd.name):
+                    tag = "新版本表外占位装备" if self._is_placeholder_id(rd.name) else "新版本装备"
+                    seat.notes.append(f"装备袋 #{slot} 的「{rd.name}」为{tag}（模型词表未收录，已保留占位）")
         q["unknown_bag"] = sorted(bag.difference(x["slot"] for x in q["bag"]))
         if "board" not in locked:
             self.env.board = [self._mirror_unit(p) for p in q["board"]]
@@ -527,13 +753,25 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             item_col = self._equipment_slot if self._equipment_slot in columns else columns[0]
             columns.remove(item_col)
             columns.append(item_col)
+        unsupported_shop_entries: list[str] = []
         for pos, rd in sorted(st.shop_cards.items()):
             if rd.bought:
                 continue
             if (pos in st.uncertain_shop_slots or rd.uncertain or rd.slot != pos or pos not in range(6)
                     or rd.kind not in ("operator", "equipment")
                     or rd.name not in (self.ops if rd.kind == "operator" else self.gear)):
-                seat.notes.append(f"跳过未确认卡位 #{pos}「{rd.name}」")
+                if (pos not in st.uncertain_shop_slots and not rd.uncertain and rd.slot == pos and pos in range(6)
+                        and ((rd.kind == "operator" and self._is_unsupported_operator(rd.name))
+                             or (rd.kind == "equipment" and self._is_unsupported_equipment(rd.name)))):
+                    if rd.kind == "operator":
+                        tag = "新版本表外占位干员" if self._is_placeholder_id(rd.name) else "新版本干员"
+                    else:
+                        tag = "新版本表外占位装备" if self._is_placeholder_id(rd.name) else "新版本装备"
+                    clean_nm = str(rd.name).strip()
+                    unsupported_shop_entries.append(clean_nm)
+                    seat.notes.append(f"跳过商店 #{pos}「{clean_nm}」：{tag}（模型词表未收录）")
+                else:
+                    seat.notes.append(f"跳过未确认卡位 #{pos}「{rd.name}」")
                 continue
             shadow = self.env.shop[pos]
             if shadow.bought or (shadow.kind, shadow.name) != (rd.kind, rd.name):
@@ -559,7 +797,27 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 row["price"] = int(rd.price)
             q["shop"].append(row)
         q["width"] = max(1, len(seat.slots)) if promo else width
+        unbought_cards = [c for c in st.shop_cards.values() if not c.bought]
+        all_unbought_unsupported = bool(
+            unsupported_shop_entries
+            and unbought_cards
+            and len(unsupported_shop_entries) == len(unbought_cards)
+            and not st.uncertain_shop_slots
+        )
         if promo and not seat.slots:
+            if all_unbought_unsupported:
+                uniq_entries = tuple(dict.fromkeys(unsupported_shop_entries))
+                entries_txt = "、".join(uniq_entries)
+                raise self._record_unsupported_entry(
+                    entry_kind="shop",
+                    entries=uniq_entries,
+                    message=(
+                        f"晋升页候选全部为新版本表外条目「{entries_txt}」"
+                        f"（当前 AlphaArk 模型词表未收录，reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                        "无法安全推理，请人工接管"
+                    ),
+                    detail={"promo": True, "entries": list(uniq_entries)},
+                )
             raise AlphaArkError("晋升页未识别到可核实的卡牌")
         if not promo and not seat.slots:
             # An OCR miss looks exactly like an empty shop. Require a receipt or
@@ -571,6 +829,19 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             )
             if (st.uncertain_shop_slots or any(not c.bought for c in st.shop_cards.values())
                     or not set(range(6 - width, 6)).issubset(sold)):
+                if all_unbought_unsupported:
+                    uniq_entries = tuple(dict.fromkeys(unsupported_shop_entries))
+                    entries_txt = "、".join(uniq_entries)
+                    raise self._record_unsupported_entry(
+                        entry_kind="shop",
+                        entries=uniq_entries,
+                        message=(
+                            f"商店未售卡牌全部为新版本表外条目「{entries_txt}」"
+                            f"（当前 AlphaArk 模型词表未收录，reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                            "无法安全推理，已阻止刷新与就绪，请人工接管"
+                        ),
+                        detail={"promo": False, "entries": list(uniq_entries)},
+                    )
                 raise AlphaArkError("商店卡牌均未确认，已阻止刷新与就绪")
 
     def observe(self, owner, st, locked=(), *, map_id=None):
@@ -582,9 +853,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("未确认余额、等级或商店展开状态，未执行交易或就绪")
         if self._round != rnd:
             self._new_round(rnd)
-        mid = e.map_data.map_id if "map_id" in locked else (map_id or owner.match_map_id or "")
-        if mid and mid not in e.catalog.maps:
-            raise AlphaArkError("地图与当前版本不匹配")
+        raw_mid = e.map_data.map_id if "map_id" in locked else (map_id or owner.match_map_id or "")
+        mid = self._normalize_map_id(raw_mid)
+        if mid:
+            self._validate_supported_map(mid, raw_map_id=str(raw_mid or ""))
         q = dict(round=rnd, map=mid, band=e.strategy_id or BAND, hp=int(e.hp),
                  level=int(st.level or e.level), money=int(st.money if st.money is not None else e.money),
                  upgrade=st.upgrade_cost if st.upgrade_cost is not None else 999,
@@ -603,10 +875,24 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def layout(self, seat, incoming: int | None = None):
         q = seat.state.copy()
+        raw_mid = str(q.get("map") or "")
+        mid = self._normalize_map_id(raw_mid)
+        if mid:
+            self._validate_supported_map(mid, raw_map_id=raw_mid)
+            q["map"] = mid
         if not q.get("tiles"):
             raise AlphaArkError("地图尚未确认，请在工作台选择本局地图后继续")
         if incoming is not None:
             q["field_uid"] = incoming
+        if self.variant == STABLE_ID:
+            q.update(
+                move_penalty=STABLE_MOVE_PENALTY,
+                turn_penalty=STABLE_TURN_PENALTY,
+                cycle_penalty=STABLE_CYCLE_PENALTY,
+                include_current=True,
+                match_identical=True,
+                incremental_field=True,
+            )
         reply = self.runner.request("layout", q)
         expected = {incoming} if incoming is not None else {p["uid"] for p in q["board"]}
         occupied = {tuple(p["cell"]) for p in q["board"]} if incoming is not None else set()
@@ -653,8 +939,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     return f"「{card.name}」在用户避开名单中"
                 if "bench" in locked:
                     return "整备区已锁定"
-            if card.kind == "equipment" and "equip_bag" in locked:
-                return "装备栏已锁定"
+                if kind == "buy" and (len(q["bench"]) + len(q["unknown_bench"]) >= 10 or bool(getattr(st, "hand_full", False))):
+                    return "整备区已满（含召唤物占位），无法购买干员"
+            if card.kind == "equipment":
+                if "equip_bag" in locked:
+                    return "装备栏已锁定"
+                if kind == "buy" and len(q["bag"]) + len(q["unknown_bag"]) >= 5:
+                    return "装备栏已满，无法购买装备"
             price = int(row["price"]) if kind == "buy" else 0
             if price < 0 or price > q["money"]:
                 return "余额不足"
@@ -718,7 +1009,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return f"当前客户端无法执行 {kind}"
 
     def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=()):
-        result = self.runner.request("rank", seat.state)
+        rank_state = seat.state
+        if self.variant == STABLE_ID and STABLE_NO_LINK:
+            rank_state = {**seat.state, "no_link": True}
+        result = self.runner.request("rank", rank_state)
         if result.get("phase") != ("offer" if seat.state["promo"] else "econ"):
             raise AlphaArkError("当前商店与模型的决策阶段不符")
         reasons = list(seat.notes)
