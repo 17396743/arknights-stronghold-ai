@@ -12897,6 +12897,11 @@ class StrongholdAgentController:
                     bridge.set_screen_size(int(image.shape[1]), int(image.shape[0]))
             if image is not None and hasattr(bridge, "clear_stale_ready_if_visible"):
                 bridge.clear_stale_ready_if_visible(image, self.vision)
+            if hasattr(bridge, "waiting_for_manual_ready") and bridge.waiting_for_manual_ready() is True:
+                return False, {
+                    "round": bridge.pf.state.round_num, "is_rest_phase": True,
+                    "is_ready": False, "source": "packet_fast_wait_manual",
+                }
             pkt_ready, _pkt_reason = bridge.is_rest_turn_ready()
             if pkt_ready:
                 rd = bridge.pf.state.round_num
