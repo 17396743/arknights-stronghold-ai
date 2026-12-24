@@ -92,12 +92,20 @@ def test_install_preserves_both_upstream_notices_and_their_hashes(tmp_path, monk
     for i in range(16):
         write(source / "native/formal_data/data/versions" / module["SLUG"] / f"{i}.json", b"{}")
     monkeypatch.setitem(fn.__globals__, "ASSETS", {})
+    tables = ("training/econ/full/enemy_buffs_multi_abyss.json",
+              "training/econ/full/enemy_buffs_multi_abyss_1212.json")
     if stable:
         fn(source, work, binary, dest)
     else:
+        for name in tables:
+            write(source / "ark" / name, json.dumps({"table": name}).encode())
         fn(source, work, dest)
 
     digests = json.loads((dest / "manifest.json").read_bytes())["sha256"]
+    if not stable:
+        for name in tables:
+            assert name in digests
+            assert (dest / name).read_bytes() == (source / "ark" / name).read_bytes()
     for name, digest in digests.items():
         assert hashlib.sha256((dest / name).read_bytes()).hexdigest() == digest, name
     with zipfile.ZipFile(next(dest.glob("*source.zip"))) as archive:
