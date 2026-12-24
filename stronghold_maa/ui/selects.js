@@ -142,15 +142,20 @@ function enhanceSelect(sel) {
     if (willOpen) {
       syncCustomSelect(sel);
       const rect = trigger.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      wrap.classList.toggle("drop-up", spaceBelow < 220 && rect.top > 240);
+      const bounds = wrap.closest("#launchSettings, dialog, .roi-dlg-body")?.getBoundingClientRect();
+      const spaceBelow = Math.min(window.innerHeight, bounds?.bottom ?? Infinity) - rect.bottom;
+      const spaceAbove = rect.top - Math.max(0, bounds?.top || 0);
+      wrap.classList.toggle("drop-up", spaceBelow < 240 && spaceAbove > spaceBelow);
       wrap.classList.add("open");
       trigger.setAttribute("aria-expanded", "true");
       const above = wrap.classList.contains("drop-up");
-      menu.style.maxHeight = Math.min(300, Math.max(100, (above ? rect.top : spaceBelow) - 12)) + "px";
+      menu.style.maxHeight = Math.min(300, Math.max(64, (above ? spaceAbove : spaceBelow) - 12)) + "px";
       menu.style.left = "0px";
-      const overflow = menu.getBoundingClientRect().right - document.documentElement.clientWidth + 12;
-      if (overflow > 0) menu.style.left = -Math.min(overflow, Math.max(0, rect.left - 8)) + "px";
+      const left = Math.max(8, (bounds?.left ?? 0) + 8);
+      const right = Math.min(document.documentElement.clientWidth, bounds?.right ?? Infinity) - 12;
+      menu.style.maxWidth = Math.min(360, Math.max(rect.width, right - left)) + "px";
+      const overflow = rect.left + menu.offsetWidth - right;
+      if (overflow > 0) menu.style.left = -Math.min(overflow, Math.max(0, rect.left - left)) + "px";
       const card = wrap.closest(".card, .preset-bar, .preset-board-panel");
       if (card) card.classList.add("has-open-select");
       const act = menu.querySelector(".cselect-item.active");
@@ -189,126 +194,102 @@ function enhanceAllSelects() {
   }
 }
 
-// ── 主分页与底部 Dock 标签页切换 ──
-function switchMainTab(tabKey, focusTab) {
-  const next = tabKey === "preset" ? "preset" : "main";
-  activeMainTab = next;
-  if (typeof syncControls === "function") syncControls();
-  window.scrollTo(0, 0);
-  const map = [
-    ["main", "tabMain", "panelMain"],
-    ["preset", "tabPreset", "panelPreset"],
-  ];
-  map.forEach(([key, tid, pid]) => {
-    const t = byId(tid);
-    const p = byId(pid);
-    if (!t || !p) return;
-    const on = key === next;
-    t.setAttribute("aria-selected", on ? "true" : "false");
-    if (on) {
-      t.setAttribute("focusgroupstart", "");
-      p.removeAttribute("hidden");
-    } else {
-      t.removeAttribute("focusgroupstart");
-      p.setAttribute("hidden", "until-found");
-    }
-  });
-  if (next === "preset") {
-    if (typeof renderPresetAll === "function") renderPresetAll();
-  } else {
-    requestAnimationFrame(() => {
-      if (typeof renderShotOverlay === "function") renderShotOverlay(latestAiMemory);
-    });
-  }
-  if (typeof updatePresetFloatTopBtn === "function") updatePresetFloatTopBtn();
-  if (focusTab) {
-    const targetId = next === "preset" ? "tabPreset" : "tabMain";
-    const el = byId(targetId);
-    if (el) el.focus();
+// 主页保留日志和开局状态。切到工具页时不销毁未保存的草稿。
+const workspacePages = [
+  ["main", "tabMain", "panelMain"],
+  ["preset", "tabPreset", "panelPreset"],
+  ["calibration", "btnRoiEditor", "panelCalibration"],
+  ["editor", "dtabEditor", "panelEditor"],
+];
+const detailPages = [
+  ["shadow", "dtabShadow", "dpaneShadow"],
+  ["shot", "dtabShot", "dpaneShot"],
+  ["manual", "dtabManual", "dpaneManual"],
+  ["advisor", "dtabAdvisor", "dpaneAdvisor"],
+  ["model", "dtabModel", "dpaneModel"],
+];
+
+function selectPage(pages, key, focusTab) {
+  for (const [name, tid, pid] of pages) {
+    const tab = byId(tid);
+    const panel = byId(pid);
+    const active = key === name;
+    tab.setAttribute("aria-selected", String(active));
+    tab.setAttribute("aria-controls", pid);
+    tab.toggleAttribute("focusgroupstart", active);
+    tab.tabIndex = active ? 0 : -1;
+    if (active) panel.removeAttribute("hidden");
+    else panel.setAttribute("hidden", "until-found");
+    if (active && focusTab) tab.focus({ preventScroll: true });
   }
 }
 
-function switchDockTab(tabKey, focusTab) {
-  const valid = ["logs", "manual", "shadow", "editor", "model"];
-  const next = valid.includes(tabKey) ? tabKey : "logs";
+function switchMainTab(tabKey, focusTab = false, push = true) {
+  const next = workspacePages.some(([key]) => key === tabKey) ? tabKey : "main";
+  const dock = byId("utilityDock");
+  if (dock.open) dock.close();
+  if (push && activeMainTab !== next) {
+    history.pushState(null, "", "#" + next);
+  }
+  activeMainTab = next;
+  selectPage(workspacePages, next, focusTab);
+  document.querySelector(".skip-link").href = "#" + (next === "main" ? "mainContent" : workspacePages.find(([k]) => k === next)[2]);
+  window.scrollTo(0, 0);
+  if (next === "preset") renderPresetAll();
+  if (next === "calibration") openRoiEditor();
+  if (next === "editor") renderEdAllVisual();
+  updatePresetFloatTopBtn();
+  syncControls();
+}
+
+function switchDockTab(tabKey, focusTab = false) {
+  const next = detailPages.some(([key]) => key === tabKey) ? tabKey : "shadow";
+  const dock = byId("utilityDock");
+  if (next !== "shot") setAimEquip(false);
   activeDockTab = next;
-  requestAnimationFrame(() => {
-    const dock = byId("utilityDock");
-    if (dock && dock.getBoundingClientRect().bottom > window.innerHeight) {
-      dock.scrollIntoView({ block: "start" });
-    }
-  });
-  const items = [
-    ["logs", "dtabLogs", "dpaneLogs"],
-    ["manual", "dtabManual", "dpaneManual"],
-    ["shadow", "dtabShadow", "dpaneShadow"],
-    ["editor", "dtabEditor", "dpaneEditor"],
-    ["model", "dtabModel", "dpaneModel"],
-  ];
-  items.forEach(([key, tid, pid]) => {
-    const t = byId(tid);
-    const p = byId(pid);
-    if (!t || !p) return;
-    const on = key === next;
-    t.setAttribute("aria-selected", on ? "true" : "false");
-    if (on) p.removeAttribute("hidden");
-    else p.setAttribute("hidden", "until-found");
-  });
-  const clrBtn = byId("btnDockClearLogs");
-  if (clrBtn) clrBtn.style.display = next === "logs" ? "" : "none";
-  if (next === "editor" && typeof renderEdAllVisual === "function") {
-    renderEdAllVisual();
+  selectPage(detailPages, next, false);
+  if (!dock.open) {
+    dock.showModal();
+    focusTab = true;
   }
-  if (focusTab) {
-    const entry = items.find(x => x[0] === next);
-    const el = entry ? byId(entry[1]) : null;
-    if (el) el.focus();
+  if (focusTab) byId(detailPages.find(([k]) => k === next)[1]).focus({ preventScroll: true });
+  if (next === "shadow" && latestAiMemory) renderMatchDetails(latestAiMemory);
+  if (next === "shot") openScreenshot();
+}
+
+function initTabKeys(pages, change) {
+  for (const [index, [key, tid, pid]] of pages.entries()) {
+    byId(pid).addEventListener("beforematch", () => change(key));
+    byId(tid).addEventListener("keydown", ev => {
+      const n = pages.length;
+      const target = new Map([
+        ["ArrowRight", (index + 1) % n], ["ArrowLeft", (index + n - 1) % n],
+        ["Home", 0], ["End", n - 1],
+      ]).get(ev.key);
+      if (target == null) return;
+      ev.preventDefault();
+      change(pages[target][0], true);
+    });
   }
+}
+
+function toggleLaunchSettings() {
+  const btn = byId("toggleSetup");
+  btn.setAttribute("aria-expanded", String(btn.getAttribute("aria-expanded") !== "true"));
+  syncControls();
 }
 
 function initMainTabs() {
-  const tablist = document.querySelector('.page-tabs[role="tablist"]');
-  if (tablist) {
-    tablist.addEventListener("keydown", (ev) => {
-      const tabs = [...tablist.querySelectorAll('[role="tab"]')];
-      const curIdx = tabs.indexOf(document.activeElement);
-      if (curIdx < 0 || !tabs.length) return;
-      let targetIdx = -1;
-      if (ev.key === "ArrowRight") targetIdx = (curIdx + 1) % tabs.length;
-      else if (ev.key === "ArrowLeft") targetIdx = (curIdx - 1 + tabs.length) % tabs.length;
-      else if (ev.key === "Home") targetIdx = 0;
-      else if (ev.key === "End") targetIdx = tabs.length - 1;
-      if (targetIdx >= 0) {
-        ev.preventDefault();
-        const id = tabs[targetIdx].id;
-        switchMainTab(id === "tabPreset" ? "preset" : "main", true);
-      }
-    });
-  }
-  const dlist = document.querySelector('.sub-dock-tabs[role="tablist"]');
-  if (dlist) {
-    dlist.addEventListener("keydown", (ev) => {
-      const tabs = [...dlist.querySelectorAll('[role="tab"]')];
-      const curIdx = tabs.indexOf(document.activeElement);
-      if (curIdx < 0 || !tabs.length) return;
-      let targetIdx = -1;
-      if (ev.key === "ArrowRight") targetIdx = (curIdx + 1) % tabs.length;
-      else if (ev.key === "ArrowLeft") targetIdx = (curIdx - 1 + tabs.length) % tabs.length;
-      else if (ev.key === "Home") targetIdx = 0;
-      else if (ev.key === "End") targetIdx = tabs.length - 1;
-      if (targetIdx >= 0) {
-        ev.preventDefault();
-        const map = { dtabLogs: "logs", dtabManual: "manual", dtabShadow: "shadow", dtabEditor: "editor", dtabModel: "model" };
-        switchDockTab(map[tabs[targetIdx].id] || "logs", true);
-      }
-    });
-  }
-  [["panelMain", "main"], ["panelPreset", "preset"]].forEach(([pid, key]) => {
-    const el = byId(pid);
-    if (el) el.addEventListener("beforematch", () => switchMainTab(key, false));
+  initTabKeys(workspacePages, switchMainTab);
+  initTabKeys(detailPages, switchDockTab);
+  const dock = byId("utilityDock");
+  dock.addEventListener("close", () => {
+    if (!dock.open) setAimEquip(false);
   });
-  [["dpaneLogs", "logs"], ["dpaneManual", "manual"], ["dpaneShadow", "shadow"], ["dpaneEditor", "editor"], ["dpaneModel", "model"]].forEach(([pid, key]) => {
-    const el = byId(pid);
-    if (el) el.addEventListener("beforematch", () => switchDockTab(key, false));
-  });
+  const fromUrl = () => {
+    const name = location.hash.slice(1);
+    if (!name || workspacePages.some(([key]) => key === name)) switchMainTab(name, false, false);
+  };
+  window.addEventListener("hashchange", fromUrl);
+  fromUrl();
 }

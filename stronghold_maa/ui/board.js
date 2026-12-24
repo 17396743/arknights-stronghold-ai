@@ -1,4 +1,5 @@
-// ── 实时战术沙盘（7×4 棋盘 / 蓝红门 / 路径）、补给槽位、实机原图与 AR 识别叠层 ──
+// 预设与纠错共用的地形工具、局内记录和按需实机画面。
+
 
 function getMapMeta(mapId) {
   if (mapId && mapById.has(mapId)) return mapById.get(mapId);
@@ -98,160 +99,6 @@ function renderGatesAndRoutes(leftId, rightId, svgId, mapObj) {
     svg.innerHTML = paths.join("") + [...arrows].join("");
   }
   return info;
-}
-
-function renderLiveBoardTwin(mem) {
-  const selMapVal = String((byId("selMap") || {}).value || "").trim();
-  const liveMap = mem?.match?.map_locked === false ? "" : mem?.match?.map_id;
-  const preview = lastTaskStatus !== "running" && selMapVal && liveMap !== selMapVal;
-  const mapId = (preview && selMapVal) || liveMap || selMapVal || activePresetLive?.map_id || "m01";
-  if (preview) mem = null;
-  const pending = mem?.match?.map_locked === false || (!mem && lastTaskStatus === "running" && !selMapVal);
-  const mapObj = pending ? null : getMapMeta(mapId);
-
-  const labelEl = byId("stageMapLabel");
-  if (labelEl) {
-    labelEl.textContent = pending ? "等待识别地图" : (mapObj ? `${mapObj.id.toUpperCase()}  ${mapObj.name}` : "地图预览");
-  }
-  const stateEl = byId("mapState");
-  if (stateEl) {
-    stateEl.textContent = pending ? "未锁定" : (!mem ? "地图预览" : (mem.match?.map_locked ? "已锁定" : "待识别"));
-    stateEl.classList.toggle("is-locked", Boolean(!pending && mem && mem.match?.map_locked));
-    stateEl.classList.toggle("is-pending", Boolean(pending));
-  }
-
-  const hp = mem?.ocr?.hp;
-  const hpEl = byId("mapHealth");
-  if (hpEl) {
-    hpEl.textContent = (hp == null || mem?.ocr?.unrecognized_check) ? "" : `生命 ${hp}`;
-  }
-
-  const info = renderGatesAndRoutes("twinLeftGates", "twinRightGates", "twinRouteSvg", mapObj);
-  const baseByXy = new Map();
-  info.cells.forEach(tc => baseByXy.set(`${tc.col},${tc.row}`, tc));
-
-  const liveByXy = new Map();
-  if (mem && mem.board && Array.isArray(mem.board.cells)) {
-    mem.board.cells.forEach(c => {
-      liveByXy.set(`${Number(c.col) || 0},${Number(c.row) || 0}`, c);
-    });
-  }
-
-  const activePreset = activePresetLive || (lastTaskStatus === "running" && mem?.preset?.enabled ? mem.preset : null);
-  const presetByXy = new Map();
-  if (activePreset && Array.isArray(activePreset.units)) {
-    activePreset.units.forEach(u => presetByXy.set(`${Number(u.col) || 0},${Number(u.row) || 0}`, u));
-  }
-
-  const boardGrid = byId("memBoardGrid");
-  if (!boardGrid) return;
-
-  const htmlParts = [];
-  let exactMatched = 0;
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 7; c++) {
-      const key = `${c},${r}`;
-      const base = baseByXy.get(key) || { terrain_kind: "route", special: "" };
-      const lc = liveByXy.get(key) || {};
-      const tk = pending ? "unknown" : (lc.terrain_kind || base.terrain_kind || "route");
-      const sp = pending ? "" : (lc.special || base.special || "");
-      const spBadge = sp ? `<span class="mem-sp ${escHtml(sp)}">${escHtml(SPECIAL_CN[sp] || sp)}</span>` : "";
-
-      const unitName = lc.name || lc.live_unit || "";
-      const isLive = Boolean(lc.live_occupied || unitName);
-      const isElite = (lc.elite !== undefined && lc.elite !== null) ? Boolean(lc.elite) : Boolean(lc.live_elite);
-      const facing = lc.facing || lc.live_facing || "right";
-      const equips = Array.isArray(lc.equips) ? lc.equips : [];
-      const pTarget = pending ? null : (presetByXy.get(key) || null);
-      const plannedUnit = pending ? "" : lc.planned_unit;
-      const isExactPreset = Boolean(pTarget && isLive && unitName === pTarget.name);
-      if (isExactPreset) exactMatched += 1;
-
-      let body = "";
-      let topFaceBadge = "";
-      if (isLive) {
-        const arr = facingArrow(facing);
-        topFaceBadge = `<span class="facing-pill" title="朝向 ${escHtml(arr || "→")}">${escHtml(arr || "→")}</span>`;
-        const av = unitName ? renderAvatarHtml(unitName, "sm") : `<span class="op-av-fallback sm">?</span>`;
-        const star = isElite ? `<span class="star">★</span>` : "";
-        const okDot = isExactPreset ? `<span class="preset-ok-dot" title="已按预设精确就位">✓</span>` : "";
-        const meta = unitName ? `${lc.live_role || (opByName.get(unitName) || {}).profession || ""}${lc.live_tier || (opByName.get(unitName) || {}).tier || ""}` : "未记名";
-        body += `<div class="unit-token${unitName ? "" : " anon"}" title="${escHtml(unitName || "占位")}${isElite ? "★" : ""} ${arr}">` +
-          `${av}<div class="unit-token-meta">` +
-          `<div class="unit-token-name"><span class="mem-unit-live">${escHtml(unitName || "占位")}</span>${star}${okDot}</div>` +
-          `<div class="unit-token-sub">${escHtml(meta)}</div>` +
-          `</div></div>`;
-        if (equips.length) {
-          body += `<div class="mem-unit-eq" title="${escHtml(equips.join(" + "))}">${escHtml(equips.join(" · "))}</div>`;
-        }
-      }
-      if (pTarget && !isExactPreset) {
-        const pLbl = `预设 ${pTarget.name}${pTarget.elite_goal ? "★" : ""} ${facingArrow(pTarget.facing)}`;
-        body += `<div class="preset-ghost" title="${escHtml(pLbl)}">${escHtml(pLbl)}</div>`;
-      } else if (plannedUnit && (!isLive || plannedUnit !== unitName)) {
-        const pLbl = `${isLive ? "拟:" : "→"}${lc.planned_unit}${lc.planned_elite ? "★" : ""}${facingArrow(lc.planned_facing)}`;
-        body += `<div class="mem-unit-plan" title="${escHtml(pLbl)}">${escHtml(pLbl)}</div>`;
-      }
-
-      const hoverName = unitName || (pTarget ? pTarget.name : (plannedUnit || ""));
-      const hoverFacing = unitName ? facing : (pTarget ? pTarget.facing : (lc.planned_facing || "right"));
-      const cls = `mem-cell t-${escHtml(tk)}${isLive ? " has-live" : ""}${plannedUnit ? " has-plan" : ""}${aimEquipMode ? " aim-ready" : ""}`;
-      const hoverAttrs = hoverName
-        ? ` onmouseenter='highlightBoardRange("memBoardGrid",${c},${r},${jsAttr(hoverName)},${jsAttr(hoverFacing)})' onmouseleave='clearBoardRange("memBoardGrid")'`
-        : "";
-      htmlParts.push(
-        `<div class="${cls}" data-xy="${key}" onclick="onLiveBoardCellClick(${c},${r})"${hoverAttrs}>` +
-        `<div class="mem-cell-top"><span>${c},${r} <span class="terrain-tag">${escHtml(TERRAIN_TAG[tk] || "?")}</span></span><span class="cell-top-right">${spBadge}${topFaceBadge}</span></div>` +
-        `<div class="mem-cell-body">${body}</div>` +
-        `</div>`
-      );
-    }
-  }
-  const markup = htmlParts.join("");
-  if (boardGrid._markup !== markup) {
-    boardGrid.innerHTML = markup;
-    boardGrid._markup = markup;
-  }
-
-  const prog = byId("twinPresetProgress");
-  if (prog) {
-    if (pending) {
-      prog.textContent = lastTaskStatus === "running" && lastTaskMode === "auto"
-        ? "正在自动复核，未锁定时仅使用所有地图通用的空格"
-        : "请展开商店，或在「本局地图」手动确认";
-      prog.style.color = "var(--amber)";
-    } else if (activePreset && Array.isArray(activePreset.units) && activePreset.units.length) {
-      const tot = activePreset.units.length;
-      const owned = activePreset.owned !== undefined ? activePreset.owned : exactMatched;
-      prog.textContent = `预设「${activePreset.name}」：已持有 ${owned}/${tot} · 精确就位 ${exactMatched}/${tot}`;
-      prog.style.color = "var(--accent)";
-    } else {
-      prog.textContent = aimEquipMode ? "点格穿装已开启：直接点击任意干员格位" : "悬停干员预览攻击范围 · 点击格位纠错";
-      prog.style.color = aimEquipMode ? "var(--accent)" : "";
-    }
-  }
-}
-
-function onLiveBoardCellClick(col, row) {
-  if (aimEquipMode) {
-    let nx = null;
-    let ny = null;
-    const cells = (latestAiMemory && latestAiMemory.board && Array.isArray(latestAiMemory.board.cells))
-      ? latestAiMemory.board.cells : [];
-    const found = cells.find(c => Number(c.col) === col && Number(c.row) === row);
-    if (found && finiteOrNull(found.norm_x) !== null && finiteOrNull(found.norm_y) !== null) {
-      nx = clamp01(found.norm_x);
-      ny = clamp01(found.norm_y);
-    } else {
-      const exp = Boolean(latestAiMemory && latestAiMemory.ocr && latestAiMemory.ocr.shop_expanded);
-      [nx, ny] = estimateCellNormPoint(col, row, exp);
-    }
-    const eqSlot = parseInt((byId("selEquipSlot") || {}).value || "4", 10);
-    sendManualCmd("manual_equip", { eq_slot: eqSlot, norm_x: nx, norm_y: ny });
-    return;
-  }
-  pickBoardCellForEditor(col, row);
-  switchDockTab("editor", false);
 }
 
 // ── 商店 / 装备 / 整备区槽位渲染 ──
@@ -358,74 +205,76 @@ function renderSupplies(mem) {
   }
 }
 
-// ── 战术沙盘 / 实机原图视图切换与 AR 识别叠层 ──
-function setLiveViewMode(mode) {
-  liveViewMode = mode === "shot" ? "shot" : "twin";
-  const vp = byId("stageViewport");
-  const bTwin = byId("btnViewTwin");
-  const bShot = byId("btnViewShot");
-  const autoWrap = byId("shotAutoStreamWrap");
-  const hint = byId("shotHint");
-  const isShot = liveViewMode === "shot";
-  if (vp) vp.classList.toggle("mode-shot", isShot);
-  if (bTwin) {
-    bTwin.classList.toggle("active", !isShot);
-    bTwin.setAttribute("aria-pressed", String(!isShot));
-  }
-  if (bShot) {
-    bShot.classList.toggle("active", isShot);
-    bShot.setAttribute("aria-pressed", String(isShot));
-  }
-  if (autoWrap) autoWrap.style.display = isShot ? "" : "none";
-  if (isShot) {
-    if (latestAvailableShotTs && latestAvailableShotTs !== lastShotTs) {
-      fetchScreenshotFrame(latestAvailableShotTs, "", true);
-    } else {
-      requestAnimationFrame(() => renderShotOverlay(latestAiMemory));
-    }
-    if (hint && !lastShotTs) hint.textContent = "等待抓取实机帧";
+
+// 实机画面只在用户打开详情时加载。关闭预览无需继续传图。
+function screenshotVisible() {
+  return byId("utilityDock").open && activeDockTab === "shot";
+}
+
+function openScreenshot() {
+  if (latestAvailableShotTs && latestAvailableShotTs !== lastShotTs) {
+    fetchScreenshotFrame(latestAvailableShotTs, latestShotTime, false);
   } else {
-    if (hint) hint.textContent = "沙盘模式 · 零图片回传";
+    renderShotOverlay(latestAiMemory);
   }
 }
 
 function onShotStreamToggle() {
-  const chk = byId("chkShotAutoStream");
-  if (chk && chk.checked && liveViewMode === "shot" && latestAvailableShotTs && latestAvailableShotTs !== lastShotTs) {
-    fetchScreenshotFrame(latestAvailableShotTs, "", true);
+  if (byId("chkShotAutoStream").checked) openScreenshot();
+}
+
+function syncScreenshot(ts, time) {
+  latestAvailableShotTs = ts || 0;
+  latestShotTime = time || "";
+  if (!ts) {
+    if (lastShotTs || loadingShotTs) resetScreenshot();
+    return;
+  }
+  if (screenshotVisible() && lastShotTs && ts !== lastShotTs) {
+    byId("shotOverlay").replaceChildren();
+    if (!byId("chkShotAutoStream").checked && !capturePending) {
+      setAimEquip(false);
+      byId("shotHint").textContent = "有更新的画面，刷新后可点图穿装";
+    }
+  }
+  if (screenshotVisible() && ts !== lastShotTs &&
+      (capturePending || !lastShotTs || byId("chkShotAutoStream").checked)) {
+    fetchScreenshotFrame(ts, latestShotTime, !capturePending && Boolean(lastShotTs));
   }
 }
 
-function fetchScreenshotFrame(nextTs, nextTime, preferJpeg) {
-  if (!nextTs || nextTs === loadingShotTs) return;
+function resetScreenshot() {
   const img = byId("shotImg");
-  if (!img) return;
+  img.onload = img.onerror = null;
+  img.removeAttribute("src");
+  img.style.display = "none";
+  byId("shotOverlay").replaceChildren();
+  byId("shotPlaceholder").style.display = "";
+  byId("shotHint").textContent = "";
+  lastShotTs = loadingShotTs = latestAvailableShotTs = 0;
+  latestShotTime = "";
+  capturePending = false;
+  setAimEquip(false);
+}
+
+function fetchScreenshotFrame(nextTs, nextTime, preferJpeg) {
+  if (!screenshotVisible() || !nextTs || loadingShotTs) return;
+  const img = byId("shotImg");
   loadingShotTs = nextTs;
-  const url = preferJpeg
-    ? `/api/screenshot?fmt=jpeg&q=78&t=${nextTs}`
-    : `/api/screenshot?t=${nextTs}`;
   img.onload = () => {
     lastShotTs = nextTs;
-    if (loadingShotTs === nextTs) loadingShotTs = 0;
-    const ph = byId("shotPlaceholder");
-    if (ph) ph.style.display = "none";
+    loadingShotTs = 0;
+    capturePending = false;
+    byId("shotPlaceholder").style.display = "none";
     img.style.display = "";
-    const hint = byId("shotHint");
-    if (hint) {
-      if (liveViewMode === "shot") {
-        const liveTag = lastTaskStatus === "running" ? " · 轻量JPEG流" : "";
-        hint.textContent = (nextTime ? `更新于 ${nextTime}` : "已更新") + liveTag;
-      } else {
-        hint.textContent = "沙盘模式 · 零图片回传";
-      }
-    }
+    byId("shotHint").textContent = nextTime ? "更新于 " + nextTime : "已更新";
     requestAnimationFrame(() => renderShotOverlay(latestAiMemory));
   };
   img.onerror = () => {
-    if (loadingShotTs === nextTs) loadingShotTs = 0;
+    loadingShotTs = 0;
+    byId("shotHint").textContent = "画面加载失败，请重新抓取";
   };
-  img.style.display = "";
-  img.src = url;
+  img.src = "/api/screenshot?" + (preferJpeg ? "fmt=jpeg&q=78&" : "") + "t=" + encodeURIComponent(nextTs);
 }
 
 function toggleShotOverlay() {
@@ -436,17 +285,6 @@ function toggleShotOverlay() {
     btn.className = showShotOverlay ? "btn btn-xs btn-sync" : "btn btn-xs";
   }
   renderShotOverlay(latestAiMemory);
-}
-
-function toggleMemoryPanel() {
-  memPanelCollapsed = !memPanelCollapsed;
-  const body = byId("memBody");
-  const btn = byId("btnToggleMem");
-  if (body) body.style.display = memPanelCollapsed ? "none" : "";
-  if (btn) {
-    btn.style.transform = memPanelCollapsed ? "rotate(180deg)" : "";
-    btn.setAttribute("aria-expanded", String(!memPanelCollapsed));
-  }
 }
 
 function getRenderedImageBox() {
@@ -483,9 +321,10 @@ function getRenderedImageBox() {
 }
 
 function renderShotOverlay(mem) {
+  if (!screenshotVisible()) return;
   const ov = byId("shotOverlay");
   if (!ov) return;
-  if (!showShotOverlay || !mem || !Array.isArray(mem.board && mem.board.cells)) {
+  if (lastShotTs !== latestAvailableShotTs || !showShotOverlay || !mem || !Array.isArray(mem.board && mem.board.cells)) {
     ov.innerHTML = "";
     return;
   }
@@ -604,19 +443,23 @@ function renderShotOverlay(mem) {
   ov.innerHTML = parts.join("");
 }
 
-function renderLiveCounters(ocr, metrics = {}) {
-  const m = ocr?.unrecognized_check ? {} : metrics;
-  const value = key => ocr?.[key] ?? (m[key] !== "-" ? m[key] : null);
-  const round = ocr?.is_question_round ? "?" : value("round");
-  const rEl = byId("kpiRound");
-  const mEl = byId("kpiMoney");
-  if (rEl) rEl.textContent = round == null ? "-" : `R${round}`;
-  if (mEl) mEl.textContent = `${value("money") ?? "-"} 金 / ${value("level") ?? "-"} 本`;
+function renderAiMemory(mem, fromPoll = false) {
+  if (!mem || mem.empty) return;
+  latestAiMemory = mem;
+  if (!fromPoll) Workbench.updateMemory(mem);
+  if (byId("utilityDock").open && activeDockTab === "shadow") renderMatchDetails(mem);
+  renderShotOverlay(mem);
+  syncAdvisorWithMemory(mem);
+
+  const editorEl = byId("memEditorCard");
+  const activeEl = document.activeElement;
+  const hasFocusInEditor = Boolean(
+    editorEl && activeEl && editorEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/i.test(activeEl.tagName || "")
+  );
+  if (!memEditorLoadedOnce && !memEditorDirty && !hasFocusInEditor) loadMemoryToEditor(false);
 }
 
-function renderAiMemory(mem) {
-  if (!mem || !mem.board) return;
-  latestAiMemory = mem;
+function renderMatchDetails(mem) {
   const tag = byId("memUpdatedTag");
   if (tag) tag.textContent = `${mem.updated_at || "-"} · ${mem.phase || "待机"}`;
 
@@ -625,16 +468,15 @@ function renderAiMemory(mem) {
   const board = mem.board || {};
   const shadow = mem.shadow || {};
 
-  renderLiveCounters(ocr);
-
-  // 1) 顶部摘要胶囊
+  // 局内摘要
   const summary = byId("memSummaryBar");
   if (summary && ocr.unrecognized_check) {
-    summary.innerHTML = '<div class="mem-pill warn">画面自检 · 未识别到局内数据</div><div class="mem-pill">棋盘和影子账本仅供参考</div>';
+    summary.innerHTML = '<div class="mem-pill warn">画面自检 · 未识别到局内数据</div><div class="mem-pill">实机记录和影子账本仅供参考</div>';
   } else if (summary) {
     const pills = [];
     if (match.map_locked) {
-      pills.push(`<div class="mem-pill ok">地图 <b>${escHtml(match.map_id || "?")} ${escHtml(match.map_name || "未知")}</b>（已锁）</div>`);
+      const mapName = match.map_name || mapById.get(match.map_id)?.name || "未知";
+      pills.push(`<div class="mem-pill ok">地图 <b>${escHtml(match.map_id || "?")} ${escHtml(mapName)}</b>（已锁）</div>`);
     } else {
       pills.push('<div class="mem-pill warn">地图 <b>待识别</b> · 可在「本局地图」手动确认</div>');
     }
@@ -685,10 +527,19 @@ function renderAiMemory(mem) {
     summary.innerHTML = pills.join("");
   }
 
-  // 2) 7×4 实时战术沙盘
-  renderLiveBoardTwin(mem);
+  const roster = byId("currentRoster");
+  const units = (Array.isArray(board.cells) ? board.cells : []).filter(c => c.live_occupied || c.live_unit || c.name);
+  roster.replaceChildren(...units.map(cell => {
+    const label = document.createElement("span");
+    label.className = "mem-chip";
+    const name = cell.name || cell.live_unit || "未记名";
+    const gear = Array.isArray(cell.equips) && cell.equips.length ? " · " + cell.equips.join("、") : "";
+    label.textContent = name + ((cell.elite ?? cell.live_elite) ? "★" : "") + facingArrow(cell.facing || cell.live_facing)
+      + " (" + cell.col + ", " + cell.row + ")" + gear;
+    return label;
+  }));
+  if (!units.length) roster.textContent = "暂无部署记录";
 
-  // 3) 影子账本（收纳在底部 Dock「局内详情」）
   const capEl = byId("memShadowCap");
   const shBoard = Array.isArray(shadow.board) ? shadow.board : [];
   const shBench = Array.isArray(shadow.bench) ? shadow.bench : [];
@@ -728,25 +579,15 @@ function renderAiMemory(mem) {
   }
 
   renderSupplies(mem);
-  renderShotOverlay(mem);
-
-  const editorEl = byId("memEditorCard");
-  const activeEl = document.activeElement;
-  const hasFocusInEditor = Boolean(
-    editorEl && activeEl && editorEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/i.test(activeEl.tagName || "")
-  );
-  if (!memEditorLoadedOnce && !memEditorDirty && !hasFocusInEditor) {
-    loadMemoryToEditor(false);
-  }
 }
 
 function clearAiMemoryView(clearEditorAlso) {
   latestAiMemory = null;
-  if (typeof renderDecision === "function") renderDecision(null, {});
+  latestOverlayState = null;
+  Workbench.updateMemory();
+  byId("currentRoster").textContent = "暂无部署记录";
+  if (typeof syncAdvisorWithMemory === "function") syncAdvisorWithMemory(null);
   lastMemSig = "";
-  const kR = byId("kpiRound"); if (kR) kR.textContent = "-";
-  const kM = byId("kpiMoney"); if (kM) kM.textContent = "- 金 / - 本";
-  const kS = byId("kpiSteps"); if (kS) kS.textContent = "0";
   const tag = byId("memUpdatedTag"); if (tag) tag.textContent = "等待本局扫描";
   const sum = byId("memSummaryBar");
   if (sum) sum.innerHTML = '<div class="mem-pill">状态 <b>已清空旧记忆，等待新一局实机识别…</b></div>';
@@ -762,7 +603,6 @@ function clearAiMemoryView(clearEditorAlso) {
     if (gEl) gEl.innerHTML = "";
   });
   renderEmptySlotsPlaceholders();
-  renderLiveBoardTwin(null);
   if (clearEditorAlso || !memEditorDirty) {
     ["edRound", "edMoney", "edLevel", "edHp", "edDeployCap", "edUpgradeCost", "edRefreshCost", "edFreeRefreshes", "edLayers", "edBenchInput", "edEquipInput", "edBoardName", "edBoardEquips"].forEach(id => {
       const el = byId(id);

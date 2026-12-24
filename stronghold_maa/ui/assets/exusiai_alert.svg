@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <radialGradient id="al-bg" cx="50%" cy="45%" r="58%">
+      <stop offset="0%" stop-color="#3c151c"/>
+      <stop offset="68%" stop-color="#1c141b"/>
+      <stop offset="100%" stop-color="#0d0e13"/>
+    </radialGradient>
+    <linearGradient id="al-hair" x1="30" y1="22" x2="98" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff7875"/>
+      <stop offset="100%" stop-color="#cf1322"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="61" fill="url(#al-bg)" stroke="#ff4d4f" stroke-width="3.6"/>
+  <circle cx="64" cy="64" r="54" stroke="#ff7875" stroke-opacity="0.55" stroke-width="1.8" stroke-dasharray="5 5"/>
+  <!-- 警戒雷达波纹 -->
+  <path d="M18 46 C14 57 14 71 18 82" stroke="#ffb84d" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.7"/>
+  <path d="M110 46 C114 57 114 71 110 82" stroke="#ffb84d" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.7"/>
+  <!-- 警示光环 -->
+  <ellipse cx="64" cy="18" rx="24" ry="6" stroke="#ff7875" stroke-width="4" stroke-dasharray="16 5"/>
+  <!-- 后发 -->
+  <path d="M28 66 C24 42 39 24 64 24 C89 24 104 42 100 66 L96 86 L32 86 Z" fill="url(#al-hair)"/>
+  <!-- 风衣 -->
+  <path d="M31 94 C39 84 89 84 97 94 L102 116 C81 124 47 124 26 116 Z" fill="#1d202d" stroke="#ff4d4f" stroke-width="2.2"/>
+  <!-- 脸 -->
+  <path d="M38 62 C38 45 49 36 64 36 C79 36 90 45 90 62 C90 79 78 88 64 88 C50 88 38 79 38 62 Z" fill="#ffe6d6"/>
+  <!-- 警觉眉毛与双眼 -->
+  <path d="M46 53 L58 56 M82 53 L70 56" stroke="#231c28" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="53" cy="63" r="4.6" fill="#231c28"/>
+  <circle cx="75" cy="63" r="4.6" fill="#231c28"/>
+  <circle cx="53" cy="63" r="2.1" fill="#ff4d4f"/>
+  <circle cx="75" cy="63" r="2.1" fill="#ff4d4f"/>
+  <circle cx="51.6" cy="61" r="1.2" fill="#fff"/>
+  <circle cx="73.6" cy="61" r="1.2" fill="#fff"/>
+  <!-- 惊呼嘴型 -->
+  <ellipse cx="64" cy="76" rx="4.2" ry="3.4" fill="#d9363e"/>
+  <!-- 前发 -->
+  <path d="M33 60 C35 38 49 29 64 29 C79 29 93 38 95 60 C89 51 82 47 74 52 C70 46 63 45 57 53 C51 47 41 49 33 60 Z" fill="url(#al-hair)"/>
+  <!-- 右上角红金防空预警标志 -->
+  <g transform="translate(88 18)">
+    <polygon points="16,0 31,26 1,26" fill="#ff4d4f" stroke="#ffb84d" stroke-width="2.2" stroke-linejoin="round"/>
+    <rect x="14.4" y="8" width="3.2" height="9" rx="1.5" fill="#fff"/>
+    <circle cx="16" cy="21" r="1.9" fill="#fff"/>
+  </g>
+</svg>

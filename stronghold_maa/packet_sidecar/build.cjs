@@ -3,7 +3,7 @@ const path = require('node:path');
 const esbuild = require('esbuild');
 
 const rootDir = __dirname;
-const refRoot = process.env.STRONGHOLD_REF_ROOT || process.argv[2] || 'D:\\arknights-live-ref';
+const refRoot = path.resolve(process.env.STRONGHOLD_REF_ROOT || process.argv[2] || path.join(rootDir, '..', '..', 'third_party', 'arknights-live'));
 const refSrc = path.join(refRoot, 'src');
 if (!fs.existsSync(path.join(refSrc, 'engine', 'engine.ts'))) {
   console.error('找不到参考仓源码目录: ' + refSrc);

@@ -1,0 +1,444 @@
+"""Regression scenarios for delayed receipts and obscured equipment in OCR mode."""
+
+from copy import deepcopy
+from unittest.mock import Mock
+
+import pytest
+
+from agent.alphaark_live import AlphaArkTurn
+from agent.alphaark_runtime import AlphaArkError
+from agent.vision import DetailPanelReading, EquipSlotReading, ShopSlotReading
+from test_alphaark_live import demo, game, screen  # shared offline controller and model fixtures
+
+
+def make_turn(demo, monkeypatch):
+    owner, brain, _, st, device = demo
+    monkeypatch.setattr("agent.alphaark_live.time.sleep", lambda _: None)
+    owner.info_source = "vision"
+    owner._write_manual_control({**owner.read_manual_control(), "auto_equip": True, "click_inspect_uncertain": True})
+    turn = AlphaArkTurn(owner, brain, object(), device, 1.0, [])
+    turn.actor = Mock(w=1280, h=720, history=[])
+    turn.frame = Mock(return_value=device.image)
+    turn.current = Mock(return_value=device.image)
+    turn.st = st
+    turn.locked = set()
+    turn.same_rest = lambda x: x.is_rest_phase and not x.is_battle and not x.is_ready and not x.in_promo_pick
+    return turn
+
+
+def refreshed(st, **changes):
+    updated = deepcopy(st)
+    updated.money -= 1
+    updated.shop_cards[3] = ShopSlotReading(3, "角峰", "operator")
+    for key, value in changes.items():
+        setattr(updated, key, value)
+    return updated
+
+
+def test_refresh_rereads_full_shop_and_never_replays_the_click(demo, monkeypatch):
+    owner, brain, runner, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="refresh")]
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    fresh = refreshed(st)
+    owner.vision.read_state = Mock(side_effect=[screen(money=None), fresh])
+    runner.rows = [dict(kind="end")]
+    result = turn.step(turn.actor, screen(in_promo_pick=True), None, set(), set(), "m10", turn.same_rest)
+    assert turn._pending_refresh is None
+    assert result.money == fresh.money
+    assert turn.actor.refresh_shop.call_count == 1
+    assert owner.vision.read_state.call_count == 2
+    assert all(c.kwargs.get("read_shop") and not c.kwargs.get("controls_only")
+               for c in owner.vision.read_state.call_args_list)
+    assert not turn.ended  # cached image is stale, the next action requires another main-loop pass
+    assert brain.counts["refreshes"] == 1
+
+
+def test_freeze_can_arrive_late_without_a_second_toggle(demo, monkeypatch):
+    owner, _, runner, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="freeze")]
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    owner.vision.read_state = Mock(side_effect=[screen(frozen=None), screen(frozen=True)])
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    turn.actor.toggle_freeze.assert_called_once()
+    assert not turn._pending_freeze
+    assert owner.vision.read_state.call_count == 2
+
+
+@pytest.mark.parametrize("kind", ["refresh", "freeze"])
+def test_unconfirmed_click_survives_force_continue_and_does_not_trigger_full_scan(demo, monkeypatch, kind):
+    owner, brain, runner, st, device = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind=kind)]
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    for _ in range(2):
+        retry = AlphaArkTurn(owner, brain, object(), device, 1, [])
+        retry.current = turn.current
+        retry.frame = turn.frame
+        with pytest.raises(AlphaArkError, match="刷新|冻结") as err:
+            retry.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+        assert not owner._can_auto_reconcile_alphaark(err.value, {}, 0)
+    assert turn.actor.refresh_shop.call_count + turn.actor.toggle_freeze.call_count == 1
+    assert 0 < owner.vision.read_state.call_count <= 6
+    runner.rows = [dict(kind="refresh")]
+    new_round = screen(round_num=st.round_num + 1)
+    next_turn = make_turn(demo, monkeypatch)
+    next_turn.step(turn.actor, new_round, None, set(), set(), "m10", next_turn.same_rest)
+    assert turn.actor.refresh_shop.call_count + turn.actor.toggle_freeze.call_count == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"money": 5}, {"money": None}, {"is_battle": True}, {"is_ready": True},
+    {"round_num": 3}, {"in_promo_pick": True}, {"shop_expanded": False}, {"shop_cards": {}},
+])
+def test_unsafe_or_incomplete_refresh_frame_never_confirms(demo, monkeypatch, change):
+    owner, _, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    turn._pending_refresh = (st.money, 0, turn._shop_sig(st))
+    owner.vision.read_state = Mock(return_value=refreshed(st, **change))
+    with pytest.raises(AlphaArkError):
+        turn._verify_previous(st)
+    assert turn._pending_refresh
+    turn.actor.refresh_shop.assert_not_called()
+
+
+def test_coin_drag_uncertainty_quarantines_only_its_slot(demo, monkeypatch):
+    owner, brain, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    owner._last_detected_equip_occ = [4]
+    owner._last_equip_readings = [EquipSlotReading(slot=3, occupied=False, occluded=True)]
+    owner._confirmed_occluded_equip_slots.add(3)
+    for slot, name in [(3, "盟约之币"), (4, "维式重锤")]:
+        owner._inspected_equip_cache[slot] = DetailPanelReading(name, "equipment", 1., panel_opened=True)
+        owner._equip_inspect_status[slot] = "confirmed"
+    turn._confirm = Mock()
+    turn._bag = Mock(return_value={3, 4})
+    owner._checked_equip_drag = Mock(return_value=None)
+    owner._consume_equipped_slot = Mock()
+    with pytest.raises(AlphaArkError, match="是否消耗"):
+        turn._equip(dict(name="盟约之币", slot=3, elite=False),
+                    dict(name="拜松", cell=[3, 3], uid=224, items=[]))
+    owner._checked_equip_drag.assert_called_once()
+    owner._consume_equipped_slot.assert_not_called()
+    assert 3 not in owner._inspected_equip_cache and 3 not in owner._confirmed_occluded_equip_slots
+    assert owner._inspected_equip_cache[4].name == "维式重锤"
+    seat = brain.observe(owner, st)
+    assert all(x["name"] != "盟约之币" for x in seat.state["bag"])
+    assert 3 in seat.state["unknown_bag"]
+    # A new detail reading, not the previous name, can restore this slot.
+    turn._read = Mock(return_value=DetailPanelReading("简易通讯机", "equipment", 1., panel_opened=True))
+    assert turn._resolve_unread(seat)
+    assert owner._inspected_equip_cache[3].name == "简易通讯机"
+
+
+def test_unreadable_item_loses_stale_identity_before_drag(demo, monkeypatch):
+    owner, _, _, _, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    owner._inspected_equip_cache[3] = DetailPanelReading("盟约之币", "equipment", 1.)
+    owner._equip_inspect_status[3] = "confirmed"
+    turn._read = Mock(return_value=DetailPanelReading(None, None, 0., panel_opened=False))
+    with pytest.raises(AlphaArkError, match="未执行"):
+        turn._confirm(dict(name="盟约之币", slot=3, elite=False), item=True)
+    assert 3 not in owner._inspected_equip_cache
+    turn.actor.equip_to_board_cell.assert_not_called()
+
+
+def test_price_conflict_invalidates_one_card_and_rechecks_before_any_touch(demo, monkeypatch):
+    owner, _, runner, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="buy", idx=0, price=2), dict(kind="sell", uid=109)]
+    st.shop_cards[3].price = 7
+    owner._shop_inspect_cache = {i: (c, "confirmed") for i, c in st.shop_cards.items()}
+    owner._shop_inspect_status = {3: "confirmed"}
+    turn._purchase = Mock()
+    turn._remove = Mock()
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    assert 3 not in owner._shop_inspect_cache and 3 not in owner._shop_inspect_status
+    assert 2 in owner._shop_inspect_cache
+    with pytest.raises(AlphaArkError, match="画面价格"):
+        turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    turn._purchase.assert_not_called()
+    turn._remove.assert_not_called()
+
+
+def test_action_input_timeout_does_not_permit_a_retry(demo, monkeypatch):
+    owner, brain, runner, st, device = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="refresh")]
+    turn.actor.refresh_shop.side_effect = TimeoutError("input timeout")
+    with pytest.raises(TimeoutError):
+        turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    turn.reset_after_reconcile()
+    with pytest.raises(AlphaArkError, match="刷新"):
+        turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    turn.actor.refresh_shop.assert_called_once()
+
+
+def test_only_missing_or_uncertain_cards_do_not_prove_a_refresh(demo, monkeypatch):
+    owner, _, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    turn._pending_refresh = (st.money, 0, turn._shop_sig(st))
+    missed = refreshed(st)
+    missed.shop_cards[3].uncertain = True
+    del missed.shop_cards[5]
+    owner.vision.read_state = Mock(return_value=missed)
+    with pytest.raises(AlphaArkError, match="商品未更新"):
+        turn._verify_previous(missed)
+    assert turn._pending_refresh
+
+
+def test_inspection_keeps_user_locked_equipment(demo, monkeypatch):
+    owner, _, _, _, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    turn.locked.add("equip_bag")
+    owner._inspected_equip_cache[3] = DetailPanelReading("盟约之币", "equipment", 1.)
+    turn._read = Mock(return_value=None)
+    with pytest.raises(AlphaArkError):
+        turn._confirm(dict(name="盟约之币", slot=3, elite=False), item=True)
+    assert owner._inspected_equip_cache[3].name == "盟约之币"
+
+
+@pytest.mark.parametrize("late_credit", [True, False])
+def test_sale_waits_for_a_late_second_frame_but_never_sells_again(demo, monkeypatch, late_credit):
+    from agent.vision import BoardScan
+
+    owner, brain, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    turn._confirm = Mock()
+    turn._hand = Mock(return_value=set())
+    turn.deployment = Mock()
+    before = BoardScan((), {}, {(3, 3): .9, (4, 3): .9})
+    after = BoardScan((), {}, {(4, 3): .9})
+    turn.deployment._grid_frame.side_effect = [before] + [after] * 8
+    owner.vision.read_money = Mock(side_effect=[5] * 5 + [6] + ([6] if late_credit else [5, 5]))
+    piece = brain.observe(owner, st).identity(224)
+    if late_credit:
+        turn._remove(piece, sale=True)
+        assert (3, 3) not in owner.board_unit_records
+        assert owner.vision.read_money.call_count == 7
+    else:
+        with pytest.raises(AlphaArkError, match="离场结果无法确认"):
+            turn._remove(piece, sale=True)
+        assert owner.board_unit_records[(3, 3)] == "拜松"
+    turn.actor.sell_board_unit.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", ["", "name", "price", "balance", "missing", "selected", "changed"])
+def test_animated_card_face_requires_an_exact_fresh_match_before_touch(game, monkeypatch, fault):
+    from agent.main import _CardChangedBeforeTouch
+    from test_live_guards import _r3_purchase
+
+    owner, _, device = game
+    purchase, normal, selected, bought = _r3_purchase(game)
+    monkeypatch.setattr(purchase.actor, "_sleep", lambda _: None)
+    purchase._changed = Mock(side_effect=[True, fault == "changed"] + [False] * 4)
+    owner.vision.same_highlighted_operator = Mock(return_value=False)
+    current = deepcopy(purchase.state)
+    slot = purchase.card.slot
+    if fault == "name":
+        current.shop_cards[slot].name = "拜松"
+    if fault == "price":
+        current.shop_cards[slot].price = 7
+    if fault == "balance":
+        current.money -= 1
+    if fault == "missing":
+        current.shop_cards.clear()
+    if fault == "selected":
+        purchase._frame = Mock(side_effect=[normal, normal, selected])
+    owner.vision.read_state = Mock(return_value=current)
+    device.on_click = lambda sim, xy: setattr(sim, "image", selected if len(sim.clicks) == 1 else bought)
+    if fault:
+        with pytest.raises(_CardChangedBeforeTouch):
+            purchase._select_and_confirm()
+        assert not device.clicks and not device.swipes
+    else:
+        purchase._select_and_confirm()
+        assert len(device.clicks) == 2
+
+
+@pytest.mark.parametrize("fault", ["", "source", "target", "remaining", "unrelated", "flicker"])
+def test_faint_move_needs_both_details_and_stable_board(demo, monkeypatch, fault):
+    import numpy as np
+    from agent.main import _AutoInputStopped, _BoardDeployment
+    from agent.vision import BoardScan
+
+    owner, brain, _, st, device = demo
+    make_turn(demo, monkeypatch)
+    src, dst, other = (3, 0), (1, 0), (4, 3)
+    owner.board_unit_records = {src: "伊桑", other: "拜松"}
+    owner.board_unit_meta = {src: {"name": "伊桑", "elite": False}}
+    owner.occupied_board_cells = set(owner.board_unit_records)
+    actor = Mock(w=1280, h=720, dry_run=False)
+    dep = _BoardDeployment(owner, object(), device, actor, brain, st, 1.0, set(), lambda _: True)
+    dep._allowed = Mock(return_value=True)
+    dep.frame = Mock(return_value=device.image)
+    dep.scan = Mock(return_value=(device.image, []))
+    dep.last_scan_frame = device.image
+    owner._scan_bench_slots_safe = Mock(return_value=[])
+    before = {(c, r): np.zeros((24, 24), np.uint8) for c in range(6) for r in range(4)}
+    after = {**before, src: before[src] + 19, dst: before[dst] + 15}
+    first = BoardScan((), before, {src: .84, other: .91})
+    seen = {src: .65, dst: .85, other: .91}
+    if fault == "unrelated":
+        seen[(5, 1)] = .8
+    last = BoardScan((), after, seen)
+    scans = [first] + [last] * 6 + [last]
+    if fault == "flicker":
+        scans[5] = first
+    dep._grid_frame = Mock(side_effect=scans)
+    dep._remaining = Mock(side_effect=[6, 6, 5 if fault == "remaining" else 6])
+    target_rd = DetailPanelReading("拜松" if fault == "target" else "伊桑", "operator", 1., panel_opened=True)
+    source_rd = DetailPanelReading(None, None, 0., panel_opened=False)
+    owner.inspect_point_via_detail = Mock(side_effect=[target_rd, target_rd if fault == "source" else source_rd])
+    if fault in {"source", "target", "remaining"}:
+        with pytest.raises(_AutoInputStopped):
+            dep.place(None, "伊桑", dst, "left", source=src)
+    else:
+        landed, _, _ = dep.place(None, "伊桑", dst, "left", source=src)
+        if fault:
+            assert landed is None and not owner.inspect_point_via_detail.called
+        else:
+            assert landed == dst and owner.inspect_point_via_detail.call_count == 2
+    actor.move_board_unit.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", ["missing", "unknown-price", "other-card", "sold", "uncertain", "confirmed"])
+def test_price_reread_never_falls_through_to_a_sale(demo, monkeypatch, fault):
+    owner, _, runner, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="buy", idx=0, price=2), dict(kind="sell", uid=109)]
+    st.shop_cards[3].price = 7
+    turn._purchase = Mock()
+    turn._remove = Mock()
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    card = st.shop_cards[3]
+    card.price = 2
+    if fault == "missing":
+        del st.shop_cards[3]
+    if fault == "other-card":
+        card.name = "角峰"
+    if fault == "unknown-price":
+        card.price = None
+    if fault == "sold":
+        card.bought = True
+    if fault == "uncertain":
+        card.uncertain = True
+    if fault == "confirmed":
+        turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+        turn._purchase.assert_called_once()
+    else:
+        with pytest.raises(AlphaArkError, match="画面价格"):
+            turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+        turn._purchase.assert_not_called()
+    turn._remove.assert_not_called()
+
+
+def test_reentering_after_an_unclear_drag_cannot_retarget_the_same_coin(demo, monkeypatch):
+    owner, brain, runner, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    owner._last_detected_equip_occ = [3]
+    owner._inspected_equip_cache[3] = DetailPanelReading("盟约之币", "equipment", 1.)
+    turn._confirm = Mock()
+    turn._bag = Mock(return_value={3})
+    owner._checked_equip_drag = Mock(return_value=None)
+    with pytest.raises(AlphaArkError, match="是否消耗"):
+        turn._equip(dict(name="盟约之币", slot=3, elite=False),
+                    dict(name="拜松", cell=[3, 3], uid=224, items=[]))
+    # A late or stale reread reports the same name, now aimed at another operator.
+    owner._inspected_equip_cache[3] = DetailPanelReading("盟约之币", "equipment", 1.)
+    owner._equip_inspect_status[3] = "confirmed"
+    retry = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="equip", item=303, target=225), dict(kind="end")]
+    retry._equip = Mock()
+    retry._reposition = Mock()
+    retry.step(retry.actor, st, None, set(), set(), "m10", retry.same_rest)
+    assert retry.ended
+    retry._equip.assert_not_called()
+    owner._checked_equip_drag.assert_called_once()
+    retry.ended = False
+    retry.step(retry.actor, screen(round_num=st.round_num + 1), None, set(), set(), "m10", retry.same_rest)
+    retry._equip.assert_called_once()
+    owner.reset_match_state()
+    assert not owner._alpha_uncertain_items
+
+
+def test_main_loop_keeps_state_together_with_the_fresh_frame(demo, monkeypatch):
+    owner, _, runner, st, device = demo
+    turn = make_turn(demo, monkeypatch)
+    turn._pending_refresh = (st.money, 0, turn._shop_sig(st))
+    turn._remember_shop_action()
+    fresh = refreshed(st)
+    observed = []
+    runner.rows = [dict(kind="end")]
+    runner.plan = [dict(uid=224, cell=[3, 3], dir="right"), dict(uid=225, cell=[4, 3], dir="right")]
+    missing = deepcopy(st)
+    missing.money = None
+    next_image = device.image.copy()
+    next_image[0, 0, :] = 123
+
+    def wait_for_shop(*args, **kwargs):
+        if not observed:
+            observed.append(True)
+            device.image = next_image
+            return missing
+        return deepcopy(fresh)
+
+    owner.vision.read_state = Mock(side_effect=wait_for_shop)
+    original_step = AlphaArkTurn.step
+    decisions = []
+
+    def check_image(self, actor, state, img, *args, **kwargs):
+        decisions.append((state.money, img[0, 0, 0], state.shop_cards[3].name))
+        return original_step(self, actor, state, img, *args, **kwargs)
+
+    monkeypatch.setattr(AlphaArkTurn, "step", check_image)
+    owner.vision.read_money = Mock(side_effect=AssertionError("pending refresh must be handled first"))
+    owner.execute_rest_turn(None, device, dict(brain="onnx", model_path="alphaark", map_id="m10",
+                                              strategy_id="band_bonus", auto_ready=False))
+    assert decisions == [(4, 123, "角峰")]
+    assert owner._alpha_pending_shop is None
+
+
+def test_manual_pause_stops_refresh_checks_without_new_gestures(demo, monkeypatch):
+    from agent.main import _AutoInputStopped
+
+    owner, _, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    turn._pending_refresh = (st.money, 0, turn._shop_sig(st))
+    turn.frame.side_effect = _AutoInputStopped("人工接管")
+    with pytest.raises(_AutoInputStopped, match="人工接管"):
+        turn._verify_previous(st)
+    assert turn._pending_refresh and turn.frame.call_count == 1
+    turn.actor.refresh_shop.assert_not_called()
+    owner.vision.read_state.assert_not_called()
+
+
+def test_price_conflict_survives_force_continue_and_expires_next_round(demo, monkeypatch):
+    owner, _, runner, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    runner.rows = [dict(kind="buy", idx=0, price=2)]
+    st.shop_cards[3].price = 7
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    retry = make_turn(demo, monkeypatch)
+    retry._purchase = Mock()
+    st.shop_cards[3].price = None
+    with pytest.raises(AlphaArkError, match="画面价格"):
+        retry.step(retry.actor, st, None, set(), set(), "m10", retry.same_rest)
+    retry._purchase.assert_not_called()
+    retry.step(retry.actor, screen(round_num=st.round_num + 1), None, set(), set(), "m10", retry.same_rest)
+    retry._purchase.assert_called_once()
+    assert owner._alpha_price_recheck is None
+
+
+def test_packet_fallback_to_vision_never_waives_free_roll_payment_check(demo, monkeypatch):
+    owner, _, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    owner.info_source = "packet"
+    owner._packet_fresh_snapshot = Mock(return_value=None)
+    owner.vision.read_state = Mock(return_value=refreshed(st))
+    turn._pending_refresh = (st.money, 1, turn._shop_sig(st))
+    with pytest.raises(AlphaArkError, match="免费刷新后检测到扣款"):
+        turn._verify_previous(st)
+    assert turn._pending_refresh
+    turn.actor.refresh_shop.assert_not_called()

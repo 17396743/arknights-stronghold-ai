@@ -169,3 +169,7 @@
   #roiCrops[data-layout="hand"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   #roiCrops .roi-preview-slot { height: 30px; }
 }
+@media (max-width: 540px) {
+  .roi-stage-empty { font-size: 11px; }
+  .roi-stage-outer:not(.is-zoomed) .roi-box:not(.is-active) .roi-box-tag { display: none; }
+}

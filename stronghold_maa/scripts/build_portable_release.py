@@ -32,9 +32,11 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-v0.3.0-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
+FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.1-FullExperience-Portable"
+FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
-# 精确运行时第三方包闭包（通过 AST 静态扫描验证，零 PyTorch / 零 PySide6）
+# 精确运行时第三方包闭包（通过 AST 静态扫描验证，基础便携版零 PyTorch / 零 PySide6）
 RUNTIME_DIST_NAMES: tuple[str, ...] = (
     "MaaFw",
     "MaaAgentBinary",
@@ -46,6 +48,43 @@ RUNTIME_DIST_NAMES: tuple[str, ...] = (
     "opencv-python-headless",
     "numpy",
 )
+
+# 全内容桌面体验版额外内置的完整 Qt 桌面端与透明悬浮窗运行时包
+PYSIDE6_RUNTIME_DIST_NAMES: tuple[str, ...] = (
+    "PySide6",
+    "PySide6-Essentials",
+    "PySide6-Addons",
+    "shiboken6",
+)
+
+PYSIDE6_SKIP_DIRS: frozenset[str] = frozenset({
+    "include",
+    "metatypes",
+    "typesystems",
+    "doc",
+    "docs",
+    "examples",
+    "scripts",
+})
+
+PYSIDE6_SKIP_EXES: frozenset[str] = frozenset({
+    "designer.exe",
+    "assistant.exe",
+    "linguist.exe",
+    "lrelease.exe",
+    "lupdate.exe",
+    "qmllint.exe",
+    "qmlformat.exe",
+    "qmlimportscanner.exe",
+    "qmlls.exe",
+    "qmltyperegistrar.exe",
+    "qsb.exe",
+    "rcc.exe",
+    "uic.exe",
+    "balsam.exe",
+    "balsamui.exe",
+    "svgtoqml.exe",
+})
 
 RL_RUNTIME_FILES: tuple[str, ...] = (
     "env.py",
@@ -73,6 +112,16 @@ MAA_ROOT_FILES: tuple[str, ...] = (
     "run_live.py",
     "interface.json",
     "requirements.txt",
+)
+
+STRONGHOLD_PROTO_RUNTIME_FILES: tuple[str, ...] = (
+    "char-names.zh_CN.json",
+    "chess-id-map.zh_CN.json",
+    "covenants.zh_CN.json",
+    "enemy-effects.json",
+    "enemy-names.zh_CN.json",
+    "item-effects.json",
+    "skill-info.zh_CN.json",
 )
 
 PYTHON_ROOT_FILES: tuple[str, ...] = (
@@ -103,6 +152,7 @@ DIST_INFO_SKIP_FILES: frozenset[str] = frozenset({
     "direct_url.json",
     "INSTALLER",
     "REQUESTED",
+    "RECORD",
 })
 
 IMAGE_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
@@ -166,9 +216,15 @@ FORBIDDEN_ONNX_BYTES: tuple[bytes, ...] = (
 )
 
 TEXT_AUDIT_EXTS: frozenset[str] = frozenset({
-    ".py", ".js", ".mjs", ".html", ".css", ".json", ".txt", ".md",
-    ".bat", ".cmd", ".pth", ".cfg", ".ini", ".toml", ".yaml", ".yml",
+    ".py", ".js", ".mjs", ".cjs", ".html", ".css", ".json", ".txt", ".md",
+    ".bat", ".cmd", ".ps1", ".pth", ".cfg", ".ini", ".toml", ".yaml", ".yml",
+    ".c", ".h", ".ts", ".vue",
 })
+
+
+def _is_log_file(path: Path | str) -> bool:
+    name = path.name if isinstance(path, Path) else Path(path).name
+    return name.lower().endswith(".log")
 
 
 def _copy_file(src: Path, dst: Path) -> None:
@@ -226,19 +282,62 @@ def _replace_at_least(text: str, old: str, new: str, min_count: int, label: str)
     return text.replace(old, new)
 
 
+# Only the pinned v0.2.8 tables may enter an explicitly requested private trial.
+_NODE_TABLES = (
+    "attribution-rules", "chess-id-map.zh_CN", "covenants.zh_CN", "enemy-pool",
+    "item-effects", "routes", "skill-info.zh_CN",
+)
+_LOCAL_NODE_FILES = (
+    "dist/sidecar.cjs", "bin/ak-cap.exe", "package.json", "LICENSE", "NOTICE.md", "README.md",
+    *(f"data/{name}.json" for name in (
+        *_NODE_TABLES, "bosses.zh_CN", "char-names.zh_CN", "effect-info.zh_CN",
+        "enemy-names.zh_CN", "mode-enemies", "versions",
+    )),
+    *(f"data/versions/V3_1/{name}.json" for name in _NODE_TABLES),
+)
+
+
+def _stage_local_node(maa_src: Path, maa_dst: Path) -> None:
+    """Opt-in local build. No package manager, credentials, recordings or unlisted tables."""
+    src = (maa_src / "packet_sidecar").resolve()
+    dst = maa_dst / "packet_sidecar"
+    for rel in _LOCAL_NODE_FILES:
+        path = (src / rel).resolve()
+        if not path.is_relative_to(src) or not path.is_file() or not path.stat().st_size:
+            raise FileNotFoundError(f"Node.js 试用包缺少有效组件 {rel}")
+    for rel in _LOCAL_NODE_FILES:
+        _copy_file(src / rel, dst / rel)
+    (dst / "README.md").write_text(
+        "> 仅供本地验证，请勿直接公开分发此试用包。\n\n" + (dst / "README.md").read_text(encoding="utf-8"),
+        encoding="utf-8", newline="\n",
+    )
+
+
 def _stage_project_files(
     repo_root: Path,
     stage_root: Path,
     *,
     alphaark: bool = False,
     complete: bool = False,
+    full_experience: bool = False,
+    local_node: bool = False,
 ) -> None:
-    print("[1/5] 正在按白名单拷贝单人运行闭包...", flush=True)
+    print("[1/5] 正在按白名单拷贝运行闭包...", flush=True)
     maa_src = repo_root / "stronghold_maa"
     maa_dst = stage_root / "stronghold_maa"
 
     for fname in MAA_ROOT_FILES:
         _copy_file(maa_src / fname, maa_dst / fname)
+    if full_experience:
+        _copy_file(maa_src / "desktop_app.py", maa_dst / "desktop_app.py")
+        _copy_file(maa_src / "overlay_window.py", maa_dst / "overlay_window.py")
+        _copy_file(maa_src / "bin" / "stronghold_cap.exe", maa_dst / "bin" / "stronghold_cap.exe")
+        cap_c = maa_src / "native" / "stronghold_cap" / "ak-cap.c"
+        _copy_file(cap_c, maa_dst / "native" / "stronghold_cap" / "ak-cap.c")
+        proto_src_dir = maa_src / "data" / "stronghold_proto"
+        proto_dst_dir = maa_dst / "data" / "stronghold_proto"
+        for proto_name in STRONGHOLD_PROTO_RUNTIME_FILES:
+            _copy_file(proto_src_dir / proto_name, proto_dst_dir / proto_name)
 
     _copy_tree_filtered(
         maa_src / "agent",
@@ -250,21 +349,22 @@ def _stage_project_files(
         maa_src / "ui",
         maa_dst / "ui",
         skip_dir=lambda d: d.name == "__pycache__",
-        skip_file=lambda f: f.name.startswith("."),
+        skip_file=lambda f: f.name.startswith(".") or _is_log_file(f),
     )
+    # The console runs offline. A missing generated asset would leave the main view empty.
+    ui_dir = maa_dst / "ui"
+    index = (ui_dir / "index.html").read_text(encoding="utf-8")
+    for name in re.findall(r'(?:src|href)="/ui/([A-Za-z0-9_-]+\.(?:js|css))"', index):
+        asset = ui_dir / name
+        if not asset.is_file() or not asset.stat().st_size:
+            raise FileNotFoundError(f"作战台缺少静态资源 ui/{name}，请检查源码并在 frontend 目录运行 npm run build")
     _copy_file(maa_src / "config" / "maa_option.json", maa_dst / "config" / "maa_option.json")
 
-    # 抓包 sidecar（仅收集编译后的 bundle 与抓包器，不打包 node_modules）
-    for rel in (
-        "packet_sidecar/dist/sidecar.cjs",
-        "packet_sidecar/bin/ak-cap.exe",
-        "packet_sidecar/package.json",
-        "packet_sidecar/LICENSE",
-        "packet_sidecar/NOTICE.md",
-    ):
-        src_p = maa_src / rel
-        if src_p.is_file():
-            _copy_file(src_p, maa_dst / rel)
+    # Do not publish a partially built Node backend or copy a developer's reference data by default.
+    if local_node:
+        if not full_experience:
+            raise ValueError("本地 Node 试用包需要 --full-experience")
+        _stage_local_node(maa_src, maa_dst)
 
     # 流程模板、Pipeline、PP-OCRv4 与策略头像库
     _copy_tree_filtered(
@@ -294,8 +394,25 @@ def _stage_project_files(
     )
 
     # 按构建模式拷贝决策模型（不含旧 models/coop/ 与旧备份）
-    if complete:
+    if complete or full_experience:
         _stage_alphaark(maa_src, maa_dst, exclusive=False)
+        if full_experience and (maa_src / "models" / "alphaark_stable" / "manifest.json").is_file():
+            _stage_alphaark_variant(
+                maa_src,
+                maa_dst,
+                repo_root,
+                model_dir="alphaark_stable",
+                expected_variant="stable",
+                title="AlphaArk 原版稳态低换位版（零权重改动 · 减少 81.8% 无效拖拽）",
+                summary=(
+                    "完整保留 AlphaArk v0.3.0 原版全部 4 组权重（零权重改动），仅在站位生成与评分环节"
+                    "开启低换位稳态参数（含增量对齐、Kuhn-Munkres 同名匹配与轻度换位/转向/换环惩罚），"
+                    "大幅减少回合间反复拖拽整队。256 局配对盲测：R14 通关率 99.61% / R15 隐藏首领通关率 98.83%，"
+                    "全对局拖拽次数下降约 81.8%。"
+                ),
+                include_bloodwolf_scripts=False,
+                patch_zip_name="stable-engine-patch-source.zip",
+            )
         _stage_alphaark_variant(
             maa_src,
             maa_dst,
@@ -343,7 +460,7 @@ def _stage_project_files(
         rl_src / "data",
         rl_dst / "data",
         skip_dir=lambda d: d.name == "__pycache__",
-        skip_file=lambda f: f.name.startswith("."),
+        skip_file=lambda f: f.name.startswith(".") or _is_log_file(f),
     )
 
     # nana_placement 最小运行切片
@@ -359,7 +476,7 @@ def _stage_project_files(
         viz_src,
         viz_dst,
         skip_dir=lambda d: d.name in ("__pycache__", "tests", ".pytest_cache"),
-        skip_file=lambda f: f.name == "README.md" or f.suffix.lower() == ".pyc",
+        skip_file=lambda f: f.name == "README.md" or f.suffix.lower() == ".pyc" or _is_log_file(f),
     )
 
 
@@ -405,6 +522,8 @@ def _stage_alphaark_variant(
     expected_variant: str,
     title: str,
     summary: str,
+    include_bloodwolf_scripts: bool = True,
+    patch_zip_name: str = "multiband-engine-patch-source.zip",
 ) -> None:
     """按 manifest.json 严格校验并打包 AlphaArk 衍生高胜率系列模型，附带脱敏补丁源码与许可声明。"""
     import json
@@ -424,19 +543,19 @@ def _stage_alphaark_variant(
         _copy_file(path, dst / name)
     _copy_file(manifest_path, dst / "manifest.json")
 
-    # 随附脱敏后的 13 列策略扩展与 P2 超叠引擎补丁源码包，确保 GPL-3.0 源码交付完整闭环
-    patch_zip = dst / "multiband-engine-patch-source.zip"
+    # 随附脱敏后的引擎补丁源码包，确保 GPL-3.0 源码交付完整闭环
+    patch_zip = dst / patch_zip_name
     build_script = repo_root / "nana_placement" / "alphaark_bloodwolf" / "build_relocatable_sh_env.py"
     p2_build_script = repo_root / "nana_placement" / "alphaark_bloodwolf" / "build_p2_sh_env.py"
     cpu_rs = maa_src / "alphaark" / "alphaark_cpu.rs"
     with zipfile.ZipFile(patch_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.comment = b""
-        if build_script.is_file():
+        if include_bloodwolf_scripts and build_script.is_file():
             txt = build_script.read_text(encoding="utf-8")
             txt = txt.replace(r'Path(r"E:\aa_bw_build")', 'Path(tempfile.mkdtemp(prefix="aa_bw_build_"))')
             zi = zipfile.ZipInfo("build_relocatable_sh_env.py", date_time=NEUTRAL_ZIP_TIME)
             zf.writestr(zi, txt.encode("utf-8"))
-        if p2_build_script.is_file():
+        if include_bloodwolf_scripts and p2_build_script.is_file():
             txt_p2 = p2_build_script.read_text(encoding="utf-8")
             zi = zipfile.ZipInfo("build_p2_sh_env.py", date_time=NEUTRAL_ZIP_TIME)
             zf.writestr(zi, txt_p2.encode("utf-8"))
@@ -449,8 +568,8 @@ def _stage_alphaark_variant(
         f"{summary}\n\n"
         "## 上游出处与许可说明\n\n"
         "- 上游引擎与基础架构来自 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。\n"
-        "- 引擎代码按 GPL-3.0-or-later 提供：上游基线源码见 `../alphaark/AlphaArk-source.zip`，13 列多策略扩展补丁与本地 CPU 适配源码见同目录 `multiband-engine-patch-source.zip`。\n"
-        "- 摆位生成器与评分器保留 AlphaArk 原版权重（CC BY-NC 4.0），经济权重基于原版架构微调。本分发仅供个人免费学习研究，禁止商业使用，请保留同目录 `LICENSE`、`NOTICE.md`、`upstream-LICENSE`、`upstream-NOTICE.md`。\n"
+        f"- 引擎代码按 GPL-3.0-or-later 提供：上游基线源码见 `../alphaark/AlphaArk-source.zip`，衍生引擎与本地 CPU 适配补丁源码见同目录 `{patch_zip_name}`。\n"
+        "- 摆位生成器与评分器保留 AlphaArk 原版权重（CC BY-NC 4.0），这些权重未经另行授权不得商用，请保留同目录 `LICENSE`、`NOTICE.md`、`upstream-LICENSE`、`upstream-NOTICE.md`。\n"
     )
     (dst / "README.md").write_text(variant_readme, encoding="utf-8", newline="\n")
 
@@ -532,7 +651,7 @@ def _customize_complete(stage_root: Path) -> None:
 4. **双击 `启动实机控制台.bat`**：自动启动本地控制服务并打开浏览器控制台（默认 `http://127.0.0.1:8765/`，端口冲突时自动换口）。
    - 控制台首次打开会**默认选中推荐的原版 AlphaArk 模型**；
    - 本便携版已**默认开启「仅高危格回核·提速」**（位于「启动前重置记忆」旁边）：正常两帧确认或已详情核验的格子跳过回合初重复点查，大幅缩短准备耗时；若 HUD 人口与记录不符会自动升级全量回核，随时可取消勾选切回全量回核；
-   - 本便携版已**默认关闭安全暂停遮罩并启用「遇障强制继续」**（挂机遇偶发遮罩或识别异常会自动清理遮罩重试，必要时跳过争议动作直接开打，避免无人值守时卡死）；如需严格步步校验，可在底部「人工接管与纠正」面板取消勾选「关闭安全遮罩 · 遇障强制继续」；需要人工接手或立刻跳过卡点时，可随时点击「暂停接管」或「强制继续（跳过卡点）」。
+   - 本便携版已**默认关闭安全暂停遮罩并启用「遇障强制继续」**（挂机遇偶发遮罩或识别异常会自动清理遮罩重试，必要时跳过争议动作直接开打，避免无人值守时卡死）；如需严格步步校验，可在日志下方打开「人工接管」，取消勾选「关闭安全遮罩 · 遇障强制继续」；需要人工接手或立刻跳过卡点时，可随时点击「暂停接管」或「强制继续（跳过卡点）」。
    - 在右上角「设备与偏好 → 设备连接」选择对应模拟器并执行一次「画面自检」确认识别无误，即可开始全自动单人托管。
 5. **日志回放台**：双击 **`启动日志可视化演示.bat`** 可在本地复盘对局日志（默认 `http://127.0.0.1:8785/`）。
 
@@ -541,7 +660,7 @@ def _customize_complete(stage_root: Path) -> None:
 在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / 3M）** 后，可在模型列表中一键切换全部内置通用模型：
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**
-   - 使用原版经济网络 `v0.3.2` + 站位生成 `v0.2.0` 与评分 `v0.1.0`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
+   - 原版经济与摆位版本以模型清单和面板显示为准，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
    - 已通过规程 20 难从自动开局到 R15 隐藏首领完胜结算全程零人工干预实机验证。
 2. **`AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 · 全策略）`（`alphaark_bloodwolf`，强力推荐）**
    - 升级为 **P2 速杀超叠引擎**（解除 300 层观测上限至 999 层、屏蔽无效连携枚举），同样**已解除复奏锁定**，原生直跑全策略且擅长拉高远见/奇迹双电表与速杀首领。
@@ -555,7 +674,7 @@ def _customize_complete(stage_root: Path) -> None:
 
 ## 三、新版亮点与联机试跑提示
 
-- **锁定人工策略刷**：选择具体开局策略后可勾选「锁定人工策略刷」，人工策略优先级严格高于 AI 与备选顺位，未刷到或被抢直接暂停，绝不私自改选。
+- **锁定手选策略**。选择具体开局策略后可勾选「锁定手选策略」。策略不可用时任务暂停，等待手动处理。
 - **单人 / 联机模式切换**：5 款通用模型均支持切换到「联机模式」（内置联机低延时参数、防误进单人护栏、4 人轮选策略备选顺位、6 选项动态悬赏/奖励识别与官方倒计时预算收口）。
   - **注意**：联机模式目前为**手动匹配进局后开启局内托管的体验态**（暂无自动匹配进房与自动连刷，倒计时按本机计时估算），建议先手动匹配进房，在选策或 R1 开头启动托管，并保持「仅高危格回核·提速」开启。
 
@@ -566,7 +685,7 @@ def _customize_complete(stage_root: Path) -> None:
 - **上游 AI 引擎与原模型权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（原始推理权重来自 [AlphaArk v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）。
 - **上游仿真规则与 V3_1_1 数据出处**：[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
-  - 本版本仅限个人免费学习与研究交流。AlphaArk 原模型权重与评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**严禁售卖、搭售、付费分发或商业使用**。
+  - AlphaArk 原模型权重与评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**未经另行授权不得商用这些权重或以收费方式分发**。
   - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包已随包附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip` 及变体目录 `stronghold_maa/models/alphaark_bloodwolf/multiband-engine-patch-source.zip`，同时保留 `MaaFramework`、`MaaTouch`、`StrongholdAssistant` 等上游源码与声明文件（见 `stronghold_maa/models/alphaark/licenses/` 与 `README.md`）。
   - 本版本未经原作者或游戏官方背书，所有 Web 服务仅监听本机回环 `127.0.0.1`，绝不上传截图、日志或账号信息。游戏相关素材与数据归原权利人所有。
 """
@@ -606,15 +725,248 @@ def _customize_alphaark(stage_root: Path) -> None:
 
 实际识别与触控可能失败，不能保证胜率。使用前请确认游戏及所在平台的规则，自行决定是否运行。引擎不会自动切换到其他策略。模型不可用时请完整重新解压，识别不到地图时可手工指定。请勿公开含账号信息的截图或日志。
 
-本版本供个人免费学习交流。[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的原模型权重未经修改，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 提供，禁止售卖、付费分发及商业使用。修改过的推理引擎使用 GPL-3.0-or-later，附有对应源码。请保留全部原作者声明、许可和源码。本项目未经原作者或游戏官方背书。游戏相关素材与数据不在上述授权范围内，转发前请另行确认使用权。
+[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的原模型权重未经修改，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 提供，禁止售卖、付费分发及商业使用。修改过的推理引擎使用 GPL-3.0-or-later，附有对应源码。请保留全部原作者声明、许可和源码。本项目未经原作者或游戏官方背书。游戏相关素材与数据不在上述授权范围内，转发前请另行确认使用权。
 
 详细适配说明、来源链接、声明和对应源码包见 stronghold_maa/models/alphaark/README.md 及其同目录文件。
 """
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
-def _stage_portable_python(stage_root: Path) -> None:
-    print("[2/5] 正在组装隔离脱敏的便携 Python 运行时...", flush=True)
+def _customize_full_experience(stage_root: Path) -> None:
+    """
+    V8.3.1 全内容桌面体验版：
+      - 保留「关闭安全遮罩 · 遇障强制继续」默认关闭（force_continue=False，保留安全暂停护栏）；
+      - 默认开启「仅高危格回核·提速」（board_verify_mode=high_risk，用于 OCR 模式提速）；
+      - 内置独立桌面端窗口（PySide6 + WebEngine）、棋盘透明悬浮窗（出怪路线 + 建议箭头 + 能天使 HUD）、
+        纯被动本地旁路抓包快速模式（stronghold_cap.exe）、AI 战斗预测与手操辅助建议、能天使主题、
+        全 61 策略自动选策，以及 AlphaArk 原版 / 稳态低换位版 / 血狼 P2 超叠版 + 3 款通用 3M + 2 套纯规则。
+    """
+    p_web = stage_root / "stronghold_maa" / "web_ui.py"
+    txt_web = p_web.read_text(encoding="utf-8")
+    if '"force_continue": False,' not in txt_web or 'bool(raw.get("force_continue", False))' not in txt_web:
+        raise RuntimeError("全内容版校验失败：web_ui.py 中 force_continue 必须保持默认 False（关闭安全遮罩默认关着）")
+    txt_web = _replace_once(
+        txt_web,
+        '"board_verify_mode": "full",',
+        '"board_verify_mode": "high_risk",',
+        "全内容版 web_ui 默认开启仅高危格回核(默认值)",
+    )
+    txt_web = _replace_once(
+        txt_web,
+        'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
+        'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
+        "全内容版 web_ui 默认开启仅高危格回核(缺省读值)",
+    )
+    p_web.write_text(txt_web, encoding="utf-8", newline="\n")
+
+    p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
+    txt_main = p_main.read_text(encoding="utf-8")
+    if '"force_continue": False,' not in txt_main or 'bool(raw.get("force_continue", False))' not in txt_main:
+        raise RuntimeError("全内容版校验失败：agent/main.py 中 force_continue 必须保持默认 False（关闭安全遮罩默认关着）")
+    txt_main = _replace_once(
+        txt_main,
+        '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
+        '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
+        "全内容版 main 默认开启仅高危格回核(默认值)",
+    )
+    txt_main = _replace_once(
+        txt_main,
+        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
+        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
+        "全内容版 main 默认开启仅高危格回核(缺省读值)",
+    )
+    p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+
+    # 便携版专用管理员自提权脚本（仅调用包内便携 Python，彻底消除启动 ETW 抓包时的重复 UAC 弹窗）
+    ps1_admin = (
+        "param(\r\n"
+        "    [switch]$WebOnly,\r\n"
+        "    [switch]$Overlay,\r\n"
+        "    [int]$Port = 0\r\n"
+        ")\r\n"
+        "$ErrorActionPreference = 'Stop'\r\n"
+        "$pkgRoot = Split-Path -Parent $PSScriptRoot\r\n"
+        "$pyExe = Join-Path $pkgRoot 'runtime\\python\\python.exe'\r\n"
+        "if (-not (Test-Path -LiteralPath $pyExe)) {\r\n"
+        "    throw '未找到内置便携 Python，请先完整解压压缩包后再运行。'\r\n"
+        "}\r\n"
+        "$entryName = if ($WebOnly) { 'web_ui.py' } else { 'desktop_app.py' }\r\n"
+        "$entryPath = Join-Path $pkgRoot (Join-Path 'stronghold_maa' $entryName)\r\n"
+        "$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())\r\n"
+        "$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\r\n"
+        "$pyArgs = @('-B', '-X', 'utf8', '-s', '-E', $entryPath)\r\n"
+        "if ($WebOnly) {\r\n"
+        "    $wp = if ($Port -gt 0) { $Port } else { 8765 }\r\n"
+        "    $pyArgs += @('--host', '127.0.0.1', '--port', [string]$wp)\r\n"
+        "} else {\r\n"
+        "    if ($Port -gt 0) { $pyArgs += @('--port', [string]$Port) }\r\n"
+        "    if ($Overlay) { $pyArgs += '--overlay' }\r\n"
+        "}\r\n"
+        "if (-not $isAdmin) {\r\n"
+        "    $elevatedArgs = foreach ($item in $pyArgs) { '\"' + $item + '\"' }\r\n"
+        "    Start-Process -FilePath $pyExe -ArgumentList $elevatedArgs -WorkingDirectory $pkgRoot -Verb RunAs\r\n"
+        "    exit 0\r\n"
+        "}\r\n"
+        "$env:PYTHONUTF8 = '1'\r\n"
+        "$env:PYTHONIOENCODING = 'utf-8'\r\n"
+        "$env:PYTHONNOUSERSITE = '1'\r\n"
+        "$env:PYTHONDONTWRITEBYTECODE = '1'\r\n"
+        "Set-Location -LiteralPath $pkgRoot\r\n"
+        "& $pyExe @pyArgs\r\n"
+        "exit $LASTEXITCODE\r\n"
+    )
+    (stage_root / "runtime" / "launch_portable_admin.ps1").write_bytes(ps1_admin.encode("utf-8-sig"))
+
+    bat_desktop_admin = (
+        '@echo off\r\n'
+        'setlocal\r\n'
+        'cd /d "%~dp0"\r\n'
+        'chcp 65001 >nul\r\n'
+        'title 卫戍协议独立桌面端（管理员·抓包快速推荐）\r\n'
+        'if not exist "%~dp0runtime\\python\\python.exe" (\r\n'
+        '  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n'
+        '  pause\r\n'
+        '  exit /b 1\r\n'
+        ')\r\n'
+        'echo [卫戍协议] 正在以管理员权限启动独立桌面端（后续开启 ETW 抓包快速模式免重复 UAC 弹窗）...\r\n'
+        'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0runtime\\launch_portable_admin.ps1" %*\r\n'
+        'if errorlevel 1 pause\r\n'
+    )
+    (stage_root / "启动桌面端控制台(管理员·抓包推荐).bat").write_bytes(bat_desktop_admin.encode("utf-8"))
+
+    bat_desktop = (
+        '@echo off\r\n'
+        'cd /d "%~dp0"\r\n'
+        'chcp 65001 >nul\r\n'
+        'set PYTHONUTF8=1\r\n'
+        'set PYTHONIOENCODING=utf-8\r\n'
+        'set PYTHONNOUSERSITE=1\r\n'
+        'set PYTHONDONTWRITEBYTECODE=1\r\n'
+        'title 卫戍协议独立桌面端控制台\r\n'
+        'set "PY_EXE=%~dp0runtime\\python\\python.exe"\r\n'
+        'if not exist "%PY_EXE%" (\r\n'
+        '  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n'
+        '  pause\r\n'
+        '  exit /b 1\r\n'
+        ')\r\n'
+        'echo [卫戍协议] 正在启动独立桌面端控制台（内嵌窗口，无需外部浏览器）...\r\n'
+        '"%PY_EXE%" -X utf8 -s -E "%~dp0stronghold_maa\\desktop_app.py" %*\r\n'
+        'if errorlevel 1 pause\r\n'
+    )
+    (stage_root / "启动桌面端控制台.bat").write_bytes(bat_desktop.encode("utf-8"))
+
+    bat_overlay = (
+        '@echo off\r\n'
+        'cd /d "%~dp0"\r\n'
+        'chcp 65001 >nul\r\n'
+        'set PYTHONUTF8=1\r\n'
+        'set PYTHONIOENCODING=utf-8\r\n'
+        'set PYTHONNOUSERSITE=1\r\n'
+        'set PYTHONDONTWRITEBYTECODE=1\r\n'
+        'title 卫戍协议棋盘透明悬浮窗\r\n'
+        'set "PY_EXE=%~dp0runtime\\python\\python.exe"\r\n'
+        'if not exist "%PY_EXE%" (\r\n'
+        '  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n'
+        '  pause\r\n'
+        '  exit /b 1\r\n'
+        ')\r\n'
+        'echo [透明悬浮窗] 正在连接本机控制台（http://127.0.0.1:8765）并贴合游戏棋盘...\r\n'
+        'echo 快捷键：Ctrl+Shift+O 显示/隐藏  ^|  Ctrl+Shift+L 锁定穿透/解锁微调\r\n'
+        '"%PY_EXE%" -X utf8 -s -E "%~dp0stronghold_maa\\overlay_window.py" --api http://127.0.0.1:8765 %*\r\n'
+        'if errorlevel 1 pause\r\n'
+    )
+    (stage_root / "启动棋盘透明悬浮窗.bat").write_bytes(bat_overlay.encode("utf-8"))
+
+    bat_selfcheck = (
+        '@echo off\r\n'
+        'cd /d "%~dp0"\r\n'
+        'chcp 65001 >nul\r\n'
+        'set PYTHONUTF8=1\r\n'
+        'set PYTHONIOENCODING=utf-8\r\n'
+        'set PYTHONNOUSERSITE=1\r\n'
+        'set PYTHONDONTWRITEBYTECODE=1\r\n'
+        'set "PY_EXE=%~dp0runtime\\python\\python.exe"\r\n'
+        'echo === [1/3] AlphaArk 引擎与权重哈希离线自检 ===\r\n'
+        '"%PY_EXE%" -B -X utf8 -s -E "%~dp0stronghold_maa\\alphaark_selfcheck.py"\r\n'
+        'set "AA_RESULT=%ERRORLEVEL%"\r\n'
+        'if not "%AA_RESULT%"=="0" goto :done\r\n'
+        'echo.\r\n'
+        'echo === [2/3] 独立桌面端、透明悬浮窗与被动抓包安全审计 ===\r\n'
+        '"%PY_EXE%" -B -X utf8 -s -E -c "import PySide6, overlay_window, desktop_app; from agent.packet_capture import audit_passive_capture_safety; a = audit_passive_capture_safety(); assert overlay_window.overlay_available() and a[\'safe\'] and not a[\'violations\']; print(\'[OK] PySide6=\'+PySide6.__version__+\' | 悬浮窗=就绪 | 纯被动抓包审计=通过\')"\r\n'
+        'set "AA_RESULT=%ERRORLEVEL%"\r\n'
+        'if not "%AA_RESULT%"=="0" goto :done\r\n'
+        'echo.\r\n'
+        'echo === [3/3] 原生被动抓包器探测（只读网卡信息） ===\r\n'
+        '"%~dp0stronghold_maa\\bin\\stronghold_cap.exe" --net-info\r\n'
+        'set "AA_RESULT=%ERRORLEVEL%"\r\n'
+        ':done\r\n'
+        'if /I not "%~1"=="--no-pause" pause\r\n'
+        'exit /b %AA_RESULT%\r\n'
+    )
+    (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
+
+    guide = """# 卫戍协议实机助手 V8.3.1 · Windows x64 桌面体验版
+
+**本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
+
+## 启动
+
+1. 完整解压到本地可写的目录。包内已带 Python 和桌面运行环境。
+2. 首次使用可先运行 `离线自检.bat`。它只检查本地模型、桌面组件及抓包环境，不会操作游戏。
+3. 双击 `启动桌面端控制台.bat`，在「开局配置」里选设备。先运行「画面自检」，确认设备和游戏画面正确后再开局。喜欢用浏览器可以运行 `启动实机控制台.bat`。
+
+## 选择感知模式
+
+| 用途 | 操作 |
+| --- | --- |
+| 只用画面识别 | 普通启动并选「OCR 识图」，无需抓包权限。 |
+| 已安装 Npcap | 选「抓包加速」→「Npcap」。显示「允许普通权限启动」时可直接试用。 |
+| 使用 Windows ETW | 运行 `启动桌面端控制台(管理员·抓包推荐).bat` 并确认系统授权，再选「ETW 全网卡」。 |
+| 数据过期或通道异常 | 查看日志和「重检」结果，检查网卡和权限，必要时切回 OCR。 |
+
+「抓包加速」默认使用原生后端。「自动」可能请求管理员授权。仅在已获授权的设备上使用。后台数据可能先于画面到达，休整切场时会等待商店显示。
+{node_note}
+### 作战台
+
+选择单人或联机模式、开局策略和地图后，按需开启「自动连打」，再启动自动托管。开局策略选「自动」时，连打优先沿用上局实选，找不到或被占用时照常选备选。手选和联机自定义顺位优先。手选后还可勾选锁定，不可用时暂停。
+
+实时日志是主视图。按 `/` 搜索内容和时间，选「结算」回看连打结果，上滚暂停跟随。点「回到最新」或新日志提示恢复跟随。清屏只影响当前窗口，可在最近 800 条记录内恢复。
+
+点顶部「悬浮窗」查看棋盘，点日志下方「实机画面」「人工接管」「局内详情」打开相应工具。「预设」「校准」「纠错」各自独立成页。
+
+悬浮窗支持 `Ctrl+Shift+O` 显隐和 `Ctrl+Shift+L` 切换鼠标穿透。在「人工接管」中可以查看暂停原因。建议保留默认安全暂停，确认画面后再继续。
+
+## 内置模型
+
+1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `v0.3.0` + 摆位评分 `v0.1.0`，已解除复奏锁定并支持全 61 策略。
+2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：100% 保留原版 4 组权重零改动，256 局配对盲测 R14 99.61% / R15 98.83%，全对局无效拖拽减少约 81.8%。
+3. **`AlphaArk · 血狼电表倒转超叠版`（`alphaark_bloodwolf`）**：P2 速杀超叠引擎（观测上限 999 层、全策略直跑），512 局配对盲测 R14 92.2% / R15 85.4% / 双电表均值 209.7 层。
+4. **3 款最新 V8 3M 通用 ONNX 模型**：`solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`。
+5. **2 套纯规则零权重脚本**：**奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**。
+
+## 开源出处、隐私与非商业声明
+
+- **上游 AI 引擎与权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
+- **协议与非商业声明**：
+  - AlphaArk 原模型权重采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**未经另行授权不得商用这些权重或以收费方式分发**。
+  - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包随附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip`、`alphaark_stable/stable-engine-patch-source.zip` 与 `alphaark_bloodwolf/multiband-engine-patch-source.zip`；原生只读抓包器源码位于 `stronghold_maa/native/stronghold_cap/ak-cap.c`（参考开源项目 [arknights-live](https://github.com/c-x-b/arknights-live) 的只读捕获与悬浮窗理念）；其余上游依赖源码与声明见 `stronghold_maa/models/alphaark/licenses/`。
+  - 所有本地服务仅监听本机回环地址 `127.0.0.1`，绝不上传截图、日志或账号信息；本版本未经任何原作者或游戏官方背书，游戏素材版权归原权利人所有。
+"""
+    node_note = ""
+    if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file():
+        node_note = """
+**本地试用包**已附带可选的抓包组件和数据。仅供本地验证，请勿直接上传发布。
+装有 Node.js 20 或更高版本时，可在「抓包加速」选「Node.js · 实验」，再选「Npcap」或「ETW 全网卡」。
+组件齐全只表示找到了本地文件，实际接入以对局日志为准。切换后端在下次启动任务时生效。
+自定义源和离线回放请用原生后端。组件来源及许可见 `stronghold_maa/packet_sidecar/NOTICE.md`。
+"""
+    guide = guide.replace("{node_note}", node_note)
+    (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
+
+
+def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -> None:
+    rt_desc = "完整便携 Python + PySide6/WebEngine 运行时" if include_pyside6 else "隔离脱敏的便携 Python 运行时"
+    print(f"[2/5] 正在组装{rt_desc}...", flush=True)
     py_base = Path(sys.base_prefix).resolve()
     py_dst = stage_root / "runtime" / "python"
     py_dst.mkdir(parents=True, exist_ok=True)
@@ -623,31 +975,33 @@ def _stage_portable_python(stage_root: Path) -> None:
     for fname in PYTHON_ROOT_FILES:
         _copy_file(py_base / fname, py_dst / fname)
 
-    # 2. DLLs 目录（剔除 Tcl/Tk 与调试符号）
+    # 2. DLLs 目录（剔除 Tcl/Tk、调试符号与运行期日志）
     _copy_tree_filtered(
         py_base / "DLLs",
         py_dst / "DLLs",
         skip_file=lambda f: (
             f.suffix.lower() == ".pdb"
+            or _is_log_file(f)
             or f.name.lower().startswith(("tcl", "tk", "_tkinter"))
         ),
     )
 
-    # 3. 标准库 Lib 目录（剔除测试、文档、Tk/IDLE、ensurepip 与字节码缓存）
+    # 3. 标准库 Lib 目录（剔除测试、文档、Tk/IDLE、ensurepip、字节码缓存与运行期日志）
     _copy_tree_filtered(
         py_base / "Lib",
         py_dst / "Lib",
         skip_dir=lambda d: d.name in PYTHON_LIB_EXCLUDE_DIRS,
-        skip_file=lambda f: f.suffix.lower() in (".pyc", ".pyo"),
+        skip_file=lambda f: f.suffix.lower() in (".pyc", ".pyo") or _is_log_file(f),
     )
 
-    # 4. 按 importlib.metadata 精确白名单拷贝 9 个运行时包
+    # 4. 按 importlib.metadata 精确白名单拷贝运行时包
     sp_src = py_base / "Lib" / "site-packages"
     sp_dst = py_dst / "Lib" / "site-packages"
     sp_dst.mkdir(parents=True, exist_ok=True)
 
+    dist_names = RUNTIME_DIST_NAMES + (PYSIDE6_RUNTIME_DIST_NAMES if include_pyside6 else ())
     top_entries: set[str] = set()
-    for dist_name in RUNTIME_DIST_NAMES:
+    for dist_name in dist_names:
         dist = md.distribution(dist_name)
         for rel_file in (dist.files or []):
             parts = Path(rel_file).parts
@@ -665,18 +1019,24 @@ def _stage_portable_python(stage_root: Path) -> None:
         if not src_entry.exists():
             continue
         if src_entry.is_file():
-            if src_entry.suffix.lower() in (".pyc", ".pyo"):
+            if src_entry.suffix.lower() in (".pyc", ".pyo") or _is_log_file(src_entry):
                 continue
             _copy_file(src_entry, dst_entry)
         else:
             is_dist_info = top.endswith(".dist-info")
+            is_pyside_tree = top.lower() in ("pyside6", "shiboken6")
             _copy_tree_filtered(
                 src_entry,
                 dst_entry,
-                skip_dir=lambda d: d.name in ("__pycache__", ".pytest_cache"),
-                skip_file=lambda f: (
-                    f.suffix.lower() in (".pyc", ".pyo")
-                    or (is_dist_info and f.name in DIST_INFO_SKIP_FILES)
+                skip_dir=lambda d, _ps=is_pyside_tree: (
+                    d.name in ("__pycache__", ".pytest_cache")
+                    or (_ps and d.name.lower() in PYSIDE6_SKIP_DIRS)
+                ),
+                skip_file=lambda f, _di=is_dist_info, _ps=is_pyside_tree: (
+                    f.suffix.lower() in (".pyc", ".pyo", ".pdb")
+                    or _is_log_file(f)
+                    or (_di and f.name in DIST_INFO_SKIP_FILES)
+                    or (_ps and (f.suffix.lower() == ".pyi" or f.name.lower() in PYSIDE6_SKIP_EXES))
                 ),
             )
 
@@ -745,7 +1105,7 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     )
     p.write_text(txt, encoding="utf-8", newline="\n")
 
-    # 4. stronghold_maa/agent/onnx_brain.py
+    # 4. stronghold_maa/agent/onnx_brain.py 与 alphaark_policy.py
     p = stage_root / "stronghold_maa" / "agent" / "onnx_brain.py"
     txt = p.read_text(encoding="utf-8")
     txt = _replace_once(
@@ -755,6 +1115,17 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         "onnx_brain.py 清除 5090 备注",
     )
     p.write_text(txt, encoding="utf-8", newline="\n")
+
+    p_aa = stage_root / "stronghold_maa" / "agent" / "alphaark_policy.py"
+    txt_aa = p_aa.read_text(encoding="utf-8")
+    if "（5090 256 局 " in txt_aa:
+        txt_aa = _replace_once(
+            txt_aa,
+            "（5090 256 局 ",
+            "（离线 256 局 ",
+            "alphaark_policy.py 清除 5090 备注",
+        )
+        p_aa.write_text(txt_aa, encoding="utf-8", newline="\n")
 
     # 5. stronghold_maa/agent/vision.py（清理社区参考注释以达到最高匿名度）
     p = stage_root / "stronghold_maa" / "agent" / "vision.py"
@@ -776,6 +1147,23 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     # 6. stronghold_maa/web_ui.py（禁用旧 models/coop 路径 + 移除远端同步 + 默认模型回退 + 端口冲突自动切换）
     p = stage_root / "stronghold_maa" / "web_ui.py"
     txt = p.read_text(encoding="utf-8")
+    if "5090 256 局配对盲测：" in txt:
+        txt = _replace_once(
+            txt,
+            "5090 256 局配对盲测：",
+            "256 局配对盲测：",
+            "web_ui.py 清除稳态版描述中的 5090 字样",
+        )
+
+    # Source checkouts include the public URL. Portable builds keep the anonymous free-use notice.
+    txt = _replace_once(
+        txt,
+        '项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases',
+        ('PR16 本地验收版，请用随附的 .sha256 文件核对压缩包。'
+         if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file()
+         else '请对照项目发布页核验下载包的 SHA-256。'),
+        "web_ui.py 便携版保留免费提示并去除账号",
+    )
 
     # 6a. 清空旧联机模型目录常量（兼容已清空或非空两种源码态）
     coop_cat_re = re.compile(
@@ -1075,6 +1463,37 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
     (stage_root / "使用说明.md").write_text(readme, encoding="utf-8", newline="\n")
 
 
+# Keep editable sources beside the generated workbench files. Do not copy
+# node_modules, development settings, local builds or other unlisted files.
+_FRONTEND_SOURCE = (
+    "README.md", "package.json", "package-lock.json", "tsconfig.json", "vite.config.mjs",
+    "src/Icon.vue", "src/LogConsole.vue", "src/LogLine.vue", "src/SessionStatus.vue",
+    "src/index.ts", "src/logs.ts", "src/status.ts", "src/store.ts", "src/workbench.css",
+    "tests/logs.test.mjs",
+)
+
+
+def _stage_licenses_and_sources(repo_root: Path, stage_root: Path) -> None:
+    """在各版本说明生成后，统一附上许可、署名和作战台源码。"""
+    for name in ("LICENSE", "NOTICE.md", "LICENSES/GPL-3.0.txt"):
+        _copy_file(repo_root / name, stage_root / name)
+    frontend = Path("stronghold_maa/frontend")
+    for name in _FRONTEND_SOURCE:
+        _copy_file(repo_root / frontend / name, stage_root / frontend / name)
+
+    with (stage_root / "使用说明.md").open("a", encoding="utf-8", newline="\n") as guide:
+        guide.write(
+            "\n## 许可与源码\n\n"
+            "本工具免费提供，无需付费激活。项目原创代码采用 [AGPL-3.0-only](LICENSE)。"
+            "上游 GPL 代码保留[原许可](LICENSES/GPL-3.0.txt)。"
+            "AlphaArk 原版模型权重和评测报告另受 CC BY-NC 4.0 限制，未经授权不得商用。"
+            "详见[许可与署名](NOTICE.md)。\n\n"
+            "程序目录内含 Python 源码。可编辑的网页组件和构建步骤见"
+            "[作战台前端](stronghold_maa/frontend/README.md)。"
+            "分发可执行文件时须按适用许可提供该版本的对应源码和必要的构建脚本。\n"
+        )
+
+
 def _pack_zip_and_sha256(stage_parent: Path, out_zip: Path, package: str = PACKAGE_DIR_NAME) -> tuple[int, str]:
     print(f"[5/5] 正在压缩生成便携包：{out_zip.name} ...", flush=True)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -1097,7 +1516,7 @@ def _pack_zip_and_sha256(stage_parent: Path, out_zip: Path, package: str = PACKA
             zf.writestr(zi, b"")
 
         for item in sorted(pkg_dir.rglob("*")):
-            if item.is_dir():
+            if item.is_dir() or _is_log_file(item):
                 continue
             arcname = item.relative_to(stage_parent).as_posix()
             ext = item.suffix.lower()
@@ -1131,13 +1550,21 @@ def _pack_zip_and_sha256(stage_parent: Path, out_zip: Path, package: str = PACKA
     return file_count, digest
 
 
-def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[str, int]:
-    """对最终压缩包执行全量文件名、文本内容、元数据与 ONNX 二进制隐私审计。"""
+def audit_release_zip(
+    zip_path: Path,
+    package: str = PACKAGE_DIR_NAME,
+    *,
+    allow_desktop: bool = False,
+) -> dict[str, int]:
+    """对最终压缩包执行全量文件名、文本内容、元数据与二进制隐私审计。"""
     print(f"[审计] 正在全量扫描压缩包隐私与安全红线：{zip_path.name} ...", flush=True)
     violations: list[str] = []
     scanned_text = 0
     scanned_onnx = 0
     total_entries = 0
+    forbidden_tokens = tuple(
+        tok for tok in FORBIDDEN_PATH_TOKENS if not (allow_desktop and tok == "desktop_app.py")
+    )
 
     with zipfile.ZipFile(zip_path, mode="r") as zf:
         if zf.comment:
@@ -1152,7 +1579,7 @@ def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[s
                 violations.append(f"顶层目录不规范：{name}")
             if info.date_time != NEUTRAL_ZIP_TIME:
                 violations.append(f"时间戳未规范化：{name} -> {info.date_time}")
-            for tok in FORBIDDEN_PATH_TOKENS:
+            for tok in forbidden_tokens:
                 if tok in low:
                     violations.append(f"命中禁用路径 [{tok}]：{name}")
             if "/stronghold_maa/debug/" in low and not name.endswith("/"):
@@ -1161,11 +1588,14 @@ def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[s
             if name.endswith("/"):
                 continue
 
+            if _is_log_file(name):
+                violations.append(f"命中禁用日志文件 [.log]：{name}")
+
             suffix = Path(name).suffix.lower()
             is_dist_meta = ".dist-info/" in name
 
             # 2. 文本与元数据内容红线检查
-            if suffix in TEXT_AUDIT_EXTS or is_dist_meta:
+            if suffix in TEXT_AUDIT_EXTS or is_dist_meta or Path(name).name == "LICENSE":
                 scanned_text += 1
                 raw = zf.read(info)
                 txt = raw.decode("utf-8", errors="ignore")
@@ -1179,7 +1609,7 @@ def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[s
                         # 5090.4 DPS value and the original relative upstream reference.
                         # A single changed byte or another path must fail the usual checks.
                         public_hashes: dict[tuple[str, str], str] = {}
-                        for aa_model_dir in ("alphaark", "alphaark_bloodwolf", "alphaark_damaztic"):
+                        for aa_model_dir in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic"):
                             source = f"{package}/stronghold_maa/models/{aa_model_dir}/training/econ/versions/v3_1_1/"
                             public_hashes[(source + "cycle_dps2.json", "private_gpu_host")] = (
                                 "b76fa6364b5332274355510998608b74a150ab8c796052e214324113a71e0e80"
@@ -1193,13 +1623,13 @@ def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[s
                         snippet = txt[max(0, m.start() - 25): m.end() + 25].replace("\n", " ")
                         violations.append(f"文本命中 [{rule_name}] {name}: ...{snippet}...")
 
-            # 3. ONNX 模型二进制隐私抽检
-            if suffix == ".onnx":
+            # 3. ONNX 模型与原生抓包器二进制隐私抽检
+            if suffix == ".onnx" or name.lower().endswith("/stronghold_cap.exe"):
                 scanned_onnx += 1
                 raw = zf.read(info)
                 for needle in FORBIDDEN_ONNX_BYTES:
                     if needle in raw:
-                        violations.append(f"ONNX 二进制命中敏感串 {needle!r}：{name}")
+                        violations.append(f"二进制命中敏感串 {needle!r}：{name}")
 
     if violations:
         print(f"[审计失败] 共发现 {len(violations)} 处隐私/安全违规：", file=sys.stderr, flush=True)
@@ -1211,7 +1641,7 @@ def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[s
 
     print(
         f"[审计通过] 条目总数={total_entries} | 文本/元数据扫描={scanned_text} | "
-        f"ONNX 二进制扫描={scanned_onnx} | 违规=0",
+        f"二进制扫描={scanned_onnx} | 违规=0",
         flush=True,
     )
     return {
@@ -1223,7 +1653,7 @@ def audit_release_zip(zip_path: Path, package: str = PACKAGE_DIR_NAME) -> dict[s
 
 def main(argv: list[str] | None = None) -> int:
     repo_root = Path(__file__).resolve().parents[2]
-    parser = argparse.ArgumentParser(description="构建匿名脱敏的单人实机便携压缩包")
+    parser = argparse.ArgumentParser(description="构建匿名脱敏的实机便携压缩包")
     parser.add_argument(
         "--out-zip",
         type=Path,
@@ -1234,13 +1664,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-audit", action="store_true", help="跳过隐私审计（不推荐）")
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
-    parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的完整便携包")
+    parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
+    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3.1 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
+    parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
     args = parser.parse_args(argv)
+    if args.local_node and (not args.full_experience or not args.out_zip):
+        parser.error("--local-node 仅用于 --full-experience 并需显式指定 --out-zip")
 
-    if args.complete and args.alphaark:
-        raise SystemExit("--complete 与 --alphaark 不能同时指定")
+    mode_flags = sum(bool(x) for x in (args.complete, args.alphaark, args.full_experience))
+    if mode_flags > 1:
+        raise SystemExit("--full-experience、--complete 与 --alphaark 不能同时指定")
 
-    if args.complete:
+    if args.full_experience:
+        package = FULL_EXPERIENCE_DIR
+        default_zip = FULL_EXPERIENCE_ZIP
+    elif args.complete:
         package = COMPLETE_DIR
         default_zip = COMPLETE_ZIP
     elif args.alphaark:
@@ -1251,7 +1689,7 @@ def main(argv: list[str] | None = None) -> int:
         default_zip = DEFAULT_ZIP_NAME
     out_zip = (args.out_zip or repo_root / "dist" / default_zip).resolve()
     if args.audit_only:
-        audit_release_zip(out_zip, package)
+        audit_release_zip(out_zip, package, allow_desktop=bool(args.full_experience))
         size_mb = out_zip.stat().st_size / (1024 * 1024)
         sha_path = out_zip.with_name(out_zip.name + ".sha256")
         digest = sha_path.read_text(encoding="utf-8").strip() if sha_path.is_file() else "(未生成)"
@@ -1262,17 +1700,27 @@ def main(argv: list[str] | None = None) -> int:
     stage_root.mkdir(parents=True, exist_ok=True)
 
     try:
-        _stage_project_files(repo_root, stage_root, alphaark=args.alphaark, complete=args.complete)
-        _stage_portable_python(stage_root)
-        _sanitize_staged_files(stage_root, keep_coop=args.complete)
+        _stage_project_files(
+            repo_root,
+            stage_root,
+            alphaark=args.alphaark,
+            complete=args.complete,
+            full_experience=args.full_experience,
+            local_node=args.local_node,
+        )
+        _stage_portable_python(stage_root, include_pyside6=bool(args.full_experience))
+        _sanitize_staged_files(stage_root, keep_coop=bool(args.complete or args.full_experience))
         _write_launchers_and_docs(stage_root)
-        if args.complete:
+        if args.full_experience:
+            _customize_full_experience(stage_root)
+        elif args.complete:
             _customize_complete(stage_root)
         elif args.alphaark:
             _customize_alphaark(stage_root)
+        _stage_licenses_and_sources(repo_root, stage_root)
         file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
         if not args.skip_audit:
-            audit_release_zip(out_zip, package)
+            audit_release_zip(out_zip, package, allow_desktop=bool(args.full_experience))
         size_mb = out_zip.stat().st_size / (1024 * 1024)
         print(
             f"\n[构建完成] {out_zip}\n"

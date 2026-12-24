@@ -115,28 +115,35 @@ def test_t2_f1_05_corrupt_zero_byte_onnx_safe_degradation(
     make_isolated_root: Callable[..., Path],
     live_server_factory: Callable[..., dict[str, Any]],
 ) -> None:
-    """T2-F1-05: 存在 0 字节损坏 .onnx 时不导致模型扫描或服务闪退，且默认启动自动跳过损坏模型选中健康模型。"""
-    corrupt_root = make_isolated_root(models_mode="corrupt", corrupt_filename="broken.onnx", corrupt_bytes=b"")
+    """T2-F1-05: 存在 0 字节损坏白名单 .onnx 时不导致模型扫描或服务闪退，且默认启动自动跳过损坏模型选中另一健康通用模型。"""
+    corrupt_name = "solo20_junge_tiny3.onnx"
+    healthy_name = "solo20_tiny3_facing.onnx"
+
+    corrupt_root = make_isolated_root(models_mode="corrupt", corrupt_filename=corrupt_name, corrupt_bytes=b"")
     srv = live_server_factory(corrupt_root)
     meta = srv["client"].get("/api/meta").json()
-    broken = next((m for m in meta["models"] if m["name"] == "broken.onnx"), None)
+    broken = next((m for m in meta["models"] if m["name"] == corrupt_name), None)
     assert broken is not None
     assert broken["obs_dim"] == 0
     assert broken["num_actions"] == 0
 
-    mixed_root = make_isolated_root(models_mode="subset", subset_models=("best.onnx",))
-    (mixed_root / "models" / "ursus_v7_2801.onnx").write_bytes(b"")
+    mixed_root = make_isolated_root(models_mode="subset", subset_models=(healthy_name,))
+    (mixed_root / "models" / corrupt_name).write_bytes(b"")
     mixed_srv = live_server_factory(mixed_root)
     mixed_cli = mixed_srv["client"]
     mixed_meta = mixed_cli.get("/api/meta").json()
-    corrupt_v7 = next((m for m in mixed_meta["models"] if m["name"] == "ursus_v7_2801.onnx"), None)
-    assert corrupt_v7 is not None and corrupt_v7["obs_dim"] == 0
+    corrupt_v8 = next((m for m in mixed_meta["models"] if m["name"] == corrupt_name), None)
+    healthy_v8 = next((m for m in mixed_meta["models"] if m["name"] == healthy_name), None)
+    assert corrupt_v8 is not None and corrupt_v8["obs_dim"] == 0 and corrupt_v8["num_actions"] == 0
+    assert healthy_v8 is not None and (healthy_v8["obs_dim"], healthy_v8["num_actions"]) == (2119, 56)
 
     start_r = mixed_cli.post("/api/start", {"mode": "check", "brain": "onnx"})
     assert start_r.status_code == 200 and start_r.json().get("ok") is True
     try:
         cfg = mixed_cli.get("/api/status").json()["config"]
-        assert cfg["model_path"] == "models/best.onnx", f"应跳过 0 字节损坏模型，实际选中: {cfg['model_path']!r}"
+        assert cfg["model_path"] == f"models/{healthy_name}", (
+            f"应跳过排序靠前的 0 字节损坏模型 {corrupt_name}，实际选中: {cfg['model_path']!r}"
+        )
     finally:
         mixed_cli.post("/api/stop")
 
@@ -182,14 +189,15 @@ def test_t2_f2_03_out_of_range_and_non_numeric_ui_scale_clamped(live_server: dic
 
 
 def test_t2_f2_04_browser_button_clicks_zero_js_console_errors(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T2-F2-04: 真实浏览器反复点击核心开关、模式与记忆折叠按钮，无任何 JS 控制台报错。"""
+    """T2-F2-04: 真实浏览器反复点击核心开关、模式与按需预览，无任何 JS 控制台报错。"""
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for("document.querySelectorAll('#avoidChips .chip').length === 10")
     for sel in (
+        "#btnViewShot",
         "#btnToggleOverlay",
         "#btnToggleOverlay",
-        "#btnToggleMem",
-        "#btnToggleMem",
+        "#dtabShadow",
+        "#utilityDock .icon-btn",
         ".mode-opt[data-mode='dry']",
         ".mode-opt[data-mode='check']",
         "#btnStop",
@@ -370,11 +378,27 @@ def test_t2_f4_04_switching_kjerag_to_kjerag2_has_no_stale_state() -> None:
 
 
 def test_t2_f4_05_mixed_v6_and_v7_models_distinguished_by_dim(live_server: dict[str, Any]) -> None:
-    """T2-F4-05: 混合存在 V6 (879/28) 与 V7 (1227/56) 模型时 inspect_model 准确区分维度。"""
+    """T2-F4-05: 默认列表仅暴露通用 V8 与支持的 AlphaArk，且真实 inspect_model 准确区分磁盘 V6 (879/28)、V7 (1227/56) 与 V8 (2119/56) 维度。"""
+    ensure_maa_import_paths()
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+
     meta = live_server["client"].get("/api/meta").json()
-    dims = {(m["obs_dim"], m["num_actions"]) for m in meta["models"] if m.get("exists")}
+    for m in meta["models"]:
+        if m.get("virtual"):
+            assert m["id"] in UNIVERSAL_ALPHAARK_IDS and (m["obs_dim"], m["num_actions"]) == (0, 0)
+        else:
+            assert m["name"] in UNIVERSAL_ONNX_FILENAMES and (m["obs_dim"], m["num_actions"]) == (2119, 56)
+
+    wctrl = live_server["controller"]
+    models_dir = live_server["root_dir"] / "models"
+    inspected = [wctrl.inspect_model(fp) for fp in sorted(models_dir.glob("*.onnx"))]
+    dims = {(m["obs_dim"], m["num_actions"]) for m in inspected if m.get("exists")}
     assert (879, 28) in dims
     assert (1227, 56) in dims
+    assert (2119, 56) in dims
+    assert all("V6" in m["arch_label"] for m in inspected if (m["obs_dim"], m["num_actions"]) == (879, 28))
+    assert all("V7" in m["arch_label"] for m in inspected if (m["obs_dim"], m["num_actions"]) == (1227, 56))
+    assert all("V8" in m["arch_label"] for m in inspected if (m["obs_dim"], m["num_actions"]) == (2119, 56))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -721,6 +745,7 @@ def test_t2_f8_02_norm_rect_boundaries_bounded_no_nan(live_server: dict[str, Any
     }
     (dbg / "ai_memory_state.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-tag').length >= 1")
     ov_html = qt_browser.eval_js("document.getElementById('shotOverlay').innerHTML")
     assert "NaN" not in ov_html
@@ -758,6 +783,7 @@ def test_t2_f8_03_29_simultaneous_items_render_cleanly(live_server: dict[str, An
     }
     (dbg / "ai_memory_state.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-tag').length === 29", timeout_sec=8.0)
 
 
@@ -777,6 +803,7 @@ def test_t2_f8_04_toggle_overlay_clears_and_restores(live_server: dict[str, Any]
     }
     (dbg / "ai_memory_state.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
     assert qt_browser.open(live_server["base_url"] + "/")
+    assert qt_browser.click("#btnViewShot")
     qt_browser.wait_for("document.querySelectorAll('#shotOverlay .ar-tag').length >= 1")
     qt_browser.click("#btnToggleOverlay")
     assert qt_browser.eval_js("document.querySelectorAll('#shotOverlay .ar-tag').length") == 0

@@ -365,6 +365,11 @@ class NativeMaaActions:
             self.click(self.geo.open_or_close_shop_btn(self.w, self.h, self.k), "展开商店")
             self._sleep(360)
 
+    def ensure_shop_closed(self, shop_expanded: bool) -> None:
+        if shop_expanded:
+            self.click(self.geo.open_or_close_shop_btn(self.w, self.h, self.k), "收起商店")
+            self._sleep(420)
+
     def select_shop_card(
         self,
         slot: int,
@@ -415,13 +420,21 @@ class NativeMaaActions:
         shop_expanded: bool,
         card_name: str = "",
         tap_point: tuple[int, int] | None = None,
+        confirm_point: tuple[int, int] | None = None,
+        confirm_wait_ms: int | None = None,
     ) -> None:
-        """无视觉回调的动作序列。实机采购通过 select_shop_card 分两步核实。"""
+        """无视觉回调的动作序列。支持显式指定二次确认按钮坐标（默认退化为双击原位）。"""
         pt = self.select_shop_card(slot, shop_expanded=shop_expanded, card_name=card_name, tap_point=tap_point)
         if pt is None:
             return
-        self._sleep(self.timings.double_click_interval_ms)
-        self.click(pt, f"确认购买卡位{slot}:{card_name}")
+        wait_ms = (
+            int(confirm_wait_ms)
+            if confirm_wait_ms is not None
+            else (max(self.timings.double_click_interval_ms, 180) if confirm_point is not None else self.timings.double_click_interval_ms)
+        )
+        self._sleep(wait_ms)
+        c_pt = PixelPoint(*confirm_point) if confirm_point is not None else pt
+        self.click(c_pt, f"确认购买卡位{slot}:{card_name}")
         self._sleep(self.timings.post_buy_wait_ms)
 
     def upgrade_shop(
@@ -685,7 +698,7 @@ class NativeMaaActions:
         target = self.geo.deploy_drag_target(to_col, to_row, self.w, self.h, shop_expanded=shop_expanded)
         via = None
         dist = ((target.x - origin.x) ** 2 + (target.y - origin.y) ** 2) ** 0.5
-        if shop_expanded and dist < max(36.0, self.h * 0.06):
+        if (shop_expanded or (from_col == to_col and from_row == to_row)) and dist < max(36.0, self.h * 0.06):
             # 展开态 (col, row) 与收起态 (col, row-1) 像素几乎重合（如首领战 (2,1)->(2,0) 仅 2px），
             # 直接插值达不到 Unity 拖拽阈值、不会收起商店而误触详情栏。先绕行触发拖拽收起商店，再落回目标格心。
             detour_dy = max(48, int(round(self.h * 0.09)))
@@ -702,6 +715,34 @@ class NativeMaaActions:
             via=via,
         )
         self._sleep(260)
+
+    def reposition_board_unit(
+        self,
+        from_col: int,
+        from_row: int,
+        to_col: int,
+        to_row: int,
+        facing: str,
+        *,
+        shop_expanded: bool,
+        unit_name: str = "",
+    ) -> None:
+        """棋盘换格或原地改朝向：先带绕行拖至目标格心弹出四方向轮盘，再原地沿 2.5D 方向滑出锁定朝向。"""
+        self.move_board_unit(
+            from_col,
+            from_row,
+            to_col,
+            to_row,
+            shop_expanded=shop_expanded,
+            unit_name=unit_name,
+        )
+        target, aim_end = self.geo.facing_aim_segment(to_col, to_row, facing, self.w, self.h)
+        self.aim_on_tile(
+            target,
+            aim_end,
+            label=f"换位定朝向:{unit_name}({to_col},{to_row})->{facing}",
+        )
+        self._sleep(240)
 
     def sell_board_unit(
         self,

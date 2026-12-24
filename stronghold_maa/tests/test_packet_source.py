@@ -168,7 +168,8 @@ for line in sys.stdin:
     cmd = msg.get("cmd")
     if cmd == "start":
         print(json.dumps({"type": "status", "status": "running"}), flush=True)
-        print(json.dumps({"type": "snapshot", "seq": 1, "phase": "prep", "gold": 12}), flush=True)
+        print(json.dumps({"type": "snapshot", "seq": 1, "phase": "prep", "gold": 12, "lifecyclePhase": "playing",
+                          "lastFrameAtEpochMs": time.time_ns() // 1_000_000, "lastFrameAgeMs": 0}), flush=True)
     elif cmd == "ping":
         print(json.dumps({"type": "pong"}), flush=True)
     elif cmd == "quit":
@@ -209,9 +210,9 @@ class TestVisionModeZeroChange:
         ctrl = StrongholdAgentController(preview_path=tmp_path / "p.png", state_path=tmp_path / "s.json")
         try:
             assert ctrl.info_source == "vision"
-            assert ctrl._packet_bridge is None
+            assert ctrl._node_packet_bridge is None
             assert ctrl.configure_info_source({}) == "vision"
-            assert ctrl._packet_bridge is None
+            assert ctrl._node_packet_bridge is None
 
             sentinel = SimpleNamespace(money=42, is_rest_phase=True)
             calls = []
@@ -223,7 +224,7 @@ class TestVisionModeZeroChange:
             out = ctrl.read_live_state("ctx", img, read_shop=False, k=0.9, theme="classic", controls_only=True)
             assert out is sentinel
             assert calls == [("ctx", img, False, 0.9, "classic", True, True)]
-            assert ctrl._packet_bridge is None
+            assert ctrl._node_packet_bridge is None
             assert not ctrl._packet_in_rest_fresh()
         finally:
             ctrl.close_packet_bridge()
@@ -235,7 +236,7 @@ class TestVisionModeZeroChange:
             ctrl.info_source = "auto"
             sentinel = SimpleNamespace(money=7)
             ctrl.vision = SimpleNamespace(read_state=lambda *a, **kw: sentinel)
-            ctrl._packet_bridge = None
+            ctrl._node_packet_bridge = None
             assert ctrl.read_live_state("ctx", None) is sentinel
         finally:
             ctrl.close_packet_bridge()
@@ -245,7 +246,7 @@ def test_real_sidecar_replay_with_reference_fixtures_if_available():
     node = find_node_executable(None)
     sidecar_dir = _MAA_ROOT / "packet_sidecar"
     bundle = sidecar_dir / "dist" / "sidecar.cjs"
-    ref_root = Path(os.environ.get("STRONGHOLD_REF_ROOT", "D:/arknights-live-ref"))
+    ref_root = Path(os.environ.get("STRONGHOLD_REF_ROOT") or _MAA_ROOT.parent / "third_party" / "arknights-live")
     fixture = ref_root / "scripts" / "fixtures" / "records" / "fixture-v3_1_1-multi-full.jsonl"
     if not node or not bundle.is_file() or not fixture.is_file():
         pytest.skip("本机缺少 node/sidecar bundle 或参考仓回放样本")
@@ -277,22 +278,22 @@ def test_packet_fresh_snapshot_rejects_heartbeat_only_empty_shell():
             return self._snap
 
     shell = {"phase": "idle", "round": 0, "gold": None, "term": None}
-    core._packet_bridge = _Bridge(shell)
+    core._node_packet_bridge = _Bridge(shell)
     assert core._packet_fresh_snapshot() is None
 
     # 有部分字段但缺金币/等级（服务端尚未推 302 全量），同样回退视觉
     partial = {"phase": "prep", "round": 3, "gold": None, "term": 1}
-    core._packet_bridge = _Bridge(partial)
+    core._node_packet_bridge = _Bridge(partial)
     assert core._packet_fresh_snapshot() is None
 
     # 全量同步后的快照正常接管
     full = {"phase": "prep", "round": 3, "gold": 6, "term": 1}
-    core._packet_bridge = _Bridge(full)
+    core._node_packet_bridge = _Bridge(full)
     assert core._packet_fresh_snapshot() is not None
 
     # 整备强校验
     battle_snap = {"phase": "battle", "round": 3, "gold": 0, "term": 1}
-    core._packet_bridge = _Bridge(battle_snap)
+    core._node_packet_bridge = _Bridge(battle_snap)
     assert core._packet_fresh_snapshot(st_need_prep=True) is None
 
 
@@ -365,7 +366,7 @@ def test_packet_scan_bench_slots_and_operator_lookup_match_geometry():
         def get_fresh_snapshot(self, max_age_sec=3.5):
             return snap
 
-    core._packet_bridge = _Bridge()
+    core._node_packet_bridge = _Bridge()
     core.vision = SimpleNamespace(detect_occupied_bench_slots=lambda *a, **k: [0, 8])
     assert core._scan_bench_slots_safe(None) == [8, 9]
     assert core._packet_bench_slots() == {8, 9}
@@ -406,7 +407,7 @@ def test_self_heal_packet_branch_syncs_bench_ledger_into_brain(tmp_path):
         def get_fresh_snapshot(self, max_age_sec=3.5):
             return snap
 
-    core._packet_bridge = _Bridge()
+    core._node_packet_bridge = _Bridge()
     applied = []
     brain = SimpleNamespace(
         env=SimpleNamespace(catalog=SimpleNamespace(
@@ -452,7 +453,7 @@ def test_packet_read_live_state_keeps_ready_button_ocr_text_and_is_ready(tmp_pat
         def get_fresh_snapshot(self, max_age_sec=3.5):
             return _make_snapshot()
 
-    core._packet_bridge = _Bridge()
+    core._node_packet_bridge = _Bridge()
     core.vision = SimpleNamespace(
         geo=SimpleNamespace(update_viewport_from_image=lambda *a, **k: None),
         read_state=lambda *a, **k: LiveScreenState(width=1280, height=720, raw_ready="准备", refresh_cost=0, free_refreshes=0),
@@ -504,7 +505,7 @@ def test_packet_equip_bag_slot_mirror_and_confirm_without_detail_tap(tmp_path):
         def get_fresh_snapshot(self, max_age_sec=3.5):
             return snap
 
-    core._packet_bridge = _Bridge()
+    core._node_packet_bridge = _Bridge()
     turn = object.__new__(AlphaArkTurn)
     turn.owner = core
     turn.context = None

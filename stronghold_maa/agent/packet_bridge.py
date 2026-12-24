@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -51,6 +52,55 @@ def find_node_executable(configured: str | None = None) -> str | None:
     return None
 
 
+NODE_BACKENDS = {"live://auto": "auto", "live://etw": "etw", "live://npcap": "npcap"}
+
+
+def node_backend(source: str) -> str:
+    """Only route an explicit live preset to Node. File and custom sources remain native."""
+    source = str(source or "").strip().lower()
+    if source in ("", "auto"):
+        return "auto"
+    if source not in NODE_BACKENDS:
+        raise ValueError("Node.js 仅支持自动、ETW 和 Npcap 实机源。离线回放或自定义地址请使用原生后端。")
+    return NODE_BACKENDS[source]
+
+
+def probe_node_sidecar(*, sidecar_dir: Path | None = None, ref_root: str | Path | None = None) -> dict[str, Any]:
+    """File-only probe. Scanning a settings panel must not spawn the runtime or elevate."""
+    bridge = PacketBridge(sidecar_dir=sidecar_dir, ref_root=ref_root)
+    missing = []
+    if not bridge.node_path:
+        missing.append("Node.js 20+")
+    if not bridge.script_path.is_file():
+        missing.append("dist/sidecar.cjs")
+    if not Path(bridge.capturer_path).is_file():
+        missing.append("bin/ak-cap.exe")
+    if not (bridge.ref_root / "data" / "chess-id-map.zh_CN.json").is_file():
+        missing.append("参考数据 data/")
+    return {"available": not missing, "missing": missing,
+            "message": "缺少 " + "、".join(missing) if missing else "组件齐全，启动时检查 Node.js 版本"}
+
+
+def _configure_npcap_launch(opts: dict[str, Any]) -> None:
+    if opts.get("backend") != "npcap":
+        return
+    from agent.packet_capture import npcap_allows_standard_access, probe_live_capture_environment
+
+    if not opts.get("elevated") and npcap_allows_standard_access():
+        opts["npcapDirect"] = True
+    if opts.get("iface") or opts.get("ifIndex"):
+        return
+    # The native probe already ranks interfaces by egress and link state.
+    try:
+        adapters = probe_live_capture_environment().get("adapters", [])
+        for item in adapters:
+            if item.get("backend") == "npcap" and item.get("up") and not item.get("virtual") and item.get("name"):
+                opts["iface"] = item["name"]
+                break
+    except (OSError, ValueError, RuntimeError):
+        pass  # Let the upstream selector try if the optional interface probe failed.
+
+
 class PacketBridge:
     """sidecar 子进程管理器。后台线程读取快照，主线程调用 get_fresh_snapshot。"""
 
@@ -67,10 +117,9 @@ class PacketBridge:
         elevated: bool | None = None,
         extra_options: dict[str, Any] | None = None,
     ) -> None:
-        repo_root = Path(__file__).resolve().parents[2]
-        self.sidecar_dir = Path(sidecar_dir) if sidecar_dir else (repo_root / "stronghold_maa" / "packet_sidecar")
+        self.sidecar_dir = (Path(sidecar_dir) if sidecar_dir else Path(__file__).resolve().parents[1] / "packet_sidecar").resolve()
         self.script_path = self.sidecar_dir / "dist" / "sidecar.cjs"
-        self.ref_root = Path(ref_root) if ref_root else Path(os.environ.get("STRONGHOLD_REF_ROOT", r"D:\arknights-live-ref"))
+        self.ref_root = Path(ref_root or os.environ.get("STRONGHOLD_REF_ROOT") or self.sidecar_dir).resolve()
         self.capturer_path = capturer_path or str(self.sidecar_dir / "bin" / "ak-cap.exe")
         self.node_path = find_node_executable(node_path)
         self.backend = backend
@@ -100,7 +149,7 @@ class PacketBridge:
         self._stderr_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._latest_snapshot: dict[str, Any] | None = None
-        self._latest_monotonic: float = 0.0
+        self._latest_monotonic: float | None = None
         self._running = False
         self._last_error = ""
         self._start_error = ""
@@ -111,6 +160,11 @@ class PacketBridge:
     @property
     def is_process_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running and self.is_process_alive
 
     @property
     def last_error(self) -> str:
@@ -128,6 +182,8 @@ class PacketBridge:
         with self._lock:
             if self._running and self.is_process_alive:
                 return True
+        if self.is_process_alive:
+            self.stop(timeout_sec=2.0)
         if not self.node_path:
             with self._lock:
                 self._last_error = "未找到 Node.js 运行时（请安装 Node 或配置 STRONGHOLD_NODE_PATH）"
@@ -160,7 +216,7 @@ class PacketBridge:
             return False
 
         self._latest_snapshot = None
-        self._latest_monotonic = 0.0
+        self._latest_monotonic = None
         self._running = False
         self._reader_thread = threading.Thread(target=self._read_stdout_loop, args=(self._proc,), name="packet-sidecar-stdout", daemon=True)
         self._stderr_thread = threading.Thread(target=self._read_stderr_loop, args=(self._proc,), name="packet-sidecar-stderr", daemon=True)
@@ -180,6 +236,7 @@ class PacketBridge:
         if self.elevated is not None:
             opts["elevated"] = self.elevated
         opts.update(self.extra_options)
+        _configure_npcap_launch(opts)
         if not self._send({"cmd": "start", "options": opts}):
             self.stop()
             return False
@@ -239,15 +296,18 @@ class PacketBridge:
                     continue
                 t = obj.get("type")
                 with self._lock:
+                    if self._proc is not proc:
+                        return
                     if t == "snapshot":
-                        self._latest_snapshot = obj
-                        self._latest_monotonic = time.monotonic()
+                        self._accept_snapshot(obj)
                     elif t == "status":
                         if obj.get("status") == "running":
                             self._running = True
                         elif obj.get("status") == "stopped":
                             self._running = False
+                            self._invalidate()
                     elif t == "error":
+                        self._invalidate()
                         msg = f"{obj.get('context') or ''}: {obj.get('message') or ''}".strip(": ")
                         self._last_error = msg
                         if obj.get("context") == "start":
@@ -258,6 +318,11 @@ class PacketBridge:
                             self._last_logs.pop(0)
         except (ValueError, OSError):
             pass
+        finally:
+            with self._lock:
+                if self._proc is proc:
+                    self._running = False
+                    self._invalidate()
 
     def _read_stderr_loop(self, proc: subprocess.Popen[str]) -> None:
         if proc is None or proc.stderr is None:
@@ -273,15 +338,44 @@ class PacketBridge:
         except (ValueError, OSError):
             pass
 
+    def _invalidate(self) -> None:
+        self._latest_snapshot = None
+        self._latest_monotonic = None
+
+    def _accept_snapshot(self, obj: dict[str, Any]) -> None:
+        # Called under _lock. Heartbeats repeat the last frame even after the game stops.
+        if not self._running or obj.get("lifecyclePhase") != "playing":
+            self._invalidate()
+            return
+        stamp = obj.get("lastFrameAtEpochMs")
+        frame_age = obj.get("lastFrameAgeMs")
+        if (type(stamp) is not int or stamp <= 0
+                or type(frame_age) is not int or frame_age < 0 or frame_age > 86_400_000):
+            self._invalidate()
+            return
+        now_ms = time.time_ns() // 1_000_000
+        if stamp > now_ms + 1000 or stamp < now_ms - 86_400_000:
+            self._invalidate()
+            return
+        received = time.monotonic()
+        origin = received - max(frame_age, now_ms - stamp) / 1000.0
+        if self._latest_snapshot is not None and self._latest_monotonic is not None:
+            prev = self._latest_snapshot["lastFrameAtEpochMs"]
+            if stamp < prev:
+                return
+            if stamp == prev:
+                origin = min(origin, self._latest_monotonic)
+        self._latest_monotonic = origin
+        self._latest_snapshot = obj
+
     def get_fresh_snapshot(self, max_age_sec: float = 3.0) -> dict[str, Any] | None:
-        """返回在本机 monotonic 时钟下 age <= max_age_sec 的最新快照；过期或进程死亡返回 None。"""
+        """Expire by actual frame time including transport lag, independently of heartbeat rate."""
         with self._lock:
-            if self._proc is not None and self._proc.poll() is not None:
+            if not self._running or not self.is_process_alive or self._latest_monotonic is None:
                 return None
-            if self._latest_snapshot is None or not self._latest_monotonic:
+            if not math.isfinite(max_age_sec) or max_age_sec <= 0:
                 return None
-            age = time.monotonic() - self._latest_monotonic
-            if age > max_age_sec:
+            if time.monotonic() - self._latest_monotonic > max_age_sec:
                 return None
             return self._latest_snapshot
 
@@ -290,13 +384,17 @@ class PacketBridge:
             return list(self._stderr_lines[-n:])
 
     def _cleanup_proc_only(self) -> None:
-        self._running = False
-        self._proc = None
+        with self._lock:
+            self._running = False
+            self._invalidate()
+            self._proc = None
 
     def stop(self, timeout_sec: float = 12.0) -> None:
         """优雅停抓包并回收 sidecar 子进程（内部会写 stop-file 让 ak-cap 自停）。"""
-        proc = self._proc
-        self._running = False
+        with self._lock:
+            proc = self._proc
+            self._running = False
+            self._invalidate()
         if proc is None:
             return
         try:
@@ -318,7 +416,17 @@ class PacketBridge:
                             proc.wait(timeout=3.0)
                         except subprocess.TimeoutExpired:
                             proc.kill()
+                            proc.wait(timeout=2.0)
         except Exception:
             pass
         finally:
-            self._proc = None
+            self._cleanup_proc_only()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            for thread in (self._reader_thread, self._stderr_thread):
+                if thread is not None and thread is not threading.current_thread():
+                    thread.join(timeout=1.0)

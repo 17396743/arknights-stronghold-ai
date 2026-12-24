@@ -28,6 +28,11 @@ import numpy as np
 
 from . import classic_shop
 from .geometry import BoardHomography, BoardSampling, PixelPoint, PixelRect, StrongholdGeometry
+from .strategy_catalog import (
+    build_strategy_alias_map,
+    load_strategy_catalog,
+    normalize_strategy_ocr_text,
+)
 
 
 @dataclass
@@ -216,6 +221,7 @@ class LiveScreenState:
     freeze_button_center: tuple[int, int] | None = None
     shop_capacity: int | None = None  # 实测商品栏总格数，包含已售和刚解锁的空槽
     classic_ui_scale: float | None = None  # 仅在实测经典面板三边匹配时提供
+    vision_fallback: bool = False  # 本帧已回退识图，不适用抓包的临时扣款规则
 
 
 LiveRestState = LiveScreenState
@@ -271,16 +277,15 @@ OCR_DIGIT_CORRECTIONS: dict[str, str] = {
 }
 
 
-ACTIVE_STRATEGY_LABELS: dict[str, str] = {
-    "band_closeout": "打包速递(拜松)",
-}
-
-
 def _clean_text(text: str) -> str:
     for wrong, right in OCR_TEXT_CORRECTIONS.items():
         if wrong in text:
             text = text.replace(wrong, right)
-    return re.sub(r"[\s·•\-_—:：,，。!！?？'\"【】\[\]()（）<>《》「」『』]+", "", text).strip()
+    return re.sub(
+        r"[\s\u00b7\u2022\u30fb\-_\u2014:：,，、。!！?？'\"\u201c\u201d\u2018\u2019【】\[\]()（）<>《》「」『』]+",
+        "",
+        text,
+    ).strip()
 
 
 def _clean_covenant_text(text: str) -> str:
@@ -722,29 +727,25 @@ class StrongholdVision:
         covs_raw = json.loads((data_dir / "covenants.json").read_text(encoding="utf-8")).get("covenants") or []
         self.core_covenants: list[str] = [str(c["name"]) for c in covs_raw if c.get("bondType") == "SEASON"]
         self.additional_covenants: list[str] = [str(c["name"]) for c in covs_raw if c.get("bondType") != "SEASON"]
-        # 加载全部官方开局策略名录（用于 2/3 选择策略界面精准识别候选策略卡并交给 AI 自主决策）
+        # 加载全部官方开局策略名录（复用 strategy_catalog，内置 bands.json 兜底与全量归一化别名）
+        strat_catalog_dir: Path | None = data_dir
+        if not (data_dir / "strategies.json").is_file() and not (data_dir / "bands.json").is_file():
+            if alphaark_data_dir is not None and (alphaark_data_dir / "bands.json").is_file():
+                strat_catalog_dir = alphaark_data_dir
+            else:
+                strat_catalog_dir = None
+        catalog_entries = load_strategy_catalog(strat_catalog_dir)
         self.strategies_meta: dict[str, tuple[str, str, int]] = {
-            "band_closeout": ("打包速递", "拜松", 23),
+            entry.id: (entry.name, entry.initiator, entry.hp)
+            for entry in catalog_entries
         }
-        self._strat_name_map: dict[str, str] = {
-            "打包速递": "band_closeout",
-            "拜松": "band_closeout",
-            "打包速递拜松": "band_closeout",
-        }
-        strat_file = data_dir / "strategies.json"
-        if strat_file.is_file():
-            s_raw = json.loads(strat_file.read_text(encoding="utf-8")).get("strategies") or []
-            for item in s_raw:
-                sid = str(item.get("id") or "").strip()
-                sname = str(item.get("name") or "").strip()
-                sinit = str(item.get("initiator") or "").strip()
-                shp = int(item.get("initialHp") or 25)
-                if sid and sname:
-                    self.strategies_meta[sid] = (sname, sinit, shp)
-                    self._strat_name_map[_clean_text(sname)] = sid
-                    if sinit and len(_clean_text(sinit)) >= 2:
-                        self._strat_name_map.setdefault(_clean_text(sinit), sid)
+        self._strat_name_map: dict[str, str] = build_strategy_alias_map(strat_catalog_dir)
         self._strat_clean_keys: list[str] = list(self._strat_name_map.keys())
+        self._strat_sub_keys: list[str] = sorted(
+            (k for k in self._strat_name_map if len(k) >= 3),
+            key=len,
+            reverse=True,
+        )
         self._equip_tiers: dict[str, int] = {}
         self._consume_on_equip: set[tuple[str, bool]] = set()
         eq_file = data_dir / "equipment.json"
@@ -932,20 +933,42 @@ class StrongholdVision:
             return dict(meta_map[matched[0]])
         return None
 
+    _STRAT_PREFIX_RE = re.compile(r"^(?:已选定策略|当前策略|策略发起人|发起人|策略名称|策略名)")
+
     def match_strategy_text(self, raw_text: str) -> str | None:
-        cleaned = _clean_text(raw_text)
+        text = str(raw_text or "")
+        for wrong, right in OCR_TEXT_CORRECTIONS.items():
+            if wrong in text:
+                text = text.replace(wrong, right)
+        cleaned = normalize_strategy_ocr_text(text)
         if not cleaned or len(cleaned) < 2:
             return None
         if cleaned in self._strat_name_map:
             return self._strat_name_map[cleaned]
+        stripped = self._STRAT_PREFIX_RE.sub("", cleaned)
+        if stripped and stripped != cleaned and stripped in self._strat_name_map:
+            return self._strat_name_map[stripped]
         if "打包速递" in cleaned or "拜松" in cleaned:
             return "band_closeout"
-        for key, sid in self._strat_name_map.items():
-            if len(key) >= 3 and key in cleaned:
-                return sid
-        hits = difflib.get_close_matches(cleaned, self._strat_clean_keys, n=1, cutoff=0.72)
+        for key in self._strat_sub_keys:
+            pos = cleaned.find(key)
+            if pos < 0:
+                continue
+            if key.isascii():
+                end = pos + len(key)
+                if (pos > 0 and cleaned[pos - 1].isascii() and cleaned[pos - 1].isalpha()) or (
+                    end < len(cleaned) and cleaned[end].isascii() and cleaned[end].isalpha()
+                ):
+                    continue
+            return self._strat_name_map[key]
+        probe = stripped if len(stripped) >= 2 else cleaned
+        hits = difflib.get_close_matches(probe, self._strat_clean_keys, n=1, cutoff=0.72)
         if hits:
             return self._strat_name_map[hits[0]]
+        if probe != cleaned:
+            hits = difflib.get_close_matches(cleaned, self._strat_clean_keys, n=1, cutoff=0.72)
+            if hits:
+                return self._strat_name_map[hits[0]]
         return None
 
     def find_active_strategy_confirm_point(
@@ -1076,7 +1099,26 @@ class StrongholdVision:
                     yield re.sub(r"\s+", "", b.text), b
 
         expected = "开始模拟" if start else "独立模拟"
-        hits = [box for text, box in labels(1080, 631, 186, 75) if text == expected]
+        button = sorted(labels(1080, 631, 186, 75), key=lambda item: item[1].x)
+        hits = [box for text, box in button if text == expected]
+        if any(text in {"极速模拟", "联合模拟", "联机模拟", "快速模拟"} for text, _ in button):
+            return None
+        # A second OCR pass can split the same button into adjacent boxes.
+        # Only join the exact label, on one line and inside the original ROI.
+        if not start and not hits and 2 <= len(button) <= len(expected):
+            if "".join(text for text, _ in button) != expected:
+                return None
+            parts = [b for _, b in button]
+            height = min(b.h for b in parts)
+            if height <= 0 or any(b.w <= 0 for b in parts):
+                return None
+            if max(b.cy for b in parts) - min(b.cy for b in parts) > 0.35 * height:
+                return None
+            if any(not -0.15 * height <= right.x - left.x - left.w <= 0.65 * height
+                   for left, right in zip(parts, parts[1:])):
+                return None
+            return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
+                              round(sum(b.cy for b in parts) / len(parts)))
         if len(hits) != 1:
             return None
         if start:
@@ -1399,7 +1441,7 @@ class StrongholdVision:
         return any(tok in joined for tok in ("整备区已满", "干员已满", "无法从调度中心购买"))
 
     def _load_strategy_portrait_bank(self) -> dict[str, Any] | None:
-        """懒加载 61 个官方策略 32x32 头像特征库（~120 KB .npz，单屏 16 头像批量匹配仅 ~20ms）。"""
+        """懒加载 61 个官方策略 32x32 头像特征库（约 120 KB .npz，单屏 16 头像批量匹配仅约 20ms）。"""
         if hasattr(self, "_strategy_portrait_bank"):
             return self._strategy_portrait_bank
         bank: dict[str, Any] | None = None
@@ -1574,8 +1616,8 @@ class StrongholdVision:
           1. 利用亮圆连通域自动定位当前屏可见头像的真实列/行中心与网格步长（自动兼容 UI90/UI100、宽屏、详情栏展开与任意滚动偏移）；
           2. 自动校正顶部/底部半截滚动行圆心并补全暗色头像格；
           3. 对每格执行 61 策略分通道归一化 RGB+梯度矩阵余弦匹配，单屏约 20ms 即可全量认出；
-          4. 联机启用 auto_layout=True 时自动比对收起态（x=0.45..0.945）与展开态（x=0.25..0.76）双窗口，
-             取命中完整网格数最多的一组，彻底解决联机 4 人列表右移与展开/收起切换漏列问题；
+          4. 启用 auto_layout=True 时自动比对收起态（x=0.45..0.945）与展开态（x=0.25..0.76）双窗口，
+             取命中完整网格数最多的一组，彻底解决单人/联机详情栏展开左移与收起切换漏列问题；
           5. 联机启用 detect_taken=True 时直接检出头像底部红色「已被选择」角标标记 taken=True。
         """
         img = _normalize_bgr_uint8(image)
@@ -1771,19 +1813,24 @@ class StrongholdVision:
         return None, best[1], best[2]
 
     def _match_strategy_detail_portrait(self, img: np.ndarray) -> tuple[str | None, float, float]:
-        """在右侧展开的策略详情栏大头像框中匹配策略 ID（06/08 实机真图实证中心约 (0.883w, 0.340h), r≈0.119h）。"""
+        """在右侧展开的策略详情栏大头像框中匹配策略 ID（按有效 16:9 视口锚定中心 (vx+0.883vw, vy+0.340vh), r≈0.119vh）。"""
         bank = self._load_strategy_portrait_bank()
         if not bank:
             return None, 0.0, 0.0
         h, w = img.shape[:2]
-        roi_patch = img[int(h * 0.20) : int(h * 0.48), int(w * 0.78) : int(w * 0.98)]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        y0 = max(0, min(h, int(round(vy + vh * 0.20))))
+        y1 = max(y0, min(h, int(round(vy + vh * 0.48))))
+        x0 = max(0, min(w, int(round(vx + vw * 0.78))))
+        x1 = max(x0, min(w, int(round(vx + vw * 0.98))))
+        roi_patch = img[y0:y1, x0:x1]
         if roi_patch.size == 0 or float(roi_patch.mean()) < 4.0:
             return None, 0.0, 0.0
         best: tuple[str | None, float, float] = (None, 0.0, 0.0)
-        cx0 = w * 0.883
-        cy0 = h * 0.340
+        cx0 = vx + vw * 0.883
+        cy0 = vy + vh * 0.340
         for r_scale in (0.108, 0.119):
-            sid, sc, mg = self._match_strategy_portrait_circle(img, cx0, cy0, h * r_scale, bank)
+            sid, sc, mg = self._match_strategy_portrait_circle(img, cx0, cy0, vh * r_scale, bank)
             if sid is not None and sc > best[1]:
                 best = (sid, sc, mg)
         if best[0] is not None and best[1] >= 0.74 and best[2] >= 0.12:
@@ -1799,15 +1846,26 @@ class StrongholdVision:
         点击策略头像或预选后读取右侧展开的策略详情栏与底部「确认选择」按钮：
           - 返回 (详情栏核实出的 strategy_id 或 None, 确认按钮坐标或 None, 确认按钮是否亮起可点)；
           - OCR 与右侧大头像交叉核验：两者高置信冲突时置为 None 防误确认；OCR 漏读时可用高置信头像补位；
-          - 仅将严格落在右侧详情区（x >= 0.75w）内的锁定关键词视为锁定，防止左侧策略第 4 列红标或状态文案误触发。
+          - 策略名 OCR 严格限定在右侧详情区（x >= vx + 0.72vw）且优先取标题区（y < vy + 0.58vh），
+            锁定关键词限定在右侧详情区（x >= vx + 0.75vw），防止左侧第 4 列候选项与状态文案窜入。
         """
         img = _normalize_bgr_uint8(image)
         if img is None:
             return None, None, False
         h, w = img.shape[:2]
-        roi = PixelRect(int(w * 0.64), int(h * 0.14), w - int(w * 0.64), int(h * 0.85))
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        roi_x0 = max(0, min(w - 1, int(vx + vw * 0.64)))
+        roi_y0 = max(0, min(h - 1, int(vy + vh * 0.14)))
+        roi_w = max(1, min(w - roi_x0, int(vx + vw) - roi_x0))
+        roi_h = max(1, min(h - roi_y0, int(vh * 0.85)))
+        roi = PixelRect(roi_x0, roi_y0, roi_w, roi_h)
         boxes = self._run_ocr(context, img, roi)
-        ocr_sid: str | None = None
+        detail_x_min = vx + vw * 0.72
+        lock_x_min = vx + vw * 0.75
+        title_y_max = vy + vh * 0.58
+        body_y_max = vy + vh * 0.72
+        title_sid: str | None = None
+        fallback_sid: str | None = None
         confirm_pt: tuple[int, int] | None = None
         locked_hint = False
 
@@ -1818,17 +1876,25 @@ class StrongholdVision:
             if not txt:
                 continue
             if any(k in txt for k in COOP_STRATEGY_LOCKED_TOKENS):
-                # 联机第 4 列头像可能延伸至 x≈0.74w，仅右侧详情栏内（x >= 0.75w）的锁定文案才代表当前详情策略已锁定
-                if b.cx < w * 0.75:
+                # 联机第 4 列头像可能延伸至 x≈0.74vw，仅右侧详情栏内（x >= vx + 0.75vw）的锁定文案才代表当前详情策略已锁定
+                if b.cx < lock_x_min:
                     continue
                 locked_hint = True
-            if b.cy >= h * 0.72 and re.fullmatch(r"(确认|确认选择|确定|选定|选择|开始模拟|进入模拟)", txt):
+            if b.cy >= body_y_max and re.fullmatch(r"(确认|确认选择|确定|选定|选择|开始模拟|进入模拟)", txt):
                 confirm_pt = (int(round(b.cx)), int(round(b.cy)))
                 continue
-            if ocr_sid is None and b.cy < h * 0.72:
-                sid = self.match_strategy_text(txt)
-                if sid:
-                    ocr_sid = sid
+            if b.cx >= detail_x_min and b.cy < body_y_max:
+                if b.cy < title_y_max:
+                    if title_sid is None:
+                        sid = self.match_strategy_text(txt)
+                        if sid:
+                            title_sid = sid
+                elif title_sid is None and fallback_sid is None:
+                    sid = self.match_strategy_text(txt)
+                    if sid:
+                        fallback_sid = sid
+
+        ocr_sid: str | None = title_sid or fallback_sid
 
         portrait_sid, _p_sc, _p_mg = self._match_strategy_detail_portrait(img)
         if ocr_sid and portrait_sid and ocr_sid != portrait_sid:
@@ -1843,8 +1909,8 @@ class StrongholdVision:
         if confirm_pt is not None and not locked_hint:
             cx_b, cy_b = confirm_pt
             # 检查确认按钮周边背景是否为亮青绿/高亮态（未解锁/未选定状态下按钮呈灰暗无饱和度）
-            rx0, rx1 = max(0, cx_b - int(w * 0.045)), min(w, cx_b + int(w * 0.045))
-            ry0, ry1 = max(0, cy_b - int(h * 0.03)), min(h, cy_b + int(h * 0.03))
+            rx0, rx1 = max(0, cx_b - int(vw * 0.045)), min(w, cx_b + int(vw * 0.045))
+            ry0, ry1 = max(0, cy_b - int(vh * 0.03)), min(h, cy_b + int(vh * 0.03))
             patch = img[ry0:ry1, rx0:rx1]
             if patch.size > 0:
                 b_c = patch[:, :, 0].astype(np.float32)
@@ -1885,7 +1951,7 @@ class StrongholdVision:
         识别开局「2/3选择策略」界面：
           - 先轻量扫顶部 14% 横幅，仅命中「选择策略」时再执行毫秒级 61 头像网格匹配 + OCR 兜底；
           - 联机轮次等待门控（07 原图实证）：顶部含「正在选择策略」且不含「请选择策略」，或右下按钮含「等待选择」/「等待队友」时返回 False，绝不误点；
-          - 联机双态网格自适应扫描（07/07b 展开态 + 08 收起态实证）+ 红色「已被选择」角标检测；
+          - 单人与联机均开启双态网格自适应扫描（auto_layout=True，覆盖展开态与收起态双窗口），防止详情栏已展开时漏掉左移后的前 1 至 2 列；联机同步启用红色「已被选择」角标检测；
           - 返回 (是否处于可操作选策略页, 候选策略卡列表, 确认按钮坐标或None)。
         """
         img = _normalize_bgr_uint8(image)
@@ -1944,7 +2010,7 @@ class StrongholdVision:
                 continue
             sid = self.match_strategy_text(txt)
             if sid and sid not in found_by_id:
-                sname, sinit, shp = self.strategies_meta[sid]
+                sname, sinit, shp = self.strategies_meta.get(sid, (sid, "", 25))
                 tap_y = max(int(h * 0.30), min(int(h * 0.68), int(round(b.cy))))
                 found_by_id[sid] = StrategyCandidateReading(
                     strategy_id=sid,
@@ -1960,7 +2026,7 @@ class StrongholdVision:
         portrait_cands = self.scan_strategy_grid_portraits(
             img,
             detail_expanded=detail_expanded,
-            auto_layout=bool(coop_mode),
+            auto_layout=True,
             detect_taken=bool(coop_mode),
         )
         if portrait_cands:
@@ -2224,6 +2290,46 @@ class StrongholdVision:
                 if max_run > min_width:
                     return True
         return False
+
+    def find_facing_cancel_button_fast(self, image: np.ndarray) -> tuple[int, int] | None:
+        """
+        零 OCR 检测选朝向白菱形左上角红色「X 点击取消」按钮中心像素坐标（<2ms）：
+        仅在左侧详情面板已展开时调用，用窗口密度定位纯红底块（约 80×68px@720p）与内部白色 X，
+        避免与红衣干员立绘粘连误判。返回 `(cx, cy)` 或 None。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        if w < 160 or h < 90:
+            return None
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        scale = min(vw / 1280.0, vh / 720.0)
+        x0 = vx + int(vw * 0.22)
+        x1 = vx + int(vw * 0.90)
+        y0 = vy + int(vh * 0.14)
+        y1 = vy + int(vh * 0.78)
+        if x1 - x0 < 32 or y1 - y0 < 32:
+            return None
+        roi = img[y0:y1, x0:x1]
+        b = roi[:, :, 0]
+        g = roi[:, :, 1]
+        r = roi[:, :, 2]
+        gb_max = np.maximum(g, b).astype(np.int16)
+        red = ((r >= 125) & (g <= 55) & (b <= 55) & (r.astype(np.int16) - gb_max >= 90)).astype(np.float32)
+        white = ((r >= 205) & (g >= 205) & (b >= 205)).astype(np.float32)
+        bw = max(12, int(round(80.0 * scale)))
+        bh = max(12, int(round(68.0 * scale)))
+        if bw >= roi.shape[1] or bh >= roi.shape[0]:
+            return None
+        red_mean = cv2.boxFilter(red, -1, (bw, bh), normalize=True)
+        white_mean = cv2.boxFilter(white, -1, (bw, bh), normalize=True)
+        score = np.where((red_mean >= 0.55) & (white_mean >= 0.05) & (white_mean <= 0.35), red_mean, 0.0)
+        best = float(score.max())
+        if best < 0.55:
+            return None
+        py, px = np.unravel_index(int(np.argmax(score)), score.shape)
+        return (int(x0 + px), int(y0 + py))
 
     def _read_detail_equips(
         self,
@@ -2835,7 +2941,8 @@ class StrongholdVision:
     def read_ban_screen(self, context: Any, image: np.ndarray) -> tuple[bool, set[str], set[str]]:
         """
         识别开局禁选/信息面板中本局被 Ban 的 5 个核心阵营与 5 个附加盟约：
-          - 先轻量扫描顶部 28% 标题区（避免每帧全屏 OCR 拖慢 CPU），仅命中禁选页时再扫全屏！
+          - 先轻量扫描顶部 28% 标题区（避免每帧全屏 OCR 拖慢 CPU），仅命中禁选页时再扫全屏；
+          - 严格排除联防战斗/休整局内界面（如『层数叠加已禁用』『联防开始』『回合6』），避免把玩家顶部活跃盟约条误写成 Ban 表；
           - 支持两种界面文本模式：直接列出『禁用/未启用』盟约，或列出『本局启用/可激活』5 个核心阵营并自动取补集！
         """
         img = _normalize_bgr_uint8(image)
@@ -2844,12 +2951,25 @@ class StrongholdVision:
         h, w = img.shape[:2]
         header_boxes = self._run_ocr(context, img, PixelRect(0, 0, w, max(1, int(h * 0.28))))
         header_joined = "".join(b.text.replace(" ", "") for b in header_boxes)
-        is_ban_page = any(k in header_joined for k in ("禁用盟约", "本局禁用", "盟约禁选", "本局可激活", "已禁用"))
+        non_ban_tokens = ("层数叠加", "叠加已禁用", "联防", "休整期", "休整阶段")
+        if (
+            any(tok in header_joined for tok in non_ban_tokens)
+            or ("叠加" in header_joined and "禁用" in header_joined)
+            or re.search(r"回合\s*(?:\d+|\?)", header_joined)
+        ):
+            return False, set(), set()
+        header_clean = header_joined.replace("刷新已禁用", "")
+        is_ban_page = any(k in header_clean for k in ("禁用盟约", "本局禁用", "盟约禁选", "本局可激活", "已禁用"))
         if not is_ban_page:
             return False, set(), set()
 
         boxes = self._run_ocr(context, img, PixelRect(0, 0, w, h))
         joined = "".join(b.text.replace(" ", "") for b in boxes)
+        if (
+            any(tok in joined for tok in non_ban_tokens)
+            or ("叠加" in joined and "禁用" in joined)
+        ):
+            return False, set(), set()
         joined_cov = _clean_covenant_text(joined)
 
         found_core = {c for c in self.core_covenants if c in joined or c in joined_cov}
@@ -3766,6 +3886,116 @@ class StrongholdVision:
                     return True
                 return False
         return any(self.has_shop_card_edges(img, s, k) for s in range(6))
+
+    def _hsv_box_ratio(
+        self,
+        img: np.ndarray,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        lo: tuple[int, int, int],
+        hi: tuple[int, int, int],
+    ) -> float:
+        h, w = img.shape[:2]
+        cx1 = max(0, min(w, int(x1)))
+        cy1 = max(0, min(h, int(y1)))
+        cx2 = max(0, min(w, int(x2)))
+        cy2 = max(0, min(h, int(y2)))
+        if cx2 <= cx1 or cy2 <= cy1:
+            return 0.0
+        hsv = cv2.cvtColor(img[cy1:cy2, cx1:cx2], cv2.COLOR_BGR2HSV)
+        if not hsv.size:
+            return 0.0
+        mask = cv2.inRange(hsv, lo, hi)
+        return float(cv2.countNonZero(mask)) / float(mask.size)
+
+    def has_ready_button_fast(self, image: np.ndarray, k: float = 1.0) -> bool:
+        """零 OCR 毫秒级判断右上角青绿色「准备就绪」按钮是否已实际渲染就位（战斗/切场动画期返回 False）。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return False
+        h, w = img.shape[:2]
+        if w < 64 or h < 36:
+            return False
+        s = self.geo.base_scale(w, h) * max(0.75, float(k))
+        pt = self.geo.ready_btn(w, h, k)
+        ratio = self._hsv_box_ratio(
+            img,
+            round(pt.x - 85.0 * s),
+            round(pt.y - 19.0 * s),
+            round(pt.x + 60.0 * s),
+            round(pt.y + 19.0 * s),
+            (68, 85, 85),
+            (104, 255, 255),
+        )
+        return ratio >= 0.22
+
+    def is_shop_expanded_fast(self, image: np.ndarray, k: float = 1.0) -> bool:
+        """
+        零 OCR 毫秒级判断底部商店抽屉当前是否已在屏幕上展开：
+          - 经典皮肤：检测亮黄色「刷新」或亮天蓝色「冻结」按钮（即使 0 金导致刷新变灰，冻结仍保持亮蓝）；
+          - 非经典皮肤（如可露希尔）：在右上角「准备就绪」已就位前提下结合卡位竖边对比度判定。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return False
+        h, w = img.shape[:2]
+        if w < 64 or h < 36:
+            return False
+        s = self.geo.base_scale(w, h) * max(0.75, float(k))
+        rp = self.geo.refresh_btn(w, h, k)
+        ref_yellow = self._hsv_box_ratio(
+            img,
+            round(rp.x - 92.0 * s),
+            round(rp.y - 18.0 * s),
+            round(rp.x + 46.0 * s),
+            round(rp.y + 22.0 * s),
+            (14, 100, 120),
+            (35, 255, 255),
+        )
+        if ref_yellow >= 0.30:
+            return True
+        fp = self.geo.freeze_btn(w, h, k)
+        frz_blue = self._hsv_box_ratio(
+            img,
+            round(fp.x - 92.0 * s),
+            round(fp.y - 18.0 * s),
+            round(fp.x + 46.0 * s),
+            round(fp.y + 22.0 * s),
+            (85, 85, 115),
+            (118, 255, 255),
+        )
+        if frz_blue >= 0.30:
+            return True
+        if self.has_ready_button_fast(img, k):
+            # 收起态右下角「<<展开」面板内嵌青蓝色 LEVEL 等级徽章（展开态该徽章在最左下角升级栏，右下角仅留「收起 X」），
+            # 命中即判定当前处于收起态，防止收起后下移的整备区竖框误触发卡位边缘兜底。
+            vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+            collapsed_level_teal = self._hsv_box_ratio(
+                img,
+                vx + int(round(vw * 0.85)),
+                vy + int(round(vh * 0.78)),
+                vx + int(round(vw * 0.91)),
+                vy + int(round(vh * 0.90)),
+                (80, 90, 90),
+                (105, 255, 255),
+            )
+            if collapsed_level_teal >= 0.11:
+                return False
+            # 非经典皮肤或三选一晋升页无刷新/冻结按钮时，至少命中 2 张卡位竖边才判已展开（排除单格整备地砖误触）
+            edge_hits = sum(1 for slot in range(6) if self.has_shop_card_edges(img, slot, k))
+            return edge_hits >= 2
+        return False
+
+    def is_rest_ui_ready_fast(self, image: np.ndarray, k: float = 1.0) -> tuple[bool, bool]:
+        """返回 `(右上角准备就绪按钮已就位, 底部商店抽屉已展开)`，全程零 OCR、耗时 <1ms。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return False, False
+        ready_vis = self.has_ready_button_fast(img, k)
+        shop_vis = self.is_shop_expanded_fast(img, k) if ready_vis else False
+        return ready_vis, shop_vis
 
     def _classic_battle_banner(self, img: np.ndarray) -> bool:
         """经典主题开战动画和战斗计数共用橙框，右侧耐久塔仍为青绿色。"""

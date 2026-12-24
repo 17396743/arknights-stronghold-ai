@@ -365,23 +365,8 @@
     },
     "信息来源": {
       "type": "select",
-      "default_case": "自动（抓包新鲜时优先抓包，异常回退视觉）",
+      "default_case": "纯视觉识别（原行为，不使用抓包）",
       "cases": [
-        {
-          "name": "自动（抓包新鲜时优先抓包，异常回退视觉）",
-          "pipeline_override": {
-            "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
-                "info_source": "auto"
-              }
-            },
-            "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
-                "info_source": "auto"
-              }
-            }
-          }
-        },
         {
           "name": "纯视觉识别（原行为，不使用抓包）",
           "pipeline_override": {
@@ -398,7 +383,7 @@
           }
         },
         {
-          "name": "强制优先抓包（协议不可用再回退）",
+          "name": "Node.js 抓包（实验，异常回退视觉）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
               "custom_action_param": {

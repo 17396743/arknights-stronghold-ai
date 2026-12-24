@@ -120,7 +120,7 @@ def test_stale_packet_shop_crosschecked_with_screen(monkeypatch, tmp_path):
 
 def test_zero_price_equipment_miss_never_pauses(monkeypatch, tmp_path):
     core = _make_core(tmp_path)
-    snap = _snapshot(gold=7, beq=[]) 
+    snap = _snapshot(gold=7, beq=[])
     monkeypatch.setattr(core, "_packet_fresh_snapshot", lambda **kw: snap)
     core._pause_for_verification = Mock(side_effect=AssertionError("0金未成交不应触发安全暂停"))
     card = ShopSlotReading(slot=2, name="见钱眼开玩偶", kind="equipment", price=0)

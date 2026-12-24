@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <radialGradient id="idle-bg" cx="50%" cy="42%" r="58%">
+      <stop offset="0%" stop-color="#292133"/>
+      <stop offset="68%" stop-color="#161822"/>
+      <stop offset="100%" stop-color="#0d0e13"/>
+    </radialGradient>
+    <linearGradient id="idle-hair" x1="30" y1="22" x2="98" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff7875"/>
+      <stop offset="55%" stop-color="#ff4d4f"/>
+      <stop offset="100%" stop-color="#c92a35"/>
+    </linearGradient>
+    <linearGradient id="idle-halo" x1="36" y1="10" x2="92" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff1b8"/>
+      <stop offset="50%" stop-color="#ffb84d"/>
+      <stop offset="100%" stop-color="#fa8c16"/>
+    </linearGradient>
+    <linearGradient id="idle-coat" x1="34" y1="84" x2="94" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#262b3d"/>
+      <stop offset="100%" stop-color="#141722"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="61" fill="url(#idle-bg)" stroke="#ffb84d" stroke-width="3"/>
+  <circle cx="64" cy="64" r="55.5" stroke="#ff4d4f" stroke-opacity="0.35" stroke-width="1.4" stroke-dasharray="6 4"/>
+  <!-- 光翼点缀 -->
+  <path d="M26 70 C16 62 14 48 22 42 C25 50 28 57 34 62 Z" fill="#ffb84d" fill-opacity="0.28"/>
+  <path d="M102 70 C112 62 114 48 106 42 C103 50 100 57 94 62 Z" fill="#ffb84d" fill-opacity="0.28"/>
+  <!-- 悬浮光环 -->
+  <ellipse cx="64" cy="18" rx="25" ry="6.2" stroke="url(#idle-halo)" stroke-width="4" stroke-dasharray="28 5 18 5" stroke-linecap="round"/>
+  <circle cx="38" cy="17" r="2.2" fill="#fff1b8"/>
+  <circle cx="90" cy="17" r="2.2" fill="#fff1b8"/>
+  <!-- 后发 -->
+  <path d="M28 66 C24 42 39 24 64 24 C89 24 104 42 100 66 L96 86 L32 86 Z" fill="url(#idle-hair)"/>
+  <path d="M28 64 L22 76 L34 78 Z" fill="#d9363e"/>
+  <path d="M100 64 L106 76 L94 78 Z" fill="#d9363e"/>
+  <!-- 风衣与领口 -->
+  <path d="M31 94 C39 84 89 84 97 94 L102 116 C81 124 47 124 26 116 Z" fill="url(#idle-coat)" stroke="#ff4d4f" stroke-width="2"/>
+  <path d="M48 86 L64 104 L80 86" fill="#161822" stroke="#ffb84d" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M56 95 L64 114 L72 95" fill="#ff4d4f" fill-opacity="0.85"/>
+  <!-- 脸庞 -->
+  <path d="M38 62 C38 45 49 36 64 36 C79 36 90 45 90 62 C90 79 78 88 64 88 C50 88 38 79 38 62 Z" fill="#ffe6d6"/>
+  <!-- 红晕 -->
+  <ellipse cx="47" cy="70" rx="4.5" ry="2.4" fill="#ff7875" fill-opacity="0.45"/>
+  <ellipse cx="81" cy="70" rx="4.5" ry="2.4" fill="#ff7875" fill-opacity="0.45"/>
+  <!-- 眼睛 -->
+  <ellipse cx="53" cy="63" rx="4.4" ry="5.4" fill="#231c28"/>
+  <ellipse cx="75" cy="63" rx="4.4" ry="5.4" fill="#231c28"/>
+  <circle cx="51.6" cy="61" r="1.7" fill="#fff"/>
+  <circle cx="73.6" cy="61" r="1.7" fill="#fff"/>
+  <circle cx="54.2" cy="65.5" r="1.2" fill="#ffb84d"/>
+  <circle cx="76.2" cy="65.5" r="1.2" fill="#ffb84d"/>
+  <!-- 元气微笑 -->
+  <path d="M57 74 Q64 80 71 74" stroke="#d9363e" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- 前发与呆毛 -->
+  <path d="M62 24 C63 16 70 14 73 18 C68 19 67 22 68 25 Z" fill="#ff7875"/>
+  <path d="M33 60 C35 38 49 29 64 29 C79 29 93 38 95 60 C89 51 82 47 74 52 C70 46 63 45 57 53 C51 47 41 49 33 60 Z" fill="url(#idle-hair)"/>
+  <path d="M41 43 C48 35 61 33 73 37" stroke="#ffa39e" stroke-width="2" stroke-linecap="round"/>
+  <!-- 苹果派道具 -->
+  <g transform="translate(80 86)">
+    <path d="M2 14 L24 6 L28 22 L6 26 Z" fill="#ffd591" stroke="#d48806" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M5 14 L23 8 L25 14 L7 19 Z" fill="#ff4d4f"/>
+    <path d="M2 14 L6 26 L10 25 L6 14 Z" fill="#faad14"/>
+    <circle cx="15" cy="13" r="2.2" fill="#fff1b8"/>
+  </g>
+</svg>

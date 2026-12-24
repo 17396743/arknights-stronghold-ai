@@ -68,11 +68,18 @@ export class SessionTracker {
   private resetEngine(replayPrematch: boolean): void {
     this.data = loadChessData(this.cfg.dataRoot);
     this.engine = new LiveEngine(this.data, 4, false);
+    this.lastFrameAtEpochMs = 0;
     this.lastPrepEnterMonoMs = 0;
     this.lastPrepEnterEpochMs = 0;
     this.lastPhase = '';
     this.rawDeadlineBe = null;
-    if (replayPrematch && this.prematchLatest) this.feedOne(this.prematchLatest);
+    this.rawDeadlineHex = '';
+    this.deadlineHistory = [];
+    this.lastError = '';
+    this.framesPushed = 0;
+    const pending = this.prematchLatest;
+    this.prematchLatest = null;
+    if (replayPrematch && pending) this.feedOne(pending);
     this.dirty = true;
   }
 
@@ -93,14 +100,15 @@ export class SessionTracker {
     }
     try {
       this.engine.push(f);
+      this.lastFrameAtEpochMs = Date.now();
       this.framesPushed++;
       this.dirty = true;
       const ph = this.engine.current.phase;
-      if (ph !== this.lastPhase) this.lastPhase = ph;
+      if (ph === 'result' && ph !== this.lastPhase) this.prematchLatest = null;
+      this.lastPhase = ph;
     } catch (err: any) {
       this.lastError = String(err && err.message ? err.message : err);
     }
-    this.lastFrameAtEpochMs = Date.now();
   }
 
   /** 直接喂入已经解析好的协议帧（用于 JSONL 离线回放或测试注入）。 */
@@ -118,19 +126,27 @@ export class SessionTracker {
 
   pushBattleFrames(frames: Frame[], events: FlowEvent[] = [], nowMs = Date.now()): void {
     const all = [...frames].sort((a, b) => a.t - b.t);
-    for (const f of all) {
-      if (this.engine.current.round > 0 && f.dir === 's2c' && f.msg === 300 && this.lastPhase === 'result') {
-        this.resetEngine(true);
-        break;
+    let start = 0;
+    for (const [index, f] of all.entries()) {
+      if (this.lastPhase === 'result' && f.dir === 's2c') {
+        if (f.msg === 802) {
+          // Only a loadout seen *after* this result can belong to a new match.
+          this.prematchLatest = f;
+          continue;
+        }
+        if (f.msg === 300) {
+          // Back-to-back openings may beat the old detector's result timeout.
+          // Keep the live connection and feed only the new match to its detector.
+          start = index;
+          this.lifecycle = new BattleLifecycleDetector({ allowHeartbeatStart: false });
+          this.resetEngine(true);
+        }
       }
-    }
-    for (const f of all) {
-      if (f.dir === 's2c' && f.msg === 802 && this.engine.current.round <= 0) this.prematchLatest = f;
       this.feedOne(f);
     }
     const activeCount = this.flows.activeFlowCount + this.proxyFlows.activeBattleFlowCount;
     const actions = this.lifecycle.ingest({
-      frames: all,
+      frames: start ? all.slice(start) : all,
       flowEvents: events,
       hadBattleTraffic: all.length > 0,
       activeFlowCount: activeCount,
@@ -140,11 +156,12 @@ export class SessionTracker {
   }
 
   private handleLifecycleEnd(): void {
-    // 对局结束后回到 waiting；保留快照供短暂结算查看，但标记 lifecyclePhase=waiting
+    // 结算后不能将上一局的金币和商店随新一局的第一条心跳再次发给控制器。
     for (const k of this.flows.seenFlowKeys) this.endedFlowKeys.add(k);
     this.flows = new FlowTracker(BATTLE_PORTS_SPEC);
     this.proxyFlows.reset();
-    this.prematchLatest = null;
+    this.lifecycle = new BattleLifecycleDetector({ allowHeartbeatStart: false });
+    this.resetEngine(this.lastPhase === 'result' && this.prematchLatest !== null);
   }
 
   ingestPackets(packets: Array<{ ts: number; linktype: number; data: Buffer }>, nowMs = Date.now()): void {
@@ -155,7 +172,7 @@ export class SessionTracker {
       const tcp = tcpOf(ip);
       if (!tcp) continue;
       if (!tcp.payload.length && (tcp.flags & 0x07) === 0) continue;
-      const isWaiting = this.lifecycle.phase === 'waiting';
+      const isWaiting = this.lifecycle.phase === 'waiting' || this.lastPhase === 'result';
       const toBattle = this.flows.ports.has(tcp.dport);
       const fromBattle = this.flows.ports.has(tcp.sport);
       if (!toBattle && !fromBattle) {
@@ -185,9 +202,10 @@ export class SessionTracker {
       const matched = this.flows.push({ ts: pkt.ts, src: tcp.src, sport: tcp.sport, dst: tcp.dst, dport: tcp.dport, seq: tcp.seq, flags: tcp.flags, payload: tcp.payload }, this.batch, this.flowEvents);
       if (!matched && (tcp.flags & 0x05) !== 0) this.endedFlowKeys.add(canonical);
     }
-    if (newRoomFrames.length && this.engine.current.round <= 0) {
-      for (const rf of newRoomFrames) this.prematchLatest = rf;
-      this.feedOne(this.prematchLatest!);
+    if (newRoomFrames.length) {
+      const latest = newRoomFrames[newRoomFrames.length - 1];
+      if (this.lastPhase === 'result') this.prematchLatest = latest;
+      else if (this.engine.current.round <= 0) this.feedOne(latest);
     }
   }
 

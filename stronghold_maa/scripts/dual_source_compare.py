@@ -80,7 +80,7 @@ def main() -> int:
     ap.add_argument("--interval", type=float, default=2.0, help="两次对拍间隔秒数")
     ap.add_argument("--once", action="store_true", help="只抓一轮对拍后退出")
     ap.add_argument("--show-json", action="store_true", help="打印最近一次完整抓包 JSON")
-    ap.add_argument("--ref-root", default=os.environ.get("STRONGHOLD_REF_ROOT", r"D:\arknights-live-ref"))
+    ap.add_argument("--ref-root", default=os.environ.get("STRONGHOLD_REF_ROOT"))
     ap.add_argument("--backend", default="auto", choices=["auto", "etw", "npcap"])
     ap.add_argument("--iface", default=None)
     ap.add_argument("--col-offset", type=int, default=3)
@@ -117,7 +117,7 @@ def main() -> int:
 
     core = StrongholdAgentController()
     core.info_source = "auto"
-    core._packet_bridge = bridge
+    core._node_packet_bridge = bridge
 
     print("[对拍] sidecar 已启动！请确保已进入对局休整页（建议商店抽屉展开）。按 Ctrl+C 可提前结束。", flush=True)
     end_ts = time.monotonic() + args.duration

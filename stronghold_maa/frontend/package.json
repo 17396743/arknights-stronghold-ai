@@ -1,0 +1,23 @@
+{
+  "name": "stronghold-console",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite build --watch",
+    "check": "vue-tsc --noEmit && vite build --mode check",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "vue": "3.5.18",
+    "pinia": "3.0.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.1",
+    "typescript": "5.8.3",
+    "vite": "6.4.6",
+    "vue-tsc": "3.0.5"
+  }
+}

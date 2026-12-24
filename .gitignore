@@ -57,6 +57,7 @@ desktop.ini
 *.facing.npz
 *.item.npz
 /stronghold_maa/models/alphaark/
+/stronghold_maa/models/alphaark_stable/
 /stronghold_maa/models/alphaark_bloodwolf/
 /stronghold_maa/models/alphaark_damaztic/
 *.chunkpart
@@ -97,3 +98,6 @@ id_ed25519*
 stronghold_maa/packet_sidecar/node_modules/
 stronghold_maa/packet_sidecar/dist/
 stronghold_maa/packet_sidecar/bin/*.exe
+
+# Optional Node runtime data is supplied by the reference checkout.
+/stronghold_maa/packet_sidecar/data/
