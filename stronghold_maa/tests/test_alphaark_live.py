@@ -391,6 +391,41 @@ def test_layout_clock_includes_initial_scoring(demo, monkeypatch, coop, seconds)
     assert result["sim_rerank"]["reason"] == "current_only"
 
 
+@pytest.mark.parametrize("coop,step,expected", [(False, 0.025, True), (True, 0.025, True), (True, 0.15, False)])
+def test_layout_reserves_wall_time_for_validation(demo, monkeypatch, coop, step, expected):
+    """Local search can exhaust its time before hitting the evaluation limit."""
+    from dataclasses import replace
+    from agent import alphaark_policy, alphaark_sim_rerank
+
+    brain, _, seat, _, controls = _timed_layout(demo, monkeypatch, coop=coop)
+    controls["battle_sim_level"] = "auto" if coop else "deep"
+    now = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(alphaark_sim_rerank, "time", clock)
+    monkeypatch.setattr(alphaark_policy, "time", clock)
+    seed_calls = []
+
+    def predict(placed, state, *, seed_count=1):
+        seed_calls.append(seed_count)
+        now[0] += step * seed_count
+        return replace(_fake_battle_prediction(good=False), wave_match="enemy_counts", seed_count=seed_count)
+
+    def search(seat, evaluated, best, *, max_seconds, max_evals):
+        now[0] += max_seconds
+        return best, [], {"used": True, "evals": 1, "reason": "time_limit"}
+
+    monkeypatch.setattr(brain, "_predict_layout_candidate", predict)
+    monkeypatch.setattr(brain, "_search_layout_candidates", search)
+    meta = brain.layout(seat)["sim_rerank"]
+    assert meta["used"] and meta["search"]["reason"] == "time_limit"
+    if expected:
+        assert seed_calls == [1, 1, 3, 3]
+        assert meta["validation"]["evals"] == 6
+    else:
+        assert seed_calls == [1, 1] and "validation" not in meta
+    assert now[0] - 100.0 <= (1.0 if coop else 10.0)
+
+
 def test_layout_coop_clock_includes_native_generation(demo, monkeypatch):
     from agent import alphaark_policy, alphaark_sim_rerank
     brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch, coop=True)

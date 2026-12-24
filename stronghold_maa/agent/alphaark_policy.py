@@ -1463,6 +1463,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         # Score the actual board first even if it was appended after 16 plans.
         # Keep the original ordinal order in diagnostics and tie breaking.
         order = {e["sig"]: i for i, e in enumerate(entries)}
+        scoring_started = time.monotonic()
         for entry in sorted(entries, key=lambda e: (e is not baseline_entry, e is not original_entry)):
             if control.interrupted():
                 return {"used": False, "reason": "interrupted"}
@@ -1532,6 +1533,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         except (TypeError, ValueError):
             validation_top_k = 1
         validation_reserved_evals = 0
+        validation_deadline = search_deadline
+        validation_seconds = 0.0
         if (
             validation_seeds > 1
             and str(pre_search["metrics"].get("wave_match") or "") == "enemy_counts"
@@ -1539,8 +1542,17 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             # 初选也占用上限。余量只够验证一个候选时，无法公平比较两个摆位。
             available = max(0, eval_limit - candidate_evals)
             validation_top_k = min(validation_top_k, available // validation_seeds)
+            # 只预留模拟次数仍可能被本地搜索耗尽时间。按初选单次耗时估算每组复核，
+            # 留出一次不能中断的模拟和耗时波动，联机就绪截止时间保持不变。
+            now = time.monotonic()
+            per_seed = max(0.0, now - scoring_started) / len(evaluated)
+            validation_seconds = per_seed * validation_seeds
+            if validation_seconds > 0.0:
+                remaining = max(0.0, validation_deadline - now)
+                validation_top_k = min(validation_top_k, int(remaining / validation_seconds))
             if validation_top_k >= 2:
                 validation_reserved_evals = validation_top_k * validation_seeds
+                search_deadline -= 1.25 * validation_seconds * validation_top_k + per_seed
         search_meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
         chosen = pre_search
         first_search_entry = pre_search
@@ -1775,7 +1787,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             for entry in selected_entries:
                 if control.interrupted():
                     return {"used": False, "reason": "interrupted"}
-                if time.monotonic() >= search_deadline:
+                now = time.monotonic()
+                # 至少需要当前阵和一个对手。余量不够时保留已经得到的搜索结果。
+                needed = max(1, 2 - len(validated))
+                if now >= validation_deadline or now + needed * validation_seconds > validation_deadline:
                     break
                 if validation_evals + validation_seeds > validation_reserved_evals:
                     break
