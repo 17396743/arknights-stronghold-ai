@@ -40,7 +40,9 @@
 
 ## 版本兼容
 
-原版可使用 [v0.3.2](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 的经济 v0.3.2 与摆位 v0.2.0，兼容 [v0.3.1](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1) 的经济 v0.3.1 与摆位 v0.2.0，也可沿用 [v0.3.0](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的经济 v0.3.0 与摆位 v0.1.0。程序按清单提交号核对文件名、内容和启动后的引擎版本。升级时请整体替换原版目录，勿混用文件。低换位、血狼和变形者仍使用旧版组件。
+原版可使用 [v0.3.2](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 的经济 v0.3.2 与摆位 v0.2.0，兼容 [v0.3.1](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1) 的经济 v0.3.1 与摆位 v0.2.0，也可沿用 [v0.3.0](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的经济 v0.3.0 与摆位 v0.1.0。程序按清单提交号核对文件名、内容和启动后的引擎版本。升级时请整体替换原版目录，勿混用文件。低换位版支持 v0.3.2 和 v0.3.0，血狼与变形者仍使用旧版组件。
+
+构建 v0.3.2 时，在原版构建命令后加上 `--stable-dest models/alphaark_stable`（在 `stronghold_maa` 目录运行）。请使用独立的新目录。低换位版与原版共用同一批引擎和权重，分别校验。低换位版通过请求参数保留换位惩罚和防互换逻辑，不启用战斗推演。`scripts/build_alphaark_stable.py` 保留用于重建旧版 v0.3.0。
 
 ## v0.3.2 原始文件 SHA-256
 

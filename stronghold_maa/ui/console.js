@@ -372,6 +372,8 @@ async function loadMeta() {
     error: String(aa.error || ""),
     stable_available: Boolean(aa.stable_available),
     stable_error: String(aa.stable_error || ""),
+    stable_economy_version: String(aa.stable_economy_version || "v0.3.0"),
+    stable_placement_version: String(aa.stable_placement_version || "v0.1.0-stable"),
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
     portable_default: Boolean(aa.portable_default),

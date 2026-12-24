@@ -32,8 +32,8 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
-FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.1-FullExperience-Portable"
-FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3.1-FullExperience-Portable-win64.zip"
+FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.2-FullExperience-Portable"
+FULL_EXPERIENCE_ZIP = "StrongholdAI-V8.3.2-FullExperience-Portable-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 # 精确运行时第三方包闭包（通过 AST 静态扫描验证，基础便携版零 PyTorch / 零 PySide6）
@@ -403,12 +403,10 @@ def _stage_project_files(
                 repo_root,
                 model_dir="alphaark_stable",
                 expected_variant="stable",
-                title="AlphaArk 原版稳态低换位版（零权重改动 · 减少 81.8% 无效拖拽）",
+                title="AlphaArk 原版低换位",
                 summary=(
-                    "完整保留 AlphaArk v0.3.0 原版全部 4 组权重（零权重改动），仅在站位生成与评分环节"
-                    "开启低换位稳态参数（含增量对齐、Kuhn-Munkres 同名匹配与轻度换位/转向/换环惩罚），"
-                    "大幅减少回合间反复拖拽整队。256 局配对盲测：R14 通关率 99.61% / R15 隐藏首领通关率 98.83%，"
-                    "全对局拖拽次数下降约 81.8%。"
+                    "使用原版权重，保留当前棋盘参与评分，降低同名干员互换、整队移动和反复转向的频率。"
+                    "此版本沿用低换位策略，不执行原版的额外战斗推演。"
                 ),
                 include_bloodwolf_scripts=False,
                 patch_zip_name="stable-engine-patch-source.zip",
@@ -480,14 +478,15 @@ def _stage_project_files(
     )
 
 
-def _alphaark_release(maa_root: Path) -> dict[str, str]:
-    """Read the original engine only. Specialist variants use their own version and notices."""
+def _alphaark_release(maa_root: Path, *, stable: bool = False) -> dict[str, str]:
+    """Identify the installed weight set, keeping original and stable directories separate."""
     import json
 
-    manifest = json.loads((maa_root / "models" / "alphaark" / "manifest.json").read_bytes())
+    directory = "alphaark_stable" if stable else "alphaark"
+    manifest = json.loads((maa_root / "models" / directory / "manifest.json").read_bytes())
     commit = manifest.get("commit", "")
     files = manifest.get("sha256")
-    if (manifest.get("variant") or not isinstance(files, dict)
+    if (manifest.get("variant") != ("stable" if stable else None) or not isinstance(files, dict)
             or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
         raise RuntimeError("AlphaArk 原版清单缺少有效提交号或文件清单")
 
@@ -588,11 +587,20 @@ def _stage_alphaark_variant(
             zi = zipfile.ZipInfo("alphaark_cpu.rs", date_time=NEUTRAL_ZIP_TIME)
             zf.writestr(zi, cpu_rs.read_bytes())
 
+    upstream_pin = "393a6cae23bc9e83455260c50568ac8325348459"
+    upstream_tag = "v0.3.0"
+    if expected_variant == "stable":
+        versions = _alphaark_release(maa_src, stable=True)
+        upstream_pin, upstream_tag = versions["aa_commit"], versions["aa_econ"]
+        summary += (
+            f" 经济网络 {versions['aa_econ']}，摆位生成器 {versions['aa_placement']}，"
+            f"评分器 {versions['aa_scorer']}。"
+        )
     variant_readme = (
         f"# {title}\n\n"
         f"{summary}\n\n"
         "## 上游出处与许可说明\n\n"
-        "- 上游引擎与基础架构来自 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。\n"
+        f"- 上游引擎与基础架构来自 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/{upstream_pin})（[{upstream_tag} Release](https://github.com/Archettto/alpha-ark/releases/tag/{upstream_tag})）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。\n"
         f"- 引擎代码按 GPL-3.0-or-later 提供：上游基线源码见 `../alphaark/AlphaArk-source.zip`，衍生引擎与本地 CPU 适配补丁源码见同目录 `{patch_zip_name}`。\n"
         "- 摆位生成器与评分器保留 AlphaArk 原版权重（CC BY-NC 4.0），这些权重未经另行授权不得商用，请保留同目录 `LICENSE`、`NOTICE.md`、`upstream-LICENSE`、`upstream-NOTICE.md`。\n"
     )
@@ -742,7 +750,7 @@ def _customize_alphaark(stage_root: Path) -> None:
 
 def _customize_full_experience(stage_root: Path) -> None:
     """
-    V8.3.1 全内容桌面体验版：
+    V8.3.2 全内容桌面体验版：
       - 默认开启「遇障强制继续」，可在「人工接管」中关闭；
       - 默认开启「仅高危格回核·提速」（board_verify_mode=high_risk，用于 OCR 模式提速）；
       - 内置独立桌面端窗口（PySide6 + WebEngine）、棋盘透明悬浮窗（出怪路线 + 建议箭头 + 能天使 HUD）、
@@ -879,7 +887,7 @@ def _customize_full_experience(stage_root: Path) -> None:
     )
     (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
 
-    guide = """# 卫戍协议实机助手 V8.3.1 · Windows x64 桌面体验版
+    guide = """# 卫戍协议实机助手 V8.3.2 · Windows x64 桌面体验版
 
 **本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
 
@@ -888,6 +896,13 @@ def _customize_full_experience(stage_root: Path) -> None:
 1. 完整解压到本地可写的目录。包内已带 Python 和桌面运行环境。
 2. 首次使用可先运行 `离线自检.bat`。它只检查本地模型、桌面组件及抓包环境，不会操作游戏。
 3. 双击 `启动桌面端控制台.bat`，在「开局配置」里选设备。先运行「画面自检」，确认设备和游戏画面正确后再开局。喜欢用浏览器可以运行 `启动实机控制台.bat`。
+
+## 从旧版升级
+
+请解压到新目录，保留旧版和自己的预设。不要用旧包的模型目录覆盖新包。此版本已包含此前 MuMu 修复，无需另装覆盖包。
+
+- MuMu 建议先用「自动」。如果能看见棋盘却点不动，先确认游戏在前台、没有广告遮挡，再停止任务，切换到「原生 ADB（兼容模式）」。
+- 「设备与偏好」中的「战斗推演摆位」默认开启。仅 AlphaArk 原版在普通回合使用，单人预算 10 秒，联机预算 1 秒。临近就绪时跳过推演。追求更快响应时可以关闭。
 
 ## 选择感知模式
 
@@ -913,7 +928,7 @@ def _customize_full_experience(stage_root: Path) -> None:
 ## 内置模型
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `{aa_econ}`、摆位生成 `{aa_placement}`、评分 `{aa_scorer}`，已解除复奏锁定并支持全 61 策略。
-2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：沿用 v0.3.0 原版的 4 组权重，256 局配对盲测 R14 99.61% / R15 98.83%，全对局无效拖拽减少约 81.8%。
+2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：将当前阵型纳入评分，减少互换和转向。具体版本见模型卡片和该模型目录的 README.md。
 3. **`AlphaArk · 血狼电表倒转超叠版`（`alphaark_bloodwolf`）**：P2 速杀超叠引擎（观测上限 999 层、全策略直跑），512 局配对盲测 R14 92.2% / R15 85.4% / 双电表均值 209.7 层。
 4. **3 款最新 V8 3M 通用 ONNX 模型**：`solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`。
 5. **2 套纯规则零权重脚本**：**奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**。
@@ -1639,7 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
-    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3.1 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
+    parser.add_argument("--full-experience", action="store_true", help="生成 V8.3.2 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
     args = parser.parse_args(argv)
     if args.local_node and (not args.full_experience or not args.out_zip):

@@ -822,7 +822,10 @@ function setBrainZone(zone, preferredModelId, opts) {
 }
 
 function alphaArkVersions(id) {
-  if (id === ALPHAARK_STABLE_ID) return ["v0.3.0", "v0.1.0-stable"];
+  if (id === ALPHAARK_STABLE_ID) return [
+    alphaArkMeta.stable_economy_version || "v0.3.0",
+    alphaArkMeta.stable_placement_version || "v0.1.0-stable"
+  ];
   if (id === ALPHAARK_BLOODWOLF_ID) return ["v0.3.0-bloodwolf-p2-speedstack", "v0.1.0"];
   if (id === "alphaark_damaztic") return ["v0.3.0-bloodwolf-damaztic", "v0.1.0"];
   return [alphaArkMeta.economy_version || "v0.3.2", alphaArkMeta.placement_version || "v0.2.0"];

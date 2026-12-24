@@ -9,7 +9,7 @@
 
 - 此目录中的 AlphaArk 和 Stronghold-Protocol 引擎代码按 [GPL-3.0-or-later](LICENSE) 提供。上游来源及改动见 [README](README.md) 和[上游声明](upstream-NOTICE.md)。
 - 原版模型权重与评测报告适用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)，请勿用于商业用途。
-- 适配层同时支持原版 v0.3.2、v0.3.1 和 v0.3.0。低换位、血狼与变形者沿用旧版摆位器和评分器。文件以对应版本的 manifest.json 为准。
+- 适配层同时支持原版 v0.3.2、v0.3.1 和 v0.3.0。低换位版支持与原版配套的 v0.3.2 或 v0.3.0 组件，血狼与变形者沿用旧版摆位器和评分器。文件以对应版本的 manifest.json 为准。
 
 ## 上游与第三方项目
 

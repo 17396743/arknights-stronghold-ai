@@ -433,7 +433,7 @@ ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通�
 ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
 ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
-ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 v0.3.0 / 极小换位惩罚 + 防互换摆位 v0.1.0"
+ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 {econ} / 极小换位惩罚 + 防互换摆位 {placement}"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DESC = (
@@ -442,13 +442,9 @@ ALPHAARK_DESC = (
     "未出现或被抢时由原版权重直接按顺位顺延运行。"
 )
 ALPHAARK_STABLE_DESC = (
-    "基于原版 AlphaArk 完全相同的 4 份神经网络权重（零修改原版权重与原版目录），"
-    "针对实机重复换位与无效摆位关联做了四项改进：当前棋盘入池评分、同名同装备干员零损防互换、"
-    "极小换位惩罚（移动 0.05 / 原地转向 0.04 / 置换环 0.03）与上场增量对齐评分。"
-    "5090 256 局配对盲测：屏蔽无效 link 零损失（R14 98.83% / R15 98.05%，均差 +0.00%，每局省 8.6 步），"
-    "精确惩罚档 p05（0.05 / 0.04 / 0.03）R14 99.61% / R15 98.83% / Hid 99.22% / Dead 0.39%（均高于原版基线 99.22% / 98.05%）；"
-    "6 图残局回放换位拖动 258 次降至 47 次（下降 81.8%），不变阵容保持率 83.3%，刚上场再拖 5/6 降至 0/6。"
-    "支持单人 20 难与联机通用。"
+    "沿用原版经济网络（{econ}）和摆位生成器（{placement}），支持单人 20 难与联机。"
+    "每轮把当前棋盘纳入候选，优先保留同名同装备干员的位置，减少互换与来回转向。"
+    "此版本不进行额外的战斗推演。"
 )
 ALPHAARK_BLOODWOLF_DESC = (
     "已升级为 P2 速杀超叠电表倒转版（p2_speedstack net_007，配套 P2 引擎 SH_LAYERS_CAP999=1 + ECON_NO_LINK=1）："
@@ -1503,9 +1499,14 @@ class StrongholdWebController:
             return {"available": False, "error": "AlphaArk 低换位版状态返回值无效"}
         available = bool(raw.get("available", False))
         error = str(raw.get("error") or "").strip()
-        return {"available": available, "error": "" if available else (error or "AlphaArk 低换位版未就绪")}
+        result = {"available": available, "error": "" if available else (error or "AlphaArk 低换位版未就绪")}
+        if available:
+            result.update({key: raw[key] for key in ("econ", "placement", "scorer") if raw.get(key)})
+        return result
 
-    def _build_alphaark_stable_model_entry(self) -> dict[str, Any]:
+    def _build_alphaark_stable_model_entry(self, status: dict[str, Any]) -> dict[str, Any]:
+        econ = "v" + str(status.get("econ") or "0.3.0")
+        placement = "v" + str(status.get("placement") or "0.1.0")
         bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
         return {
             "exists": True,
@@ -1518,7 +1519,7 @@ class StrongholdWebController:
             "model_items": False,
             "id": ALPHAARK_STABLE_ID,
             "display_name": ALPHAARK_STABLE_DISPLAY_NAME,
-            "desc": ALPHAARK_STABLE_DESC,
+            "desc": ALPHAARK_STABLE_DESC.format(econ=econ, placement=placement),
             "preferred_strategies": [bonus_label],
             "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
             "first_choice": bonus_label,
@@ -1526,14 +1527,14 @@ class StrongholdWebController:
             "size_mb": 0.0,
             "obs_dim": 0,
             "num_actions": 0,
-            "arch_label": ALPHAARK_STABLE_ARCH_LABEL,
+            "arch_label": ALPHAARK_STABLE_ARCH_LABEL.format(econ=econ, placement=placement),
             "updated_at": "-",
             "alphaark": {
                 "available": True,
                 "error": "",
                 "variant": "stable",
-                "economy_version": "v0.3.0",
-                "placement_version": "v0.1.0-stable",
+                "economy_version": econ,
+                "placement_version": placement + "-stable",
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": bonus_label,
                 "portable_default": False,
@@ -1839,8 +1840,9 @@ class StrongholdWebController:
         aa_st = self.get_alphaark_status()
         if aa_st.get("available"):
             items.append((0, self._build_alphaark_model_entry(aa_st)))
-        if (not only_aa) and self.get_alphaark_stable_status().get("available"):
-            items.append((1, self._build_alphaark_stable_model_entry()))
+        stable = self.get_alphaark_stable_status() if not only_aa else {}
+        if stable.get("available"):
+            items.append((1, self._build_alphaark_stable_model_entry(stable)))
         if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
             items.append((2, self._build_alphaark_bloodwolf_model_entry()))
         if (not only_aa) and models_dir.is_dir():
@@ -1992,6 +1994,8 @@ class StrongholdWebController:
                 "error": str(aa_st.get("error") or ""),
                 "stable_available": bool(st_st.get("available")),
                 "stable_error": str(st_st.get("error") or ""),
+                "stable_economy_version": "v" + str(st_st.get("econ") or "0.3.0"),
+                "stable_placement_version": "v" + str(st_st.get("placement") or "0.1.0") + "-stable",
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
                 "portable_default": portable_default,

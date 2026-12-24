@@ -142,6 +142,24 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertFalse(st["available"])
                 self.assertNotIn(ALPHAARK_MODEL_ID, [m["id"] for m in wctrl.list_available_models()])
 
+    def test_stable_versions_follow_the_installed_variant(self) -> None:
+        for econ, placement in (("0.3.0", "0.1.0"), ("0.3.2", "0.2.0")):
+            with self.subTest(econ=econ), tempfile.TemporaryDirectory() as td:
+                root = _prepare_temp_root(td)
+                st = root / "models" / "alphaark_stable"
+                st.mkdir(parents=True, exist_ok=True)
+                (st / "manifest.json").write_text("{}", encoding="utf-8")
+                module = _stub_runtime_module(lambda: {"available": True, "econ": "0.3.1"})
+                module.stable_status = lambda: {"available": True, "econ": econ, "placement": placement}
+                with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": module}):
+                    meta = StrongholdWebController(root_dir=root).get_meta()
+                entry = next(m for m in meta["models"] if m["id"] == "alphaark_stable")
+                self.assertIn("v" + econ, entry["desc"])
+                self.assertIn("v" + placement, entry["arch_label"])
+                self.assertEqual(entry["alphaark"]["economy_version"], "v" + econ)
+                self.assertEqual(meta["alphaark"]["stable_economy_version"], "v" + econ)
+                self.assertEqual(meta["alphaark"]["stable_placement_version"], "v" + placement + "-stable")
+
     def test_available_model_entry_metadata_and_portable_default_behavior(self) -> None:
         stub_ok = _stub_runtime_module(lambda: {"available": True, "error": ""})
         stub_off = _stub_runtime_module(lambda: {"available": False, "error": "未安装权重"})
