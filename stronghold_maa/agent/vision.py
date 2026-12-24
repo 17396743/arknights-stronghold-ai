@@ -222,6 +222,7 @@ class LiveScreenState:
     shop_capacity: int | None = None  # 实测商品栏总格数，包含已售和刚解锁的空槽
     classic_ui_scale: float | None = None  # 仅在实测经典面板三边匹配时提供
     vision_fallback: bool = False  # 本帧已回退识图，不适用抓包的临时扣款规则
+    shop_layout_conflict: str = ""  # 晋升提示和卡位或实测价格冲突，等待稳定帧
 
 
 LiveRestState = LiveScreenState
@@ -704,6 +705,37 @@ def extract_ocr_boxes_from_maa_result(reco_result: Any) -> list[OcrBox]:
                 elif len(b) >= 4:
                     boxes.append(OcrBox(txt, int(b[0]), int(b[1]), int(b[2]), int(b[3]), sc))
     return boxes
+
+
+def promo_columns(
+    points: list[tuple[float, float]], slots: dict[int, PixelRect], *, allow_centered: bool = False,
+) -> list[int] | None:
+    """Match physical reward columns. A missed name never moves the remaining cards."""
+    if not 1 <= len(points) <= 3:
+        return None
+    result = []
+    for x, y in points:
+        hits = [s for s, box in slots.items() if box.x <= x < box.x + box.w
+                and box.y <= y < box.y + box.h]
+        if len(hits) != 1 or hits[0] in result:
+            break
+        result.append(hits[0])
+    else:
+        return result
+
+    # An alternate promotion panel has three more widely spaced cards in the
+    # middle of the screen. Never extrapolate this layout from one or two names.
+    if allow_centered and len(points) == 3:
+        (left, _), (middle, _), (right, _) = points
+        pitch = (slots[5].center.x - slots[3].center.x) / 2
+        gaps = (middle - left, right - middle)
+        band = slots[4]
+        if (pitch > 0 and all(1.10 * pitch <= gap <= 1.55 * pitch for gap in gaps)
+                and abs(gaps[0] - gaps[1]) <= 0.30 * pitch
+                and abs(middle - slots[3].center.x) <= 0.50 * pitch
+                and all(band.y <= y < band.y + band.h for _, y in points)):
+            return [3, 4, 5]
+    return None
 
 
 class StrongholdVision:
@@ -4635,8 +4667,10 @@ class StrongholdVision:
         h, w = img.shape[:2]
         vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
         classic_k = classic_shop.panel_scale(img, self.geo) if theme in (None, "terminal") else None
-        if classic_k:
+        if classic_k and classic_k != k:
             k = classic_k
+            # Re-evaluate the bench in the same coordinate system as the shop.
+            vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
         eff_theme = theme or ("terminal" if classic_k else self.detect_shop_theme(img))
         st = LiveScreenState(width=w, height=h, theme=eff_theme, classic_ui_scale=classic_k)
 
@@ -4991,8 +5025,9 @@ class StrongholdVision:
                     continue
                 cname, ckind, conf = matched
                 conf = min(conf, b.score)
-                card_price: int | None = 0 if st.in_promo_pick else None
-                if classic_k and card_price is None:
+                # A stale reward banner must never turn a visible paid card into a free one.
+                card_price: int | None = None
+                if classic_k:
                     # 价格与名字都按实际槽位对应。卡角罗马数字、阵营符号均不能当作 0 金。
                     card_price = classic_prices.get(slot)
                 if card_price is None and price_boxes:
@@ -5059,22 +5094,36 @@ class StrongholdVision:
                     ):
                         st.in_promo_pick = True
             # 无标题的三选一也会显示“准备就绪”和“收起”。先识别整条卡面，再省略逐格查名。
-            if classic_k and st.in_promo_pick:
-                by_position = {}
-                for item in deduped_cards:
-                    for pos in (3, 4, 5):
-                        card = classic_cards[pos]
-                        if card.x <= item[0] < card.x + card.w:
-                            if pos not in by_position or item[5] > by_position[pos][5]:
-                                by_position[pos] = item
-                            break
-                deduped_cards = [by_position[pos] for pos in sorted(by_position)]
-                # 此时刷新已禁用，OCR 容易把背景中的敌人轮廓读成刷新费用。
+            if st.in_promo_pick:
                 st.refresh_cost = None
                 st.shop_capacity = None
             if controls_only:
                 return st
             detected = self._visible_shop_rects(img, k, eff_theme)
+            physical = []
+            if st.in_promo_pick:
+                boxes = {s: classic_cards[s] if classic_k else
+                         detected.get(s) or self.geo.shop_card_rect(s, w, h, k, theme=eff_theme)
+                         for s in (3, 4, 5)}
+                # On a selected card the confirmation button can hide the name.
+                # Check independent price tags even when the label disappeared.
+                paid_tag = any(classic_prices.get(s, 0) > 0 for s in boxes) or any(
+                    price > 0 and box.x <= px < box.x + box.w
+                    and box.y - 0.05 * vh <= py <= box.y + 0.38 * box.h
+                    for px, py, price in price_boxes for box in boxes.values()
+                )
+                if paid_tag or any(c[4] not in (None, 0) for c in matched_cards):
+                    st.shop_layout_conflict = "免费选牌时仍读到付费商品"
+                    return st
+                if deduped_cards:
+                    physical = promo_columns(
+                        [(card[0], card[1]) for card in deduped_cards], boxes,
+                        allow_centered=not classic_k and not detected and
+                        ("择奖励" in ready_txt or self._banner_is_promo(banner)),
+                    )
+                    if physical is None:
+                        st.shop_layout_conflict = "免费选牌位置与卡框不符"
+                        return st
 
             def _promo_rect(slot: int, tap: tuple[int, int]) -> PixelRect:
                 # 晋升卡的名称通常偏左，选中时“确认购买”则位于卡面中央。
@@ -5123,27 +5172,15 @@ class StrongholdVision:
                     }
                     st.uncertain_shop_slots.append(slot_fb)
             elif st.in_promo_pick and deduped_cards:
-                # 缺一张时不可把右侧两张左移。晋升卡整体左移的布局仍保留原有相对顺序。
-                physical = []
-                for cx, *_ in deduped_cards[:3]:
-                    slots = [s for s in (3, 4, 5)
-                             if (r := classic_cards[s] if classic_k else
-                                 detected.get(s) or self.geo.shop_card_rect(s, w, h, k, theme=eff_theme)).x
-                             <= cx < r.x + r.w]
-                    physical.append(slots[0] if len(slots) == 1 else None)
-                aligned = None not in physical and len(set(physical)) == len(physical)
                 promo_name_y = max(0, int(round(vy + vh - (62.0 if eff_theme == "terminal" else 74.0) * s_ui)))
                 promo_name_h = max(12, int(round((26.0 if eff_theme == "terminal" else 30.0) * s_ui)))
                 if eff_theme == "terminal":
                     promo_pad = int(round(15.0 * s_ui))
                     promo_name_y = max(0, promo_name_y - promo_pad)
                     promo_name_h += promo_pad
-                for idx_p, (cx, cy, cname, ckind, _cp, conf) in enumerate(deduped_cards[:3]):
+                for slot_p, (cx, cy, cname, ckind, _cp, conf) in zip(physical, deduped_cards):
                     tap_pt = (int(round(cx)), max(int(h * 0.50), int(round(cy - h * 0.055))))
-                    slot_p = physical[idx_p] if aligned else 3 + idx_p
                     if classic_k:
-                        if not aligned:
-                            continue
                         tap = self.geo.shop_card_tap(slot_p, w, h, k)
                         tap_pt = (tap.x, tap.y)
                     p_rect = _promo_rect(slot_p, tap_pt)
