@@ -221,6 +221,7 @@ class LiveScreenState:
     freeze_button_center: tuple[int, int] | None = None
     shop_capacity: int | None = None  # 实测商品栏总格数，包含已售和刚解锁的空槽
     classic_ui_scale: float | None = None  # 仅在实测经典面板三边匹配时提供
+    vision_fallback: bool = False  # 本帧已回退识图，不适用抓包的临时扣款规则
 
 
 LiveRestState = LiveScreenState

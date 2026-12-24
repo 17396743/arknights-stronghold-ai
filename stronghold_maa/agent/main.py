@@ -678,6 +678,29 @@ class _ShopPurchase:
         chk = (getattr(pk, "shop_cards", None) or {}).get(self.card.slot)
         return bool(chk is not None and not chk.bought and chk.name == self.card.name)
 
+    def _recheck_card_face(self):
+        """Wait out a highlight only if a fresh, complete reading matches the intended purchase."""
+        self._check_shopping()
+        self.actor._sleep(170)
+        frame = self._frame()
+        card = self.card
+        if not (self.vision.has_detail_panel(frame) or self._selected(frame) is not None
+                or self.vision.purchase_card_vacated(self.before, frame, card) or self._changed(frame)):
+            now = self.vision.read_state(self.context, frame, read_shop=True, k=self.k)
+            fresh = now.shop_cards.get(card.slot) if now else None
+            if (fresh is not None and not fresh.bought and not fresh.uncertain
+                    and card.slot not in now.uncertain_shop_slots
+                    and (fresh.kind, fresh.name, fresh.price) == (card.kind, card.name, self.price)
+                    and fresh.tap_point == card.tap_point
+                    and now.is_rest_phase and not now.is_battle and not now.is_ready
+                    and now.shop_expanded and not now.in_promo_pick
+                    and now.money is not None and now.money == self.state.money
+                    and now.round_num == self.state.round_num
+                    and now.is_question_round == self.state.is_question_round
+                    and (now.round_num or now.is_question_round)):
+                return frame
+        raise _CardChangedBeforeTouch(f"{self.label} 选卡前卡面已变化，取消触控")
+
     def _select_and_confirm(self) -> None:
         card = self.card
         expanded = self.state.in_promo_pick or self.state.shop_expanded
@@ -694,15 +717,15 @@ class _ShopPurchase:
             frame = self._frame()
             if self.vision.has_detail_panel(frame):
                 self.owner._pause_for_verification(f"{self.label} 选卡前有其他详情遮挡，未付款")
-            stale_face = (
-                self.vision.purchase_card_vacated(self.before, frame, card)
-                or (self._changed(frame) and not self.vision.same_highlighted_operator(
-                    self.context, self.before, frame, card, k=self.k))
-            )
-            if stale_face and not self._promo_card_still_same(frame):
-                raise _CardChangedBeforeTouch(f"{self.label} 选卡前卡面已变化，取消触控")
             if self._selected(frame) is not None:
                 raise _CardChangedBeforeTouch(f"{self.label} 选卡前已出现确认按钮，取消触控")
+            vacated = self.vision.purchase_card_vacated(self.before, frame, card)
+            stale_face = vacated or (self._changed(frame) and not self.vision.same_highlighted_operator(
+                self.context, self.before, frame, card, k=self.k))
+            if stale_face and not self._promo_card_still_same(frame):
+                if vacated or self.state.in_promo_pick:
+                    raise _CardChangedBeforeTouch(f"{self.label} 选卡前卡面已变化，取消触控")
+                frame = self._recheck_card_face()
             self._check_phase(frame, before_touch=True)
             selected = self.actor.select_shop_card(
                 card.slot, shop_expanded=expanded, card_name=card.name, tap_point=card.tap_point,
@@ -1609,6 +1632,27 @@ class _BoardDeployment:
                     f"trace={trace}"
                 )
 
+            # Low-contrast sprites may be scored on the destination without a
+            # large enough image delta. Only an isolated, stable change can
+            # trigger the existing two-detail verification, never another drag.
+            faint_move = (
+                source is not None and not summon and arrivals == set()
+                and source in before.scores and source in after.scores
+                and cell in after.scores and cell not in before.scores
+                and self.controller is not None and not self.actor.dry_run
+                and (self.round_num is not None or self.is_question_round)
+                and self.owner.board_unit_records.get(source) == name
+                and set(self.owner.occupied_board_cells) == set(self.owner.board_unit_records)
+                and not self.owner.summon_board_cells and not ever_conflict
+                and not extra and (set(current) - ignore_bench) == (set(after_slots) - ignore_bench)
+                and len(trace) >= 2 and trace[-1] == trace[-2]
+                and cell in trace[-1][0] and not trace[-1][1] and not trace[-1][2]
+                and not (set(trace[-1][0]) - {cell} - already_known)
+                and self.owner.read_manual_control()["click_inspect_uncertain"]
+            )
+            if faint_move:
+                arrivals = {cell}
+                source_residual_ok = True
             if source is not None and source in after.scores:
                 if (source_residual_ok and arrivals in ({cell}, {cell, (col, row - 1)})
                         and not extra and not final_conflict
@@ -1617,7 +1661,7 @@ class _BoardDeployment:
                     if down_prior_remaining is None or self._remaining(frame) != down_prior_remaining:
                         self.pause(f"「{name}」下移换位的可放人数无法确认，未更改记录")
                     down_step_verify = True
-                    verify_source_empty = source_below_occupied
+                    verify_source_empty = source_below_occupied or faint_move
                 else:
                     if arrivals:
                         self.pause(f"前压后 {source} 仍有角色且出现新占格，未更改站位")
@@ -1816,6 +1860,7 @@ class _BoardDeployment:
                 elite = self.owner.board_unit_meta.get(source, {}).get("elite")
                 expected_after_known = ((set(self.owner.board_unit_records) - {source}) | {cell}) & set(after.scores)
                 if (final_scan.corners != after.corners
+                        or (faint_move and set(final_scan.scores) - {source} != set(after.scores) - {source})
                         or cell not in final_scan.scores
                         or not (expected_after_known <= set(final_scan.scores))
                         or (set(current) - ignore_bench) != (final_slots - ignore_bench)
@@ -1823,7 +1868,7 @@ class _BoardDeployment:
                         or (elite is not None and rd.elite is not None and bool(rd.elite) != bool(elite))):
                     self.pause(f"「{name}」下移换位查名后棋盘、名额、整备区或精锐状态不符")
                 if verify_source_empty:
-                    _safe_print(f"    [换位复核] {name} 移至 {actual}，原格 {source} 已详情确认为空（下方邻格遮挡）")
+                    _safe_print(f"    [换位复核] {name} 移至 {actual}，原格 {source} 已详情确认为空")
                 else:
                     _safe_print(f"    [换位复核] {name} 下移至 {actual}，原格 {source} 为立绘/角标延伸")
             elif stale_slot:
@@ -1992,6 +2037,9 @@ class StrongholdAgentController:
         self._last_equip_replace_dismissed: bool = False
         self._match_strategy_committed: bool = False
         self._alpha_same_exc_round: int | str | None = None
+        self._alpha_pending_shop: tuple | None = None
+        self._alpha_price_recheck: tuple | None = None
+        self._alpha_uncertain_items: set[tuple[int | str | None, int, str]] = set()
         self._alpha_same_exc_msg: str = ""
         self._alpha_same_exc_heals: int = 0
         self._board_empty_fail_rounds: dict[tuple[int, int], set[int]] = {}
@@ -5262,7 +5310,10 @@ class StrongholdAgentController:
                 self._packet_last_fallback_log = now
                 why = self._node_packet_bridge.last_error if self._node_packet_bridge else ""
                 _safe_print(f"  [抓包回退] 快照未就绪或已超龄（{why or '等待帧同步'}），本次读取回退视觉")
-            return read_vision()
+            fallback = read_vision()
+            if isinstance(fallback, LiveScreenState):
+                fallback.vision_fallback = True
+            return fallback
 
         from agent.packet_adapter import snapshot_to_live_screen_state, sync_controller_ledger_from_packet
         shape = getattr(image, "shape", None)
@@ -10543,6 +10594,9 @@ class StrongholdAgentController:
         self._confirmed_full_equip_cells.clear()
         self._last_equip_replace_dismissed = False
         self._alpha_same_exc_round = None
+        self._alpha_pending_shop = None
+        self._alpha_price_recheck = None
+        self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""
         self._alpha_same_exc_heals = 0
         self._board_empty_fail_rounds.clear()
@@ -12236,7 +12290,9 @@ class StrongholdAgentController:
         mc = self.read_manual_control()
         if mc["paused"] or mc["pending_commands"] or not mc.get("click_inspect_uncertain", True):
             return False
-        if getattr(exc, "reason_code", None) == "unsupported_version_entry":
+        if getattr(exc, "reason_code", None) in {
+            "unsupported_version_entry", "unconfirmed_shop_action", "shop_price_conflict",
+        }:
             return False
         msg = str(exc)
         if any(token in msg for token in self._ALPHAARK_HARD_BLOCK_REASONS):
@@ -13332,6 +13388,8 @@ class StrongholdAgentController:
                 if not isinstance(exc, _AutoInputStopped):
                     if is_unsupported_entry:
                         _safe_print(f"[{engine} · 版本未收录条目停手] {exc}")
+                    elif getattr(exc, "reason_code", None) in {"unconfirmed_shop_action", "shop_price_conflict"}:
+                        _safe_print(f"[{engine} · 商店复核] {exc}")
                     else:
                         _safe_print(f"[{engine}] {traceback.format_exc()}")
                 if is_unsupported_entry:
@@ -14180,6 +14238,10 @@ class StrongholdAgentController:
                 self._alpha_ready_retry_round = None
                 self._cancelled_facing_round = None
                 self._blocked_recovery_round = None
+            if alpha is not None and not dry_run and self._alpha_pending_shop is not None:
+                # Settle before money checks, shop expansion or any detail probing:
+                # transient promotion/blank frames cannot authorize new input.
+                st, image = alpha.verify_shop_action(actor, st, image)
             if pending_purchase is not None:
                 late = pending_purchase.late_receipt(image, st)
                 if alpha is not None and late is None:
