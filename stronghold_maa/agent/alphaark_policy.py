@@ -28,6 +28,7 @@ from .onnx_brain import (
     ACT_BUY_START, ACT_FREEZE, ACT_REFRESH, ACT_UPGRADE,
     EquipInst, OnnxStrongholdBrain, PlacedUnit, UnitInst, compute_attack_cells,
 )
+from .alphaark_sim_rerank import prediction_metrics, prediction_score
 
 ID = "alphaark"
 STABLE_ID = "alphaark_stable"
@@ -169,6 +170,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             difficulty_mode=clean_diff,
         )
         self.teacher = None
+        self.enable_battle_sim_rerank = True
+        self.last_layout_rerank: dict[str, Any] | None = None
+        self._layout_live_context: dict[str, Any] = {}
         self.enable_lookahead_placement = False
         self.auto_flip_ethan = False
         if variant == DAMAZTIC_ID:
@@ -855,6 +859,25 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def observe(self, owner, st, locked=(), *, map_id=None):
         e = self.env
+        raw_wave_key = getattr(st, "wave_enemy_key", None)
+        wave_key = raw_wave_key.strip() if isinstance(raw_wave_key, str) and raw_wave_key.strip() else None
+        raw_effects = getattr(owner, "enemy_effects", None) or ()
+        if isinstance(raw_effects, str):
+            raw_effects = (raw_effects,)
+        try:
+            effect_ids = tuple(str(x).strip() for x in raw_effects if str(x).strip())
+        except TypeError:
+            effect_ids = ()
+        raw_buff = getattr(owner, "enemy_buff_summary", None)
+        try:
+            buff_summary = dict(raw_buff) if raw_buff else None
+        except (TypeError, ValueError):
+            buff_summary = None
+        self._layout_live_context = {
+            "wave_enemy_key": wave_key,
+            "enemy_effects": effect_ids,
+            "enemy_buff_summary": buff_summary,
+        }
         rnd = 15 if st.is_question_round else st.round_num
         if rnd is None or not 1 <= rnd <= 15:
             raise AlphaArkError("未确认回合")
@@ -882,6 +905,166 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self._placed = ()
         return seat
 
+    @staticmethod
+    def _layout_plan_signature(plan_rows):
+        return tuple(sorted(
+            (int(p["uid"]), int(p["cell"][0]), int(p["cell"][1]), str(p["dir"]))
+            for p in plan_rows
+        ))
+
+    def _layout_candidate_placed(self, seat, plan_rows, mp, expected, allowed, unit_cache):
+        remain = set(expected)
+        occupied: set[tuple[int, int]] = set()
+        placed = []
+        for raw in plan_rows:
+            if not isinstance(raw, dict):
+                raise AlphaArkError("候选摆位格式无效")
+            cell_raw = raw.get("cell")
+            if not isinstance(cell_raw, (list, tuple)) or len(cell_raw) != 2:
+                raise AlphaArkError("候选摆位含有未确认的身份、格子或朝向")
+            uid = raw.get("uid")
+            face = str(raw.get("dir") or "")
+            try:
+                cell = (int(cell_raw[0]), int(cell_raw[1]))
+            except (TypeError, ValueError) as exc:
+                raise AlphaArkError("候选摆位含有未确认的身份、格子或朝向") from exc
+            if uid not in remain or cell not in allowed or cell in occupied or face not in FACING:
+                raise AlphaArkError("候选摆位含有未确认的身份、格子或朝向")
+            remain.remove(uid)
+            occupied.add(cell)
+            unit = unit_cache.get(uid)
+            if unit is None:
+                unit = self._mirror_unit(seat.identity(uid)).to_combat_spec()
+                unit_cache[uid] = unit
+            tile = mp.tiles[cell]
+            placed.append(PlacedUnit(
+                unit=unit, col=cell[0], row=cell[1], facing=face, is_high=tile.is_high,
+                attack_cells=compute_attack_cells(*cell, unit.range_offsets, face),
+                is_sealed_ground=tile.is_sealed_ground, special_terrain=tile.special_terrain,
+                skill_attack_cells=compute_attack_cells(*cell, unit.skill_range_offsets, face)
+                if unit.skill_range_offsets else frozenset(),
+            ))
+        if remain:
+            raise AlphaArkError("候选摆位结果缺少干员")
+        return tuple(placed)
+
+    def _predict_layout_candidate(self, placed, q):
+        advisor = getattr(self, "_battle_advisor", None)
+        if advisor is None:
+            from .battle_advisor import BattleAdvisor
+            advisor = BattleAdvisor()
+            self._battle_advisor = advisor
+        live = getattr(self, "_layout_live_context", None) or {}
+        raw_round = q.get("round")
+        round_num = int(raw_round if raw_round is not None else (getattr(self.env, "round_num", 1) or 1))
+        raw_hp = q.get("hp")
+        hp = int(raw_hp if raw_hp is not None else (getattr(self.env, "hp", 25) or 0))
+        kwargs: dict[str, Any] = {
+            "wave_enemy_key": live.get("wave_enemy_key") or None,
+            "round_num": round_num,
+            "hp": hp,
+        }
+        effects = live.get("enemy_effects") or ()
+        if effects:
+            kwargs["enemy_effects"] = effects
+        summary = live.get("enemy_buff_summary") or None
+        if summary:
+            kwargs["enemy_buff_summary"] = summary
+        return advisor.predict_battle(self.env, placed, **kwargs)
+
+    def _rerank_layout_candidates(self, seat, reply, mp):
+        raw_candidates = reply.get("candidates")
+        if not isinstance(raw_candidates, list) or len(raw_candidates) < 2:
+            return {"used": False, "reason": "no_candidates"}
+        original_plan = reply.get("plan")
+        try:
+            original_sig = self._layout_plan_signature(original_plan or ())
+        except Exception:
+            original_sig = None
+        entries = []
+        seen: dict[tuple, dict] = {}
+        for pos, raw in enumerate(raw_candidates):
+            if not isinstance(raw, dict) or not isinstance(raw.get("plan"), list):
+                continue
+            plan_rows = raw["plan"]
+            try:
+                sig = self._layout_plan_signature(plan_rows)
+            except Exception:
+                continue
+            raw_index = raw.get("index")
+            engine_index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else pos
+            picked = bool(raw.get("picked"))
+            if sig in seen:
+                if picked and not seen[sig]["picked"]:
+                    seen[sig]["plan"] = plan_rows
+                    seen[sig]["picked"] = True
+                    seen[sig]["engine_index"] = engine_index
+                continue
+            entry = {"plan": plan_rows, "sig": sig, "engine_index": engine_index, "picked": picked}
+            entries.append(entry)
+            seen[sig] = entry
+        original_entry = next((e for e in entries if original_sig is not None and e["sig"] == original_sig), None)
+        if original_entry is None:
+            original_entry = next((e for e in entries if e["picked"]), None)
+        if original_entry is None:
+            return {"used": False, "reason": "original_candidate_missing"}
+        original_entry["original"] = True
+        expected = {
+            int(p["uid"]) for p in (seat.state.get("board") or ())
+            if isinstance(p, dict) and "uid" in p
+        }
+        allowed = {(int(c), int(r)) for c, r, _ in (seat.state.get("tiles") or ())}
+        unit_cache: dict[int, Any] = {}
+        evaluated = []
+        errors = 0
+        first_error = ""
+        for entry in entries:
+            try:
+                placed = self._layout_candidate_placed(
+                    seat, entry["plan"], mp, expected, allowed, unit_cache
+                )
+                pred = self._predict_layout_candidate(placed, seat.state)
+            except Exception as exc:
+                errors += 1
+                if not first_error:
+                    first_error = f"{type(exc).__name__}: {exc}"
+                continue
+            evaluated.append({
+                **entry,
+                "score": prediction_score(pred),
+                "metrics": prediction_metrics(pred),
+            })
+        if len(evaluated) < 2:
+            result: dict[str, Any] = {
+                "used": False,
+                "reason": "prediction_failed" if errors else "not_enough_candidates",
+            }
+            if first_error:
+                result["error"] = first_error
+            return result
+        original_eval = next((e for e in evaluated if e.get("original")), None)
+        if original_eval is None:
+            return {"used": False, "reason": "original_candidate_failed", "error": first_error}
+        for ordinal, entry in enumerate(evaluated, 1):
+            entry["ordinal"] = ordinal
+        best = max(evaluated, key=lambda e: e["score"])
+        chosen = original_eval if best["score"] <= original_eval["score"] else best
+        changed = chosen is not original_eval
+        if changed:
+            reply["plan"] = [dict(p, cell=list(p["cell"])) for p in chosen["plan"]]
+            reply["picked"] = chosen["engine_index"]
+        return {
+            "used": True,
+            "candidates": len(evaluated),
+            "original_candidate": original_eval["ordinal"],
+            "picked_candidate": chosen["ordinal"],
+            "original_engine_index": original_eval["engine_index"],
+            "picked_engine_index": chosen["engine_index"],
+            "changed": bool(changed),
+            "original": original_eval["metrics"],
+            "picked": chosen["metrics"],
+        }
+
     def layout(self, seat, incoming: int | None = None):
         q = seat.state.copy()
         raw_mid = str(q.get("map") or "")
@@ -907,6 +1090,19 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         occupied = {tuple(p["cell"]) for p in q["board"]} if incoming is not None else set()
         mp = self.env.catalog.maps[q["map"]]
         allowed = {(c, r) for c, r, _ in q["tiles"]}
+        self.last_layout_rerank = None
+        if incoming is None and self.variant == ID and self.enable_battle_sim_rerank:
+            try:
+                meta = self._rerank_layout_candidates(seat, reply, mp)
+            except Exception as exc:
+                meta = {
+                    "used": False,
+                    "reason": "layout_rerank_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            if meta is not None:
+                self.last_layout_rerank = meta
+                reply["sim_rerank"] = meta
         placed = []
         for p in reply["plan"]:
             cell = tuple(p["cell"])

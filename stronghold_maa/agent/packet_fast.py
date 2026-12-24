@@ -28,6 +28,7 @@ import time
 from typing import Any, Callable
 
 from .board_swap import select_next_board_reposition_move
+from .alphaark_sim_rerank import format_layout_rerank_note
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt
 from .packet_capture import (
@@ -2793,6 +2794,9 @@ class PacketFastController:
                 return st, True, False
             layout = self.brain.layout(seat)
             seen.add(board_sig)
+            rerank_note = format_layout_rerank_note(layout)
+            if rerank_note and on_status is not None:
+                on_status(rerank_note)
         except Exception as exc:
             if _is_unsupported_version_error(exc):
                 self._handle_unsupported_version_entry(

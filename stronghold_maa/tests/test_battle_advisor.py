@@ -127,6 +127,10 @@ def test_predict_battle_exact_wave_and_ensemble_and_threats(tmp_path: Path) -> N
     assert pred_strong.projected_clear_prob > pred_empty.projected_clear_prob
     assert pred_strong.combat_power_score > pred_empty.combat_power_score
     assert pred_strong.expected_hp_loss < pred_empty.expected_hp_loss
+    assert 0.0 <= pred_strong.expected_leaks <= max(w.leaks for w in pred_strong.wave_outcomes)
+    assert 0.0 <= pred_strong.expected_operator_deaths <= max(
+        w.operator_deaths for w in pred_strong.wave_outcomes
+    )
 
     # 3. 未知波次集推演（round_forecast_ensemble，上限 4 组）
     pred_ens = advisor.predict_battle(brain.env, placed_strong, wave_enemy_key=None, round_num=6, hp=25, max_hp=25)
@@ -134,6 +138,8 @@ def test_predict_battle_exact_wave_and_ensemble_and_threats(tmp_path: Path) -> N
     assert 1 <= len(pred_ens.wave_outcomes) <= 4
     d = pred_ens.to_dict()
     assert d["sim_basis"] == "round_forecast_ensemble"
+    assert "expected_leaks" in d and "expected_operator_deaths" in d
+    assert all("operator_deaths" in w.to_dict() for w in pred_ens.wave_outcomes)
     assert asdict(pred_ens)["round_num"] == 6
 
 

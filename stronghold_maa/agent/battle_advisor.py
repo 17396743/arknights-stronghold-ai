@@ -94,6 +94,7 @@ class WaveOutcome:
     flying_leaks: int
     boss_hp_remaining: float
     duration_sec: float
+    operator_deaths: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +107,7 @@ class WaveOutcome:
             "flying_leaks": int(self.flying_leaks),
             "boss_hp_remaining": round(float(self.boss_hp_remaining), 2),
             "duration_sec": round(float(self.duration_sec), 2),
+            "operator_deaths": int(self.operator_deaths),
         }
 
 
@@ -136,6 +138,8 @@ class BattlePrediction:
     key_threats: list[ThreatItem]
     wave_outcomes: list[WaveOutcome]
     sim_basis: str  # "exact_wave" | "round_forecast_ensemble"
+    expected_leaks: float = 0.0
+    expected_operator_deaths: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -148,6 +152,8 @@ class BattlePrediction:
             "key_threats": [t.to_dict() for t in self.key_threats],
             "wave_outcomes": [w.to_dict() for w in self.wave_outcomes],
             "sim_basis": self.sim_basis,
+            "expected_leaks": round(float(self.expected_leaks), 4),
+            "expected_operator_deaths": round(float(self.expected_operator_deaths), 4),
         }
 
 
@@ -908,6 +914,8 @@ class BattleAdvisor:
         wave_outcomes: list[WaveOutcome] = []
         sim_records: list[tuple[float, tuple[EnemySpawn, ...], Any, CombatResult, bool]] = []
         base_map: MapData = env.map_data
+        leak_acc = 0.0
+        death_acc = 0.0
 
         for idx, (weight, acts, is_boss_round) in enumerate(chosen):
             if live_eff_ids or buff_override is not None:
@@ -940,9 +948,13 @@ class BattleAdvisor:
                     flying_leaks=int(res.flying_leaks),
                     boss_hp_remaining=float(res.boss_hp_remaining),
                     duration_sec=float(res.duration_sec),
+                    operator_deaths=int(getattr(res, "operator_deaths", 0)),
                 )
             )
-            sim_records.append((max(1e-4, float(weight)), spawns, preview, res, bool(is_boss_round)))
+            eff_weight = max(1e-4, float(weight))
+            leak_acc += eff_weight * float(res.leaks)
+            death_acc += eff_weight * float(getattr(res, "operator_deaths", 0))
+            sim_records.append((eff_weight, spawns, preview, res, bool(is_boss_round)))
 
         total_w = sum(rec[0] for rec in sim_records) or 1.0
         win_weight = 0.0
@@ -963,6 +975,8 @@ class BattleAdvisor:
 
         win_prob = _clamp(win_weight / total_w, 0.0, 1.0)
         expected_hp_loss = max(0.0, hp_loss_acc / total_w)
+        expected_leaks = max(0.0, leak_acc / total_w)
+        expected_operator_deaths = max(0.0, death_acc / total_w)
         projected_hp_after = max(0.0, cur_hp - expected_hp_loss)
         avg_kill_ratio = _clamp(kill_ratio_acc / total_w, 0.0, 1.0)
 
@@ -1024,6 +1038,8 @@ class BattleAdvisor:
             key_threats=key_threats,
             wave_outcomes=wave_outcomes,
             sim_basis=sim_basis,
+            expected_leaks=round(expected_leaks, 4),
+            expected_operator_deaths=round(expected_operator_deaths, 4),
         )
         with self._lock:
             self._pred_cache[fp] = pred
