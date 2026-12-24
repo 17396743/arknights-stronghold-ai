@@ -1,0 +1,422 @@
+"""Packet ACK recovery. All gestures here target mocks, including the R15 replay."""
+from __future__ import annotations
+
+from contextlib import nullcontext
+from dataclasses import replace
+from types import SimpleNamespace as Obj
+from unittest.mock import Mock
+import threading
+
+import numpy as np
+import pytest
+
+from agent.actions import InputChannelError
+from agent.geometry import PixelPoint
+from agent.packet_capture import PacketEvent, PacketIngestStatus
+from agent.packet_fast import BackgroundPacketBridge, PacketFastController
+from agent.packet_ocr_review import review_target
+from agent.packet_receipts import PendingReceipt
+from agent.vision import DetailPanelReading
+
+
+def sync(seq, **kwargs):
+    return PacketEvent(seq=seq, ts=float(seq), kind="round_sync", payload=kwargs)
+
+
+def bench(name, slot=1):
+    return {"name": name, "slot": slot, "occupied": True}
+
+
+def r15(seq, money, name, **updates):
+    # Reduced from two consecutive 306 updates around the timed-out sale.
+    return sync(seq, **dict(dict(round_num=15, source_msg=306, money=money, level=5, hp=11,
+                               is_rest_phase=True, roster_known=True, bench=[bench(name)]), **updates))
+
+
+def after_sale(**updates):
+    return r15(629, 5, "溯光星源", **updates)
+
+
+@pytest.fixture
+def game():
+    batches = [[after_sale()]]
+    source = Obj(poll_events=lambda timeout: batches.pop(0) if batches else [],
+                 is_eof=lambda: False, status=lambda: PacketIngestStatus(state="active_plaintext", source_kind="live"))
+    image = np.ones((720, 1280, 3), dtype=np.uint8)
+    job = Mock(succeeded=True)
+    job.wait.return_value = job
+    job.get.return_value = image
+    device = Mock()
+    device.post_screencap.return_value = job
+    actor = Mock(ctrl=device, w=1280, h=720, k=1.0, dry_run=False)
+    control = {"paused": False, "force_continue": True, "click_inspect_uncertain": True, "pending_commands": []}
+    owner = Mock()
+    owner.read_manual_control.return_value = control
+    owner.geo.bench_slot_point.return_value = PixelPoint(315, 482)
+    owner.geo.board_cell_point.return_value = PixelPoint(660, 291)
+    vis = owner.vision
+    vis.has_detail_panel.return_value = False
+    vis.is_rest_ui_ready_fast.return_value = (True, True)
+    vis.same_frame_ocr.side_effect = lambda *a: nullcontext()
+    vis.read_money.return_value = 5
+    vis.has_facing_prompt.return_value = False
+    vis.scan_bench_slots.return_value = [Obj(slot=1, occupied=True, occluded=False)]
+    vis.read_state.return_value = Obj(round_num=15, is_rest_phase=True, is_ready=False,
+                                      is_battle=False, in_promo_pick=False)
+    owner.inspect_point_via_detail.return_value = DetailPanelReading(
+        name="溯光星源", kind="operator", confidence=1., panel_opened=True)
+    ctrl = PacketFastController(source, owner=owner, actor=actor, mapper=object())
+    ctrl.ack_timeout_sec = 0.0  # deterministic: one non-blocking poll per wait
+    ctrl._receipt_context = object()
+    ctrl._consume_events([r15(628, 4, "伊桑")])
+    ctrl.project_to_controller = Mock()
+    return Obj(pf=ctrl, owner=owner, actor=actor, vis=vis, batches=batches, control=control,
+               receipt=PendingReceipt(ctrl.state, "sell", slot=1), log=[], stop=threading.Event(),
+               retry=Mock(), inspect=owner.inspect_point_via_detail)
+
+
+def attempt(g, retries=1):
+    return g.pf._wait_ack_with_retry(628, "卖出整备 #1「伊桑」", g.retry, retries=retries,
+                                    receipt=g.receipt, stop_event=g.stop, on_status=g.log.append,
+                                    pause_on_timeout=True)
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_same_slot_reward_is_checked_once_and_handed_back_to_packet(game, retries):
+    assert attempt(game, retries) == (True, False)
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+    game.inspect.assert_called_once()
+    args, kwargs = game.inspect.call_args
+    assert args == (game.pf._receipt_context, game.actor.ctrl, game.actor, PixelPoint(315, 482))
+    assert kwargs["expected_kind"] == "operator" and kwargs["shop_expanded"]
+    assert game.pf.state.bench_units[1]["name"] == "溯光星源" and game.pf.state.money == 5
+    tr = game.pf.trace
+    assert (tr.ack_timeouts, tr.ocr_receipts_confirmed, tr.confirm_view_clicks, tr.action_acks_received) == (1, 1, 1, 0)
+    assert tr.degraded_reason == "" and any("继续抓包托管" in s for s in game.log)
+
+
+@pytest.mark.parametrize("fault", [
+    "disabled", "no_context", "no_frame", "moved", "covered", "battle", "wrong_round", "promo",
+    "wheel", "hidden_shop", "no_money", "different_money", "old_name", "wrong_kind", "wrong_slot",
+    "low_score", "closed_panel", "unknown_panel", "stuck_panel", "ocr_error", "changed_post_money",
+    "insufficient_credit", "other_slot_changed", "rejected", "summon",
+])
+def test_uncertain_or_inconsistent_evidence_cannot_release_or_sell_again(game, fault):
+    vis = game.vis
+    rd = game.inspect.return_value
+    if fault == "disabled":
+        game.control["click_inspect_uncertain"] = False
+    elif fault == "no_context":
+        game.pf._receipt_context = None
+    elif fault == "no_frame":
+        game.actor.ctrl.post_screencap.return_value.succeeded = False
+    elif fault == "moved":
+        game.actor.w = 1920
+    elif fault == "covered":
+        vis.scan_bench_slots.return_value[0].occluded = True
+    elif fault == "battle":
+        vis.read_state.return_value.is_battle = True
+    elif fault == "wrong_round":
+        vis.read_state.return_value.round_num = 14
+    elif fault == "promo":
+        vis.read_state.return_value.in_promo_pick = True
+    elif fault == "wheel":
+        vis.has_facing_prompt.return_value = True
+    elif fault == "hidden_shop":
+        vis.is_rest_ui_ready_fast.return_value = (True, False)
+    elif fault == "no_money":
+        vis.read_money.return_value = None
+    elif fault == "different_money":
+        vis.read_money.return_value = 4
+    elif fault == "old_name":
+        game.inspect.return_value = replace(rd, name="伊桑")
+    elif fault == "wrong_kind":
+        game.inspect.return_value = replace(rd, kind="equipment")
+    elif fault == "wrong_slot":
+        game.inspect.return_value = replace(rd, name="耀骑士临光")
+    elif fault == "low_score":
+        game.inspect.return_value = replace(rd, confidence=.3)
+    elif fault == "closed_panel":
+        game.inspect.return_value = replace(rd, panel_opened=False)
+    elif fault == "unknown_panel":
+        game.inspect.return_value = replace(rd, panel_opened=None)
+    elif fault == "stuck_panel":
+        vis.has_detail_panel.side_effect = [False, True]
+    elif fault == "ocr_error":
+        game.inspect.side_effect = RuntimeError("unavailable")
+    elif fault == "changed_post_money":
+        vis.read_money.side_effect = [5, 4]
+    elif fault == "insufficient_credit":
+        game.batches[:] = [[r15(629, 4, "溯光星源")]]
+    elif fault == "other_slot_changed":
+        game.batches[:] = [[after_sale(bench=[bench("溯光星源"), bench("镜匠", 2)])]]
+    elif fault == "rejected":
+        game.receipt.rejected = True
+    elif fault == "summon":
+        game.batches[:] = [[after_sale(bench=[dict(bench("溯光星源"), is_summon=True)])]]
+    assert attempt(game) == (False, True)
+    game.owner._pause_control.assert_called_once()
+    assert game.pf.trace.ocr_receipts_confirmed == 0
+    game.retry.assert_not_called()
+    if fault in {"disabled", "no_context", "other_slot_changed", "insufficient_credit", "covered", "wheel",
+                 "battle", "promo", "rejected", "summon", "moved", "wrong_round", "hidden_shop"}:
+        game.inspect.assert_not_called()
+
+
+@pytest.mark.parametrize("when", ["ordinary", "late", "during_ocr"])
+def test_late_confirmations_preempt_clicks(game, when):
+    ack = sync(630, money=5, bench=[])
+    if when == "during_ocr":
+        def on_read(*args, **kwargs):
+            game.batches.append([ack])
+            return 5
+        game.vis.read_money.side_effect = on_read
+    else:
+        game.batches[:] = [[ack]] if when == "ordinary" else [[], [ack]]
+    assert attempt(game) == (True, False)
+    assert game.pf.trace.ocr_receipts_confirmed == 0
+    game.inspect.assert_not_called()
+    game.retry.assert_not_called()
+    if when != "during_ocr":
+        game.actor.ctrl.post_screencap.assert_not_called()
+
+
+@pytest.mark.parametrize("when", ["pause", "stop", "manual", "new_round", "battle", "new_match"])
+def test_interruption_during_review_cancels_automatic_input(game, when):
+    def intervene(*args, **kwargs):
+        if when == "pause":
+            game.control["paused"] = True
+        elif when == "stop":
+            game.stop.set()
+        elif when == "manual":
+            game.control["pending_commands"] = [{"type": "manual"}]
+        elif when == "new_round":
+            game.batches.append([sync(631, round_num=1, is_rest_phase=True)])
+        elif when == "new_match":
+            game.batches.append([sync(631, round_num=15, source_msg=300, is_rest_phase=True)])
+        elif when == "battle":
+            game.batches.append([sync(631, is_battle=True, is_rest_phase=False)])
+        return 5
+    game.vis.read_money.side_effect = intervene
+    assert attempt(game) == (False, False)
+    game.inspect.assert_not_called()
+    game.retry.assert_not_called()
+    assert game.pf.trace.degraded_reason in {"manual_paused", "phase_changed"}
+
+
+def test_unchanged_original_name_and_balance_permit_one_normal_retry(game, monkeypatch):
+    game.batches.clear()
+    game.inspect.return_value = replace(game.inspect.return_value, name="伊桑")
+    game.vis.read_money.return_value = 4
+    game.retry.side_effect = lambda: game.batches.append([sync(629, money=5, bench=[])])
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
+    assert attempt(game) == (True, False)
+    game.inspect.assert_called_once()
+    game.retry.assert_called_once()
+    assert game.pf.trace.ocr_receipts_confirmed == 0
+
+
+def test_no_packet_delta_and_another_name_never_repeats_a_sale(game):
+    game.batches.clear()
+    game.vis.read_money.return_value = 4
+    assert attempt(game) == (False, True)
+    game.inspect.assert_called_once()
+    game.retry.assert_not_called()
+
+
+def test_input_channel_error_not_swallowed(game):
+    game.inspect.side_effect = InputChannelError("disconnected")
+    with pytest.raises(InputChannelError):
+        attempt(game)
+    game.retry.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", ["no_name", "no_slot", "no_balance", "missing_roster", "disabled", "summon", "no_retries"])
+def test_unsafe_or_exhausted_sale_cannot_retry_blindly(game, invalid):
+    game.batches.clear()
+    g = game
+    st = game.pf.state
+    if invalid == "no_name":
+        st.bench_units[1]["name"] = ""
+    elif invalid == "no_slot":
+        st.bench_units.clear()
+    elif invalid == "no_balance":
+        st.money = None
+    elif invalid == "missing_roster":
+        st.roster_known = False
+    elif invalid == "disabled":
+        g.control["click_inspect_uncertain"] = False
+    elif invalid == "summon":
+        st.bench_units[1]["is_summon"] = True
+    g.receipt = PendingReceipt(st, "sell", slot=1)
+    assert attempt(g, retries=0 if invalid == "no_retries" else 1) == (False, True)
+    g.retry.assert_not_called()
+    g.inspect.assert_not_called()
+
+
+def test_last_timeout_never_reinspects_unchanged_unit_with_no_retry_left(game, monkeypatch):
+    game.batches.clear()
+    game.inspect.return_value = replace(game.inspect.return_value, name="伊桑")
+    game.vis.read_money.return_value = 4
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
+    assert attempt(game) == (False, True)
+    game.inspect.assert_called_once()
+    game.retry.assert_called_once()
+
+
+def field(name, col=3, row=1, equips=()):
+    return {"name": name, "col": col, "row": row, "facing": "right", "equips": list(equips)}
+
+
+def equipment_review(game, *, board, refill=True):
+    st = game.pf.state
+    pos = (3, 1) if board else 1
+    item = "力量战盔"
+    prior = {"units": [field("伊桑")]} if board else {"bench": [bench("伊桑")]}
+    st.apply_event(sync(628, equip_bag=[{"slot": 0, "name": item}], **prior))
+    game.receipt = PendingReceipt(st, "equip", slot=0, recipient=pos)
+    if refill:
+        # A replacement in the same bag slot defeats the ordinary "slot removed" acknowledgement.
+        delta = {"units": [field("伊桑", equips=[item])]} if board else {
+            "bench": [{**bench("伊桑"), "equips": [item]}],
+        }
+        game.batches[:] = [[sync(629, equip_bag=[{"slot": 0, "name": "盾牌"}], **delta)]]
+    else:
+        game.batches.clear()
+    game.inspect.return_value = replace(game.inspect.return_value, name="伊桑", equips=[item] if refill else [])
+    game.vis.read_money.return_value = 4
+    game.vis.is_rest_ui_ready_fast.return_value = (True, False)
+    game.vis.is_shop_expanded.return_value = False
+    game.vis.scan_equip_slots.return_value = [Obj(slot=0, occupied=True, occluded=False, confidence=.94)]
+
+
+@pytest.mark.parametrize("board", [True, False])
+def test_named_equip_checks_recipient_and_gear_with_collapsed_shop(game, board):
+    equipment_review(game, board=board)
+    assert attempt(game, retries=0) == (True, False)
+    game.retry.assert_not_called()
+    assert game.inspect.call_args.args[3] == (PixelPoint(660, 291) if board else PixelPoint(315, 482))
+    assert game.inspect.call_args.kwargs["shop_expanded"] is False
+    assert game.pf.trace.ocr_receipts_confirmed == 1
+
+
+@pytest.mark.parametrize("fault", ["missing_item", "different_item", "drawer_motion", "contradictory_drawer", "second_change"])
+def test_equip_with_conflicting_evidence_stops(game, fault):
+    equipment_review(game, board=True)
+    if fault == "missing_item":
+        game.inspect.return_value = replace(game.inspect.return_value, equips=[])
+    elif fault == "different_item":
+        game.inspect.return_value = replace(game.inspect.return_value, equips=["盾牌"])
+    elif fault == "drawer_motion":
+        game.vis.is_rest_ui_ready_fast.side_effect = [(True, False), (True, True)]
+    elif fault == "contradictory_drawer":
+        game.vis.is_shop_expanded.return_value = True
+    elif fault == "second_change":
+        game.batches[0][0].payload["bench"] = [bench("帕拉斯", 2)]
+    assert attempt(game) == (False, True)
+    game.retry.assert_not_called()
+
+
+@pytest.mark.parametrize("occluded", [True, False])
+def test_equip_unchanged_requires_a_visible_source_before_retry(game, monkeypatch, occluded):
+    equipment_review(game, board=False, refill=False)
+    game.vis.scan_equip_slots.return_value[0].occluded = occluded
+    game.retry.side_effect = lambda: game.batches.append([sync(629, equip_bag=[])])
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
+    assert attempt(game) == (not occluded, occluded)
+    assert game.retry.call_count == game.inspect.call_count == int(not occluded)
+
+
+@pytest.mark.parametrize("case", ["buy", "bench", "deploy", "move", "swap", "wrong_swap", "same_cell", "wrong_facing"])
+def test_review_candidates_require_only_the_expected_slot_changes(game, case):
+    st = game.pf.state
+    a, b = (3, 1), (4, 1)
+    if case == "buy":
+        st.apply_event(sync(628, shop_cards=[{"slot": 2, "name": "帕拉斯", "price": 3, "kind": "operator"}]))
+        receipt = PendingReceipt(st, "buy", slot=2)
+        st.apply_event(sync(629, shop_cards=[], money=1, bench=[bench("伊桑"), bench("帕拉斯", 2)]))
+        assert review_target(receipt, st, 628).position == 2
+        st.money = 3
+        assert review_target(receipt, st, 628) is None
+        return
+    if case == "deploy":
+        receipt = PendingReceipt(st, "layout", name="伊桑", slot=1, target=a, facing="right")
+        st.apply_event(sync(629, units=[field("伊桑")], bench=[]))
+        assert review_target(receipt, st, 628).position == a
+        return
+    swap = case in ("swap", "wrong_swap")
+    st.apply_event(sync(628, bench=[], units=[field("伊桑")] + ([field("帕拉斯", 4)] if swap else [])))
+    if case == "bench":
+        receipt = PendingReceipt(st, "bench", name="伊桑", origin=a)
+        st.apply_event(sync(629, units=[], bench=[bench("伊桑")]))
+        assert review_target(receipt, st, 628).position == 1
+        return
+    receipt = PendingReceipt(st, "layout", origin=a, target=a if case == "same_cell" else b,
+                             name="伊桑", facing="left" if case == "wrong_facing" else "right")
+    after = [field("伊桑", 4)]
+    if swap:
+        after.append(field("帕拉斯" if case == "swap" else "卡达"))
+    if case == "same_cell":
+        after = [field("伊桑", equips=["盾牌"])]
+    st.apply_event(sync(629, units=after))
+    target = review_target(receipt, st, 628)
+    if case in ("wrong_swap", "same_cell", "wrong_facing"):
+        assert target is None
+    else:
+        assert target.name == "伊桑" and target.position == b
+
+
+@pytest.mark.parametrize("mode,dry,source_kind,allowed", [
+    ("auto", False, "passive_sniffer", True), ("single", False, "passive_sniffer", True),
+    ("auto", True, "passive_sniffer", False), ("advisor", False, "passive_sniffer", False),
+    ("auto", False, "replay_jsonl", False), ("auto", False, "replay_pcap", False),
+])
+def test_bridge_scopes_context_to_live_turn_even_on_error(game, mode, dry, source_kind, allowed):
+    game.batches.clear()
+    src = game.pf.source
+    src.source_kind = source_kind
+    bridge = BackgroundPacketBridge(src, owner=game.owner)
+    ctx = object()
+    def observe(*args, **kwargs):
+        assert bridge.pf._receipt_context is (ctx if allowed else None)
+        raise RuntimeError("turn failed")
+    bridge.pf.execute_rest_turn_packet_fast = observe
+    with pytest.raises(RuntimeError, match="turn failed"):
+        bridge.execute_rest_turn(game.actor.ctrl, {"mode": mode, "dry_run": dry}, actor=game.actor, ocr_context=ctx)
+    assert bridge.pf._receipt_context is None
+
+
+@pytest.mark.parametrize("fault", ["none", "stale_round", "reshaped", "wheel", "battle", "no_panel", "bad_frame"])
+def test_actual_detail_reader_rechecks_the_middle_frame_and_avoids_stray_dismissals(game, fault):
+    from agent.main import StrongholdAgentController
+
+    g = game
+    normal = g.actor.ctrl.post_screencap.return_value.get.return_value
+    panel = normal.copy()
+    if fault == "reshaped":
+        panel = panel[:540, :960]
+    elif fault == "bad_frame":
+        panel = None
+    g.actor.ctrl.post_screencap.return_value.get.side_effect = [normal, panel, normal, normal]
+    g.vis.has_detail_panel.side_effect = lambda img: img is panel and fault != "no_panel"
+    g.vis.has_facing_prompt.side_effect = lambda ctx, img, **kw: img is panel and fault == "wheel"
+    phase = g.vis.read_state.return_value
+    def read_phase(ctx, img, **kw):
+        fields = vars(phase).copy()
+        if img is panel:
+            if fault == "stale_round":
+                fields["round_num"] = 14
+            elif fault == "battle":
+                fields["is_battle"] = True
+        return Obj(**fields)
+    g.vis.read_state.side_effect = read_phase
+    g.vis.read_detail_panel.return_value = g.inspect.return_value
+    g.inspect.side_effect = lambda *a, **kw: StrongholdAgentController.inspect_point_via_detail(g.owner, *a, **kw)
+    ok = fault == "none"
+    assert attempt(g) == (ok, not ok)
+    g.actor.click.assert_called_once()
+    assert g.actor.dismiss_detail_safe.call_count == int(ok)
+    assert g.vis.read_detail_panel.call_count == int(ok)
+    g.actor.dismiss_detail.assert_not_called()
+    g.retry.assert_not_called()

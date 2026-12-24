@@ -21,11 +21,12 @@ _SYNC = {"action_ack", "board_sync", "shop_sync", "bench_sync", "equip_sync", "r
 class PendingReceipt:
     def __init__(self, state: PacketMatchState, kind: str, *, slot: int | None = None,
                  origin: Cell | None = None, target: Cell | None = None,
-                 facing: str = "", name: str = ""):
+                 facing: str = "", name: str = "", recipient: int | Cell | None = None):
         self.kind = _ALIASES.get(kind, kind)
         self.slot = slot
         self.origin, self.target = origin, target
         self.name, self.facing = name, facing.lower()
+        self.recipient = recipient  # Equip destination; distinct from a layout's facing target.
         self.epoch, self.round = state.match_epoch, state.round_num
         self.promo, self.money = state.in_promo_pick, state.money
         self.free, self.frozen, self.level = state.free_refreshes, state.frozen, state.level

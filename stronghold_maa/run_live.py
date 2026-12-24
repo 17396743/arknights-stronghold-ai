@@ -205,6 +205,48 @@ def _build_controller(target_kind: str, target_obj: Any):
     )
 
 
+def _pc_window_denies_input(hwnd: int) -> bool:
+    """只做只读窗口查询。明确拒绝访问才拦截，超时或未知结果交给原连接流程。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        send = user32.SendMessageTimeoutW
+        send.argtypes = (
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+        )
+        send.restype = wintypes.LPARAM
+        result = ctypes.c_size_t()
+        # WM_NULL 会被提权窗口接受，不能用它判断能否交互。这里不移动鼠标、不按键。
+        for query in (0x0129, 0x0084):  # WM_QUERYUISTATE / WM_NCHITTEST
+            ctypes.set_last_error(0)
+            if send(hwnd, query, 0, 0, 0x0002, 200, ctypes.byref(result)):
+                return False
+            if ctypes.get_last_error() != 5:  # ERROR_ACCESS_DENIED
+                return False
+        return True
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _pc_input_blocked(mode: str, kind: str, windows) -> bool:
+    if mode not in ("auto", "single") or kind != "win32" or not windows:
+        return False
+    if not _pc_window_denies_input(getattr(windows[0], "hwnd", 0)):
+        return False
+    print(
+        "❌ [PC 触控不可用] Windows 拒绝访问游戏窗口（错误 5）。能截图也可能无法点击，"
+        "已在操作前停止。请确保助手和游戏权限一致。若游戏以管理员运行，请使用管理员启动入口。"
+        "画面自检和手操监听仍可用。",
+        flush=True,
+    )
+    return True
+
+
 def _connect_target(preference: str, windows, devices, adb_address: str = "", ld_touch: str = "auto"):
     """返回 (实际通道, 控制器, 退出码)。重试只改变接入方式，不改变设备。"""
     kind, target = _select_target(preference, windows, devices)
@@ -667,6 +709,9 @@ def run_task(
     if error:
         return error
 
+    if _pc_input_blocked(mode, target_kind, windows):
+        return 3
+
     res = _register_local_resource(core)
     tasker = Tasker()
     if not tasker.bind(res, ctrl) or not tasker.inited:
@@ -863,6 +908,8 @@ def _run_packet_fast_task(
             target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
             if error or ctrl is None:
                 return error or 3
+            if _pc_input_blocked(mode, target_kind, windows):
+                return 3
             w, h = 1280, 720
             try:
                 cap_job = ctrl.post_screencap().wait()
@@ -1000,7 +1047,7 @@ def main() -> int:
         "--perception-mode",
         choices=["ocr", "packet_fast"],
         default="ocr",
-        help="感知模式：ocr=传统识图模式（默认） / packet_fast=纯被动旁路抓包快速模式（零点查/零复核）",
+        help="感知模式：ocr=传统识图模式（默认） / packet_fast=抓包快速模式（实机托管超时可点查复核）",
     )
     parser.add_argument(
         "--packet-source",

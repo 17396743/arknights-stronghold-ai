@@ -1,0 +1,214 @@
+"""One targeted, read-only detail check for ambiguous live packet receipts.
+
+The packet state remains authoritative. Never copy an OCR snapshot into it or
+generate a synthetic action_ack. A missing or contradictory result is not proof.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from .packet_fast import PacketFastTrace, PacketMatchState
+    from .packet_receipts import PendingReceipt
+
+
+@dataclass(frozen=True)
+class ReviewTarget:
+    # A bench slot or a board cell. Never click a shop card, a sale or a ready button.
+    position: int | tuple[int, int]
+    name: str
+    money: int
+    completed: bool = True
+    equips: tuple[str, ...] | None = None
+    retry_equip_slot: int | None = None
+
+    @property
+    def label(self) -> str:
+        return f"整备 #{self.position}" if isinstance(self.position, int) else f"场上 {self.position}"
+
+
+def _changed(before: dict, after: dict) -> set:
+    return {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+
+
+def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> ReviewTarget | None:
+    """Only select a target whose identity the next packet decision can safely use."""
+    if (r.rejected or r.interrupted(s) or r.promo or s.in_promo_pick or not s.roster_known
+            or not s.is_rest_phase or not s.round_num or r.money is None or s.money is None
+            or s.level != r.level or s.frozen != r.frozen or s.free_refreshes != r.free):
+        return None
+    bench = _changed(r.bench, s.bench_units)
+    board = _changed(r.board, s.board_units)
+    bag = _changed(r.bag, s.equip_bag)
+    shop = _changed(r.shop, s.shop_cards)
+    cash = s.money
+
+    if r.kind == "sell" and not (shop or bag):
+        pos = r.origin if r.origin is not None else r.slot
+        if pos is None:
+            return None
+        old = (r.board if r.origin is not None else r.bench).get(pos)
+        if not old or not old.get("name") or old.get("is_summon"):
+            return None
+        # Before repeating a sale, verify that the original unit is still there.
+        if r.can_retry(s):
+            return ReviewTarget(pos, old["name"], cash, completed=False)
+        # On-leave rewards can fill the sold slot in the same inventory update.
+        new = s.bench_units.get(r.slot)
+        if (s.last_seq > prev_seq and r.origin is None and not board and bench == {r.slot}
+                and cash == r.money + 1 and new and new.get("name") and not new.get("is_summon")
+                and new["name"] != old["name"]):
+            return ReviewTarget(pos, new["name"], cash)
+        return None
+
+    if r.kind == "equip" and r.recipient is not None and not shop and r.can_retry(s):
+        # 穿装拖动可能未生效。重试前核对接收者及其原有装备，不能只看背包。
+        pos = r.recipient
+        old = (r.board if isinstance(pos, tuple) else r.bench).get(pos) or {}
+        item = (r.bag.get(r.slot) or {}).get("name")
+        if (old.get("name") and not old.get("is_summon") and item
+                and item not in (old.get("equips") or ())):
+            return ReviewTarget(pos, old["name"], cash, completed=False,
+                                equips=tuple(sorted(old.get("equips") or ())), retry_equip_slot=r.slot)
+        return None
+    if s.last_seq <= prev_seq:
+        return None
+    if r.kind == "buy" and not (board or bag) and shop == {r.slot} and len(bench) == 1:
+        card = r.shop.get(r.slot) or {}
+        price = card.get("price")
+        slot = next(iter(bench))
+        unit = s.bench_units.get(slot) or {}
+        if (card.get("kind") == "operator" and not card.get("bought") and card.get("name")
+                and (r.slot not in s.shop_cards or s.shop_cards[r.slot].get("bought"))
+                and slot not in r.bench and unit.get("name") == card["name"] and not unit.get("is_summon")
+                and isinstance(price, int) and price >= 0 and cash == r.money - price):
+            return ReviewTarget(slot, card["name"], cash)
+        return None
+
+    if shop or cash != r.money:
+        return None
+    if r.kind == "equip" and r.recipient is not None and bag == {r.slot}:
+        pos = r.recipient
+        field = isinstance(pos, tuple)
+        if (board if field else bench) != {pos} or (bench if field else board):
+            return None
+        old = (r.board if field else r.bench).get(pos) or {}
+        unit = (s.board_units if field else s.bench_units).get(pos) or {}
+        item = (r.bag.get(r.slot) or {}).get("name")
+        gear = tuple(sorted(unit.get("equips") or ()))
+        if (item and old.get("name") and unit.get("name") == old["name"] and not unit.get("is_summon")
+                and gear == tuple(sorted([*(old.get("equips") or ()), item]))):
+            return ReviewTarget(pos, unit["name"], cash, equips=gear)
+        return None
+
+    if bag or not r.name:
+        return None
+    if r.kind == "bench" and board == {r.origin} and r.origin not in s.board_units and len(bench) == 1:
+        slot = next(iter(bench))
+        unit = s.bench_units.get(slot) or {}
+        if (slot not in r.bench and (r.board.get(r.origin) or {}).get("name") == r.name
+                and unit.get("name") == r.name and not unit.get("is_summon")):
+            return ReviewTarget(slot, r.name, cash)
+    if r.kind == "layout" and r.target is not None:
+        unit = s.board_units.get(r.target) or {}
+        if unit.get("name") != r.name or unit.get("is_summon") or (r.facing and unit.get("facing") != r.facing):
+            return None
+        if r.slot is not None:
+            if (bench == {r.slot} and r.slot not in s.bench_units and board == {r.target}
+                    and r.target not in r.board and (r.bench.get(r.slot) or {}).get("name") == r.name):
+                return ReviewTarget(r.target, r.name, cash)
+        elif not bench and r.origin is not None and r.origin != r.target and board == {r.origin, r.target}:
+            # A swap can leave both cells occupied. Require the reverse move as well.
+            other = r.board.get(r.target)
+            back = s.board_units.get(r.origin)
+            if ((r.board.get(r.origin) or {}).get("name") == r.name
+                    and ((not other and not back) or (other and back and other.get("name")
+                         and other["name"] != r.name and other["name"] == back.get("name")))):
+                return ReviewTarget(r.target, r.name, cash)
+    return None
+
+
+def inspect_target(
+    target: ReviewTarget, *, owner: Any, actor: Any, context: Any, round_num: int,
+    trace: PacketFastTrace, before_click: Callable[[], bool],
+) -> bool:
+    """Inspect one operator with the normal OCR detail reader. Do not run an OCR turn."""
+    vis = owner.vision
+    ctrl = actor.ctrl
+    k = actor.k
+
+    def checked_frame(expected_expanded: bool | None = None):
+        job = ctrl.post_screencap().wait()
+        img = job.get() if job.succeeded else None
+        if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+                or vis.has_detail_panel(img)):
+            return None
+        ready, expanded = vis.is_rest_ui_ready_fast(img, k=k)
+        if not ready or (expected_expanded is not None and expanded != expected_expanded):
+            return None
+        # 穿装时商店会自动收起。其余动作只在抽屉展开的稳定画面查名。
+        if not expanded and target.equips is None:
+            return None
+        # Full controls-only mode reads the phase and round without a shop scan.
+        trace.ocr_calls += 1
+        with vis.same_frame_ocr(context, img):
+            phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=k)
+            if (not phase.is_rest_phase or phase.is_battle or phase.is_ready or phase.in_promo_pick
+                    or (not expanded and vis.is_shop_expanded(context, img, k=k))
+                    or phase.round_num != round_num or vis.read_money(context, img, k=k) != target.money
+                    or vis.has_facing_prompt(context, img, include_sell=True)):
+                return None
+        if isinstance(target.position, int) or target.retry_equip_slot is not None:
+            slots = vis.scan_bench_slots(img, shop_expanded=expanded, k=k)
+            if isinstance(target.position, int) and not any(
+                b.slot == target.position and b.occupied and not b.occluded for b in slots
+            ):
+                return None
+            if target.retry_equip_slot is not None:
+                gear = vis.scan_equip_slots(
+                    img, shop_expanded=expanded, k=k,
+                    occupied_bench_slots={b.slot for b in slots if b.occupied},
+                )
+                if not any(e.slot == target.retry_equip_slot and e.occupied and not e.occluded
+                           and e.confidence >= 0.85 for e in gear):
+                    return None
+        return img, expanded
+
+    trace.post_action_verify_calls += 1
+    frame = checked_frame()
+    if frame is None:
+        return False
+    image, expanded = frame
+    pos = target.position
+    if isinstance(pos, int):
+        point = owner.geo.bench_slot_point(pos, actor.w, actor.h, shop_expanded=expanded, k=k)
+    else:
+        point = owner.geo.board_cell_point(*pos, actor.w, actor.h, shop_expanded=expanded)
+    if not (0 <= point.x < actor.w and 0 <= point.y < actor.h) or not before_click():
+        return False
+    def current_panel(panel):
+        if (panel is None or not panel.size or panel.shape[:2] != (actor.h, actor.w)
+                or not vis.has_detail_panel(panel)):
+            return False
+        with vis.same_frame_ocr(context, panel):
+            state = vis.read_state(context, panel, read_shop=False, controls_only=True, k=k)
+            return (state.round_num == round_num and state.is_rest_phase and not state.is_ready
+                    and not state.is_battle and not state.in_promo_pick
+                    and not vis.has_facing_prompt(context, panel, include_sell=True))
+
+    owner._check_auto_input("click_inspect_uncertain")
+    trace.confirm_view_clicks += 1
+    trace.ocr_calls += 1
+    result = owner.inspect_point_via_detail(
+        context, ctrl, actor, point, expected_kind="operator", before_image=image,
+        shop_expanded=expanded, label=f"抓包超时复核 {target.label}",
+        validate_detail_frame=current_panel,
+    )
+    if not (result and result.panel_opened is True and result.kind == "operator"
+            and result.name == target.name and result.confidence >= 0.85):
+        return False
+    if target.equips is not None and tuple(sorted(result.equips or ())) != target.equips:
+        return False
+    # The detail reader dismisses the panel. Never resume while it is still visible.
+    return checked_frame(expanded) is not None

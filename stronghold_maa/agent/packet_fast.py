@@ -2,12 +2,10 @@
 ===============================================================================
 抓包快速模式专用状态机与操作流水线（packet_fast.py）
 ===============================================================================
-架构定位（严格对齐 R1 与 SPEC.md §5.2）：
-  1. 彻底脱离 `main.py` 的 OCR 轮询与点击复核链路，为纯被动抓包模式提供独立的专用状态机；
-  2. 抓包明文事件置信度恒为 1.0，彻底消除：
-       - 点击详情查看干员/装备/商店卡（`trace.confirm_view_clicks == 0`）
-       - 操作后或回合后的截屏稳态/OCR 复核（`trace.post_action_verify_calls == 0`）
-       - 一切 PaddleOCR 识别调用（`trace.ocr_calls == 0`）
+架构定位：
+  1. 用抓包驱动决策，正常回执不执行识图或点查；
+  2. 仅实机托管在回执超时且有明确查证目标时使用详情 OCR。通过后继续以抓包为准，
+     不覆盖名册或合成回执。只读、回放和演练不触发点查。
   3. 完整投影至 `StrongholdAgentController` 权威账本（`board_unit_records`、`board_unit_meta`、
      `occupied_board_cells`、`summon_board_cells`、`live_bench_slots`、`live_bench_meta`、
      `_inspected_equip_cache`、`match_*` 等）与 `OnnxStrongholdBrain` / `AlphaArkBrain`，
@@ -16,7 +14,7 @@
        - `run_check_or_dry`：单次报文回放校验 / 只读单步推演（零触控）；
        - `run_advisor_loop`：玩家全程手操持续旁路监听（零触控实时刷新预测与建议）；
        - `execute_rest_turn_packet_fast` / `run_auto_loop`：专用抓包快速托管（发手势后等待
-         `action_ack` 或下一状态增量，超时 `ack_timeout_sec` 或遇 TLS 加密流立即停手安全降级）。
+         `action_ack` 或下一状态增量，超时复核仍不确定或遇不可读数据时停手）。
 """
 
 from __future__ import annotations
@@ -127,9 +125,10 @@ def _to_plain_dict(obj: Any) -> Any:
 class PacketFastTrace:
     """抓包快速模式运行期不变量追踪计数（供自动化测试严格断言）。"""
 
-    confirm_view_clicks: int = 0        # 必须恒等于 0（禁止点详情查看确认信息）
-    post_action_verify_calls: int = 0   # 必须恒等于 0（禁止操作后/回合后 OCR 复核）
-    ocr_calls: int = 0                  # 必须恒等于 0（抓包模式下不触发 PaddleOCR）
+    confirm_view_clicks: int = 0        # 超时复核时的详情查询次数
+    post_action_verify_calls: int = 0   # 超时复核次数
+    ocr_calls: int = 0                  # 复核过程中交给识图的帧数
+    ocr_receipts_confirmed: int = 0     # 经查名确认完成的操作，不计为网络回执
     packet_events_processed: int = 0
     actions_executed: int = 0
     action_acks_received: int = 0
@@ -780,7 +779,7 @@ def _action_label_from_id(action: int, brain: Any = None) -> str:
 class PacketFastController:
     """
     抓包快速模式专用主控状态机：
-      - 完全不调用 `inspect_point_via_detail` / `_inspect_equip_slot_via_detail` / OCR / 截屏稳态等待；
+      - 正常抓包回执不点查。仅实机托管超时后允许任务线程用详情 OCR 核验指定干员。
       - 实时合成 `LiveScreenState` 并投影至 `StrongholdAgentController` 账本与影子大脑；
       - 支持 `check` / `dry` / `advisor`（持续零触控监听）与 `single` / `auto`（ACK 门控操作执行）。
     """
@@ -816,6 +815,7 @@ class PacketFastController:
         self._settled_round: int | None = None
         self._held_shop_actions: dict[int, tuple[int, int | None]] = {}
         self._viewport_synced_round: int | None = None
+        self._receipt_context: Any = None
         self._last_probe_cancel_btn: tuple[int, int] | None = None
         self._win32_bench_frame: tuple[float, Any] | None = None
         # AlphaArk 终局站位每回合对每个已尝试过的棋盘只规划一次，防止外层暂停/等待循环
@@ -1918,7 +1918,7 @@ class PacketFastController:
             cell = self._pick_equip_target_cell(action)
             if eq_slots and cell is not None:
                 self.actor.equip_to_board_cell(eq_slots[0], cell[0], cell[1], shop_expanded=bool(st.shop_expanded))
-                return PendingReceipt(self.state, "equip", slot=eq_slots[0])
+                return PendingReceipt(self.state, "equip", slot=eq_slots[0], recipient=cell)
             return None
         if action == ACT_SELL_EQUIP:
             eq_slots = sorted(self.state.equip_bag.keys())
@@ -2067,7 +2067,8 @@ class PacketFastController:
                 self.actor.equip_to_pixel(int(eq_slot), tgt_pt, shop_expanded=bool(st.shop_expanded))
             else:
                 return False, None
-            return True, PendingReceipt(self.state, "equip", slot=int(eq_slot))
+            recipient = tuple(tgt_ident["cell"]) if tgt_ident.get("cell") is not None else int(tgt_ident["slot"])
+            return True, PendingReceipt(self.state, "equip", slot=int(eq_slot), recipient=recipient)
 
         return False, None
 
@@ -2602,6 +2603,73 @@ class PacketFastController:
             st.shop_expanded = bool(expanded)
             self.state.shop_expanded = bool(expanded)
 
+    def _review_timeout(
+        self, prev_seq: int, receipt: PendingReceipt, *,
+        can_repeat: bool, stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
+    ) -> bool | None:
+        """True confirms the action, False forbids replay, None keeps the bounded retry policy."""
+        from .packet_ocr_review import inspect_target, review_target
+
+        target = review_target(receipt, self.state, prev_seq)
+        if target is None:
+            if receipt.kind in {"sell", "sell_equip", "buy", "upgrade", "equip"}:
+                if on_status:
+                    on_status("[抓包复核] 缺少可查证的干员或交易变化，停止重复操作")
+                return False
+            return None
+        if not target.completed and not can_repeat:
+            return False
+        if (not self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                or self.actor is None or getattr(self.actor, "dry_run", False)):
+            return False
+
+        late_ack = False
+
+        def still_current() -> bool:
+            # OCR may take long enough for an acknowledgement, manual takeover
+            # or the next round to arrive. Drain again before touching the game.
+            nonlocal late_ack
+            if self._retry_interrupted(stop_event):
+                return False
+            late_ack = self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0)
+            if self._retry_interrupted(stop_event):
+                late_ack = False
+                return False
+            return (not late_ack and self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                    and review_target(receipt, self.state, prev_seq) == target)
+
+        try:
+            if on_status:
+                on_status(f"[抓包复核] 回执超时，点开{target.label}核对干员名称和资金")
+            verified = inspect_target(
+                target, owner=self.owner, actor=self.actor, context=self._receipt_context,
+                round_num=receipt.round, trace=self.trace, before_click=still_current,
+            )
+        except (AutoInputStopped, InputChannelError):
+            raise
+        except Exception as exc:
+            if on_status:
+                on_status(f"[抓包复核] 详情查名失败，停止重复操作：{type(exc).__name__}")
+            return False
+        if late_ack:
+            return True
+        if not verified:
+            if on_status:
+                on_status(f"[抓包复核] {target.label}画面、资金或名称未能核实，不重复操作")
+            return False
+        if not still_current():
+            return late_ack
+        if not target.completed:
+            if on_status:
+                on_status(f"[抓包复核] 「{target.name}」与操作前状态一致，按原次数限制重试")
+            return None
+        self.trace.degraded_reason = ""
+        self.trace.ocr_receipts_confirmed += 1
+        if on_status:
+            on_status(f"[抓包复核] {target.label}「{target.name}」、{target.money} 金与抓包一致，"
+                      "确认动作已完成，继续抓包托管")
+        return True
+
     def _wait_ack_with_retry(
         self,
         prev_seq: int,
@@ -2631,7 +2699,9 @@ class PacketFastController:
             return False, False
 
         attempts = max(0, int(retries))
-        for attempt_idx in range(1, attempts + 1):
+        # The last pass is review-only, including when automatic retries are disabled.
+        review_enabled = self._receipt_context is not None
+        for attempt_idx in range(1, attempts + 1 + int(review_enabled)):
             if self._retry_interrupted(stop_event):
                 return False, False
             # Check for late data before *any* recovery gesture. A partial
@@ -2646,6 +2716,18 @@ class PacketFastController:
                     return True, False
                 if self._retry_interrupted(stop_event):
                     return False, False
+            if review_enabled:
+                outcome = self._review_timeout(
+                    receipt=receipt, prev_seq=prev_seq, stop_event=stop_event, on_status=on_status,
+                    can_repeat=attempt_idx <= attempts and retry_fn is not None,
+                )
+                if self._retry_interrupted(stop_event):
+                    return False, False
+                if outcome is True:
+                    return True, False
+                if outcome is False:
+                    break
+            if attempt_idx > attempts or not receipt.can_retry(self.state):
                 break
             self.trace.degraded_reason = ""
             # 若部署/换位卡在白色四方向选朝向轮盘，先原地补滑锁朝向（免从已空整备格重复拖拽）
@@ -2744,6 +2826,10 @@ class PacketFastController:
             if self._retry_interrupted(stop_event):
                 return False, False
             if not receipt.can_retry(self.state):
+                break
+            if (review_enabled and receipt.kind in ("sell", "equip")
+                    and (not self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                         or self._retry_interrupted(stop_event))):
                 break
             if retry_fn is not None:
                 retry_fn()
@@ -2879,7 +2965,7 @@ class PacketFastController:
         """
         AlphaArk 采购结束后的纯抓包终局摆位调优：
         调用 `brain.layout(seat)` 计算最优站位与朝向，使用棋盘拖拽+定朝向执行换位/转向，
-        仅凭 `c2s:327 / s2c:328` 协议回执确认（零 OCR、零截图复核）。
+        优先使用棋盘协议回执确认。
         返回 `(latest_state, ok_without_degrade, paused_for_manual)`。
         """
         if (
@@ -3103,7 +3189,7 @@ class PacketFastController:
     ) -> tuple[LiveScreenState, bool, bool]:
         """
         ONNX / 规则引擎首领回合（R14–R15）纯抓包全员前压换位：
-        复用 `select_next_board_reposition_move` 中转空位破环，仅凭协议回执确认（零 OCR/零点查/零复核）。
+        复用 `select_next_board_reposition_move` 中转空位破环，优先使用协议回执确认。
         """
         if (
             dry_run
@@ -3316,9 +3402,8 @@ class PacketFastController:
     ) -> dict[str, Any]:
         """
         抓包快速模式休整回合专用执行器：
-          - 零点击查看（confirm_view_clicks == 0）
-          - 零后置 OCR/截图复核（post_action_verify_calls == 0）
-          - 零 PaddleOCR 调用（ocr_calls == 0）
+          - 正常动作只等待抓包回执，实机托管超时后按需点查。
+          - 演练、只读和离线回放不启动 OCR 复核。
         """
         cfg = dict(cfg or {})
         dry_run = bool(cfg.get("dry_run", False))
@@ -4010,7 +4095,7 @@ class BackgroundPacketBridge:
     混合全托管后台抓包桥接器（供 `Stronghold_AutoPlay` 与 `PacketFastController` 协同运行）：
       - 后台线程持续消费 `stronghold_cap.exe` 实时协议流，战斗期与休整期均实时刷新 `ai_memory_state.json`
         （战斗预测 / 手操建议 / 悬浮窗 / 棋盘商店账本）；
-      - 进入休整期且名册就绪时，由 `execute_rest_turn` 接管执行零点查/零休整 OCR/零复核极速回合（含终局换位）；
+      - 进入休整期且名册就绪时，由 `execute_rest_turn` 按抓包执行回合，只有回执超时才按需点查；
       - 若中途刚接入暂缺名册或抓包器受限，明确返回未就绪原因供主控分级回退单回合 OCR 兜底，下回合自动切回纯抓包。
     """
 
@@ -4392,8 +4477,9 @@ class BackgroundPacketBridge:
         cfg: dict[str, Any] | None = None,
         *,
         actor: Any = None,
+        ocr_context: Any = None,
     ) -> dict[str, Any]:
-        """持锁暂停后台消费，直接用抓包权威状态执行整回合操作（零点查/零休整 OCR/零复核）。"""
+        """持锁暂停后台消费，任务线程可在回执超时后用本回合的 OCR 上下文查名。"""
         cfg = dict(cfg or {})
         with self._lock:
             # 执行前先排空积压报文确保状态为毫秒级最新
@@ -4460,11 +4546,20 @@ class BackgroundPacketBridge:
                 "ack_timeout_retries": int(cfg.get("ack_timeout_retries", self.ack_timeout_retries)),
                 "pause_on_ack_timeout": bool(cfg.get("pause_on_ack_timeout", self.pause_on_ack_timeout)),
             }
-            res = self.pf.execute_rest_turn_packet_fast(
-                run_cfg,
-                stop_event=self._stop_event,
-                on_status=self.on_status,
+            live_input = (
+                not run_cfg.get("dry_run") and run_cfg["mode"] in ("auto", "single")
+                and not str(getattr(self.source, "source_kind", "")).startswith("replay")
+                and eff_actor is not None and not getattr(eff_actor, "dry_run", False)
             )
+            self.pf._receipt_context = ocr_context if live_input else None
+            try:
+                res = self.pf.execute_rest_turn_packet_fast(
+                    run_cfg,
+                    stop_event=self._stop_event,
+                    on_status=self.on_status,
+                )
+            finally:
+                self.pf._receipt_context = None
             if res.get("ready_clicked") or self.pf.state.is_ready:
                 self._held_rest_turn = None
                 self._last_ready_round = turn[1]
