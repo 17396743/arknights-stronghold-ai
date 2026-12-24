@@ -67,7 +67,12 @@ function syncControls() {
   const startBtn = byId("btnStart");
   const stopBtn = byId("btnStop");
   const topStop = byId("topStop");
-  if (startBtn) startBtn.disabled = !connected || !metadataReady || running || stopping || Boolean(pendingTask) || unavailable;
+  const channelIssue = typeof packetStartIssue === "function" ? packetStartIssue() : "";
+  if (startBtn) {
+    startBtn.disabled = !connected || !metadataReady || running || stopping || Boolean(pendingTask)
+      || unavailable || Boolean(channelIssue);
+    startBtn.title = running || stopping ? "" : channelIssue;
+  }
   if (stopBtn) stopBtn.disabled = !running || pendingTask === "stop";
   if (topStop) {
     const expanded = matchMedia("(max-width: 860px)").matches && byId("toggleSetup").getAttribute("aria-expanded") === "true";
@@ -91,7 +96,7 @@ function syncControls() {
           ? "引擎不可用，请检查压缩包是否完整解压"
           : running
             ? manualBadgeState(lastTaskStatus, lastTaskMode, { paused: manualPaused })[0]
-            : (currentMode === "auto" && document.body.classList.contains("use-alphaark")
+            : channelIssue || (currentMode === "auto" && document.body.classList.contains("use-alphaark")
               ? "按模型指令操作，无法确认时暂停"
               : autoRawHint);
   }
@@ -149,6 +154,11 @@ async function submitTask(kind, payload) {
 }
 
 async function startTask() {
+  const issue = typeof packetStartIssue === "function" ? packetStartIssue() : "";
+  if (issue) {
+    showToast(issue);
+    return;
+  }
   let target;
   try {
     target = selectedDevice();

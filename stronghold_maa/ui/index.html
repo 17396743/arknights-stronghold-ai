@@ -78,6 +78,8 @@
                     <button type="button" id="btnProbeRefresh" class="packet-probe-refresh" onclick="probePacketEnvironment(true)" title="重新检测本机抓包网卡、Npcap 与 ETW 环境" aria-label="重新检测抓包环境">重检</button>
                   </div>
                   <div id="packetProbeSummary" class="packet-probe-summary">免填端口 · 进局自动识别 MuMu12 / PC 官服</div>
+                  <button type="button" id="btnNpcapHelp" class="packet-probe-refresh" hidden
+                          onclick="copyNpcapPage()" title="https://npcap.com/#download">复制 Npcap 官网地址</button>
                 </div>
                 <div id="packetPresetSwitch" class="packet-preset-switch" role="group" aria-label="实机抓包模式">
                   <button type="button" id="btnPktAuto" class="packet-preset-btn active" data-packet-source="live://auto" aria-pressed="true" onclick="selectPacketLivePreset('live://auto')">自动 (推荐)</button>

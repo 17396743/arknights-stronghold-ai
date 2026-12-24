@@ -547,6 +547,27 @@ ALLOWED_THEME_ASSETS: tuple[str, ...] = (
 )
 
 
+def _missing_capture_channel(source: str, probe: dict[str, Any]) -> str:
+    """Only a successful native probe can rule out an explicitly selected driver."""
+    if probe.get("ok") is not True or probe.get("capturer_ready") is not True:
+        return ""
+    if source == "live://npcap" and probe.get("npcap_ready") is False:
+        choice = "选择「自动」使用 ETW（需管理员授权），或切换 OCR" if probe.get("etw_ready") else "切换 OCR 识图"
+        return f"未启动任务。未检测到 Npcap 驱动，请{choice}。安装驱动后可点「重检」。"
+    if source == "live://etw" and probe.get("etw_ready") is False:
+        choice = "改选 Npcap 或 OCR 识图" if probe.get("npcap_ready") else "切换 OCR 识图"
+        return f"未启动任务。ETW 不可用，请{choice}。"
+    return ""
+
+
+# MaaUtils skips this adapter and continues its search. Keep the diagnostic visible.
+_ANSI_COLOUR = re.compile(r"(?:\x1b\[|\x9b)[\d;:]*m")
+_SKIPPED_GPU = re.compile(
+    r"(?:\[[\d. :/-]+\])?\[ERR\](?:\[Px[\da-fA-F]+\]\[Tx[\da-fA-F]+\])?"
+    r"\[GpuOptionWin32\.cpp\]\[L\d+\]\[MaaNS::perfer_gpu\]\s+adapter_instance_path failed"
+)
+
+
 def _validate_packet_source(raw: Any) -> tuple[str | None, str | None]:
     if raw is None:
         return "", None
@@ -2415,6 +2436,11 @@ class StrongholdWebController:
                 probe = probe_node_sidecar()
                 if not probe["available"]:
                     return False, f"Node.js {probe['message']}，请补齐组件或切回原生。"
+            if (perception_mode == "packet_fast" and packet_engine == "native"
+                    and packet_source.lower() in ("live://npcap", "live://etw")):
+                problem = _missing_capture_channel(packet_source.lower(), self.probe_packet_capture(force=True))
+                if problem:
+                    return False, problem
             device = str(payload.get("device") or "auto")
             if device not in ("auto", "adb", "win32", "adb-generic", "ldplayer9"):
                 return False, "未知的设备通道，请重新选择。"
@@ -2683,10 +2709,13 @@ class StrongholdWebController:
     def _pump_process_output(self, proc: subprocess.Popen[bytes]) -> None:
         try:
             for raw in _live_output_lines(proc):
-                line = raw.rstrip("\r\n")
+                line = _ANSI_COLOUR.sub("", raw.rstrip("\r\n"))
                 if not line or self._is_noisy_mumu_ipc_line(line):
                     continue
-                self.append_log(self._process_log_level(line), line)
+                if _SKIPPED_GPU.fullmatch(line.strip()):
+                    self.append_log("warn", f"[显卡检测] 读取设备路径失败，已跳过该显卡并继续检测。{line}")
+                else:
+                    self.append_log(self._process_log_level(line), line)
         except (OSError, ValueError) as exc:
             self.append_log("error", f"实机日志读取失败：{exc}")
         finally:
