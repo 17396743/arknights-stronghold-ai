@@ -92,7 +92,7 @@ def build(work: Path, lib_only: bool):
         TEMP=str(work), TMP=str(work), CC=str(gcc), AR=str(gcc.with_name("ar.exe")),
         # v0.3.2 must keep the default release profile (LTO=fat, codegen-units=1,
         # debug=1): builds with LTO off / codegen-units=32 crash with 0xC00000FD.
-        RUSTFLAGS=f"--remap-path-prefix={work}=.")
+        RUSTFLAGS=f"-C link-self-contained=yes --remap-path-prefix={work}=.")
     goal = ["--lib"] if lib_only else ["--bin", "alphaark_cpu"]
     subprocess.run([str(tool / "cargo.exe"), "build", "--release", "--frozen", "--jobs", "5", *goal],
                    cwd=work / "engine", env=vars, stdin=subprocess.DEVNULL, check=True,
@@ -118,6 +118,11 @@ def install(src: Path, work: Path, dst: Path):
     econ = ark / "training/econ/versions/v3_1_1"
     for path in econ.rglob("*.json"):
         files[path.relative_to(ark).as_posix()] = path
+    # These two upstream tables live outside versions/v3_1_1. Keep them in
+    # the release manifest without changing the runner's SH_* settings.
+    for table in ("enemy_buffs_multi_abyss.json", "enemy_buffs_multi_abyss_1212.json"):
+        relative = "training/econ/full/" + table
+        files[relative] = ark / relative
     for name in ("LICENSE", "NOTICE.md"):
         files[name] = ark / name
         files["upstream-" + name] = src / "up" / name
@@ -142,7 +147,7 @@ def install(src: Path, work: Path, dst: Path):
             "Build from engine/ with: cargo build --release --frozen --offline --bin alphaark_cpu\n"
             "Keep the default release profile (LTO = fat, codegen-units = 1, debug = 1): builds of v0.3.2\n"
             "with LTO off or codegen-units = 32 can crash with 0xC00000FD at startup.\n"
-            "Set RUSTFLAGS=--remap-path-prefix=<extract-dir>=. to keep local build paths out of the binary.\n"
+            "Set RUSTFLAGS=-C link-self-contained=yes --remap-path-prefix=<extract-dir>=. to keep local build paths out of the binary.\n"
             "The binary reads its models and runtime data from the bundled models/alphaark folder.\n"))
     put(dst / srczip.name, srczip.read_bytes())
     hashes = {name: sha(path) for name, path in sorted(files.items())}

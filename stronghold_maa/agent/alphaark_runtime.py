@@ -26,6 +26,15 @@ WEIGHTS = {
     "placement-v0.2.0.genrs": "f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a",
     "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
 }
+# Pin the previous original release independently of the 0.3.0 variants.
+COMMIT_031 = "48cda56acf9d1679130f1b853212dd436e85515c"
+VERSION_031 = {"econ": "0.3.1", "placement": "0.2.0", "scorer": "0.1.0"}
+WEIGHTS_031 = {
+    "econ-v0.3.1": "bb2f8abaf42d01757da0d2415dad76da78fa77188a2cc0dfcc4f9372c853b82d",
+    "econ-v0.3.1.json": "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6",
+    "placement-v0.2.0.genrs": "f97cef538b69e0e194a7924ef482cf2c3ec282c14700ec036704024c09bfa82a",
+    "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
+}
 # 血狼 / 变形者专精版未随本次升级，仍绑定冻结的原版 0.1.0 摆位器与评分器
 BLOODWOLF_FROZEN_WEIGHTS = {
     "placement-v0.1.0.genrs": "5f449997f31c390c1328ca00ab5b4b262f62efa0a02b05f505e9ab26c34a1c7b",
@@ -56,6 +65,8 @@ def _original_version(meta: dict[str, Any]) -> dict[str, str]:
     commit = meta.get("commit")
     if commit == COMMIT:
         required, weights, version = _REQUIRED, WEIGHTS, VERSION
+    elif commit == COMMIT_031:
+        required, weights, version = _COMMON_REQUIRED | set(WEIGHTS_031), WEIGHTS_031, VERSION_031
     elif commit == LEGACY_COMMIT:
         required, weights, version = _LEGACY_REQUIRED, LEGACY_WEIGHTS, LEGACY_VERSION
     else:

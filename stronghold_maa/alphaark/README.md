@@ -7,7 +7,7 @@
 - [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/7fe74d65d6de1d714be5e34b2bdf54d84c04758b) 提供游戏引擎、候选生成、经济网络、站位生成及评分算法。[v0.3.2 发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 提供原始推理权重（本次更新 `econ-v0.3.2`；站位生成器仍为 `placement-v0.2.0`，评分器仍为 `placement-scorer-v0.1.0.bin`）。作者的测试基于同人复刻环境，无法据此推断本适配在实机的胜率。
 - 上游规则与数据来自 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)，使用 AlphaArk 固定的 V3_1_1 数据补丁。作品与鹰角网络、Yostar 及关联方无关。游戏名称、角色、立绘、文本、素材和游戏数据的权利归原权利人所有。
 - 2026-12-16 的实机适配增加 Windows CPU 进程、逐帧观测转换、目标格定位、动作回执和工作台入口。Rust 运行路径改为本地相对目录，禁用 Unix 推理套接字，增加通过标准输入和输出通信的 alphaark_cpu。
-- 2026-12-24 升级到 AlphaArk v0.3.2：引擎源码由 `48cda56` 更新到 `7fe74d6`（包含 v0.3.1 起新增的战斗规则、敌人时序与友方合作规则修正、v0.3.2 的终极模拟敌人数值等），经济模型替换为 `econ-v0.3.2`。默认规则沿用适配器配置（`SH_REAL_FIXES=all` 对应实机移除了单人急行军速度加成；训练与正式评测用 `all,-solomove`）。按上游 v0.3.2 要求，实机默认跳过装备「投机骰子」（`SH_EQUIP_BAN=chess_item_5_06:chess_`）；官方游戏中该装备会替换当前策略，而模型尚未覆盖所有策略的技能操作。
+- 2026-12-24 升级到 AlphaArk v0.3.2：引擎源码由 `48cda56` 更新到 `7fe74d6`（包含 v0.3.1 起新增的战斗规则、敌人时序与友方合作规则修正、v0.3.2 的终极模拟敌人数值表等），经济模型替换为 `econ-v0.3.2`。构建会将两份终极模拟敌人数值表列入校验清单，实机适配器未设置 `SH_ENEMY_BUFFS` 来加载这些表。默认规则沿用适配器配置（`SH_REAL_FIXES=all` 对应实机移除了单人急行军速度加成；训练与正式评测用 `all,-solomove`）。按上游 v0.3.2 要求，实机默认跳过装备「投机骰子」（`SH_EQUIP_BAN=chess_item_5_06:chess_`）；官方游戏中该装备会替换当前策略，而模型尚未覆盖所有策略的技能操作。
 - AlphaArk 与 Stronghold-Protocol 的代码分别按 GPL-3.0-or-later 提供。适配后的 Rust 代码和离线依赖在同目录 AlphaArk-source.zip，编译方法见包内 BUILD.txt。工作台适配层以 Python 源码随包提供。查看 [LICENSE](LICENSE)、[NOTICE](NOTICE.md)、[上游许可证](upstream-LICENSE) 和 [上游声明](upstream-NOTICE.md)。
 - AlphaArk 的模型权重和评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)。游戏数据及衍生内容不在这些许可范围内。各依赖保留各自许可证。
 
@@ -27,7 +27,7 @@
 
 ## 版本兼容
 
-原版可使用 [v0.3.2](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 的经济 v0.3.2 与摆位 v0.2.0，也可沿用 [v0.3.0](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的经济 v0.3.0 与摆位 v0.1.0。程序按清单提交号核对文件名、内容和启动后的引擎版本。升级时请整体替换原版目录，勿混用文件。低换位、血狼和变形者仍使用旧版组件。
+原版可使用 [v0.3.2](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 的经济 v0.3.2 与摆位 v0.2.0，兼容 [v0.3.1](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1) 的经济 v0.3.1 与摆位 v0.2.0，也可沿用 [v0.3.0](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的经济 v0.3.0 与摆位 v0.1.0。程序按清单提交号核对文件名、内容和启动后的引擎版本。升级时请整体替换原版目录，勿混用文件。低换位、血狼和变形者仍使用旧版组件。
 
 ## v0.3.2 原始文件 SHA-256
 

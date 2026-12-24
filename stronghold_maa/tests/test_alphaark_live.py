@@ -635,6 +635,25 @@ def test_unbuyable_shop_card_dismisses_and_blocks_slot(demo):
     actor.dismiss_detail_safe.assert_called_once()
 
 
+@pytest.mark.parametrize("generation", ["0.3.0", "0.3.1", "0.3.2"])
+def test_pinned_original_weights_cannot_be_mixed_between_versions(generation):
+    from agent import alphaark_runtime as aa
+    generation_map = {
+        "0.3.0": (aa.LEGACY_COMMIT, aa.LEGACY_WEIGHTS),
+        "0.3.1": (aa.COMMIT_031, aa.WEIGHTS_031),
+        "0.3.2": (aa.COMMIT, aa.WEIGHTS),
+    }
+    commit, weights = generation_map[generation]
+    meta = {"api": 1, "commit": commit, "sha256": {**dict.fromkeys(aa._COMMON_REQUIRED, "test"), **weights}}
+    assert aa._original_version(meta)["econ"] == generation
+    variant = dict(meta, variant="stable")
+    with pytest.raises(AlphaArkError):
+        aa._original_version(variant)
+    meta["sha256"]["econ-v" + generation] = "wrong"
+    with pytest.raises(AlphaArkError):
+        aa._original_version(meta)
+
+
 @pytest.mark.skipif(not (ROOT / "manifest.json").is_file(), reason="Optional AlphaArk CPU release not installed")
 class TestInstalled:
     def test_native_inference_t5_and_maps(self, game):
@@ -681,7 +700,10 @@ class TestInstalled:
         }
         ranked = b.runner.request("rank", seat)["ranked"]
         equips = [row for row in ranked if row["kind"] == "equip"]
-        assert equips and all(row["item"] == 3 for row in equips)
+        assert any(row["item"] == 3 for row in equips)
+        # Older binaries can propose the dice. The policy-level test covers all versions.
+        if b.runner.request("status")["econ"] == "0.3.2":
+            assert all(row["item"] == 3 for row in equips)
 
     def test_serial_concurrent_protocol_and_integrity(self, monkeypatch, tmp_path):
         assert alphaark_status()["available"]
