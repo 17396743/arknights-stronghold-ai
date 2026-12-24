@@ -371,7 +371,7 @@ async function loadMeta() {
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
     portable_default: Boolean(aa.portable_default),
-    economy_version: String(aa.economy_version || "v0.3.1"),
+    economy_version: String(aa.economy_version || "v0.3.2"),
     placement_version: String(aa.placement_version || "v0.2.0"),
     preferred_strategy_id: String(aa.preferred_strategy_id || "band_bonus"),
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),

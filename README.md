@@ -26,7 +26,7 @@ V8.3.1 改进了 AlphaArk 在刷新、冻结、选卡和装备栏被遮挡时的
 
 | 控制台模型标识 | 推荐场景与策略 | 胜率与实机表现说明 |
 | :--- | :--- | :--- |
-| **`alphaark`**<br>（原版 v0.3.0 / v0.3.1） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（默认优先复奏 `band_bonus`，支持全策略） | 原版经济决策 `v0.3.0` + 站位生成/评分 `v0.1.0`（五阶自选池含莫菲丝/赤刃明霄陈）。**已完成多轮规程 20 难实机验收（含高难冰图 `m11`），从自动开局到 R15 隐藏首领完胜结算全程零人工干预、零保护暂停全通！** |
+| **`alphaark`**<br>（原版 v0.3.2 · 推荐首选） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（默认优先复奏 `band_bonus`，支持全策略） | 原版经济决策 `v0.3.2` + 站位生成 `v0.2.0` / 评分 `v0.1.0`（五阶自选池含莫菲丝/赤刃明霄陈），兼容旧版 `v0.3.1` 经济与 `v0.2.0` 摆位、`v0.3.0` 经济与 `v0.1.0` 摆位。沿用上游 V3_1_1 规则与战斗修正，实机默认跳过装备「投机骰子」；此前版本已完成多轮规程 20 难实机验收（含高难冰图 `m11`），v0.3.2 为新经济权重，实机表现以实际对局为准。 |
 | **`alphaark_bloodwolf`**<br>（P2 速杀超叠新版 · 强力推荐） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（原生直跑全策略，主打高叠层 + 速杀首领） | 升级至 **`p2_speedstack net_007` + P2 引擎**（解除 300 层观测硬截断至 999 层、屏蔽无效连携枚举、支持全策略直跑）。512 局配对盲测（真实摆位评分）：**R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / 远见+奇迹双电表均值 209.7 层（P90 333 层、最高 525 层）**。 |
 | **`solo20_junge_tiny3.onnx`**<br>**`solo20_tiny3_recruit.onnx`**<br>**`solo20_tiny3_facing.onnx`** | 单人 20 难 / 联机通用 · V8 3M 轻量自主朝向 / 检索采购模型 | 3 款 3M 轻量通用 ONNX 模型（均配套自主朝向头，其中 `recruit` 额外支持通讯机/寻呼检索采购评估），CPU 毫秒级推理，同时兼容自定义「预设阵容」可视化锁位。 |
 
@@ -34,12 +34,13 @@ V8.3.1 改进了 AlphaArk 在刷新、冻结、选卡和装备栏被遮挡时的
 
 ### 3. AlphaArk 上游出处与开源许可声明
 
-- **原始项目与推理权重出处**：**[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（固定基于 commit [`393a6cae23bc9e83455260c50568ac8325348459`](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)，原始推理权重来自 **[AlphaArk v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)**），提供了核心游戏引擎、候选动作生成、经济决策网络、站位生成器与站位评分算法。
+- **原始项目与推理权重出处**：**[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（固定基于 commit [`7fe74d65d6de1d714be5e34b2bdf54d84c04758b`](https://github.com/Archettto/alpha-ark/tree/7fe74d65d6de1d714be5e34b2bdf54d84c04758b)，原始推理权重来自 **[AlphaArk v0.3.2 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2)**，站位生成器为 `placement-v0.2.0`、评分器为 `placement-scorer-v0.1.0.bin`），提供了核心游戏引擎、候选动作生成、经济决策网络、站位生成器与站位评分算法。上游 v0.3.2 只更新了经济模型 `econ-v0.3.2`，同时包含自 v0.3.1 起的引擎规则与战斗修正。
 - **上游仿真规则与 V3_1_1 数据出处**：**[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)**（搭配 AlphaArk 固定的 V3_1_1 数据补丁）。
 - **许可证与非商业约定**：
   - AlphaArk 与 Stronghold-Protocol 的引擎代码按 **GPL-3.0-or-later** 提供；含该引擎的便携包随附对应的修改后 Rust 源码包（`AlphaArk-source.zip` 及多策略扩展补丁源码）、`LICENSE`、`NOTICE.md`、`upstream-LICENSE` 与 `upstream-NOTICE.md`。
-  - AlphaArk 原版模型权重（`econ-v0.3.0`、`placement-v0.1.0.genrs`、`placement-scorer-v0.1.0.bin` 等）及其评测报告采用 **[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** 许可。未经另行授权不得商用，包括将权重搭售或用于收费服务。转发时请保留原作者署名、许可和随附声明。
+  - AlphaArk 原版模型权重（`econ-v0.3.2`、`placement-v0.2.0.genrs`、`placement-scorer-v0.1.0.bin` 等）及其评测报告采用 **[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** 许可。未经另行授权不得商用，包括将权重搭售或用于收费服务。转发时请保留原作者署名、许可和随附声明。
   - 本实机适配由社区制作，未经 AlphaArk 原作者或游戏官方背书；游戏角色、立绘、文本与静态数据的权利归原权利人所有。
+  - **投机骰子处置**：官方游戏中装备「投机骰子」会消耗该装备并要求三选一替换当前策略，上游经济网络只在少数策略上训练、无法代选，因此上游 v0.3.2 默认禁止装备它（`SH_EQUIP_BAN=chess_item_5_06:chess_`）。本工作台在引擎和策略层都做了同样的限制，实机流程会跳过装备该物品；是否购买仍由模型排序决定。
 
 ---
 
@@ -50,7 +51,7 @@ V8.3.1 改进了 AlphaArk 在刷新、冻结、选卡和装备栏被遮挡时的
 使用[雷电 9](stronghold_maa/README.md#雷电-9) 时，开启本地 ADB 调试，在「设备与偏好 → 设备连接」选择「雷电 9（增强截图）」。多开时点选对应实例，再运行「画面自检」。夜神、蓝叠等模拟器可选择[通用 ADB](stronghold_maa/README.md#通用-adb)。
 
 - **多引擎决策大脑（单人 / 联机通用，单页秒切）**
-  - **AlphaArk 高胜率系列（强烈推荐）**：内置 `alphaark`（原版 v0.3.0 / v0.3.1）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
+  - **AlphaArk 高胜率系列（强烈推荐）**：内置 `alphaark`（原版 v0.3.2，兼容 v0.3.1 和 v0.3.0）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
   - **最新 V8 3M 通用 ONNX 与纯规则引擎**：内置 `solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`（自主朝向 / 检索采购），以及零权重依赖的 [gpt6.3Astra规则脚本](stronghold_maa/README.md#astra) 与[奈奈纯规则脚本](stronghold_maa/README.md#nana)。
   - **联机模式深度改造（体验态）**：支持 `mode_multi_abyss` 低延时管线、禁误进单人护栏、4 人轮选策略与有序备选顺位、6 选项动态悬赏/奖励布局聚类与置灰过滤，以及官方回合倒计时预算安全收口。
 - **全自动实机闭环、高危格回核提速与锁策略保护**
@@ -183,7 +184,7 @@ python -X utf8 stronghold_maa/run_live.py --mode check --perception-mode packet_
 
 ## 致谢与声明
 
-- **AlphaArk 引擎与原始权重**：致谢 **[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（v0.3.0，代码 GPL-3.0-or-later，模型权重 CC BY-NC 4.0）与 **[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)**（GPL-3.0-or-later）；
+- **AlphaArk 引擎与原始权重**：致谢 **[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（v0.3.2，代码 GPL-3.0-or-later，模型权重 CC BY-NC 4.0）与 **[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)**（GPL-3.0-or-later）；
 - **抓包 sidecar 上游**：致谢 **[c-x-b / arknights-live](https://github.com/c-x-b/arknights-live)**（v0.2.8，GPL-3.0-or-later）；
 - **实机底层与识别**：基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework)、[MaaAgentBinary](https://github.com/MaaXYZ/MaaAgentBinary) 与 PP-OCRv4（Apache License 2.0）；
 - **静态游戏数据参考**：2.8.01 静态游戏数据参考自上游社区项目（StrongholdAssistant / ASP Assistant / ArknightsGameData），本仓库不包含任何第三方完整仓库副本；

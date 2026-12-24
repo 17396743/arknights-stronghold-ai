@@ -783,6 +783,10 @@ class PacketFastController:
         self._viewport_synced_round: int | None = None
         self._last_probe_cancel_btn: tuple[int, int] | None = None
         self._win32_bench_frame: tuple[float, Any] | None = None
+        # AlphaArk 终局站位每回合对每个已尝试过的棋盘只规划一次，防止外层暂停/等待循环
+        # 在几套近优站位之间无限换位。
+        self._alphaark_layout_seen: set[tuple[Any, ...]] = set()
+        self._alphaark_layout_turn: tuple[int, int] | None = None
         self._projected_state_id: int = id(self.state)
         self._projected_match_epoch: int = 0
         self._projected_round: int | None = None
@@ -2698,6 +2702,51 @@ class PacketFastController:
             )
         self.project_to_controller(phase=phase_label, save_snapshot=True, refresh_advisor=False)
 
+    @staticmethod
+    def _alphaark_board_signature(
+        seat: Any,
+        pos: dict[int, tuple[int, int]] | None = None,
+        dirs: dict[int, str] | None = None,
+    ) -> tuple[Any, ...]:
+        """Compose a stable identity/position/orientation/equipment signature of the AlphaArk board."""
+        state = getattr(seat, "state", {}) or {}
+        entries = state.get("board")
+        if not entries:
+            pieces = getattr(seat, "pieces", None)
+            if isinstance(pieces, dict):
+                entries = [dict(v, uid=k) for k, v in pieces.items()]
+        rows: list[tuple[Any, ...]] = []
+        for entry in entries or ():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                uid = int(entry.get("uid") or 0)
+            except (TypeError, ValueError):
+                uid = 0
+            cell = entry.get("cell")
+            if pos is not None and uid in pos:
+                cell = pos[uid]
+            try:
+                cell_t = (int(cell[0]), int(cell[1])) if cell is not None else None
+            except (TypeError, ValueError, IndexError):
+                cell_t = None
+            face = entry.get("dir")
+            if dirs is not None and uid in dirs:
+                face = dirs[uid]
+            items = tuple(sorted(
+                str((item.get("name") if isinstance(item, dict) else item) or "")
+                for item in (entry.get("items") or ())
+            ))
+            rows.append((
+                str(entry.get("name") or ""),
+                bool(entry.get("elite")),
+                items,
+                cell_t,
+                str(face or ""),
+            ))
+        rows.sort(key=repr)
+        return (str(state.get("map") or ""), tuple(rows))
+
     def _reposition_alphaark_board_packet_fast(
         self,
         st: LiveScreenState,
@@ -2732,7 +2781,18 @@ class PacketFastController:
 
         try:
             seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
+            board_sig = self._alphaark_board_signature(seat)
+            turn = (self.state.match_epoch, int(seat.state.get("round") or st.round_num or 0))
+            seen = self._alphaark_layout_seen
+            if self._alphaark_layout_turn != turn:
+                seen.clear()
+                self._alphaark_layout_turn = turn
+            if board_sig in seen:
+                # 本回合这个棋盘（含位置/朝向/装备）已经规划过；等待人工就绪等外层循环
+                # 再次进入时直接跳过，避免模型在几套近优站位间反复换位。
+                return st, True, False
             layout = self.brain.layout(seat)
+            seen.add(board_sig)
         except Exception as exc:
             if _is_unsupported_version_error(exc):
                 self._handle_unsupported_version_entry(
@@ -2875,6 +2935,8 @@ class PacketFastController:
                 buffered.add(uid)
             st = self.project_to_controller(phase="抓包终局换位同步", save_snapshot=True, refresh_advisor=True)
 
+        # 记录本次换位/转向完成后的棋盘（含未能完成的部分），同一回合相同棋盘不要重规划。
+        self._alphaark_layout_seen.add(self._alphaark_board_signature(seat, pos, cur_dir))
         return st, True, False
 
     def _reposition_onnx_board_packet_fast(
@@ -3130,6 +3192,7 @@ class PacketFastController:
         observe_aborted = False
         announced = self._announced_status
 
+        entry_turn = (self.state.match_epoch, self.state.round_num)
         self.source.open()
         init_events = self.source.poll_events(timeout=0.0)
         if init_events:
@@ -3227,7 +3290,16 @@ class PacketFastController:
 
         step_idx = 0
         consecutive_logical_no_ack = 0
-        while max_steps is None or step_idx < max_steps:
+        # The first poll or shop animation may have advanced to a new round.
+        # Never send an old ready-only request to that new board.
+        ready_only = bool(cfg.get("ready_only", False))
+        if ready_only and entry_turn != (self.state.match_epoch, self.state.round_num):
+            return {
+                "ok": True, "degraded": False, "degraded_reason": "", "actions": [],
+                "ready_clicked": False, "waiting_for_ready": False,
+                "packet_status": asdict(self.source.status()), "trace": asdict(self.trace),
+            }
+        while (max_steps is None or step_idx < max_steps) and not ready_only:
             step_idx += 1
             mc = self._read_manual_control_safe()
             if mc.get("paused") or mc.get("pending_commands"):
@@ -3500,7 +3572,8 @@ class PacketFastController:
 
         # AlphaArk：采购结束后执行终局站位重排与朝向调优（纯抓包 s2c:328 回执确认）
         if (
-            not self.trace.degraded_reason
+            not ready_only
+            and not self.trace.degraded_reason
             and not observe_aborted
             and not dry_run
             and self.brain is not None
@@ -3530,7 +3603,8 @@ class PacketFastController:
 
         # ONNX / 规则引擎：采购结束后执行整备区干员部署阶段
         if (
-            not self.trace.degraded_reason
+            not ready_only
+            and not self.trace.degraded_reason
             and not dry_run
             and self.brain is not None
             and not getattr(self.brain, "is_alphaark", False)
@@ -3572,18 +3646,19 @@ class PacketFastController:
         mc_end = self._read_manual_control_safe()
         is_single_mode = str(cfg.get("mode") or "").strip().lower() == "single"
         pause_before_ready = bool(cfg.get("pause_before_ready", False)) or bool(mc_end.get("pause_before_ready", False)) or is_single_mode
-        if (
+        can_finish = (
             not self.trace.degraded_reason
             and not observe_aborted
-            and auto_ready
             and not dry_run
             and not mc_end.get("paused")
-            and not pause_before_ready
             and not mc_end.get("pending_commands")
-            and self.actor is not None
+            and not (stop_event is not None and stop_event.is_set())
             and st.is_rest_phase
+            and not st.in_promo_pick
             and not st.is_ready
-        ):
+        )
+        waiting_for_ready = can_finish and (pause_before_ready or not auto_ready)
+        if can_finish and not waiting_for_ready and self.actor is not None:
             prev_seq = self.state.last_seq
             if on_status is not None:
                 on_status(f"[抓包动作] R{st.round_num} 准备就绪")
@@ -3607,6 +3682,7 @@ class PacketFastController:
             "degraded": bool(self.trace.degraded_reason),
             "degraded_reason": self.trace.degraded_reason,
             "observe_aborted": observe_aborted,
+            "waiting_for_ready": waiting_for_ready,
             "actions": actions_log,
             "ready_clicked": ready_clicked,
             "packet_status": asdict(self.source.status()),
@@ -3632,6 +3708,13 @@ class PacketFastController:
         if live_wait:
             last_published_state = ""
             last_ready_round: int | None = None
+            # 抓包自动模式每个回合只执行一次完整休整流程。开启「每回合摆完暂停等我纠正」
+            # 或 auto_ready=False 时，执行完就安静等待人工点就绪/关闭暂停，绝不能把“还没就绪”
+            # 当成“重新进休整回合”，否则会无限重复采购结算与终局站位优化。
+            held_rest_turn: tuple[int, int | None] | None = None
+            hold_announced_turn: tuple[int, int | None] | None = None
+            last_epoch = self.state.match_epoch
+            auto_ready_cfg = bool(cfg.get("auto_ready", True))
             while len(turns) < max_turns:
                 if stop_event is not None and stop_event.is_set():
                     break
@@ -3656,26 +3739,60 @@ class PacketFastController:
                     last_published_state = cur_st.state
                     self.project_to_controller(phase="抓包自动待命", save_snapshot=True, refresh_advisor=False)
 
-                if self.state.is_battle or (last_ready_round is not None and self.state.round_num != last_ready_round):
+                turn = (self.state.match_epoch, self.state.round_num)
+                if (self.state.is_battle or self.state.match_epoch != last_epoch
+                        or self.state.round_num != last_ready_round):
                     last_ready_round = None
+                if self.state.is_battle or held_rest_turn != turn:
+                    held_rest_turn = hold_announced_turn = None
+                last_epoch = self.state.match_epoch
 
+                mc = self._read_manual_control_safe()
+                manual_block = bool(mc.get("paused") or mc.get("pending_commands"))
+                pause_before_ready = bool(cfg.get("pause_before_ready") or mc.get("pause_before_ready"))
+                hold_after_turn = pause_before_ready or not auto_ready_cfg
+                held_this_round = held_rest_turn == turn and hold_after_turn
+                resume_ready_only = held_rest_turn == turn and not hold_after_turn and not self.state.in_promo_pick
                 can_run_turn = (
                     (self.state.is_rest_phase or self.state.in_promo_pick)
                     and self.state.round_num is not None
                     and self.state.roster_known
                     and not self.state.is_ready
                     and (last_ready_round != self.state.round_num or self.state.in_promo_pick)
+                    and not manual_block
+                    and not held_this_round
                 )
                 if can_run_turn:
                     turn_cfg = dict(cfg)
                     turn_cfg["wait_for_rest_phase"] = False
+                    if resume_ready_only:
+                        # 暂停纠正期间主人可能已手动调整站位；恢复后只补点就绪，绝不重新规划覆盖。
+                        turn_cfg["ready_only"] = True
                     res = self.execute_rest_turn_packet_fast(turn_cfg, stop_event=stop_event, on_status=on_status)
                     turns.append(res)
                     if not res.get("ok") or res.get("degraded_reason") == _UNSUPPORTED_VERSION_REASON_CODE:
                         break
                     if res.get("ready_clicked") or self.state.is_ready or bool(cfg.get("dry_run", False)):
-                        last_ready_round = self.state.round_num
+                        last_ready_round = turn[1]
+                    elif res.get("waiting_for_ready", hold_after_turn) and not res.get("observe_aborted"):
+                        held_rest_turn = turn
                     continue
+
+                if (
+                    on_status is not None
+                    and pause_before_ready
+                    and not manual_block
+                    and held_rest_turn == turn
+                    and self.state.is_rest_phase
+                    and not self.state.is_ready
+                    and hold_announced_turn != turn
+                ):
+                    hold_announced_turn = turn
+                    on_status(
+                        f"[等待主人纠正] R{self.state.round_num} 本回合摆阵与穿装已完成！"
+                        "请在模拟器手动调整装备/站位，调完在游戏内点准备就绪，"
+                        "或在控制台关闭「每回合摆完暂停等我纠正」后由 AI 继续。"
+                    )
 
                 if self.source.is_eof() and not self.state.is_rest_phase:
                     break
@@ -3780,6 +3897,7 @@ class BackgroundPacketBridge:
         self._thread: threading.Thread | None = None
         self._started = False
         self._last_ready_round: int | None = None
+        self._held_rest_turn: tuple[int, int | None] | None = None
         self._last_ready_ts: float = 0.0
         self._paused_timeout_round: int | None = None
         self._observe_abort_round: int | None = None
@@ -3858,6 +3976,8 @@ class BackgroundPacketBridge:
 
     def _handle_round_or_match_transition(self, events: list[PacketEvent]) -> None:
         st = self.pf.state
+        if st.is_battle or st.is_ready or self._held_rest_turn != (st.match_epoch, st.round_num):
+            self._held_rest_turn = None
         if st.is_battle:
             self._last_ready_round = None
             self._last_ready_ts = 0.0
@@ -3891,6 +4011,7 @@ class BackgroundPacketBridge:
             if src_msg == 300 or (ev.kind == "battle_result" and str(p.get("phase") or "") == "result" and not is_stale_res):
                 match_reset = True
         if match_reset:
+            self._held_rest_turn = None
             self._last_ready_round = None
             self._last_ready_ts = 0.0
             self._paused_timeout_round = None
@@ -3966,6 +4087,16 @@ class BackgroundPacketBridge:
             if st.is_rest_phase and (st.is_ready or self._last_ready_round == st.round_num):
                 return True
             return False
+
+    def waiting_for_manual_ready(self) -> bool:
+        """Keep the desktop rest detector out of the OCR fallback during manual corrections."""
+        with self._lock:
+            st = self.pf.state
+            if (self._held_rest_turn != (st.match_epoch, st.round_num)
+                    or not st.is_rest_phase or st.is_ready or st.in_promo_pick):
+                return False
+            mc = self.pf._read_manual_control_safe()
+            return bool(mc.get("pause_before_ready") or mc.get("paused") or mc.get("pending_commands"))
 
     def is_rest_turn_ready(self) -> tuple[bool, str]:
         with self._lock:
@@ -4122,6 +4253,19 @@ class BackgroundPacketBridge:
             except Exception:
                 pass
 
+            st = self.pf.state
+            turn = (st.match_epoch, st.round_num)
+            # A manual ready or a battle transition can arrive after the UI scheduled this action.
+            if st.is_ready or st.is_battle or (st.round_num is not None and self._last_ready_round == st.round_num):
+                return {"ok": True, "actions": [], "ready_clicked": False, "round": st.round_num}
+            if self._held_rest_turn == turn and not st.in_promo_pick:
+                if (self.waiting_for_manual_ready() or cfg.get("pause_before_ready")
+                        or not cfg.get("auto_ready", True) or not st.is_rest_phase):
+                    return {"ok": True, "actions": [], "ready_clicked": False,
+                            "waiting_for_ready": True, "round": st.round_num}
+                # The player may have changed the board or equipped items during the hold.
+                cfg["ready_only"] = True
+
             eff_actor = actor
             if eff_actor is None and controller is not None and self.owner is not None:
                 from .actions import ActionTimings, COOP_ACTION_TIMINGS, NativeMaaActions
@@ -4170,8 +4314,17 @@ class BackgroundPacketBridge:
                 on_status=self.on_status,
             )
             if res.get("ready_clicked") or self.pf.state.is_ready:
-                self._last_ready_round = self.pf.state.round_num
+                self._held_rest_turn = None
+                self._last_ready_round = turn[1]
                 self._last_ready_ts = time.monotonic()
+            elif (res.get("waiting_for_ready") and st.round_num is not None
+                  and turn == (st.match_epoch, st.round_num) and self._held_rest_turn != turn):
+                self._held_rest_turn = turn
+                if self.on_status is not None:
+                    self.on_status(
+                        f"[等待主人纠正] R{st.round_num} 已完成本回合操作。请手动就绪，"
+                        "或关闭「每回合摆完暂停等我纠正」后继续。"
+                    )
             if res.get("degraded_reason") == _UNSUPPORTED_VERSION_REASON_CODE:
                 self._paused_timeout_round = self.pf.state.round_num
                 self._observe_abort_round = None

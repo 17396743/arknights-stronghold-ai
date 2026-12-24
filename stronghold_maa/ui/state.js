@@ -132,7 +132,7 @@ let alphaArkMeta = {
   bloodwolf_available: false,
   bloodwolf_error: "",
   portable_default: false,
-  economy_version: "v0.3.1",
+  economy_version: "v0.3.2",
   placement_version: "v0.2.0",
   preferred_strategy_id: "band_bonus",
   preferred_strategy_label: "二重奏(复奏)",

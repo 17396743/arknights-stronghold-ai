@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Workbench adapter, 2026-12-16. Use the original AlphaArk candidate generator,
+// Workbench adapter, 2026-12-16; model and rules updated for AlphaArk v0.3.2 on 2026-12-24. Use the original AlphaArk candidate generator,
 // tokenizer, attention network, placement generator and scorer on an observed seat.
 // No replay of a simulated shop, no networking and no input-device access here.
 // The low-reposition build uses the archived v0.3.0 upstream checkout.
 const LEGACY_ASSETS: bool = option_env!("STRONGHOLD_ALPHAARK_LEGACY").is_some();
-const ECON_MODEL: &str = if LEGACY_ASSETS { "econ-v0.3.0" } else { "econ-v0.3.1" };
+const ECON_MODEL: &str = if LEGACY_ASSETS { "econ-v0.3.0" } else { "econ-v0.3.2" };
 const PLACEMENT_MODEL: &str = if LEGACY_ASSETS { "placement-v0.1.0.genrs" } else { "placement-v0.2.0.genrs" };
 
 use aa::diy::{BringSt, DiyPick, ViewGuard};
@@ -1076,7 +1076,7 @@ impl Engine {
             return Err("workbench protocol mismatch".into());
         }
         if q["op"] == "status" {
-            return Ok(json!({"econ": if LEGACY_ASSETS { "0.3.0" } else { "0.3.1" },
+            return Ok(json!({"econ": if LEGACY_ASSETS { "0.3.0" } else { "0.3.2" },
                              "placement": if LEGACY_ASSETS { "0.1.0" } else { "0.2.0" }, "scorer":"0.1.0",
                              "device":self.gen.isa_name(),"names":self.names.len(),"items":self.items.len()}));
         }
@@ -1127,6 +1127,10 @@ fn main() -> Result<()> {
         ("ECON_DIY", "1"),
         ("ECON_DIY_TIERS", "5"),
         ("SH_MAP_FEAT", "1"),
+        // Never equip 投机骰子 (upstream default since 2026-12-23): the official
+        // game makes it replace the strategy, which the nets cannot play.
+        ("SH_EQUIP_BAN", "chess_item_5_06:chess_"),
+        // On in live play (the real game has no ×1.3 solo march speed from R3).
         ("SH_REAL_FIXES", "all"),
         ("ECON_NO_ITEM_SELL", "1"),
         ("ECON_MORPHFEAT", "1"),

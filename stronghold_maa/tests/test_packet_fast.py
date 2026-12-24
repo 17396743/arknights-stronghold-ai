@@ -2642,6 +2642,386 @@ def test_alphaark_final_reposition_board_packet_fast_swaps_and_reaims(tmp_path: 
     assert len(drag_calls) == 1 and drag_calls[0]["via"] is not None, "收起态原地改朝向必须带 via 绕行点触发拖拽"
     assert len(aim_calls) == 1
 
+def test_alphaark_final_reposition_is_idempotent_for_same_board(tmp_path: Path) -> None:
+    """回归测试：外层等待/暂停循环重复进入休整回合时，同一棋盘的终局站位只能规划并执行一次。"""
+    from types import SimpleNamespace
+
+    class _LayoutSource(PacketSource):
+        source_kind = "passive_sniffer"
+
+        def __init__(self, initial: list[PacketEvent]) -> None:
+            self._queue: list[PacketEvent] = list(initial)
+            self._seq = max((e.seq for e in initial), default=0)
+            self._state = "idle"
+
+        def push_layout_ack(self) -> None:
+            self._seq += 1
+            self._queue.append(
+                PacketEvent(
+                    seq=self._seq,
+                    ts=float(self._seq),
+                    kind="action_ack",
+                    payload={"action": "layout", "is_rest_phase": True},
+                )
+            )
+
+        def open(self) -> None:
+            self._state = "listening"
+
+        def poll_events(self, timeout: float = 0.0) -> list[PacketEvent]:
+            del timeout
+            if not self._queue:
+                return []
+            out = list(self._queue)
+            self._queue.clear()
+            self._state = "active_plaintext"
+            return out
+
+        def close(self) -> None:
+            pass
+
+        def status(self) -> PacketIngestStatus:
+            return PacketIngestStatus(state=self._state, source_kind=self.source_kind, packets_seen=self._seq, plaintext_events=self._seq)
+
+        def is_eof(self) -> bool:
+            return False
+
+    names = ("折桠", "褐果", "杰克")
+    positions = {name: (idx + 1, 1) for idx, name in enumerate(names)}
+    dirs = {name: "right" for name in names}
+    ev = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round": 2,
+            "money": 0,
+            "level": 1,
+            "hp": 25,
+            "map_id": "m01",
+            "is_rest_phase": True,
+            "roster_known": True,
+            "units": [{"col": positions[name][0], "row": 1, "name": name, "facing": "right"} for name in names],
+        },
+    )
+    src = _LayoutSource([ev])
+    owner = _make_controller(tmp_path)
+
+    class _FakeSeat:
+        def __init__(self) -> None:
+            self.pieces = {
+                uid: {"cell": positions[name], "dir": dirs[name], "name": name}
+                for uid, name in enumerate(names, 1)
+            }
+            self.state = {
+                "round": 2,
+                "map": "m01",
+                "tiles": [(1, 1, 1), (2, 1, 1), (3, 1, 1), (4, 1, 1)],
+                "board": [
+                    {
+                        "uid": uid,
+                        "name": name,
+                        "elite": False,
+                        "items": [],
+                        "cell": list(positions[name]),
+                        "dir": dirs[name],
+                    }
+                    for uid, name in enumerate(names, 1)
+                ],
+            }
+
+        def identity(self, uid: int) -> dict[str, Any]:
+            return dict(self.pieces[int(uid)])
+
+    recorded_moves: list[tuple[int, int, int, int, str, str]] = []
+    layout_calls: list[int] = []
+
+    class _RepositionActor(_DummyActor):
+        def reposition_board_unit(
+            self,
+            from_col: int,
+            from_row: int,
+            to_col: int,
+            to_row: int,
+            facing: str,
+            *,
+            shop_expanded: bool,
+            unit_name: str = "",
+        ) -> None:
+            del shop_expanded
+            recorded_moves.append((from_col, from_row, to_col, to_row, facing, unit_name))
+            positions[unit_name] = (to_col, to_row)
+            dirs[unit_name] = facing
+            src.push_layout_ack()
+
+    class _AlternatingBrain:
+        is_alphaark = True
+
+        def observe(self, _owner: Any, _st: Any) -> _FakeSeat:
+            return _FakeSeat()
+
+        def decide(self, _seat: Any, _st: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(kind="end", label="结束休整", raw={})
+
+        def layout(self, _seat: Any) -> dict[str, Any]:
+            layout_calls.append(1)
+            if len(layout_calls) == 1:
+                return {
+                    "scored": 12,
+                    "plan": [
+                        {"uid": 1, "cell": (2, 1), "dir": "left"},
+                        {"uid": 2, "cell": (1, 1), "dir": "down"},
+                        {"uid": 3, "cell": (3, 1), "dir": "up"},
+                    ],
+                }
+            # 若外层循环继续重规划，下一次会给出另一套方案；正确实现不应再调用到这里。
+            return {
+                "scored": 12,
+                "plan": [
+                    {"uid": 1, "cell": (1, 1), "dir": "right"},
+                    {"uid": 2, "cell": (2, 1), "dir": "right"},
+                    {"uid": 3, "cell": (3, 1), "dir": "right"},
+                ],
+            }
+
+    pfc = PacketFastController(
+        src,
+        owner=owner,
+        brain=_AlternatingBrain(),
+        actor=_RepositionActor(),
+        ack_timeout_sec=0.3,
+        poll_interval_sec=0.005,
+    )
+    res1 = pfc.execute_rest_turn_packet_fast({"dry_run": False, "auto_ready": False})
+    assert res1["ok"] is True
+    first_moves = list(recorded_moves)
+    assert first_moves, "首次终局规划应执行换位/转向"
+    assert layout_calls == [1]
+
+    # 同一回合、同一棋盘再次进入休整回合：不得重跑模型、不得继续来回换位。
+    res2 = pfc.execute_rest_turn_packet_fast({"dry_run": False, "auto_ready": False})
+    assert res2["ok"] is True
+    assert layout_calls == [1], "相同棋盘不应再次规划站位"
+    assert recorded_moves == first_moves, "相同棋盘不应再次执行换位动作"
+
+    # 棋盘真的发生变化（例如玩家手动调整/新上场）后应允许重新规划一次。
+    positions["杰克"] = (4, 1)
+    dirs["杰克"] = "right"
+    pfc.execute_rest_turn_packet_fast({"dry_run": False, "auto_ready": False})
+    assert len(layout_calls) == 2, "棋盘变化后应允许重新评估站位"
+
+    pfc.state.match_epoch += 1
+    pfc.execute_rest_turn_packet_fast({"dry_run": False, "auto_ready": False})
+    assert len(layout_calls) == 3, "连打新局遇到同回合相同棋盘不能沿用上局的去重记录"
+
+
+def test_run_auto_loop_waits_when_pause_before_ready(tmp_path: Path) -> None:
+    """回归测试：开启「每回合摆完暂停等我纠正」时，抓包自动循环每回合只执行一次完整休整，随后静默等待人工操作。"""
+    class _IdleRestSource(PacketSource):
+        source_kind = "passive_sniffer"
+
+        def __init__(self) -> None:
+            self._state = "idle"
+
+        def open(self) -> None:
+            self._state = "listening"
+
+        def poll_events(self, timeout: float = 0.0) -> list[PacketEvent]:
+            del timeout
+            return []
+
+        def close(self) -> None:
+            pass
+
+        def status(self) -> PacketIngestStatus:
+            return PacketIngestStatus(state=self._state, source_kind=self.source_kind)
+
+        def is_eof(self) -> bool:
+            return False
+
+    pfc = PacketFastController(_IdleRestSource(), poll_interval_sec=0.01)
+    pfc._consume_events([
+        PacketEvent(
+            seq=1,
+            ts=1.0,
+            kind="round_sync",
+            payload={
+                "round": 6,
+                "money": 5,
+                "level": 3,
+                "hp": 20,
+                "map_id": "m11",
+                "is_rest_phase": True,
+                "roster_known": True,
+            },
+        )
+    ])
+    assert pfc.state.is_rest_phase and pfc.state.roster_known
+    mc = {
+        "paused": False,
+        "pause_before_ready": True,
+        "pending_commands": [],
+        "auto_equip": True,
+    }
+    pfc._read_manual_control_safe = lambda: dict(mc)
+    calls: list[dict[str, Any]] = []
+    logs: list[str] = []
+
+    def _fake_rest_turn(cfg: dict[str, Any], *, stop_event: Any = None, on_status: Any = None) -> dict[str, Any]:
+        del stop_event, on_status
+        calls.append(dict(cfg))
+        return {
+            "ok": True,
+            "degraded": False,
+            "degraded_reason": "",
+            "actions": ["结束休整"],
+            "ready_clicked": bool(cfg.get("ready_only")) and not mc["pause_before_ready"],
+            "observe_aborted": False,
+            "paused": False,
+        }
+
+    pfc.execute_rest_turn_packet_fast = _fake_rest_turn
+    stop_ev = threading.Event()
+    thread = threading.Thread(
+        target=lambda: pfc.run_auto_loop(
+            {"mode": "auto", "dry_run": False, "auto_ready": True, "live_wait": True},
+            max_rounds=2,
+            stop_event=stop_ev,
+            on_status=logs.append,
+        ),
+        daemon=True,
+    )
+    thread.start()
+    deadline = time.monotonic() + 2.0
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert len(calls) == 1, "暂停纠正期间不应反复重新进入休整回合"
+    assert any("等待主人纠正" in line for line in logs)
+
+    # 主人关闭“摆完暂停”后，只需补点就绪，不能重新跑站位规划覆盖手动调整。
+    mc["pause_before_ready"] = False
+    deadline = time.monotonic() + 2.0
+    while len(calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    stop_ev.set()
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+    assert len(calls) == 2, f"关闭暂停后应执行一次就绪收尾，实际调用={len(calls)}"
+    assert calls[1].get("ready_only") is True, "关闭暂停后应只点就绪并保留主人手动调整的站位"
+
+@pytest.mark.parametrize("alphaark", [True, False])
+def test_hybrid_hold_then_ready_keeps_manual_changes(tmp_path: Path, monkeypatch, alphaark: bool) -> None:
+    """桌面自动托管经过后台桥接，等待纠正时不能再跑一次采购、部署或首领摆位。"""
+    from types import SimpleNamespace
+    from agent.packet_fast import BackgroundPacketBridge
+
+    owner = _make_controller(tmp_path)
+    manual = dict(owner.read_manual_control(), pause_before_ready=True)
+    monkeypatch.setattr(owner, "read_manual_control", lambda: dict(manual))
+    decisions, layouts, messages = [], [], []
+
+    def end_turn(*_args, **_kwargs):
+        decisions.append(1)
+        return SimpleNamespace(kind="end") if alphaark else (ACT_END_BALANCED, 0.5)
+
+    brain = SimpleNamespace(is_alphaark=alphaark, observe=lambda *_: object(),
+                            decide=end_turn, predict_live_action=end_turn)
+    event = PacketEvent(seq=1, ts=1., kind="round_sync", payload={
+        "round": 14, "money": 5, "level": 3, "hp": 16, "map_id": "m11",
+        "is_rest_phase": True, "roster_known": True,
+    })
+    bridge = BackgroundPacketBridge(_ScriptedPacketSource([[event]]), owner=owner, brain=brain,
+                                    round_entry_settle_sec=0, ack_timeout_sec=0.05,
+                                    on_status=messages.append)
+    owner._packet_bridge = bridge
+    bridge._poll_once_locked()
+
+    def layout(st, *_args, **_kwargs):
+        layouts.append("layout")
+        return st, True, False
+
+    def deploy(st, *_args, **_kwargs):
+        layouts.append("deploy")
+        return st, True
+
+    monkeypatch.setattr(bridge.pf, "_reposition_alphaark_board_packet_fast", layout)
+    monkeypatch.setattr(bridge.pf, "_reposition_onnx_board_packet_fast", layout)
+    monkeypatch.setattr(bridge.pf, "_deploy_onnx_board_packet_fast", deploy)
+    actor = _DummyActor()
+    config = {"mode": "auto", "auto_ready": True}
+    first = bridge.execute_rest_turn(None, config, actor=actor)
+    assert first["ok"] and not first["ready_clicked"] and not actor.calls
+    expected = ["layout"] if alphaark else ["deploy", "layout"]
+    assert decisions == [1] and layouts == expected
+    # If the task was already scheduled when the player requested a pause, it must also be harmless.
+    again = bridge.execute_rest_turn(None, config, actor=actor)
+    assert not again["ready_clicked"] and decisions == [1] and layouts == expected
+    assert len([msg for msg in messages if "等待主人纠正" in msg]) == 1
+    for _ in range(2):
+        ok, info = owner.check_rest_phase(None, None)
+        assert not ok and not info["is_ready"] and info["source"] == "packet_fast_wait_manual"
+    manual.update(pause_before_ready=False, paused=True)
+    assert not owner.check_rest_phase(None, None)[0]
+    manual.update(paused=False)
+    assert owner.check_rest_phase(None, None)[0]
+    resumed = bridge.execute_rest_turn(None, config, actor=actor)
+    assert resumed["ready_clicked"] and actor.calls == [("click_ready",)]
+    assert decisions == [1] and layouts == expected
+    assert "ready_only" not in config
+
+
+def test_hybrid_hold_is_scoped_to_match_and_round(tmp_path: Path, monkeypatch) -> None:
+    from agent.packet_fast import BackgroundPacketBridge
+
+    owner = _make_controller(tmp_path)
+    state = dict(owner.read_manual_control(), pause_before_ready=True)
+    monkeypatch.setattr(owner, "read_manual_control", lambda: dict(state))
+    bridge = BackgroundPacketBridge(_ScriptedPacketSource([]), owner=owner, brain=None, round_entry_settle_sec=0)
+    st = bridge.pf.state
+    st.round_num, st.roster_known, st.is_rest_phase = 1, True, True
+    calls = []
+
+    def finish(cfg, **kwargs):
+        calls.append(cfg.get("ready_only", False))
+        return {"ok": True, "ready_clicked": False, "waiting_for_ready": True}
+
+    monkeypatch.setattr(bridge.pf, "execute_rest_turn_packet_fast", finish)
+    bridge.execute_rest_turn(None)
+    bridge.execute_rest_turn(None)
+    assert calls == [False]
+    st.match_epoch += 1
+    bridge.execute_rest_turn(None)
+    st.round_num = 2
+    bridge.execute_rest_turn(None)
+    assert calls == [False, False, False]
+
+
+def test_hybrid_ready_arrives_after_scheduling(tmp_path: Path, monkeypatch) -> None:
+    """A player may click ready while the pipeline is scheduling a rest action."""
+    from agent.packet_fast import BackgroundPacketBridge
+
+    owner = _make_controller(tmp_path)
+    ready = PacketEvent(seq=2, ts=2., kind="action_ack", payload={"round": 14, "action": "ready", "is_ready": True})
+    bridge = BackgroundPacketBridge(_ScriptedPacketSource([[ready]]), owner=owner, brain=None)
+    st = bridge.pf.state
+    st.round_num, st.roster_known, st.is_rest_phase = 14, True, True
+    assert bridge.is_rest_turn_ready()[0]
+    monkeypatch.setattr(bridge.pf, "execute_rest_turn_packet_fast", lambda *a, **kw: pytest.fail("already ready"))
+    assert not bridge.execute_rest_turn(None)["ready_clicked"]
+    assert st.is_ready
+
+
+def test_ready_only_does_not_confirm_next_turn() -> None:
+    actor = _DummyActor()
+    following = PacketEvent(seq=2, ts=2., kind="round_sync", payload={
+        "round": 15, "is_rest_phase": True, "roster_known": True,
+    })
+    pf = PacketFastController(_ScriptedPacketSource([[following]]), actor=actor, ack_timeout_sec=0.05)
+    pf.state.round_num, pf.state.roster_known, pf.state.is_rest_phase = 14, True, True
+    paused = pf.execute_rest_turn_packet_fast({"auto_ready": True, "ready_only": True})
+    assert pf.state.round_num == 15 and not paused["ready_clicked"] and not actor.calls
+
 
 def test_background_packet_bridge_hybrid_check_execute_and_graded_ocr_fallback(tmp_path: Path) -> None:
     """回归测试：混合全托管 BackgroundPacketBridge 实现零 OCR 休整/战斗门控、分级 OCR 兜底隔离与确认准备弹窗兼容。"""

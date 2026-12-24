@@ -2,7 +2,7 @@
 
 本文件汇总 AlphaArk 与 Stronghold-Protocol 的上游声明要点。完整原文请以仓库内固定 commit 的 NOTICE 为准。
 
-## 1. Archettto / AlphaArk（固定 commit 48cda56acf9d1679130f1b853212dd436e85515c）
+## 1. Archettto / AlphaArk（固定 commit 7fe74d65d6de1d714be5e34b2bdf54d84c04758b，v0.3.2）
 
 上游地址：https://github.com/Archettto/alpha-ark
 
@@ -10,7 +10,7 @@
 - 《明日方舟》及「卫戍协议」相关的名称、角色、文本与数据，版权归原权利人所有。
 - 上游自己编写的代码（`engine/`、`training/`、`scripts/` 中的源码）按 GPL-3.0-or-later 发布。
 - 模型权重（Releases）与评估报告按 CC BY-NC 4.0 发布。
-- 游戏数据及由其生成的数据：`data/` 下的模拟数据、装备与自选池、对上游数据的补丁、`engine/` 下的数据表、`training/econ/` 下的数值表等，不适用以上任何许可，版权归原权利人。
+- 游戏数据及由其生成的数据：`data/` 下的模拟数据、装备与自选池、对上游数据的补丁、`engine/` 下的数据表、`training/econ/` 下的数值表、`training/econ/full/enemy_buffs_single20.json`、`enemy_buffs_multi_abyss.json` 和 `enemy_buffs_multi_abyss_1212.json` 等，不适用以上任何许可，版权归原权利人。
 - 上游规则实现、数据格式和战斗模拟移植自 Stronghold-Protocol（https://github.com/sganggs/Stronghold-Protocol ，GPL-3.0-or-later）。
 - 上游声明中的使用限制：仅供学习交流与个人非商业使用，严禁任何形式的盈利；按现状提供、不提供担保。
 
