@@ -114,3 +114,49 @@ def test_install_preserves_both_upstream_notices_and_their_hashes(tmp_path, monk
             "workbench-NOTICE.md": (root / "alphaark/NOTICE.md").read_bytes(),
         }.items():
             assert (dest / name).read_bytes() == archive.read(name) == expected
+
+
+@pytest.mark.parametrize("commit,weights,versions", [
+    (runtime.LEGACY_COMMIT, runtime.LEGACY_WEIGHTS, runtime.LEGACY_VERSION),
+    (runtime.COMMIT_031, runtime.WEIGHTS_031, runtime.VERSION_031),
+    (runtime.COMMIT, runtime.WEIGHTS, runtime.VERSION),
+])
+def test_original_portable_label_matches_staged_engine(tmp_path, commit, weights, versions):
+    import runpy
+    import shutil
+
+    root = Path(__file__).resolve().parents[1]
+    build = runpy.run_path(str(root / "scripts/build_portable_release.py"), run_name="_release_labels")
+    stage = tmp_path / "stronghold_maa"
+    (tmp_path / "runtime").mkdir()
+    manifest = stage / "models/alphaark/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    meta = dict(api=1, commit=commit, sha256=weights)
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+    release = build["_alphaark_release"](stage)
+    assert release["aa_commit"] == commit
+    for name in ("econ", "placement", "scorer"):
+        assert release["aa_" + name] == "v" + versions[name]
+    assert build["ALPHAARK_ZIP"].format(**release) == "StrongholdAI-AlphaArk-v" + versions["econ"] + "-win64.zip"
+    for customize in ("_customize_alphaark", "_customize_complete", "_customize_full_experience"):
+        for relative in (
+            "nana_placement/adapter.py", "nana_placement/full_rule_agent.py", "nana_placement/placer.py",
+            "live_log_visualizer/server.py", "stronghold_maa/ui/index.html", "stronghold_maa/run_live.py",
+            "stronghold_maa/interface.json", "stronghold_maa/web_ui.py", "stronghold_maa/agent/main.py",
+            "stronghold_maa/agent/onnx_brain.py", "stronghold_maa/agent/alphaark_policy.py",
+            "stronghold_maa/agent/vision.py",
+        ):
+            (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root.parent / relative, tmp_path / relative)
+        build["_sanitize_staged_files"](tmp_path, keep_coop=customize != "_customize_alphaark")
+        build[customize](tmp_path)
+        guide = (tmp_path / "使用说明.md").read_text("utf-8")
+        assert "releases/tag/v" + versions["econ"] in guide
+        assert "{aa_" not in guide and "{node_note}" not in guide
+        if customize != "_customize_alphaark":
+            assert "/tree/" + commit in guide and "摆位生成 " + "`" + release["aa_placement"] in guide
+
+    meta["sha256"] = {**weights, "econ-v9.9.9": "extra"}
+    manifest.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="混用"):
+        build["_alphaark_release"](stage)

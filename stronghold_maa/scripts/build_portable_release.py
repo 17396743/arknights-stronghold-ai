@@ -29,7 +29,7 @@ from typing import Callable
 PACKAGE_DIR_NAME = "StrongholdAI-Solo-Portable"
 DEFAULT_ZIP_NAME = "StrongholdAI-Solo-Portable-win64.zip"
 ALPHAARK_DIR = "StrongholdAI-AlphaArk"
-ALPHAARK_ZIP = "StrongholdAI-AlphaArk-v0.3.0-win64.zip"
+ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
 FULL_EXPERIENCE_DIR = "StrongholdAI-V8.3.1-FullExperience-Portable"
@@ -480,6 +480,31 @@ def _stage_project_files(
     )
 
 
+def _alphaark_release(maa_root: Path) -> dict[str, str]:
+    """Read the original engine only. Specialist variants use their own version and notices."""
+    import json
+
+    manifest = json.loads((maa_root / "models" / "alphaark" / "manifest.json").read_bytes())
+    commit = manifest.get("commit", "")
+    files = manifest.get("sha256")
+    if (manifest.get("variant") or not isinstance(files, dict)
+            or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+        raise RuntimeError("AlphaArk 原版清单缺少有效提交号或文件清单")
+
+    def version(pattern: str) -> str:
+        matches = [m[1] for name in files if (m := re.fullmatch(pattern, name))]
+        if len(matches) != 1:
+            raise RuntimeError("无法确定 AlphaArk 原版组件版本，请检查文件是否缺失或混用")
+        return matches[0]
+
+    return {
+        "aa_commit": commit,
+        "aa_econ": version(r"econ-(v[0-9]+\.[0-9]+\.[0-9]+)"),
+        "aa_placement": version(r"placement-(v[0-9]+\.[0-9]+\.[0-9]+)\.genrs"),
+        "aa_scorer": version(r"placement-scorer-(v[0-9]+\.[0-9]+\.[0-9]+)\.bin"),
+    }
+
+
 def _stage_alphaark(maa_src: Path, maa_dst: Path, *, exclusive: bool = True) -> None:
     """No training artifacts, user configuration, or extra files beside the runner."""
     import json
@@ -660,7 +685,7 @@ def _customize_complete(stage_root: Path) -> None:
 在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / 3M）** 后，可在模型列表中一键切换全部内置通用模型：
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**
-   - 原版经济与摆位版本以模型清单和面板显示为准，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
+   - 原版经济 `{aa_econ}`、摆位生成 `{aa_placement}`、评分 `{aa_scorer}`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
    - 已通过规程 20 难从自动开局到 R15 隐藏首领完胜结算全程零人工干预实机验证。
 2. **`AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 · 全策略）`（`alphaark_bloodwolf`，强力推荐）**
    - 升级为 **P2 速杀超叠引擎**（解除 300 层观测上限至 999 层、屏蔽无效连携枚举），同样**已解除复奏锁定**，原生直跑全策略且擅长拉高远见/奇迹双电表与速杀首领。
@@ -682,13 +707,14 @@ def _customize_complete(stage_root: Path) -> None:
 
 ## 四、AlphaArk 上游出处与开源许可声明
 
-- **上游 AI 引擎与原模型权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（原始推理权重来自 [AlphaArk v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）。
+- **上游 AI 引擎与原模型权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/{aa_commit})（原始推理权重来自 [AlphaArk {aa_econ} Release](https://github.com/Archettto/alpha-ark/releases/tag/{aa_econ})）。
 - **上游仿真规则与 V3_1_1 数据出处**：[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
   - AlphaArk 原模型权重与评测报告采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**未经另行授权不得商用这些权重或以收费方式分发**。
   - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包已随包附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip` 及变体目录 `stronghold_maa/models/alphaark_bloodwolf/multiband-engine-patch-source.zip`，同时保留 `MaaFramework`、`MaaTouch`、`StrongholdAssistant` 等上游源码与声明文件（见 `stronghold_maa/models/alphaark/licenses/` 与 `README.md`）。
   - 本版本未经原作者或游戏官方背书，所有 Web 服务仅监听本机回环 `127.0.0.1`，绝不上传截图、日志或账号信息。游戏相关素材与数据归原权利人所有。
 """
+    guide = guide.format(**_alphaark_release(stage_root / "stronghold_maa"))
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
@@ -725,10 +751,11 @@ def _customize_alphaark(stage_root: Path) -> None:
 
 实际识别与触控可能失败，不能保证胜率。使用前请确认游戏及所在平台的规则，自行决定是否运行。引擎不会自动切换到其他策略。模型不可用时请完整重新解压，识别不到地图时可手工指定。请勿公开含账号信息的截图或日志。
 
-[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0) 的原模型权重未经修改，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 提供，禁止售卖、付费分发及商业使用。修改过的推理引擎使用 GPL-3.0-or-later，附有对应源码。请保留全部原作者声明、许可和源码。本项目未经原作者或游戏官方背书。游戏相关素材与数据不在上述授权范围内，转发前请另行确认使用权。
+[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/releases/tag/{aa_econ}) 的原模型权重未经修改，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 提供，禁止售卖、付费分发及商业使用。修改过的推理引擎使用 GPL-3.0-or-later，附有对应源码。请保留全部原作者声明、许可和源码。本项目未经原作者或游戏官方背书。游戏相关素材与数据不在上述授权范围内，转发前请另行确认使用权。
 
 详细适配说明、来源链接、声明和对应源码包见 stronghold_maa/models/alphaark/README.md 及其同目录文件。
 """
+    guide = guide.format(**_alphaark_release(stage_root / "stronghold_maa"))
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
@@ -938,15 +965,15 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 ## 内置模型
 
-1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `v0.3.0` + 摆位评分 `v0.1.0`，已解除复奏锁定并支持全 61 策略。
-2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：100% 保留原版 4 组权重零改动，256 局配对盲测 R14 99.61% / R15 98.83%，全对局无效拖拽减少约 81.8%。
+1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `{aa_econ}`、摆位生成 `{aa_placement}`、评分 `{aa_scorer}`，已解除复奏锁定并支持全 61 策略。
+2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：沿用 v0.3.0 原版的 4 组权重，256 局配对盲测 R14 99.61% / R15 98.83%，全对局无效拖拽减少约 81.8%。
 3. **`AlphaArk · 血狼电表倒转超叠版`（`alphaark_bloodwolf`）**：P2 速杀超叠引擎（观测上限 999 层、全策略直跑），512 局配对盲测 R14 92.2% / R15 85.4% / 双电表均值 209.7 层。
 4. **3 款最新 V8 3M 通用 ONNX 模型**：`solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`。
 5. **2 套纯规则零权重脚本**：**奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**。
 
 ## 开源出处、隐私与非商业声明
 
-- **上游 AI 引擎与权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/393a6cae23bc9e83455260c50568ac8325348459)（[v0.3.0 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.0)）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
+- **上游 AI 引擎与权重出处**：[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/{aa_commit})（[{aa_econ} Release](https://github.com/Archettto/alpha-ark/releases/tag/{aa_econ})）与 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)。
 - **协议与非商业声明**：
   - AlphaArk 原模型权重采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans) 许可，**未经另行授权不得商用这些权重或以收费方式分发**。
   - 修改后的推理引擎代码按 GPL-3.0-or-later 提供，对应源码包随附于 `stronghold_maa/models/alphaark/AlphaArk-source.zip`、`alphaark_stable/stable-engine-patch-source.zip` 与 `alphaark_bloodwolf/multiband-engine-patch-source.zip`；原生只读抓包器源码位于 `stronghold_maa/native/stronghold_cap/ak-cap.c`（参考开源项目 [arknights-live](https://github.com/c-x-b/arknights-live) 的只读捕获与悬浮窗理念）；其余上游依赖源码与声明见 `stronghold_maa/models/alphaark/licenses/`。
@@ -960,7 +987,7 @@ def _customize_full_experience(stage_root: Path) -> None:
 组件齐全只表示找到了本地文件，实际接入以对局日志为准。切换后端在下次启动任务时生效。
 自定义源和离线回放请用原生后端。组件来源及许可见 `stronghold_maa/packet_sidecar/NOTICE.md`。
 """
-    guide = guide.replace("{node_note}", node_note)
+    guide = guide.format(node_note=node_note, **_alphaark_release(stage_root / "stronghold_maa"))
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
@@ -1683,7 +1710,7 @@ def main(argv: list[str] | None = None) -> int:
         default_zip = COMPLETE_ZIP
     elif args.alphaark:
         package = ALPHAARK_DIR
-        default_zip = ALPHAARK_ZIP
+        default_zip = None if args.out_zip else ALPHAARK_ZIP.format(**_alphaark_release(repo_root / "stronghold_maa"))
     else:
         package = PACKAGE_DIR_NAME
         default_zip = DEFAULT_ZIP_NAME
