@@ -72,5 +72,10 @@ def test_native_rank_one_gold_and_foresight_are_independent(variant):
             result = brain.runner.request("rank", state)
             prices = {seat.slots[r["idx"]]: r["price"] for r in result["ranked"] if r["kind"] == "buy"}
             assert prices == {slot: c.price for slot, c in cards.items()}
+            # A lossless resale still needs the full buy price in hand.
+            for wallet in (0, 1, 2, 3):
+                ranked = brain.runner.request("rank", dict(state, money=wallet))["ranked"]
+                offers = {seat.slots[r["idx"]]: r["price"] for r in ranked if r["kind"] == "buy"}
+                assert offers == {slot: price for slot, price in prices.items() if price <= wallet}
     finally:
         brain.runner.close()
