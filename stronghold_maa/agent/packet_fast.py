@@ -2277,6 +2277,8 @@ class PacketFastController:
         *,
         dry_run: bool,
         max_deploys: int = 8,
+        stop_event: threading.Event | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> tuple[LiveScreenState, bool]:
         """ONNX / 规则引擎采购结束后，基于 plan_board_deployment 执行整备区干员部署；若目标格被可挪动干员占据则先让格到空位。"""
         if dry_run or self.actor is None or self.brain is None or not hasattr(self.brain, "plan_board_deployment"):
@@ -2310,6 +2312,17 @@ class PacketFastController:
                 bm_elite = bm.get("elite")
                 if not isinstance(pelite, bool) or not isinstance(bm_elite, bool) or bm_elite == pelite:
                     plan_matched_cells.add((pc, pr))
+
+        def confirmed(seq: int, receipt: PendingReceipt) -> bool:
+            # ONNX placements and buffer moves do not replay. They still need
+            # the same live visual review as the AlphaArk deployment path.
+            if self._receipt_context is None:
+                return self._wait_for_ack_or_delta(seq, receipt, stop_event=stop_event)
+            ok, _ = self._wait_ack_with_retry(
+                seq, actions_log[-1], None, retries=0, pause_on_timeout=False,
+                on_status=on_status, stop_event=stop_event, receipt=receipt,
+            )
+            return ok
 
         deploys = 0
         yield_moves = 0
@@ -2383,8 +2396,8 @@ class PacketFastController:
                 yield_moves += 1
                 receipt = PendingReceipt(self.state, "layout", origin=cell, target=buf_cell,
                                          facing=buf_dir, name=blk_name)
-                if not self._wait_for_ack_or_delta(prev_seq_y, receipt):
-                    self.project_to_controller(phase="抓包让格回执超时停手", save_snapshot=True, refresh_advisor=True)
+                if not confirmed(prev_seq_y, receipt):
+                    self.project_to_controller(phase="抓包让格回执复核", save_snapshot=True, refresh_advisor=True)
                     return st, False
                 st = self.project_to_controller(phase="抓包让格同步", save_snapshot=True, refresh_advisor=True)
                 if cell in self.state.board_units or cell in self.state.summon_board_cells:
@@ -2397,8 +2410,8 @@ class PacketFastController:
             self.trace.actions_executed += 1
             actions_log.append(f"部署 {pu_name}->({col},{row}) {facing}")
             deploys += 1
-            if not self._wait_for_ack_or_delta(prev_seq, receipt):
-                self.project_to_controller(phase="抓包部署回执超时停手", save_snapshot=True, refresh_advisor=True)
+            if not confirmed(prev_seq, receipt):
+                self.project_to_controller(phase="抓包部署回执复核", save_snapshot=True, refresh_advisor=True)
                 return st, False
             st = self.project_to_controller(phase="抓包部署同步", save_snapshot=True, refresh_advisor=True)
         return st, True
@@ -2904,6 +2917,67 @@ class PacketFastController:
             on_status(f"[抓包复核] 已核实{label}和余额 {seen.money} 金，等待抓包同步，本回合由 OCR 继续")
         return False
 
+    def _review_missing_move(
+        self, prev_seq: int, receipt: PendingReceipt, *, can_repeat: bool,
+        stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
+    ) -> bool | None:
+        """Check both endpoints after any pending facing gesture and before replaying a drag."""
+        from .packet_ocr_review import inspect_target, movement_snapshot_current, movement_target
+
+        late_ack = False
+
+        def current() -> bool:
+            nonlocal late_ack
+            if self._retry_interrupted(stop_event):
+                return False
+            late_ack = self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0)
+            return (not late_ack and not self._retry_interrupted(stop_event)
+                    and self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                    and movement_snapshot_current(receipt, self.state))
+
+        if self.actor is None or getattr(self.actor, "dry_run", False) or not current():
+            return late_ack
+        try:
+            target = movement_target(receipt, owner=self.owner, actor=self.actor)
+            if target is None or (not target.completed and not can_repeat):
+                if not current():
+                    return late_ack
+                if on_status:
+                    on_status("[抓包复核] 无法核实移动结果或已达重试上限，不重复拖动")
+                return False
+            if on_status:
+                on_status(f"[抓包复核] 未收到移动更新，核对起点、落点和{target.label}的干员名称")
+            checked = inspect_target(
+                target, owner=self.owner, actor=self.actor, context=self._receipt_context,
+                round_num=receipt.round, trace=self.trace, before_click=current,
+            )
+        except (AutoInputStopped, InputChannelError):
+            raise
+        except Exception as exc:
+            if on_status:
+                on_status(f"[抓包复核] 移动读屏失败，不重复拖动：{type(exc).__name__}")
+            return False
+        if late_ack or not current():
+            if late_ack and checked:
+                self.trace.ocr_assisted_acks += 1
+                if on_status:
+                    on_status(f"[抓包复核] 「{target.name}」移动复核期间收到对应回执与状态更新，继续抓包托管")
+            return late_ack
+        if not checked:
+            if on_status:
+                on_status("[抓包复核] 移动查名或前后画面不一致，不重复拖动")
+            return False
+        if not target.completed:
+            if on_status:
+                on_status(f"[抓包复核] 「{target.name}」仍在原位且落点为空，允许限次重试")
+            return None
+        # A name confirms position, not facing. The packet inventory is still stale.
+        self.trace.ocr_receipts_confirmed += 1
+        self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
+        if on_status:
+            on_status(f"[抓包复核] 已核实「{target.name}」移至{target.label}，等待抓包同步，本回合由 OCR 继续")
+        return False
+
     def _review_timeout(
         self, prev_seq: int, receipt: PendingReceipt, *,
         can_repeat: bool, stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
@@ -2917,6 +2991,10 @@ class PacketFastController:
                     and self._read_manual_control_safe().get("click_inspect_uncertain", True)
                     and self.actor is not None and not getattr(self.actor, "dry_run", False)):
                 return self._review_missing_shop_update(prev_seq, receipt, stop_event=stop_event, on_status=on_status)
+            if receipt.kind in ("layout", "bench") and not can_repeat:
+                return self._review_missing_move(
+                    prev_seq, receipt, can_repeat=False, stop_event=stop_event, on_status=on_status,
+                )
             if receipt.kind in {"sell", "sell_equip", "buy", "upgrade", "equip"}:
                 if on_status:
                     on_status("[抓包复核] 缺少可查证的干员或交易变化，停止重复操作")
@@ -3154,6 +3232,17 @@ class PacketFastController:
                     and (not self._read_manual_control_safe().get("click_inspect_uncertain", True)
                          or self._retry_interrupted(stop_event))):
                 break
+            if review_enabled and receipt.kind in ("layout", "bench") and retry_fn is not None:
+                # A pending facing wheel must be resolved before a detail panel can be opened.
+                reviewed = self._review_missing_move(
+                    prev_seq, receipt, can_repeat=True, stop_event=stop_event, on_status=on_status,
+                )
+                if self._retry_interrupted(stop_event):
+                    return False, False
+                if reviewed is True:
+                    return True, False
+                if reviewed is False:
+                    break
             if retry_fn is not None:
                 retry_fn()
                 self.trace.actions_executed += 1
@@ -4223,7 +4312,9 @@ class PacketFastController:
             and self.brain is not None
             and not getattr(self.brain, "is_alphaark", False)
         ):
-            st, deploy_ok = self._deploy_onnx_board_packet_fast(st, actions_log, dry_run=dry_run)
+            st, deploy_ok = self._deploy_onnx_board_packet_fast(
+                st, actions_log, dry_run=dry_run, stop_event=stop_event, on_status=on_status,
+            )
             if not deploy_ok:
                 return {
                     "ok": False,

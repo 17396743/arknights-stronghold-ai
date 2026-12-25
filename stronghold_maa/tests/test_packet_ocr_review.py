@@ -719,3 +719,150 @@ def test_r12_replacement_operator_can_bring_its_own_equipment_only(game, fault):
     assert game.inspect.call_count == int(fault in {"none", "wrong_name"})
     game.retry.assert_not_called()
     game.owner._pause_control.assert_not_called()
+
+
+def _drag_review(game, kind="deploy", *, moved=False):
+    game.batches.clear()
+    game.control["force_continue"] = True
+    game.pf._probe_live_frame_ui = Mock(return_value=(True, False))
+    game.vis.read_money.return_value = 4
+    game.inspect.return_value = DetailPanelReading(
+        name="纯烬艾雅法拉", kind="operator", confidence=1., panel_opened=True)
+    st = game.pf.state
+    name = game.inspect.return_value.name
+    src, dst = (3, 2), (5, 3)
+    st.bench_units = {1: bench(name)} if kind == "deploy" else {}
+    st.board_units = {} if kind == "deploy" else {src: {"name": name, "facing": "right"}}
+    rt = PendingReceipt(st, "bench" if kind == "recall" else "layout",
+                        slot=1 if kind != "move" else None, origin=src if kind != "deploy" else None,
+                        target=dst if kind != "recall" else None, name=name)
+    game.receipt = rt
+    full = (kind == "deploy" and not moved) or (kind == "recall" and moved)
+    game.vis.scan_bench_slots.return_value = [Obj(slot=1, occupied=full, occluded=False)]
+    game.vis.scan_board.return_value = Obj(
+        patches={src: None, dst: None}, overlaps={},
+        scores={} if full else {dst if moved else src: 0.81},
+    )
+    return rt
+
+
+def _drag_attempt(game, retries=1):
+    return game.pf._wait_ack_with_retry(
+        628, "移动", game.retry, retries=retries, receipt=game.receipt,
+        stop_event=game.stop, on_status=game.log.append, pause_on_timeout=True,
+        facing_target=None if game.receipt.kind == "bench" else (5, 3, "up"),
+    )
+
+
+@pytest.mark.parametrize("kind", ["deploy", "move", "recall"])
+@pytest.mark.parametrize("retries", [0, 1])
+def test_missing_movement_update_confirms_destination_without_replaying_or_inventing_ack(game, kind, retries):
+    rt = _drag_review(game, kind, moved=True)
+    assert _drag_attempt(game, retries) == (False, False)
+    game.retry.assert_not_called()
+    game.inspect.assert_called_once()
+    game.owner._pause_control.assert_not_called()
+    assert game.inspect.call_args.args[3] == (PixelPoint(315, 482) if kind == "recall" else PixelPoint(660, 291))
+    assert game.pf.state.last_seq == 628 and game.pf.state.bench_units == rt.bench
+    assert game.pf.state.board_units == rt.board and game.pf.trace.ocr_receipts_confirmed == 1
+    assert game.pf.trace.degraded_reason == "ocr_confirmed_waiting_sync"
+
+
+@pytest.mark.parametrize("kind", ["deploy", "move", "recall"])
+def test_missing_move_retries_once_only_after_confirming_original_name_and_vacant_destination(game, kind):
+    _drag_review(game, kind)
+    game.retry.side_effect = lambda: game.batches.append([sync(629, is_battle=True)])
+    assert _drag_attempt(game) == (False, False)
+    game.inspect.assert_called_once()
+    assert game.inspect.call_args.args[3] == (PixelPoint(315, 482) if kind == "deploy" else PixelPoint(660, 291))
+    game.retry.assert_called_once()
+    assert any("仍在原位" in message for message in game.log)
+    assert game.pf.trace.degraded_reason == "phase_changed"
+
+
+@pytest.mark.parametrize("fault", [
+    "no_patch", "overlap", "both", "neither", "occluded", "name", "changed", "money",
+    "stale_round", "off", "manual", "wheel", "new_packet", "summon", "no_retries",
+])
+def test_missing_movement_refuses_uncertain_drag(game, fault):
+    rt = _drag_review(game)
+    board = game.vis.scan_board.return_value
+    slot = game.vis.scan_bench_slots.return_value[0]
+    if fault == "no_patch":
+        board.patches.clear()
+    elif fault == "overlap":
+        board.overlaps[rt.target] = "equip"
+    elif fault == "both":
+        board.scores[rt.target] = .89
+    elif fault == "neither":
+        slot.occupied = False
+    elif fault == "occluded":
+        slot.occluded = True
+    elif fault == "name":
+        game.inspect.return_value = replace(game.inspect.return_value, name="艾雅法拉")
+    elif fault == "changed":
+        def changed(*a, **kw):
+            slot.occupied = False
+            board.scores[rt.target] = .88
+            return game.inspect.return_value
+        game.inspect.side_effect = changed
+    elif fault == "money":
+        game.vis.read_money.return_value = 3
+    elif fault == "stale_round":
+        game.vis.read_state.return_value.round_num = 14
+    elif fault == "off":
+        game.control["click_inspect_uncertain"] = False
+    elif fault == "manual":
+        game.inspect.side_effect = lambda *a, **kw: game.control.update(paused=True) or game.inspect.return_value
+    elif fault == "wheel":
+        game.vis.has_facing_prompt.return_value = True
+    elif fault == "new_packet":
+        game.batches.append([sync(629, money=2)])
+    elif fault == "summon":
+        game.pf.state.summon_board_cells[rt.target] = {"name": "打字机"}
+    assert _drag_attempt(game, 0 if fault == "no_retries" else 1) == (False, False)
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+    assert game.pf.trace.ocr_receipts_confirmed == 0
+    assert game.inspect.call_count == int(fault in {"name", "changed", "manual"})
+
+
+def test_detail_move_late_board_update_prevents_replaying_and_resumes_packet(game):
+    rt = _drag_review(game)
+    def late(*args, **kwargs):
+        game.batches.append([sync(629, bench=[], units=[field(rt.name, col=5, row=3)])])
+        return game.inspect.return_value
+    game.inspect.side_effect = late
+    assert _drag_attempt(game) == (True, False)
+    assert game.pf.state.board_units[rt.target]["name"] == rt.name
+    assert game.pf.trace.ocr_assisted_acks == 1
+    assert any("继续抓包托管" in m for m in game.log)
+    assert game.pf.trace.degraded_reason == ""
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("yield_first", [False, True])
+def test_onnx_buffer_and_deploy_get_live_ocr_without_a_second_drag(game, yield_first):
+    rt = _drag_review(game, moved=True)
+    pf = game.pf
+    pf.brain = Mock()
+    pf.brain.plan_board_deployment.return_value = [
+        Obj(col=5, row=3, facing="right", unit=Obj(name=rt.name, elite=False))]
+    pf._build_onnx_roster_and_meta = Mock(return_value=([], {}))
+    pf._extract_legal_tiles_from_brain = Mock(return_value=set())
+    pf._sync_live_shop_expanded = Mock()
+    pf._execute_packet_board_reposition_gesture = Mock()
+    pf._deploy_packet_bench = Mock(return_value=rt)
+    if yield_first:
+        pf.state.board_units = {(5, 3): {"name": "伊桑", "facing": "right"}}
+        pf._pick_vacant_buffer_cell_for_unit = Mock(return_value=(3, 2))
+        game.vis.scan_board.return_value.scores = {(3, 2): 0.9}
+        game.inspect.return_value = replace(game.inspect.return_value, name="伊桑")
+    screen = Obj(is_rest_phase=True, is_ready=False, width=1280, height=720, shop_expanded=True)
+    _, ok = pf._deploy_onnx_board_packet_fast(screen, [], dry_run=False, on_status=game.log.append)
+    assert not ok and pf.trace.degraded_reason == "ocr_confirmed_waiting_sync"
+    assert pf._execute_packet_board_reposition_gesture.call_count == int(yield_first)
+    assert pf._deploy_packet_bench.call_count == int(not yield_first)
+    game.inspect.assert_called_once()
+    game.owner._pause_control.assert_not_called()

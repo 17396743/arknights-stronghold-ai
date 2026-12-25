@@ -24,6 +24,7 @@ class ReviewTarget:
     equips: tuple[str, ...] | None = None
     retry_equip_slot: int | None = None
     empty_equip_slot: int | None = None
+    vacant: int | tuple[int, int] | None = None
 
     @property
     def label(self) -> str:
@@ -48,6 +49,57 @@ def _expected_equipment_gain(r: PendingReceipt, s: PacketMatchState, changed: se
     expected = ACQUIRE_EQUIP_BY_OP.get(name)
     return bool(expected and slot not in r.bag and item and item.get("name") == expected
                 and not item.get("elite"))
+
+
+def movement_snapshot_current(r: PendingReceipt, s: PacketMatchState) -> bool:
+    """A drag with two distinct endpoints and no change to the packet inventory."""
+    if (r.kind not in ("layout", "bench") or not r.name or not r.round or r.money is None
+            or not s.roster_known or not s.is_rest_phase or r.promo or not r.can_retry(s)
+            or r.shop != s.shop_cards or r.bag != s.equip_bag or r.level != s.level
+            or r.money != s.money or r.frozen != s.frozen or r.free != s.free_refreshes):
+        return False
+    src = r.origin if r.origin is not None else r.slot
+    dst = r.slot if r.kind == "bench" else r.target
+    if src is None or dst is None or src == dst or (r.kind == "bench" and r.origin is None):
+        return False
+    old = (r.bench if isinstance(src, int) else r.board).get(src) or {}
+    return (old.get("name") == r.name and not old.get("is_summon")
+            and dst not in (r.bench if isinstance(dst, int) else r.board)
+            and dst not in s.summon_board_cells)
+
+
+def _occupied_endpoint(vis, img, k, src, dst):
+    """Require one occupied endpoint and one visible, empty endpoint in the same frame."""
+    cells = {p for p in (src, dst) if isinstance(p, tuple)}
+    scan = vis.scan_board(img, cells)
+    if not cells or not cells.issubset(scan.patches) or cells.intersection(scan.overlaps):
+        return None
+    occupied = cells.intersection(scan.scores)
+    if len(cells) == 1:
+        slot = src if isinstance(src, int) else dst
+        slots = vis.scan_bench_slots(img, shop_expanded=True, k=k)
+        bench = next((b for b in slots if b.slot == slot), None)
+        if bench is None or bench.occluded:
+            return None
+        if bench.occupied:
+            occupied.add(slot)
+    return next(iter(occupied)) if len(occupied) == 1 else None
+
+
+def movement_target(r: PendingReceipt, *, owner: Any, actor: Any) -> ReviewTarget | None:
+    """Pick a name-check point only. inspect_target revalidates it before and after clicking."""
+    vis = owner.vision
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+            or vis.has_detail_panel(img) or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
+        return None
+    src = r.origin if r.origin is not None else r.slot
+    dst = r.slot if r.kind == "bench" else r.target
+    pos = _occupied_endpoint(vis, img, actor.k, src, dst)
+    if pos is None:
+        return None
+    return ReviewTarget(pos, r.name, r.money, completed=pos == dst, vacant=src if pos == dst else dst)
 
 
 def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> ReviewTarget | None:
@@ -333,6 +385,10 @@ def inspect_target(
                         or vis.read_equip_replace_cancel(context, img) is not None):
                     return None
                 return img, False
+        if target.vacant is not None:
+            if not expanded or _occupied_endpoint(vis, img, k, target.position, target.vacant) != target.position:
+                return None
+            return img, expanded
         check_source = target.retry_equip_slot is not None or target.empty_equip_slot is not None
         if isinstance(target.position, int) or check_source:
             slots = vis.scan_bench_slots(img, shop_expanded=expanded, k=k)
