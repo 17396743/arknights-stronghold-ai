@@ -694,3 +694,28 @@ def test_sale_after_equipment_only_opens_confirmed_closed_drawer(game, case, mon
         assert game.inspect.call_args.kwargs["shop_expanded"] is True
         assert game.pf.trace.ocr_receipts_confirmed == 1
     game.retry.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["none", "wrong_item", "extra", "old_slot", "elite", "wrong_name", "other_sale",
+                                   "bad_balance", "unrelated_unit"])
+def test_r12_replacement_operator_can_bring_its_own_equipment_only(game, fault):
+    st = game.pf.state
+    if fault == "old_slot":
+        st._apply_equip_list([dict(slot=4, name="盾牌")])
+    if fault == "other_sale":
+        st.bench_units[1]["name"] = "真理"
+    game.receipt = PendingReceipt(st, "sell", slot=1)
+    gear = [dict(slot=4, name="莱塔尼亚小鼓", elite=fault == "elite")]
+    if fault == "wrong_item":
+        gear[0]["name"] = "盾牌"
+    if fault == "extra":
+        gear.append(dict(slot=3, name="盟约之币"))
+    name = "艾雅法拉" if fault == "unrelated_unit" else "车尔尼"
+    game.batches[:] = [[r15(629, 6 if fault == "bad_balance" else 5, name, equip_bag=gear)]]
+    game.inspect.return_value = replace(game.inspect.return_value, name="伊桑" if fault == "wrong_name" else name)
+    game.control["force_continue"] = True
+    assert attempt(game) == (fault == "none", False)
+    assert game.pf.trace.ocr_receipts_confirmed == int(fault == "none")
+    assert game.inspect.call_count == int(fault in {"none", "wrong_name"})
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()

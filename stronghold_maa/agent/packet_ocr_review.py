@@ -34,6 +34,22 @@ def _changed(before: dict, after: dict) -> set:
     return {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
 
 
+def _expected_equipment_gain(r: PendingReceipt, s: PacketMatchState, changed: set, name: str) -> bool:
+    if not changed:
+        return True
+    if len(changed) != 1:
+        return False
+    # The on-acquire effect arrives in the same event as the new unit.
+    # Use the economy rules; never excuse the loss or replacement of an item.
+    from env import ACQUIRE_EQUIP_BY_OP
+
+    slot = next(iter(changed))
+    item = s.equip_bag.get(slot)
+    expected = ACQUIRE_EQUIP_BY_OP.get(name)
+    return bool(expected and slot not in r.bag and item and item.get("name") == expected
+                and not item.get("elite"))
+
+
 def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> ReviewTarget | None:
     """Only select a target whose identity the next packet decision can safely use."""
     if (r.rejected or r.interrupted(s) or r.promo or s.in_promo_pick or not s.roster_known
@@ -46,7 +62,7 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
     shop = _changed(r.shop, s.shop_cards)
     cash = s.money
 
-    if r.kind == "sell" and not (shop or bag):
+    if r.kind == "sell" and not shop:
         pos = r.origin if r.origin is not None else r.slot
         if pos is None:
             return None
@@ -54,13 +70,15 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
         if not old or not old.get("name") or old.get("is_summon"):
             return None
         # Before repeating a sale, verify that the original unit is still there.
-        if r.can_retry(s):
+        if not bag and r.can_retry(s):
             return ReviewTarget(pos, old["name"], cash, completed=False)
         # On-leave rewards can fill the sold slot in the same inventory update.
         new = s.bench_units.get(r.slot)
         if (s.last_seq > prev_seq and r.origin is None and not board and bench == {r.slot}
                 and cash == r.money + 1 and new and new.get("name") and not new.get("is_summon")
-                and new["name"] != old["name"]):
+                and new["name"] != old["name"]
+                and (not bag or (old["name"] == "伊桑" and not old.get("equips")
+                                 and _expected_equipment_gain(r, s, bag, new["name"])))):
             return ReviewTarget(pos, new["name"], cash)
         return None
 
@@ -76,7 +94,7 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
         return None
     if s.last_seq <= prev_seq:
         return None
-    if r.kind == "buy" and not (board or bag) and shop == {r.slot} and len(bench) == 1:
+    if r.kind == "buy" and not board and shop == {r.slot} and len(bench) == 1:
         card = r.shop.get(r.slot) or {}
         price = card.get("price")
         slot = next(iter(bench))
@@ -84,7 +102,8 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
         if (card.get("kind") == "operator" and not card.get("bought") and card.get("name")
                 and (r.slot not in s.shop_cards or s.shop_cards[r.slot].get("bought"))
                 and slot not in r.bench and unit.get("name") == card["name"] and not unit.get("is_summon")
-                and isinstance(price, int) and price >= 0 and cash == r.money - price):
+                and isinstance(price, int) and price >= 0 and cash == r.money - price
+                and _expected_equipment_gain(r, s, bag, card["name"])):
             return ReviewTarget(slot, card["name"], cash)
         return None
 
