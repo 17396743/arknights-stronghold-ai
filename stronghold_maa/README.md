@@ -116,6 +116,17 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 维护前端时参阅[前端构建与验证](frontend/README.md)。直接运行桌面端或浏览器版无需安装 Node.js。
 
+### 生成 Windows 发行文件
+
+在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
+
+```powershell
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.3-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.3-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+```
+
+安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。
+
 ### 战斗推演校准与回归
 
 - 抓包模式按对局和回合配对开战前的预测与战报。战报早于扣血同步时，程序等待本人血量更新。缺少可靠血量的样本仍可统计漏怪和击杀，扣血值留空，不计入血量误差。重复战报只计一次。
