@@ -2922,7 +2922,7 @@ class PacketFastController:
         stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
     ) -> bool | None:
         """Check both endpoints after any pending facing gesture and before replaying a drag."""
-        from .packet_ocr_review import inspect_target, movement_snapshot_current, movement_target
+        from .packet_ocr_review import inspect_target, movement_snapshot_current, movement_target, open_move_drawer
 
         late_ack = False
 
@@ -2938,6 +2938,22 @@ class PacketFastController:
         if self.actor is None or getattr(self.actor, "dry_run", False) or not current():
             return late_ack
         try:
+            if self._probe_live_frame_ui() == (False, False):
+                opened = open_move_drawer(
+                    receipt, owner=self.owner, actor=self.actor, context=self._receipt_context,
+                    trace=self.trace, before_click=current,
+                )
+                # Confirm the zoom and refresh the viewport before looking up either endpoint.
+                if not opened or self._probe_live_frame_ui() != (True, False):
+                    if late_ack or not current():
+                        return late_ack
+                    if on_status:
+                        on_status("[抓包复核] 未确认商店展开或画面已变化，不重复拖动")
+                    return False
+                if not current():
+                    return late_ack
+                if on_status:
+                    on_status("[抓包复核] 两帧读到「展开」，已打开商店，重新定位移动起点和落点")
             target = movement_target(receipt, owner=self.owner, actor=self.actor)
             if target is None or (not target.completed and not can_repeat):
                 if not current():
@@ -3129,11 +3145,12 @@ class PacketFastController:
             self.trace.degraded_reason = ""
             # 若部署/换位卡在白色四方向选朝向轮盘，先原地补滑锁朝向（免从已空整备格重复拖拽）
             geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
-            # An expanded, unobstructed shop means the facing wheel has closed.
-            # Never swipe randomly across a clear board just because a packet was late.
-            clear_board = facing_target is not None and self._probe_live_frame_ui() == (True, False)
+            # Equipping hides the shop too. A hidden drawer alone is not a facing wheel.
+            move_review = review_enabled and receipt.kind in ("layout", "bench")
+            ui = self._probe_live_frame_ui() if facing_target is not None or move_review else (None, None)
+            skip_overlay_gestures = ui == (True, False) or (move_review and ui[1] is not True)
             if (
-                facing_target is not None and not clear_board
+                facing_target is not None and not skip_overlay_gestures
                 and self.actor is not None
                 and geo is not None
                 and hasattr(self.actor, "aim_on_tile")
@@ -3167,9 +3184,9 @@ class PacketFastController:
                 )
                 if reopened is None:
                     break
-            if clear_board:
+            if skip_overlay_gestures:
                 if on_status is not None:
-                    on_status(f"[抓包复核] {action_label} 商店已展开且无遮挡，重新定位")
+                    on_status(f"[抓包复核] {action_label} 先检查画面和移动位置")
             elif not reopened:
                 if on_status is not None:
                     on_status(
@@ -3243,6 +3260,10 @@ class PacketFastController:
                     return True, False
                 if reviewed is False:
                     break
+                # Both endpoint checks and the final frame of the name check were expanded.
+                # The retry closure reads this flag to choose drag coordinates.
+                if live_state is not None:
+                    live_state.shop_expanded = True
             if retry_fn is not None:
                 retry_fn()
                 self.trace.actions_executed += 1

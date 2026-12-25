@@ -348,6 +348,60 @@ def check_equip_source(
                    empty_equip_slot=target.retry_equip_slot, retry_equip_slot=None)
 
 
+def _checked_review_frame(
+    *, owner: Any, actor: Any, context: Any, round_num: int, money: int, trace: PacketFastTrace,
+    expected_expanded: bool | None, require_expanded: bool, allow_open: bool,
+):
+    """Only a positive drawer label on a matching, unobstructed rest frame permits opening it."""
+    vis, ctrl, k = owner.vision, actor.ctrl, actor.k
+    job = ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+            or vis.has_detail_panel(img)):
+        return None
+    ready, expanded = vis.is_rest_ui_ready_fast(img, k=k)
+    if not ready or (expected_expanded is not None and expanded != expected_expanded):
+        return None
+    need_open = not expanded and require_expanded
+    if need_open and not allow_open:
+        return None
+    # Full controls-only mode reads the phase and round without a shop scan.
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, img):
+        phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=k)
+        if (not phase.is_rest_phase or phase.is_battle or phase.is_ready or phase.in_promo_pick
+                or (not expanded and vis.is_shop_expanded(context, img, k=k))
+                or phase.round_num != round_num or vis.read_money(context, img, k=k) != money
+                or vis.has_facing_prompt(context, img, include_sell=True)):
+            return None
+        if need_open:
+            if (vis.shop_toggle_expanded(context, img) is not False
+                    or vis.read_equip_replace_cancel(context, img) is not None):
+                return None
+    return img, expanded
+
+
+def open_move_drawer(
+    r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
+    trace: PacketFastTrace, before_click: Callable[[], bool],
+) -> bool:
+    """An equip may have left the drawer closed. Never scan board cells in that zoom."""
+    for i in range(2):
+        if i:
+            time.sleep(.12)
+        if _checked_review_frame(
+            owner=owner, actor=actor, context=context, round_num=r.round, money=r.money, trace=trace,
+            expected_expanded=False, require_expanded=True, allow_open=True,
+        ) is None:
+            return False
+    if not before_click():
+        return False
+    owner._check_auto_input("click_inspect_uncertain")
+    actor.ensure_shop_open(False)
+    time.sleep(.2)
+    return True
+
+
 def inspect_target(
     target: ReviewTarget, *, owner: Any, actor: Any, context: Any, round_num: int,
     trace: PacketFastTrace, before_click: Callable[[], bool],
@@ -358,33 +412,16 @@ def inspect_target(
     k = actor.k
 
     def checked_frame(expected_expanded: bool | None = None, *, allow_open: bool = False):
-        job = ctrl.post_screencap().wait()
-        img = job.get() if job.succeeded else None
-        if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
-                or vis.has_detail_panel(img)):
+        result = _checked_review_frame(
+            owner=owner, actor=actor, context=context, round_num=round_num, money=target.money, trace=trace,
+            expected_expanded=expected_expanded, require_expanded=target.equips is None,
+            allow_open=allow_open and isinstance(target.position, int),
+        )
+        if result is None:
             return None
-        ready, expanded = vis.is_rest_ui_ready_fast(img, k=k)
-        if not ready or (expected_expanded is not None and expanded != expected_expanded):
-            return None
-        # Selling a bench unit immediately after equipping can leave the
-        # drawer closed. Only a positive "展开" read permits opening it.
-        closed_bench = not expanded and isinstance(target.position, int) and target.equips is None
-        if not expanded and target.equips is None and not (closed_bench and allow_open):
-            return None
-        # Full controls-only mode reads the phase and round without a shop scan.
-        trace.ocr_calls += 1
-        with vis.same_frame_ocr(context, img):
-            phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=k)
-            if (not phase.is_rest_phase or phase.is_battle or phase.is_ready or phase.in_promo_pick
-                    or (not expanded and vis.is_shop_expanded(context, img, k=k))
-                    or phase.round_num != round_num or vis.read_money(context, img, k=k) != target.money
-                    or vis.has_facing_prompt(context, img, include_sell=True)):
-                return None
-            if closed_bench:
-                if (vis.shop_toggle_expanded(context, img) is not False
-                        or vis.read_equip_replace_cancel(context, img) is not None):
-                    return None
-                return img, False
+        img, expanded = result
+        if not expanded and target.equips is None:
+            return result
         if target.vacant is not None:
             if not expanded or _occupied_endpoint(vis, img, k, target.position, target.vacant) != target.position:
                 return None

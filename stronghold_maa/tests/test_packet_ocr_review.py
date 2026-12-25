@@ -871,3 +871,131 @@ def test_onnx_buffer_and_deploy_get_live_ocr_without_a_second_drag(game, yield_f
     assert pf._deploy_packet_bench.call_count == int(not yield_first)
     game.inspect.assert_called_once()
     game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["deploy", "move", "recall"])
+@pytest.mark.parametrize("moved,retries", [(False, 1), (True, 1), (True, 0)])
+def test_closed_move_after_equip_checks_drawer_and_uses_fresh_geometry(game, monkeypatch, kind, moved, retries):
+    monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda *_: None)
+    _drag_review(game, kind, moved=moved)
+    v = game.vis
+    v.is_shop_expanded.return_value = False
+    v.shop_toggle_expanded.return_value = False
+    v.read_equip_replace_cancel.return_value = None
+
+    def drawer():
+        return game.actor.ensure_shop_open.called
+
+    game.pf._probe_live_frame_ui.side_effect = lambda: (drawer(), False)
+    game.pf._probe_live_shop_expanded = lambda: drawer()
+    v.is_rest_ui_ready_fast.side_effect = lambda *a, **kw: (True, drawer())
+    live = Obj(shop_expanded=False, width=1280, height=720)
+    retried = []
+
+    def retry():
+        retried.append(live.shop_expanded)
+        game.batches.append([sync(629, is_battle=True)])
+
+    ok, paused = game.pf._wait_ack_with_retry(
+        628, "换位", retry, retries=retries, receipt=game.receipt,
+        stop_event=game.stop, on_status=game.log.append, pause_on_timeout=True,
+        live_state=live, facing_target=None if kind == "recall" else (5, 3, "up"),
+    )
+    assert not ok and not paused
+    game.actor.ensure_shop_open.assert_called_once_with(False)
+    assert v.shop_toggle_expanded.call_count == 2
+    game.actor.aim_on_tile.assert_not_called()
+    game.actor.dismiss_detail_safe.assert_not_called()
+    game.inspect.assert_called_once()
+    assert game.inspect.call_args.kwargs["shop_expanded"] is True
+    assert retried == ([] if moved else [True])
+    assert game.pf.trace.ocr_receipts_confirmed == int(moved)
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("condition", [
+    "unreadable", "changed", "wheel", "blocked", "money", "round", "late", "manual", "queued",
+    "drift", "not_open", "disabled", "new_battle", "disconnect",
+])
+def test_closed_move_never_opens_over_ambiguous_or_stale_screen(game, monkeypatch, condition):
+    monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda *_: None)
+    _drag_review(game, "move", moved=True)
+    game.pf._probe_live_frame_ui.return_value = (False, False)
+    v = game.vis
+    v.is_rest_ui_ready_fast.return_value = (True, False)
+    v.is_shop_expanded.return_value = False
+    v.read_equip_replace_cancel.return_value = None
+    v.shop_toggle_expanded.return_value = False
+    if condition == "unreadable":
+        v.shop_toggle_expanded.return_value = None
+    elif condition == "changed":
+        v.shop_toggle_expanded.side_effect = [False, True]
+    elif condition == "wheel":
+        v.has_facing_prompt.return_value = True
+    elif condition == "blocked":
+        v.read_equip_replace_cancel.return_value = PixelPoint(22, 11)
+    elif condition == "money":
+        v.read_money.return_value = 0
+    elif condition == "round":
+        v.read_state.return_value.round_num = 14
+    elif condition == "disabled":
+        game.control["click_inspect_uncertain"] = False
+    elif condition in ("late", "manual", "queued", "drift", "new_battle"):
+        def second_read(*args):
+            if v.shop_toggle_expanded.call_count == 2:
+                if condition == "manual":
+                    game.control["paused"] = True
+                elif condition == "queued":
+                    game.control["pending_commands"] = [{"cmd": "click_ready"}]
+                elif condition == "new_battle":
+                    game.batches.append([sync(629, is_rest_phase=False, is_battle=True)])
+                elif condition == "drift":
+                    game.batches.append([sync(629, money=3)])
+                else:
+                    game.batches.append([sync(629, units=[field(game.receipt.name, col=5, row=3)])])
+            return False
+        v.shop_toggle_expanded.side_effect = second_read
+    if condition == "disconnect":
+        game.actor.ensure_shop_open.side_effect = InputChannelError("lost")
+        with pytest.raises(InputChannelError):
+            _drag_attempt(game)
+    else:
+        ok, paused = _drag_attempt(game)
+        assert not paused and ok is (condition == "late")
+    assert game.actor.ensure_shop_open.call_count == int(condition in ("not_open", "disconnect"))
+    game.actor.aim_on_tile.assert_not_called()
+    game.actor.dismiss_detail_safe.assert_not_called()
+    game.inspect.assert_not_called()
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("race", ["ack", "manual", "wrong_zoom", "wrong_round"])
+def test_recheck_after_opening_before_any_point_or_drag(game, monkeypatch, race):
+    monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda *_: None)
+    _drag_review(game, "move")
+    v = game.vis
+    v.is_shop_expanded.return_value = False
+    v.shop_toggle_expanded.return_value = False
+    v.read_equip_replace_cancel.return_value = None
+    v.is_rest_ui_ready_fast.return_value = (True, False)
+    game.pf._probe_live_frame_ui.return_value = (False, False)
+
+    def opened(_):
+        game.pf._probe_live_frame_ui.return_value = (True, False)
+        if race != "wrong_zoom":
+            v.is_rest_ui_ready_fast.return_value = (True, True)
+        if race == "manual":
+            game.control["paused"] = True
+        elif race == "ack":
+            game.batches.append([sync(629, units=[field(game.receipt.name, col=5, row=3)])])
+        elif race == "wrong_round":
+            v.read_state.return_value.round_num = 14
+
+    game.actor.ensure_shop_open.side_effect = opened
+    assert _drag_attempt(game) == (race == "ack", False)
+    game.actor.ensure_shop_open.assert_called_once_with(False)
+    game.actor.aim_on_tile.assert_not_called()
+    game.inspect.assert_not_called()
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
