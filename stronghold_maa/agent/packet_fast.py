@@ -3169,11 +3169,11 @@ class PacketFastController:
                     break
             if clear_board:
                 if on_status is not None:
-                    on_status(f"[抓包重试] {action_label} 商店已展开且无遮挡，重新定位后重试（{attempt_idx}/{attempts}）")
+                    on_status(f"[抓包复核] {action_label} 商店已展开且无遮挡，重新定位")
             elif not reopened:
                 if on_status is not None:
                     on_status(
-                        f"[抓包重试] {action_label} 等待回执超时，先点空白清除残余选中态后重试（{attempt_idx}/{attempts}）..."
+                        f"[抓包复核] {action_label} 等待回执超时，先检查残余选中状态"
                     )
                 if self.actor is not None:
                     try:
@@ -3214,7 +3214,7 @@ class PacketFastController:
                     except Exception:
                         pass
             elif on_status is not None:
-                on_status(f"[抓包重试] {action_label} 商店已重新展开，立即重试（{attempt_idx}/{attempts}）...")
+                on_status(f"[抓包复核] {action_label} 商店已重新展开，检查迟到的回执")
             if live_state is not None and not is_shop_action:
                 if is_equip_action:
                     self._prepare_live_equip_view(live_state, None, force_collapse=True, on_status=on_status)
@@ -3246,6 +3246,8 @@ class PacketFastController:
             if retry_fn is not None:
                 retry_fn()
                 self.trace.actions_executed += 1
+                if on_status is not None:
+                    on_status(f"[抓包重试] {action_label} 已再次执行（{attempt_idx}/{attempts}）")
             if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event):
                 return True, False
             if self.trace.degraded_reason != "ack_timeout":

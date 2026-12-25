@@ -765,6 +765,7 @@ def test_missing_movement_update_confirms_destination_without_replaying_or_inven
     assert game.inspect.call_args.args[3] == (PixelPoint(315, 482) if kind == "recall" else PixelPoint(660, 291))
     assert game.pf.state.last_seq == 628 and game.pf.state.bench_units == rt.bench
     assert game.pf.state.board_units == rt.board and game.pf.trace.ocr_receipts_confirmed == 1
+    assert not any(m.startswith("[抓包重试]") for m in game.log)
     assert game.pf.trace.degraded_reason == "ocr_confirmed_waiting_sync"
 
 
@@ -777,6 +778,9 @@ def test_missing_move_retries_once_only_after_confirming_original_name_and_vacan
     assert game.inspect.call_args.args[3] == (PixelPoint(315, 482) if kind == "deploy" else PixelPoint(660, 291))
     game.retry.assert_called_once()
     assert any("仍在原位" in message for message in game.log)
+    retries = [i for i, message in enumerate(game.log) if message.startswith("[抓包重试]")]
+    assert len(retries) == 1
+    assert retries[0] > next(i for i, message in enumerate(game.log) if "仍在原位" in message)
     assert game.pf.trace.degraded_reason == "phase_changed"
 
 
@@ -837,6 +841,7 @@ def test_detail_move_late_board_update_prevents_replaying_and_resumes_packet(gam
     assert game.pf.state.board_units[rt.target]["name"] == rt.name
     assert game.pf.trace.ocr_assisted_acks == 1
     assert any("继续抓包托管" in m for m in game.log)
+    assert not any(m.startswith("[抓包重试]") for m in game.log)
     assert game.pf.trace.degraded_reason == ""
     game.retry.assert_not_called()
     game.owner._pause_control.assert_not_called()
