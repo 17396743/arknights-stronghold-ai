@@ -1588,6 +1588,56 @@ def test_single_match_starts_only_when_lobby_is_visible():
         assert not nodes["Stronghold_SettlementReport"]["custom_action_param"]["auto_next"]
 
 
+@pytest.mark.parametrize("entry", [
+    "Stronghold_FlowArknightsTerminal", "Stronghold_FlowEnterStrongholdEvent",
+    "Stronghold_FlowSelectSoloTab",
+])
+def test_one_match_accepts_verified_pre_lobby_entry(entry):
+    tasker = Mock()
+    tasker.controller.post_screencap.return_value.wait.return_value.get.return_value = np.zeros((720, 1280, 3))
+    tasker.resource.get_node_data.side_effect = lambda name: {
+        "recognition": {"type": "OCR", "param": {"expected": [name]}}
+    }
+
+    def recognize(kind, param, image):
+        job = Mock()
+        hit = Mock()
+        hit.recognition.hit = param.expected == [entry]
+        job.wait.return_value.get.return_value.nodes = [hit]
+        return job
+
+    tasker.post_recognition.side_effect = recognize
+    assert run_live._at_opening_screen(tasker)
+    tab = "Stronghold_FlowSelectSoloTab"
+    assert run_live._auto_flow_override(False, {})[tab]["enabled"] is False
+    assert run_live._auto_flow_override(True, {}, play_mode="coop")[tab]["enabled"] is False
+    assert run_live._auto_flow_override(False, {}, at_opening=True, play_mode="coop")[tab]["enabled"] is False
+
+
+def test_solo_tab_never_uses_the_queue_box(game):
+    ctrl, _, fake = game
+    solo = OcrBox("个人模拟", 980, 563, 85, 30)
+    coop = OcrBox("联合模拟", 1115, 563, 87, 30)
+    queue = OcrBox("搜寻队友", 1120, 653, 123, 38)
+    labels = []
+    ctrl.vision._custom_ocr_fn = lambda *_: labels
+
+    def switch(mode="solo"):
+        return ctrl.execute_match_flow(None, fake, {"step": "select_solo_tab", "play_mode": mode},
+                                       box=(1120, 653, 123, 38))
+
+    for boxes in ([solo, coop], [solo, queue], [coop, queue], [solo, solo, coop, queue],
+                  [OcrBox("个人模拟", 980, 563, 85, 30, 0.8), coop, queue],
+                  [OcrBox("个人模拟", 780, 563, 85, 30), coop, queue]):
+        labels[:] = boxes
+        assert not switch()["clicked"]
+    labels[:] = [solo, coop, queue]
+    assert not switch("coop")["clicked"]
+    assert not fake.clicks
+    assert switch()["clicked"]
+    assert fake.clicks == [(round(solo.cx), round(solo.cy))]
+
+
 def test_single_match_recognizes_solo_button_by_ocr():
     from maa.pipeline import JOCR, JRecognitionType
 

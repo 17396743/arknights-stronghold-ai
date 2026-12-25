@@ -10898,12 +10898,18 @@ class StrongholdAgentController:
                 _safe_print("[自动开局] 当前画面未确认右下角「准备就绪」，等待下一帧复核")
                 return {"step": step, "clicked": False, "reason": "opening_ready_unconfirmed"}
             tap = (point.x, point.y)
-        elif step in ("enter_solo", "start_sim"):
+        elif step in ("select_solo_tab", "enter_solo", "start_sim"):
             if self._resolve_play_mode(cfg) == PLAY_MODE_COOP:
                 _safe_print(f"[联机保护] 已拦截单人开局步骤『{label}』({step})，禁止联机误进单人模拟")
                 return {"step": step, "clicked": False, "reason": "coop_blocks_solo_entry"}
             # 入口、开始按钮和结算返回在右下方相互重叠，必须以点击前的新截图为准。
-            point = self.vision.solo_opening_point(context, image, start=step == "start_sim")
+            if step == "select_solo_tab":
+                # 旧识别框是联机匹配键。只使用当前画面上独立识别的个人模拟页签。
+                point = self.vision.solo_lobby_tab_point(context, image)
+                if point is None:
+                    return {"step": step, "clicked": False, "reason": "solo_tab_unconfirmed"}
+            else:
+                point = self.vision.solo_opening_point(context, image, start=step == "start_sim")
             if point is None:
                 hint = "请确认已选「个人模拟」且右下角按钮无遮挡" if step != "start_sim" else "请确认左下角已选规程等级"
                 _safe_print(f"[自动开局] 未确认『{label}』，{hint}，等待下一帧复核")

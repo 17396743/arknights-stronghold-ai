@@ -1146,6 +1146,31 @@ class StrongholdVision:
         return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
                           round(sum(b.cy for b in parts) / len(parts)))
 
+    def solo_lobby_tab_point(self, context: Any, image: np.ndarray) -> PixelPoint | None:
+        """只返回个人模拟页签。右下角的匹配按钮仅用来辨认页面。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+
+        def label(x, y, w, h, expected):
+            roi = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
+                            round(w * vw / 1280), round(h * vh / 720))
+            hits = self._opening_labels(context, img, roi)
+            if len(hits) != 1 or hits[0][0] != expected or hits[0][1].score < 0.85:
+                return None
+            return hits[0][1]
+
+        with self.same_frame_ocr(context, img):
+            if label(1080, 631, 186, 75, "搜寻队友") is None:
+                return None
+            if label(1086, 548, 155, 60, "联合模拟") is None:
+                return None
+            tab = label(945, 548, 141, 60, "个人模拟")
+            if tab is not None:
+                return PixelPoint(round(tab.cx), round(tab.cy))
+        return None
+
     def solo_opening_point(self, context: Any, image: np.ndarray, *, start: bool) -> PixelPoint | None:
         """只点击当前帧右下角的独立模拟或已选规程等级的开始按钮。"""
         img = _normalize_bgr_uint8(image)

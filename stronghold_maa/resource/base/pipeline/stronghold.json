@@ -18,6 +18,7 @@
       "Stronghold_FlowArkNotice",
       "Stronghold_FlowArknightsTerminal",
       "Stronghold_FlowEnterStrongholdEvent",
+      "Stronghold_FlowSelectSoloTab",
       "Stronghold_FlowEnterSoloSim",
       "Stronghold_FlowStartSimulation",
       "Stronghold_PickStrategy",
@@ -345,6 +346,23 @@
       "label": "进入卫戍协议"
     },
     "post_delay": 3000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowSelectSoloTab": {
+    "doc": "单人任务遇到联合模拟大厅时，只允许重新确认后切到个人模拟页签",
+    "recognition": "OCR",
+    "expected": "^搜寻队友$",
+    "roi": [1080, 631, 186, 75],
+    "threshold": 0.85,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "select_solo_tab",
+      "label": "切换到个人模拟"
+    },
+    "post_delay": 1200,
     "next": [
       "Stronghold_AutoPlay"
     ]
