@@ -190,6 +190,7 @@ COOP_DISABLED_PIPELINE_NODES: tuple[str, ...] = (
     "Stronghold_FlowSelectSoloTab",
     "Stronghold_FlowEnterSoloSim",
     "Stronghold_FlowStartSimulation",
+    "Stronghold_FlowStartSimulationOcr",
     "Stronghold_PickBounty",
     "Stronghold_ConfirmBountyBtn",
     "Stronghold_PickBountySecondTap",

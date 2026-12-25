@@ -1590,7 +1590,7 @@ def test_single_match_starts_only_when_lobby_is_visible():
 
 @pytest.mark.parametrize("entry", [
     "Stronghold_FlowArknightsTerminal", "Stronghold_FlowEnterStrongholdEvent",
-    "Stronghold_FlowSelectSoloTab",
+    "Stronghold_FlowSelectSoloTab", "Stronghold_FlowStartSimulationOcr",
 ])
 def test_one_match_accepts_verified_pre_lobby_entry(entry):
     tasker = Mock()
@@ -1608,10 +1608,10 @@ def test_one_match_accepts_verified_pre_lobby_entry(entry):
 
     tasker.post_recognition.side_effect = recognize
     assert run_live._at_opening_screen(tasker)
-    tab = "Stronghold_FlowSelectSoloTab"
-    assert run_live._auto_flow_override(False, {})[tab]["enabled"] is False
-    assert run_live._auto_flow_override(True, {}, play_mode="coop")[tab]["enabled"] is False
-    assert run_live._auto_flow_override(False, {}, at_opening=True, play_mode="coop")[tab]["enabled"] is False
+    for name in ("Stronghold_FlowSelectSoloTab", "Stronghold_FlowStartSimulationOcr"):
+        assert run_live._auto_flow_override(False, {})[name]["enabled"] is False
+        assert run_live._auto_flow_override(True, {}, play_mode="coop")[name]["enabled"] is False
+        assert run_live._auto_flow_override(False, {}, at_opening=True, play_mode="coop")[name]["enabled"] is False
 
 
 def test_solo_tab_never_uses_the_queue_box(game):
@@ -1631,7 +1631,7 @@ def test_solo_tab_never_uses_the_queue_box(game):
                   [OcrBox("个人模拟", 780, 563, 85, 30), coop, queue]):
         labels[:] = boxes
         assert not switch()["clicked"]
-    labels[:] = [solo, coop, queue]
+    labels[:] = [solo, OcrBox("iii", 1101, 563, 39, 28, 0.77), coop, queue]
     assert not switch("coop")["clicked"]
     assert not fake.clicks
     assert switch()["clicked"]

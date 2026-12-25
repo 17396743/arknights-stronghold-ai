@@ -1156,15 +1156,17 @@ class StrongholdVision:
         def label(x, y, w, h, expected):
             roi = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
                             round(w * vw / 1280), round(h * vh / 720))
-            hits = self._opening_labels(context, img, roi)
-            if len(hits) != 1 or hits[0][0] != expected or hits[0][1].score < 0.85:
+            hits = [(text, box) for text, box in self._opening_labels(context, img, roi)
+                    if box.score >= 0.85]
+            if len(hits) != 1 or hits[0][0] != expected:
                 return None
             return hits[0][1]
 
         with self.same_frame_ocr(context, img):
             if label(1080, 631, 186, 75, "搜寻队友") is None:
                 return None
-            if label(1086, 548, 155, 60, "联合模拟") is None:
+            # PC 原始帧中，三人图标可能被单独识别为 iii。仅取右侧文字。
+            if label(1129, 548, 109, 60, "联合模拟") is None:
                 return None
             tab = label(945, 548, 141, 60, "个人模拟")
             if tab is not None:

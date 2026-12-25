@@ -436,7 +436,7 @@ def _register_local_resource(core: StrongholdAgentController):
 
 
 _OPENING_NODES = ("Stronghold_FlowSelectSoloTab", "Stronghold_FlowEnterSoloSim", "Stronghold_FlowStartSimulation",
-                  "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad")
+                  "Stronghold_FlowStartSimulationOcr", "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad")
 
 
 def _at_opening_screen(tasker: Any) -> bool:
