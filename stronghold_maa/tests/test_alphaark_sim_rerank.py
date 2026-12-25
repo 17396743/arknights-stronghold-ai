@@ -5,6 +5,8 @@ from agent.alphaark_sim_rerank import (
     DEFAULT_LAYOUT_SEARCH_EVALS,
     DEFAULT_LAYOUT_SEARCH_ROUNDS,
     DEFAULT_LAYOUT_SEARCH_SECONDS,
+    DEFAULT_LAYOUT_VALIDATION_SEEDS,
+    DEFAULT_LAYOUT_VALIDATION_TOP_K,
     format_layout_rerank_note,
     prediction_metrics,
     prediction_score,
@@ -15,6 +17,8 @@ def test_layout_search_defaults_use_one_shared_long_budget():
     assert DEFAULT_LAYOUT_SEARCH_EVALS == 400
     assert DEFAULT_LAYOUT_SEARCH_SECONDS == 10.0
     assert DEFAULT_LAYOUT_SEARCH_ROUNDS == 2
+    assert DEFAULT_LAYOUT_VALIDATION_SEEDS == 3
+    assert DEFAULT_LAYOUT_VALIDATION_TOP_K == 3
 
 
 def _pred(*, win=0.5, leaks=1.0, hp_loss=2.0, boss=0.5, deaths=0.5, killed=8, total=10):
@@ -152,3 +156,45 @@ def test_format_layout_rerank_note_shows_recursive_rounds_and_first_search():
     assert "局部搜索 260 次（2 轮）" in note
     assert "首轮最优" in note
     assert "漏怪 1.00" in note and "漏怪 0.00" in note
+
+
+def test_prediction_metrics_and_note_include_assumptions_and_diagnostics():
+    pred = SimpleNamespace(
+        win_prob=0.5,
+        expected_leaks=1.0,
+        expected_hp_loss=2.0,
+        expected_operator_deaths=0.5,
+        sim_basis="exact_wave",
+        wave_match="enemy_counts",
+        seed_count=3,
+        win_prob_ci_low=0.1,
+        win_prob_ci_high=0.9,
+        assumptions=("未拿到完整真实波次，按主力敌人键匹配候选波次估算",),
+        top_leaks=(),
+        operator_risks=(),
+        wave_outcomes=[SimpleNamespace(
+            boss_hp_remaining=0.25, killed=8, total_enemies=10,
+            leaks=1.0, operator_deaths=0.5,
+        )],
+    )
+    metrics = prediction_metrics(pred)
+    assert metrics["wave_match"] == "enemy_counts"
+    assert metrics["seed_count"] == 3
+    assert metrics["win_prob_ci"] == [0.1, 0.9]
+    assert metrics["assumptions"] == ["未拿到完整真实波次，按主力敌人键匹配候选波次估算"]
+    layout = {"sim_rerank": {
+        "used": True,
+        "candidates": 18,
+        "current_included": True,
+        "baseline_source": "current_board",
+        "original_candidate": 18,
+        "picked_candidate": 18,
+        "picked_source": "current_board",
+        "changed": False,
+        "current": metrics,
+        "search_before": metrics,
+        "picked": metrics,
+        "search": {"used": True, "evals": 0, "improved": False, "reason": "local_optimum"},
+    }}
+    note = format_layout_rerank_note(layout)
+    assert "假设：" in note and "未拿到完整真实波次" in note

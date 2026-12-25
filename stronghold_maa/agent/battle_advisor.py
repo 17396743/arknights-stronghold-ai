@@ -95,6 +95,8 @@ class WaveOutcome:
     boss_hp_remaining: float
     duration_sec: float
     operator_deaths: int = 0
+    samples: int = 1
+    clear_rate: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +110,8 @@ class WaveOutcome:
             "boss_hp_remaining": round(float(self.boss_hp_remaining), 2),
             "duration_sec": round(float(self.duration_sec), 2),
             "operator_deaths": int(self.operator_deaths),
+            "samples": int(self.samples),
+            "clear_rate": round(float(self.clear_rate), 4),
         }
 
 
@@ -128,6 +132,38 @@ class ThreatItem:
 
 
 @dataclass(frozen=True)
+class EnemyLeakStat:
+    enemy_key: str
+    enemy_name: str
+    expected_leaks: float
+    leak_rate: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enemy_key": self.enemy_key,
+            "enemy_name": self.enemy_name,
+            "expected_leaks": round(float(self.expected_leaks), 4),
+            "leak_rate": round(float(self.leak_rate), 4),
+        }
+
+
+@dataclass(frozen=True)
+class OperatorDeathStat:
+    slot: int
+    name: str
+    expected_deaths: float
+    death_rate: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "slot": int(self.slot),
+            "name": self.name,
+            "expected_deaths": round(float(self.expected_deaths), 4),
+            "death_rate": round(float(self.death_rate), 4),
+        }
+
+
+@dataclass(frozen=True)
 class BattlePrediction:
     round_num: int
     win_prob: float
@@ -140,6 +176,13 @@ class BattlePrediction:
     sim_basis: str  # "exact_wave" | "round_forecast_ensemble"
     expected_leaks: float = 0.0
     expected_operator_deaths: float = 0.0
+    wave_match: str = ""  # "enemy_counts" | "primary_key" | "round_ensemble"
+    seed_count: int = 1
+    win_prob_ci_low: float | None = None
+    win_prob_ci_high: float | None = None
+    assumptions: tuple[str, ...] = ()
+    top_leaks: tuple[EnemyLeakStat, ...] = ()
+    operator_risks: tuple[OperatorDeathStat, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,6 +197,16 @@ class BattlePrediction:
             "sim_basis": self.sim_basis,
             "expected_leaks": round(float(self.expected_leaks), 4),
             "expected_operator_deaths": round(float(self.expected_operator_deaths), 4),
+            "wave_match": self.wave_match,
+            "seed_count": int(self.seed_count),
+            "win_prob_ci": (
+                [round(float(self.win_prob_ci_low), 4), round(float(self.win_prob_ci_high), 4)]
+                if self.win_prob_ci_low is not None and self.win_prob_ci_high is not None
+                else None
+            ),
+            "assumptions": list(self.assumptions),
+            "top_leaks": [item.to_dict() for item in self.top_leaks],
+            "operator_risks": [item.to_dict() for item in self.operator_risks],
         }
 
 
@@ -352,6 +405,73 @@ def _primary_wave_enemy(spawns: Sequence[EnemySpawn], wave_enemy_key: str | None
     return best_sp.enemy.key, best_sp.enemy.name
 
 
+def _normalize_wave_enemy_counts(
+    wave_enemies: Sequence[Mapping[str, Any]] | None,
+) -> tuple[tuple[str, int], ...] | None:
+    """把实时出怪预览归一成 (敌人 ID, 总数) 列表；无效或缺字段时返回 None。"""
+    if not wave_enemies:
+        return None
+    totals: dict[str, int] = {}
+    for raw in wave_enemies:
+        if not isinstance(raw, Mapping):
+            return None
+        eid = str(raw.get("id") or raw.get("enemy") or "").strip()
+        try:
+            count = int(raw.get("count") or 0)
+        except (TypeError, ValueError):
+            return None
+        if not eid or count <= 0:
+            continue
+        totals[eid] = totals.get(eid, 0) + count
+    if not totals:
+        return None
+    return tuple(sorted(totals.items()))
+
+
+def _wave_group_enemy_counts(acts: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, int], ...]:
+    totals: dict[str, int] = {}
+    for act in acts:
+        if not isinstance(act, Mapping):
+            continue
+        eid = str(act.get("enemy") or "").strip()
+        if not eid:
+            continue
+        try:
+            count = int(act.get("count") or 1)
+        except (TypeError, ValueError):
+            count = 1
+        totals[eid] = totals.get(eid, 0) + max(0, count)
+    return tuple(sorted((k, v) for k, v in totals.items() if v > 0))
+
+
+def _wave_group_actions_signature(acts: Sequence[Mapping[str, Any]]) -> tuple[tuple[Any, ...], ...]:
+    """用于识别同数量碰撞组是否只是参数完全相同的重复项。"""
+    return tuple(
+        tuple(sorted((str(k), repr(v)) for k, v in act.items()))
+        for act in acts
+        if isinstance(act, Mapping)
+    )
+
+
+def _combat_result_cleared(res: CombatResult) -> bool:
+    return (
+        res.leaks == 0
+        and res.boss_leaks == 0
+        and (res.boss_total == 0 or res.boss_killed >= res.boss_total)
+    )
+
+
+def _wilson_interval_95(successes: int, n: int) -> tuple[float, float] | None:
+    if n <= 0:
+        return None
+    z = 1.96
+    p = max(0.0, min(1.0, successes / n))
+    denom = 1.0 + z * z / n
+    centre = (p + z * z / (2.0 * n)) / denom
+    half = z * math.sqrt(max(0.0, p * (1.0 - p) / n + z * z / (4.0 * n * n))) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
 def _normalize_facing(raw: Any) -> str:
     val = str(raw or "right").strip().lower()
     mapping = {"r": "right", "右": "right", "l": "left", "左": "left", "u": "up", "上": "up", "d": "down", "下": "down"}
@@ -367,8 +487,11 @@ def _normalize_facing(raw: Any) -> str:
 class BattleAdvisor:
     """只读 AI 战斗预测与玩家手操辅助引擎。"""
 
-    def __init__(self, *, cache_size: int = 256) -> None:
+    DEFAULT_SEEDS = 3
+
+    def __init__(self, *, cache_size: int = 256, default_seeds: int = DEFAULT_SEEDS) -> None:
         self._cache_size = max(16, int(cache_size))
+        self.default_seeds = max(1, min(30, int(default_seeds)))
         self._pred_cache: OrderedDict[tuple[Any, ...], BattlePrediction] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -809,6 +932,8 @@ class BattleAdvisor:
         max_waves: int = 4,
         live_enemy_effect_ids: tuple[str, ...] = (),
         buff_override_fp: Any = None,
+        wave_enemies_fp: tuple[tuple[str, int], ...] | None = None,
+        seed_count: int = 1,
     ) -> tuple[Any, ...]:
         map_data = getattr(env, "map_data", None)
         special_map = getattr(map_data, "special_terrain_map", None) or {}
@@ -830,11 +955,13 @@ class BattleAdvisor:
             str(getattr(map_data, "map_id", "") or ""),
             int(r),
             str(wave_enemy_key or "").strip(),
+            wave_enemies_fp,
             round(float(cur_hp), 4),
             round(float(cur_max_hp), 4),
             limit,
             tuple(live_enemy_effect_ids),
             cls._freeze_fp_value(buff_override_fp),
+            int(seed_count),
             units_fp,
             ckw_fp,
         )
@@ -845,6 +972,8 @@ class BattleAdvisor:
         placed_units: Sequence[PlacedUnit] | Mapping[tuple[int, int], Any] | Sequence[Mapping[str, Any]] | None = None,
         *,
         wave_enemy_key: str | None = None,
+        wave_enemies: Sequence[Mapping[str, Any]] | None = None,
+        seed_count: int | None = None,
         hp: int | float | None = None,
         max_hp: int | float | None = None,
         round_num: int | None = None,
@@ -855,6 +984,7 @@ class BattleAdvisor:
     ) -> BattlePrediction:
         """
         基于 combat_sim.simulate_wave_combat(..., dt=0.5) 只读推演当前棋盘战斗胜率、扣血与关键威胁。
+        当 wave_enemies 能唯一匹配真实波次时，按 seed_count 个随机种子聚合通关概率并给出 Wilson 区间。
         支持读取实时 enemy_effects（aceffect_enemy_* 列表）或 enemy_buff_summary（及 PacketMatchState/快照）
         透传至 WaveCatalog 实时词条覆盖接口；无实时词条时平滑回退到静态 garrison_spawns.json。
         """
@@ -877,6 +1007,13 @@ class BattleAdvisor:
             env, enemy_effects, enemy_buff_summary, live_state
         )
         buff_ov_fp = self._enemy_buff_override_fp(buff_override)
+        normalized_wave = _normalize_wave_enemy_counts(wave_enemies)
+        has_extras = any(isinstance(row, Mapping) and row.get("extra") for row in (wave_enemies or ()))
+        try:
+            requested_seeds = self.default_seeds if seed_count is None else int(seed_count)
+        except (TypeError, ValueError):
+            requested_seeds = self.default_seeds
+        requested_seeds = max(1, min(30, requested_seeds))
 
         fp = self._cache_fingerprint(
             env,
@@ -889,7 +1026,9 @@ class BattleAdvisor:
             max_waves=limit,
             live_enemy_effect_ids=live_eff_ids,
             buff_override_fp=buff_ov_fp,
-        )
+            wave_enemies_fp=normalized_wave,
+            seed_count=requested_seeds,
+        ) + (has_extras,)
         with self._lock:
             cached = self._pred_cache.get(fp)
             if cached is not None:
@@ -899,23 +1038,66 @@ class BattleAdvisor:
         waves = env.catalog.waves
         raw_groups = list(waves.groups_by_round.get(r) or waves.groups_by_round.get(13) or ())
         ek = str(wave_enemy_key or "").strip() or None
-        if ek:
-            matched = [g for g in raw_groups if any(str(a.get("enemy") or "") == ek for a in g[1])]
-        else:
-            matched = []
+        wave_match = "round_ensemble"
+        count_matched = []
+        if normalized_wave and not has_extras:
+            count_matched = [
+                g for g in raw_groups if _wave_group_enemy_counts(g[1]) == normalized_wave
+            ]
+        if count_matched:
+            signatures = {_wave_group_actions_signature(g[1]) for g in count_matched}
+            if len(signatures) == 1:
+                # 同数量碰撞只会是参数完全相同的重复项，取权重最高的一条即可。
+                chosen = [max(count_matched, key=lambda g: float(g[0]))]
+                sim_basis = "exact_wave"
+                wave_match = "enemy_counts"
+            else:
+                count_matched = []
+        if not count_matched:
+            matched = [
+                g for g in raw_groups if ek and any(str(a.get("enemy") or "") == ek for a in g[1])
+            ]
+            if matched:
+                sim_basis = "round_forecast_ensemble" if has_extras else "exact_wave"
+                wave_match = "primary_key"
+                chosen = sorted(matched, key=lambda g: float(g[0]), reverse=True)[:limit]
+            else:
+                sim_basis = "round_forecast_ensemble"
+                wave_match = "round_ensemble"
+                chosen = sorted(raw_groups, key=lambda g: float(g[0]), reverse=True)[:limit]
 
-        if matched:
-            sim_basis = "exact_wave"
-            chosen = sorted(matched, key=lambda g: float(g[0]), reverse=True)[:limit]
-        else:
-            sim_basis = "round_forecast_ensemble"
-            chosen = sorted(raw_groups, key=lambda g: float(g[0]), reverse=True)[:limit]
-
+        # 只有按敌人数量唯一确定的真实波次才有“随机种子意义上的通关概率”；
+        # 否则使用单种子，避免把候选波次加权误当成同一波次的概率。
+        effective_seeds = requested_seeds if (wave_match == "enemy_counts" and len(chosen) == 1) else 1
+        assumptions: list[str] = []
+        if wave_match != "enemy_counts":
+            if has_extras:
+                assumptions.append("本轮有追加敌人，静态表缺少其出场路线和时间，仅按基础波次估算")
+            elif normalized_wave:
+                assumptions.append("实机波次数量与静态波次表未能唯一定位，已回退到主力敌人键或回合加权估算")
+            elif ek:
+                assumptions.append("未拿到完整真实波次，按主力敌人键匹配候选波次估算")
+            else:
+                assumptions.append("当前回合真实波次未知，按本回合候选波次加权估算")
+            if wave_match == "primary_key" and len(chosen) > 1:
+                assumptions.append(f"主力敌人键命中 {len(chosen)} 组候选波次，按权重加权估算")
+        if requested_seeds > 1 and effective_seeds == 1:
+            assumptions.append("未获得可唯一定位的真实波次，通关概率仅用单种子估算")
         wave_outcomes: list[WaveOutcome] = []
         sim_records: list[tuple[float, tuple[EnemySpawn, ...], Any, CombatResult, bool]] = []
         base_map: MapData = env.map_data
         leak_acc = 0.0
         death_acc = 0.0
+        win_acc = 0.0
+        hp_loss_acc = 0.0
+        kill_ratio_acc = 0.0
+        cleared_samples = 0
+        total_samples = 0
+        leak_by_enemy_acc: dict[str, float] = {}
+        leak_seen_acc: dict[str, float] = {}
+        enemy_names: dict[str, str] = {}
+        death_by_slot_acc = [0.0] * len(placed)
+        death_seen_by_slot_acc = [0.0] * len(placed)
 
         for idx, (weight, acts, is_boss_round) in enumerate(chosen):
             if live_eff_ids or buff_override is not None:
@@ -933,52 +1115,103 @@ class BattleAdvisor:
             else:
                 spawns, preview = waves._build_wave(r, acts, is_boss_round, 1.0)
             wave_map = base_map.for_wave(spawns)
-            wave_ckw = dict(ckw)
-            wave_ckw["rng_seed"] = 2026 + r * 37 + idx * 13
-            res = simulate_wave_combat(wave_map, placed, spawns, dt=0.5, **wave_ckw)
+            for spawn in spawns:
+                enemy_names[spawn.enemy.key] = spawn.enemy.name
+            runs: list[CombatResult] = []
+            for sample_idx in range(effective_seeds):
+                wave_ckw = dict(ckw)
+                wave_ckw["rng_seed"] = 2026 + r * 37 + idx * 13 + sample_idx * 1009
+                runs.append(simulate_wave_combat(wave_map, placed, spawns, dt=0.5, **wave_ckw))
+            first = runs[0]
+            seed_cleared = sum(1 for res in runs if _combat_result_cleared(res))
+            clear_rate = seed_cleared / max(1, len(runs))
             e_key, e_name = _primary_wave_enemy(spawns, ek)
             wave_outcomes.append(
                 WaveOutcome(
                     enemy_key=e_key,
                     enemy_name=e_name,
-                    leaks=int(res.leaks),
-                    hp_damage=int(res.hp_damage),
-                    killed=int(res.killed),
-                    total_enemies=int(res.total_enemies),
-                    flying_leaks=int(res.flying_leaks),
-                    boss_hp_remaining=float(res.boss_hp_remaining),
-                    duration_sec=float(res.duration_sec),
-                    operator_deaths=int(getattr(res, "operator_deaths", 0)),
+                    leaks=int(first.leaks),
+                    hp_damage=int(first.hp_damage),
+                    killed=int(first.killed),
+                    total_enemies=int(first.total_enemies),
+                    flying_leaks=int(first.flying_leaks),
+                    boss_hp_remaining=float(first.boss_hp_remaining),
+                    duration_sec=float(first.duration_sec),
+                    operator_deaths=int(getattr(first, "operator_deaths", 0)),
+                    samples=len(runs),
+                    clear_rate=clear_rate,
                 )
             )
             eff_weight = max(1e-4, float(weight))
-            leak_acc += eff_weight * float(res.leaks)
-            death_acc += eff_weight * float(getattr(res, "operator_deaths", 0))
-            sim_records.append((eff_weight, spawns, preview, res, bool(is_boss_round)))
+            n_runs = max(1, len(runs))
+            for res in runs:
+                for enemy_key, leak_count in getattr(res, "leak_witness", ()) or ():
+                    if leak_count <= 0:
+                        continue
+                    leak_by_enemy_acc[enemy_key] = (
+                        leak_by_enemy_acc.get(enemy_key, 0.0) + eff_weight * float(leak_count) / n_runs
+                    )
+                    leak_seen_acc[enemy_key] = (
+                        leak_seen_acc.get(enemy_key, 0.0) + eff_weight / n_runs
+                    )
+                witness = getattr(res, "unit_death_witness", ()) or ()
+                for slot_idx, count in enumerate(witness[: len(placed)]):
+                    if count <= 0:
+                        continue
+                    death_by_slot_acc[slot_idx] += eff_weight * float(count) / n_runs
+                    death_seen_by_slot_acc[slot_idx] += eff_weight / n_runs
+            leak_acc += eff_weight * sum(float(res.leaks) for res in runs) / n_runs
+            death_acc += eff_weight * sum(float(getattr(res, "operator_deaths", 0)) for res in runs) / n_runs
+            win_acc += eff_weight * clear_rate
+            hp_loss_acc += eff_weight * sum(
+                float(cap_round_hp_damage(r, int(res.hp_damage), is_boss_round=is_boss_round))
+                for res in runs
+            ) / n_runs
+            kill_ratio_acc += eff_weight * sum(
+                float(res.killed) / max(1, int(res.total_enemies)) for res in runs
+            ) / n_runs
+            sim_records.append((eff_weight, spawns, preview, first, bool(is_boss_round)))
+            cleared_samples += seed_cleared
+            total_samples += n_runs
 
         total_w = sum(rec[0] for rec in sim_records) or 1.0
-        win_weight = 0.0
-        hp_loss_acc = 0.0
-        kill_ratio_acc = 0.0
-
-        for w, _spawns, _pv, res, is_boss_round in sim_records:
-            cleared = (
-                res.leaks == 0
-                and res.boss_leaks == 0
-                and (res.boss_total == 0 or res.boss_killed >= res.boss_total)
-            )
-            if cleared:
-                win_weight += w
-            eff_dmg = cap_round_hp_damage(r, int(res.hp_damage), is_boss_round=is_boss_round)
-            hp_loss_acc += w * float(eff_dmg)
-            kill_ratio_acc += w * (float(res.killed) / max(1, int(res.total_enemies)))
-
-        win_prob = _clamp(win_weight / total_w, 0.0, 1.0)
+        win_prob = _clamp(win_acc / total_w, 0.0, 1.0)
         expected_hp_loss = max(0.0, hp_loss_acc / total_w)
         expected_leaks = max(0.0, leak_acc / total_w)
         expected_operator_deaths = max(0.0, death_acc / total_w)
         projected_hp_after = max(0.0, cur_hp - expected_hp_loss)
         avg_kill_ratio = _clamp(kill_ratio_acc / total_w, 0.0, 1.0)
+        win_ci = (
+            _wilson_interval_95(cleared_samples, total_samples)
+            if wave_match == "enemy_counts" and effective_seeds > 1 and total_samples > 0
+            else None
+        )
+        leak_stats = [
+            EnemyLeakStat(
+                enemy_key=enemy_key,
+                enemy_name=enemy_names.get(enemy_key, enemy_key),
+                expected_leaks=acc / total_w,
+                leak_rate=leak_seen_acc.get(enemy_key, 0.0) / total_w,
+            )
+            for enemy_key, acc in leak_by_enemy_acc.items()
+            if acc > 0.0
+        ]
+        leak_stats.sort(key=lambda item: (-item.expected_leaks, -item.leak_rate, item.enemy_key))
+        top_leaks = tuple(leak_stats[:5])
+        risk_stats: list[OperatorDeathStat] = []
+        for slot_idx in range(min(len(placed), len(death_by_slot_acc))):
+            expected_deaths = death_by_slot_acc[slot_idx] / total_w
+            death_rate = death_seen_by_slot_acc[slot_idx] / total_w
+            if expected_deaths <= 0.0 and death_rate <= 0.0:
+                continue
+            risk_stats.append(OperatorDeathStat(
+                slot=slot_idx,
+                name=placed[slot_idx].unit.name,
+                expected_deaths=expected_deaths,
+                death_rate=death_rate,
+            ))
+        risk_stats.sort(key=lambda item: (-item.expected_deaths, -item.death_rate, item.slot))
+        operator_risks = tuple(risk_stats[:5])
 
         # 战力评分 [0, 100]
         if not placed:
@@ -1040,6 +1273,13 @@ class BattleAdvisor:
             sim_basis=sim_basis,
             expected_leaks=round(expected_leaks, 4),
             expected_operator_deaths=round(expected_operator_deaths, 4),
+            wave_match=wave_match,
+            seed_count=int(effective_seeds),
+            win_prob_ci_low=round(win_ci[0], 4) if win_ci is not None else None,
+            win_prob_ci_high=round(win_ci[1], 4) if win_ci is not None else None,
+            assumptions=tuple(assumptions),
+            top_leaks=top_leaks,
+            operator_risks=operator_risks,
         )
         with self._lock:
             self._pred_cache[fp] = pred
@@ -2239,6 +2479,7 @@ class BattleAdvisor:
                     preview_brain.env,
                     cur_entries,
                     wave_enemy_key=getattr(st, "wave_enemy_key", None),
+                    wave_enemies=getattr(st, "wave_enemies", None),
                     round_num=rnd,
                     enemy_effects=view.get("enemy_effects") or None,
                     enemy_buff_summary=view.get("enemy_buff_summary"),
@@ -2248,6 +2489,7 @@ class BattleAdvisor:
                     preview_brain.env,
                     planned,
                     wave_enemy_key=getattr(st, "wave_enemy_key", None),
+                    wave_enemies=getattr(st, "wave_enemies", None),
                     round_num=rnd,
                     enemy_effects=view.get("enemy_effects") or None,
                     enemy_buff_summary=view.get("enemy_buff_summary"),

@@ -2022,3 +2022,37 @@ def test_enemy_effects_catalog_s2c_302_extraction_and_export_round_buffs(tmp_pat
         }
         assert abyss["buffs_by_round"][0] == [1.1, 1.2, 0.0, 1.0]
         assert abyss["buffs_by_round"][14] == [2.143589, 11.192754, 0.0, 1.0]
+
+
+def test_own_extra_enemies_are_round_scoped_and_do_not_stack_on_duplicate_sync() -> None:
+    from agent.stronghold_proto import load_catalog
+
+    cat = load_catalog()
+    dec = StrongholdBinaryDecoder(catalog=cat)
+    dec.my_seat = 1
+    def segment(seat):
+        return {
+            "seat": seat, "hp": 17, "level": 5, "gold": 9, "price": 7,
+            "offers": [(0, 2, 0, 0)], "chars": [(101, 0, [])], "units": [(101, 5, 3, 1, 0)],
+        }
+    def packet(rnd, wave, seats):
+        return _build_302_payload(receiver_seat=1, code=3, round_num=rnd, wave=wave,
+                                  team_segs=[segment(i) for i in seats], bond_ids=cat.bond_identifiers)
+    def feed(data):
+        rows = dec.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=302, data=data, role="battle"))
+        return rows[0][1]
+    def extra(eid):
+        return b"\x00\x00\x08\x00\x01" + struct.pack("!I", 1) + _pack_u16_str(eid) + bytes([1, 0]) + struct.pack("!I", 1)
+    tail = b"\x00\x00\x08\x00\x00"
+    wave = [("enemy_1158_divman", 1, 20), ("enemy_1160_hvyslr_2", 2, 2), ("enemy_1161_tidmag_2", 3, 2)]
+    data = packet(9, wave, [1, 2])
+    first = packet(9, wave, [1])
+    assert first.endswith(tail) and data.startswith(first) and data.endswith(tail)
+    data = (first[:-len(tail)] + extra("enemy_1512_mcmstr") +
+            data[len(first):-len(tail)] + extra("enemy_1195_sfyin"))
+    for _ in range(2):
+        rows = feed(data)["wave_enemies"]
+        assert sum(row["count"] for row in rows) == 25
+        assert [row["id"] for row in rows if row.get("extra")] == ["enemy_1512_mcmstr"]
+    assert sum(row["count"] for row in dec._wave_enemies) == 24
+    assert "wave_enemies" not in feed(packet(10, [], [1]))

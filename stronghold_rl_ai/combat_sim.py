@@ -624,6 +624,8 @@ class CombatResult:
     siracusa_kills: int = 0
     boss_kill_sec: float | None = None
     overtime_damage: int = 0
+    leak_witness: tuple[tuple[str, int], ...] = ()
+    unit_death_witness: tuple[int, ...] = ()
 
 
 def can_place_unit_on_tile(unit: CombatUnitSpec, tile: TileInfo) -> bool:
@@ -2447,6 +2449,7 @@ def simulate_wave_combat(
     spawn_cursor = 0
     n_spawns = len(spawns)
     leaks = 0
+    leak_by_enemy: dict[str, int] = {}
     flying_leaks = 0
     hp_damage = 0
     killed = 0
@@ -2458,6 +2461,7 @@ def simulate_wave_combat(
     boss_leaks = 0
     boss_hp_remaining = 0.0
     op_deaths = 0
+    unit_death_counts: list[int] = [0] * max(0, n_placed)
     ranged_deaths = 0
     total_freezes = 0
     t = 0.0
@@ -3063,6 +3067,8 @@ def simulate_wave_combat(
 
         if oi_k != giant_idx:
             op_deaths += 1
+            if 0 <= oi_k < len(unit_death_counts):
+                unit_death_counts[oi_k] += 1
             if op_k[32] or op_k[4]:
                 ranged_deaths += 1
 
@@ -3697,6 +3703,8 @@ def simulate_wave_combat(
                 # 开局 0 秒吞噬立即被 6 阿戈尔原地复活时，与非吞噬分支语义对齐：不计入有效死亡/远程死亡惩罚
                 if rv_i != giant_idx:
                     op_deaths = max(0, op_deaths - 1)
+                    if 0 <= rv_i < len(unit_death_counts) and unit_death_counts[rv_i] > 0:
+                        unit_death_counts[rv_i] -= 1
                     if ops[rv_i][32] or ops[rv_i][4]:
                         ranged_deaths = max(0, ranged_deaths - 1)
             pending_aegir_revives.clear()
@@ -4405,6 +4413,7 @@ def simulate_wave_combat(
                     en[4] = first + (en[4] - first) % (en[3] - first)
                 elif en[4] >= en[3]:
                     leaks += 1
+                    leak_by_enemy[tmpl.key] = leak_by_enemy.get(tmpl.key, 0) + 1
                     if tmpl.flying:
                         flying_leaks += 1
                     if tmpl.is_boss:
@@ -5140,6 +5149,7 @@ def simulate_wave_combat(
             boss_hp_remaining += float(en[7])
         if not leader_round:
             leaks += 1
+            leak_by_enemy[en[0].key] = leak_by_enemy.get(en[0].key, 0) + 1
             flying_leaks += int(en[0].flying)
             boss_leaks += int(en[0].is_boss)
             hp_damage += en[0].life_points
@@ -5201,6 +5211,8 @@ def simulate_wave_combat(
         siracusa_kills=siracusa_kills,
         boss_kill_sec=boss_kill_sec,
         overtime_damage=overtime_damage,
+        leak_witness=tuple(sorted(leak_by_enemy.items())),
+        unit_death_witness=tuple(unit_death_counts),
     )
 
 

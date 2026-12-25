@@ -7305,18 +7305,25 @@ class StrongholdAgentController:
         shop_expanded: bool | None = None,
         label: str = "",
         avoid_cells: set[tuple[int, int]] | None = None,
+        validate_detail_frame: Callable[[Any], bool] | None = None,
     ) -> DetailPanelReading:
         """
         识别不确定时，单击目标角色/装备弹出详情栏 → 差分定位并 OCR 读取精准官方名称与装备职能 → 点空白关闭详情栏！
         单次点击绝不触发商店购买（商店需点「确认购买」才扣费），点空白立即收起详情栏零副作用。
         """
         before = before_image if before_image is not None else controller.post_screencap().wait().get()
+        may_dismiss = validate_detail_frame is None
         actor.click(tap_pt, f"点击查详情:{label or '未知目标'}")
         reading = DetailPanelReading(name=None, kind=None, confidence=0.0)
         try:
             actor._sleep(240)
             after = controller.post_screencap().wait().get()
             self._save_live_preview(after, min_interval=0.0)
+            if validate_detail_frame is not None:
+                # 超时点查期间可能切换回合、画面或进入朝向轮盘。此时不能在未知页面补点。
+                if not validate_detail_frame(after):
+                    return reading
+                may_dismiss = True
             reading = self.vision.read_detail_panel(
                 context,
                 after,
@@ -7324,7 +7331,7 @@ class StrongholdAgentController:
                 expected_kind=expected_kind,
             )
         except Exception as exc:
-            _safe_print(f"  [详情查名异常] {label or '目标'} 解析失败，已安全关闭详情栏并降级: {exc}")
+            _safe_print(f"  [详情查名异常] {label or '目标'} 解析失败，已停止查名: {exc}")
             reading = DetailPanelReading(name=None, kind=None, confidence=0.0)
         finally:
             eff_expanded = (
@@ -7333,20 +7340,22 @@ class StrongholdAgentController:
                 else bool(getattr(self._last_live_state, "shop_expanded", False))
             )
             try:
-                if hasattr(actor, "dismiss_detail_safe"):
+                if may_dismiss and hasattr(actor, "dismiss_detail_safe"):
                     occupied = self.occupied_board_cells if avoid_cells is None else avoid_cells
                     actor.dismiss_detail_safe(occupied, self.geo, shop_expanded=eff_expanded)
-                else:
+                elif may_dismiss:
                     actor.dismiss_detail()
-                actor._sleep(100)
+                if may_dismiss:
+                    actor._sleep(100)
                 # 若关闭后真实画面仍残留左侧详情蓝血条（如点击落在了边缘/被动画吞掉），改用顶部安全空白补关一次！
-                if controller is not None and not getattr(actor, "dry_run", False):
+                if may_dismiss and controller is not None and not getattr(actor, "dry_run", False):
                     chk_dis = controller.post_screencap().wait().get()
                     if (
                         chk_dis is not None
                         and getattr(chk_dis, "size", 0) > 0
                         and (int(chk_dis.max()) - int(chk_dis.min())) >= 8
                         and self.vision.has_detail_panel(chk_dis)
+                        and (validate_detail_frame is None or validate_detail_frame(chk_dis))
                     ):
                         actor.dismiss_detail()
                         actor._sleep(120)
@@ -13492,7 +13501,9 @@ class StrongholdAgentController:
         if bridge is not None:
             pkt_ready, pkt_reason = bridge.is_rest_turn_ready()
             if pkt_ready:
-                res = bridge.execute_rest_turn(controller, cfg)
+                # Keep the live Maa OCR context on the task thread for this turn only.
+                review = {"ocr_context": context} if context is not None and not dry_run else {}
+                res = bridge.execute_rest_turn(controller, cfg, **review)
                 round_valid = True
                 if isinstance(res, dict) and "round" in res:
                     rd_raw = res.get("round")

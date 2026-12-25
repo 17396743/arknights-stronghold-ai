@@ -170,6 +170,17 @@ python -X utf8 stronghold_maa/run_live.py --mode check --perception-mode packet_
   cd stronghold_maa
   python -X utf8 -m unittest discover -s tests -p "test_*.py" -q
   ```
+- **查看预测-实战校准账本**（默认写入 `stronghold_maa/debug/battle_calibration.jsonl`，可用 `SH_BATTLE_CALIBRATION_PATH` 改路径或设为 `0` 关闭）：
+  ```powershell
+  cd stronghold_maa
+  python -X utf8 -m agent.battle_calibration
+  ```
+- **生成/对比真实录包战斗推演回归基线**：
+  ```powershell
+  cd stronghold_maa
+  python -X utf8 -m agent.battle_sim_regression debug/live_capture --seeds 3 --write-baseline debug/battle_sim_baseline.json
+  python -X utf8 -m agent.battle_sim_regression debug/live_capture --seeds 3 --compare debug/battle_sim_baseline.json
+  ```
 
 ---
 

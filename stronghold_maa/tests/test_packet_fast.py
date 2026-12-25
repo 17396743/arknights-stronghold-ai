@@ -6291,3 +6291,134 @@ def test_packet_overlay_recovery_propagates_interrupted_touch(stage, manual):
         else:
             pf._dismiss_live_detail_if_open(st)
     assert st.shop_expanded and len(actor.method_calls) == 1
+
+
+def test_packet_match_state_carries_wave_enemies_and_clears_on_round_change() -> None:
+    ms = PacketMatchState()
+    ms.apply_event(
+        PacketEvent(
+            seq=1,
+            ts=1.0,
+            kind="round_sync",
+            payload={
+                "round_num": 3,
+                "is_rest_phase": True,
+                "wave_enemy_key": "enemy_1005_yokai",
+                "wave_enemies": [
+                    {"id": "enemy_1007_slime", "count": 2, "name": "源石虫"},
+                    {"id": "enemy_1005_yokai", "count": 3, "name": "妖怪"},
+                ],
+            },
+        )
+    )
+    assert ms.wave_enemy_key == "enemy_1005_yokai"
+    assert ms.wave_enemies == [
+        {"id": "enemy_1007_slime", "count": 2, "name": "源石虫"},
+        {"id": "enemy_1005_yokai", "count": 3, "name": "妖怪"},
+    ]
+    st = ms.to_live_screen_state()
+    assert st.wave_enemy_key == "enemy_1005_yokai"
+    assert st.wave_enemies == ms.wave_enemies
+
+    # 同回合缺失字段不清空，避免增量帧把真实波次误删。
+    ms.apply_event(
+        PacketEvent(
+            seq=2,
+            ts=1.5,
+            kind="round_sync",
+            payload={"round_num": 3, "is_rest_phase": True, "hp": 24},
+        )
+    )
+    assert ms.wave_enemies == ms.to_live_screen_state().wave_enemies
+    assert len(ms.wave_enemies) == 2
+
+    # 进入下一回合时必须清掉上一回合的波次，防止拿旧敌人配置预测新回合。
+    ms.apply_event(
+        PacketEvent(
+            seq=3,
+            ts=2.0,
+            kind="round_sync",
+            payload={"round_num": 4, "is_rest_phase": True, "hp": 24},
+        )
+    )
+    assert ms.wave_enemy_key is None
+    assert ms.wave_enemies == []
+
+
+def test_packet_fast_projection_freezes_prediction_and_records_calibration(tmp_path: Path) -> None:
+    from agent.battle_advisor import BattleAdvisor
+    from agent.battle_calibration import BattleCalibrationLedger, load_records
+
+    owner = _make_controller(tmp_path)
+    brain = OnnxStrongholdBrain(brain_mode="rule", model_path=None, data_dir=owner.data_dir)
+    advisor = BattleAdvisor()
+    pfc = PacketFastController(
+        _ScriptedPacketSource([]), owner=owner, brain=brain, actor=_DummyActor(), advisor=advisor
+    )
+    ledger_path = tmp_path / "calibration.jsonl"
+    pfc._calibration_ledger = BattleCalibrationLedger(ledger_path, session_id="packet-test")
+
+    ev_rest = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 1,
+            "money": 4,
+            "level": 1,
+            "hp": 30,
+            "map_id": "m01",
+            "is_rest_phase": True,
+            "units": [{"col": 3, "row": 1, "name": "折光", "elite": False, "facing": "right"}],
+        },
+    )
+    pfc._consume_events([ev_rest])
+    pfc.project_to_controller(phase="准备", save_snapshot=False, refresh_advisor=True)
+    assert pfc.last_prediction is not None
+
+    pfc._consume_events([PacketEvent(seq=2, ts=2.0, kind="battle_start", payload={"round_num": 1})])
+    pfc.project_to_controller(phase="开战", save_snapshot=False, refresh_advisor=False)
+
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=3,
+                ts=3.0,
+                kind="battle_result",
+                payload={"round_num": 1, "leaks": 1, "kills": 9, "hp_loss": 1, "hp": 29, "source_msg": 311},
+            )
+        ]
+    )
+    pfc.project_to_controller(phase="结算", save_snapshot=False, refresh_advisor=False)
+
+    rows = load_records(ledger_path)
+    assert len(rows) == 1
+    assert rows[0]["session_id"] == "packet-test"
+    assert rows[0]["prediction_context"]["perception_mode"] == "packet_fast"
+    assert rows[0]["prediction"]["expected_leaks"] is not None
+    assert rows[0]["actual"]["leaks"] == 1 and rows[0]["actual"]["cleared"] is False
+
+
+def test_packet_fast_calibrates_delayed_hp_inside_a_single_event_batch(tmp_path: Path) -> None:
+    from agent.battle_calibration import BattleCalibrationLedger, calibration_state_digest, load_records
+
+    pfc = PacketFastController(_ScriptedPacketSource([]), owner=_make_controller(tmp_path), actor=_DummyActor())
+    path = tmp_path / "out.jsonl"
+    ledger = pfc._calibration_ledger = BattleCalibrationLedger(path)
+    def ev(n, kind, **fields):
+        return PacketEvent(seq=n, ts=float(n), kind=kind, payload={"round_num": 9, **fields})
+    pfc._consume_events([ev(398, "round_sync", hp=17, map_id="m04", level=5, is_rest_phase=True)])
+    assert ledger.observe_prediction(
+        match_epoch=pfc.state.match_epoch, round_num=9, state_digest=calibration_state_digest(pfc.state),
+        prediction={"expected_hp_loss": 0.0}, meta={"hp": 17},
+    )
+    pfc._consume_events([
+        ev(399, "battle_start"),
+        ev(400, "battle_result", hp=17, leaks=6, kills=19, hp_loss=0, source_msg=311),
+        ev(401, "round_sync", hp=17, source_msg=310, is_rest_phase=False),
+        ev(402, "round_sync", hp=11, source_msg=310, is_rest_phase=False),
+        ev(403, "round_sync", round_num=10, hp=11, source_msg=302),
+    ])
+    rows = load_records(path)
+    assert len(rows) == 1 and rows[0]["actual"]["hp_loss"] == 6
+    assert rows[0]["actual"]["hp_after"] == 11 and pfc.state.round_num == 10
