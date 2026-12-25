@@ -29,6 +29,7 @@ from typing import Any, Callable
 from .actions import AutoInputStopped, InputChannelError
 from . import classic_shop
 from .board_swap import select_next_board_reposition_move
+from .alphaark_policy import AlphaArkPriceMismatch
 from .alphaark_sim_rerank import format_layout_rerank_note
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
@@ -2631,6 +2632,67 @@ class PacketFastController:
             st.shop_expanded = bool(expanded)
             self.state.shop_expanded = bool(expanded)
 
+    def _review_price_conflict(
+        self, exc: AlphaArkPriceMismatch, st: LiveScreenState, *,
+        stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
+    ) -> str | None:
+        """A decision conflict precedes all input. Never acknowledge, pay or edit prices here."""
+        from .packet_ocr_review import read_shop_price
+
+        card = st.shop_cards.get(exc.slot)
+        turn = (self.state.match_epoch, st.round_num)
+        if (self._receipt_context is None or self.actor is None or getattr(self.actor, "dry_run", False)
+                or str(getattr(self.source, "source_kind", "")).startswith("replay")
+                or st.round_num is None or st.money is None or st.in_promo_pick or not st.is_rest_phase
+                or st.is_ready or st.is_battle or card is None or card.bought or card.uncertain
+                or not card.name or card.name != exc.name or card.price != exc.observed
+                or type(exc.observed) is not int or type(exc.expected) is not int
+                or min(exc.observed, exc.expected) < 0 or exc.expected == exc.observed):
+            return None
+
+        def current_price() -> int | None:
+            if self._retry_interrupted(stop_event):
+                return None
+            events = self.source.poll_events(timeout=0.0)
+            if events:
+                self._consume_events(events)
+            state = self.state
+            rec = state.shop_cards.get(exc.slot)
+            if (self._check_source_unreadable() is not None or (state.match_epoch, state.round_num) != turn
+                    or not state.is_rest_phase or state.is_ready or state.is_battle or state.in_promo_pick
+                    or not state.roster_known or state.money != st.money or not rec or rec.get("bought")
+                    or rec.get("name") != card.name or rec.get("kind") != card.kind):
+                return None
+            return rec.get("price")
+
+        conflicts = 0
+        for attempt in (1, 2):
+            if on_status:
+                on_status(f"[抓包卡价复核] R{st.round_num} #{exc.slot}「{card.name}」"
+                          f"抓包 {exc.observed} 金，模型 {exc.expected} 金，重读 {attempt}/2")
+            if stop_event is None:
+                time.sleep(0.15)
+            elif stop_event.wait(0.15):
+                return None
+            if current_price() not in (exc.observed, exc.expected):
+                return None
+            price = read_shop_price(
+                owner=self.owner, actor=self.actor, context=self._receipt_context, trace=self.trace,
+                round_num=st.round_num, money=st.money, slot=exc.slot, kind=card.kind, name=card.name,
+            )
+            latest = current_price()
+            if latest is None:
+                return None
+            if price == latest == exc.expected:
+                return "retry"
+            if price == latest == exc.observed:
+                conflicts += 1
+        # A persistent discount conflict is safe to skip only on a populated, known board.
+        if (conflicts == 2 and self._read_manual_control_safe().get("force_continue")
+                and self.state.board_units and all(unit.get("name") for unit in self.state.board_units.values())):
+            return "finish"
+        return None
+
     def _review_timeout(
         self, prev_seq: int, receipt: PendingReceipt, *,
         can_repeat: bool, stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
@@ -3454,6 +3516,8 @@ class PacketFastController:
         last_failed_sig: tuple[Any, ...] | None = None
         ready_clicked = False
         observe_aborted = False
+        price_retried = False
+        price_finish: tuple[int, int] | None = None
         announced = self._announced_status
 
         entry_turn = (self.state.match_epoch, self.state.round_num)
@@ -3656,6 +3720,37 @@ class PacketFastController:
                         auto_equip=bool(mc.get("auto_equip", True)),
                         rejected_equips=aa_rejected_equips,
                     )
+                except AlphaArkPriceMismatch as exc:
+                    verdict = None
+                    if not dry_run and not price_retried and cfg.get("mode", "auto") in ("auto", "single"):
+                        try:
+                            verdict = self._review_price_conflict(
+                                exc, st, stop_event=stop_event, on_status=on_status,
+                            )
+                        except (AutoInputStopped, InputChannelError):
+                            raise
+                        except Exception as error:
+                            if on_status:
+                                on_status(f"[抓包卡价复核] 无法核对画面或报文：{error}")
+                    if verdict == "retry" and (max_steps is None or step_idx < max_steps):
+                        price_retried = True
+                        st = self.project_to_controller(phase="抓包卡价已同步", save_snapshot=True,
+                                                        refresh_advisor=False)
+                        if on_status:
+                            on_status("[抓包卡价复核] 新报文和画面已与模型一致，重新决策")
+                        continue
+                    if verdict == "finish" and not getattr(seat, "unknown_board", None):
+                        price_finish = (self.state.match_epoch, st.round_num)
+                        st = self.project_to_controller(phase="抓包卡价止损", save_snapshot=True,
+                                                        refresh_advisor=False)
+                        if on_status:
+                            on_status(f"[强制继续] R{st.round_num} 两次确认「{exc.name}」价格与模型不符，"
+                                      "未购买，结束本轮采购，按原设置摆位和就绪")
+                        break
+                    observe_aborted = True
+                    if on_status:
+                        on_status(f"[抓包卡价复核] 「{exc.name}」未通过复核或未满足强制继续条件，未购买或就绪")
+                    break
                 except Exception as exc:
                     if _is_unsupported_version_error(exc):
                         self._handle_unsupported_version_entry(
@@ -3805,6 +3900,7 @@ class PacketFastController:
                         }
                     if getattr(self.brain, "is_alphaark", False):
                         self._record_alphaark_receipt(choice, receipt)
+                        price_retried = False
                     st = self.project_to_controller(phase="抓包增量同步", save_snapshot=True, refresh_advisor=True)
                     if st.in_promo_pick and round_entry_settle_sec > 0.0:
                         # 三连刚触发免费三选一弹窗（1.3s）或二重奏连续第二轮免费三选一刷新（0.85s），留足卡面淡入缓冲
@@ -3908,6 +4004,11 @@ class PacketFastController:
 
         # 就绪门控：仅在无降级、未人工暂停、auto_ready=True 且非 single 就绪前暂停模式时执行就绪
         mc_end = self._read_manual_control_safe()
+        if price_finish is not None and (
+            not mc_end.get("force_continue") or not self.state.roster_known or not self.state.board_units
+            or price_finish != (self.state.match_epoch, self.state.round_num)
+        ):
+            observe_aborted = True
         is_single_mode = str(cfg.get("mode") or "").strip().lower() == "single"
         pause_before_ready = bool(cfg.get("pause_before_ready", False)) or bool(mc_end.get("pause_before_ready", False)) or is_single_mode
         can_finish = (

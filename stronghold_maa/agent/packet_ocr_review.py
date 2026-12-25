@@ -1,4 +1,4 @@
-"""One targeted, read-only detail check for ambiguous live packet receipts.
+"""Read-only checks for ambiguous live packet receipts and shop prices.
 
 The packet state remains authoritative. Never copy an OCR snapshot into it or
 generate a synthetic action_ack. A missing or contradictory result is not proof.
@@ -127,6 +127,30 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
                          and other["name"] != r.name and other["name"] == back.get("name")))):
                 return ReviewTarget(r.target, r.name, cash)
     return None
+
+
+def read_shop_price(*, owner: Any, actor: Any, context: Any, trace: PacketFastTrace,
+                    round_num: int, money: int, slot: int, kind: str, name: str) -> int | None:
+    """Read an unselected slot from a fresh shop frame. No taps and no writes to the ledger."""
+    vis = owner.vision
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+            or vis.has_detail_panel(img) or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
+        return None
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, img):
+        screen = vis.read_state(context, img, read_shop=True, k=actor.k)
+        if (not screen.is_rest_phase or not screen.shop_expanded or screen.is_battle or screen.is_ready
+                or screen.in_promo_pick or screen.round_num != round_num or screen.money != money
+                or slot in screen.uncertain_shop_slots or slot in screen.sold_shop_slots
+                or vis.has_facing_prompt(context, img, include_sell=True)):
+            return None
+        card = screen.shop_cards.get(slot)
+        if (card is None or card.bought or card.uncertain or card.confidence < 0.85
+                or (card.slot, card.kind, card.name) != (slot, kind, name)):
+            return None
+        return card.price if type(card.price) is int and card.price >= 0 else None
 
 
 def inspect_target(

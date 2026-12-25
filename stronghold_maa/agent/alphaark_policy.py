@@ -112,6 +112,8 @@ class AlphaArkPriceMismatch(AlphaArkError):
     def __init__(self, slot, name, observed, expected):
         super().__init__(f"「{name}」画面价格 {observed} 与模型价格 {expected} 不一致，请核实后再购买")
         self.slot = slot
+        self.name = name
+        self.observed = observed
         self.expected = expected
 
 
