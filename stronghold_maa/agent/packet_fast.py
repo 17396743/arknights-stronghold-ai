@@ -27,6 +27,7 @@ import time
 from typing import Any, Callable
 
 from .actions import AutoInputStopped, InputChannelError
+from . import classic_shop
 from .board_swap import select_next_board_reposition_move
 from .alphaark_sim_rerank import format_layout_rerank_note
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
@@ -640,7 +641,7 @@ class PacketMatchState:
         if self.shop_capacity is None and self.level is not None:
             self.shop_capacity = 4 if self.level == 1 else (5 if self.level < 4 else 6)
 
-    def to_live_screen_state(self, geo: Any = None) -> LiveScreenState:
+    def to_live_screen_state(self, geo: Any = None, *, ui_scale: float = 1.0) -> LiveScreenState:
         w, h = self.width, self.height
         shop_cards: dict[int, ShopSlotReading] = {}
         shop_visuals: dict[int, dict[str, Any]] = {}
@@ -656,9 +657,9 @@ class PacketMatchState:
             norm_r: list[float] | None = None
             if geo is not None:
                 try:
-                    tp = geo.shop_card_tap(s, w, h, theme=self.theme)
+                    tp = geo.shop_card_tap(s, w, h, k=ui_scale, theme=self.theme)
                     tap_pt = (tp.x, tp.y)
-                    norm_r = geo.shop_card_norm_rect(s, w, h, theme=self.theme)
+                    norm_r = geo.shop_card_norm_rect(s, w, h, k=ui_scale, theme=self.theme)
                 except Exception:
                     pass
             card = ShopSlotReading(
@@ -695,16 +696,16 @@ class PacketMatchState:
         upg_center = refresh_center = freeze_center = None
         if geo is not None:
             try:
-                upg_center = shop_upgrade_center(geo, eff_width, w, h, theme=self.theme)
-                rp = geo.refresh_btn(w, h)
-                fp = geo.freeze_btn(w, h)
+                upg_center = shop_upgrade_center(geo, eff_width, w, h, k=ui_scale, theme=self.theme)
+                rp = geo.refresh_btn(w, h, k=ui_scale)
+                fp = geo.freeze_btn(w, h, k=ui_scale)
                 refresh_center = (rp.x, rp.y)
                 freeze_center = (fp.x, fp.y)
             except Exception:
                 try:
-                    up = geo.upgrade_btn_fallback(w, h)
-                    rp = geo.refresh_btn(w, h)
-                    fp = geo.freeze_btn(w, h)
+                    up = geo.upgrade_btn_fallback(w, h, k=ui_scale)
+                    rp = geo.refresh_btn(w, h, k=ui_scale)
+                    fp = geo.freeze_btn(w, h, k=ui_scale)
                     upg_center = (up.x, up.y)
                     refresh_center = (rp.x, rp.y)
                     freeze_center = (fp.x, fp.y)
@@ -1242,7 +1243,7 @@ class PacketFastController:
         eff_owner = owner if owner is not None else self.owner
         eff_brain = brain if brain is not None else self.brain
         geo = getattr(eff_owner, "geo", None) if eff_owner is not None else None
-        st = self.state.to_live_screen_state(geo=geo)
+        st = self.state.to_live_screen_state(geo=geo, ui_scale=self._actor_scale())
         if status_only:
             if eff_owner is not None:
                 eff_owner._perception_mode = "packet_fast"
@@ -1823,11 +1824,29 @@ class PacketFastController:
         candidates.sort(key=lambda x: x[0], reverse=True)
         return candidates[0][1]
 
+    def _actor_scale(self) -> float:
+        k = getattr(self.actor, "k", None)
+        return float(k) if isinstance(k, (int, float)) and 0.75 <= k <= 1.25 else 1.0
+
+    def _refresh_shop_targets(self, st: LiveScreenState) -> None:
+        """The pre-input probe can change both scale and viewport after projection."""
+        geo = getattr(self.owner, "geo", None) or getattr(self.actor, "geo", None)
+        if geo is None:
+            return
+        fresh = self.state.to_live_screen_state(geo=geo, ui_scale=self._actor_scale())
+        for slot, card in st.shop_cards.items():
+            target = fresh.shop_cards.get(slot)
+            if target is not None:
+                card.tap_point, card.norm_rect = target.tap_point, target.norm_rect
+        st.upgrade_button_center = fresh.upgrade_button_center
+        st.refresh_button_center = fresh.refresh_button_center
+        st.freeze_button_center = fresh.freeze_button_center
+
     def _compute_shop_confirm_point(self, geo: Any, slot: int, st: LiveScreenState) -> tuple[int, int] | None:
         if geo is None or not hasattr(geo, "shop_card_rect"):
             return None
         try:
-            rect = geo.shop_card_rect(int(slot), st.width, st.height, theme=st.theme)
+            rect = geo.shop_card_rect(int(slot), st.width, st.height, k=self._actor_scale(), theme=st.theme)
             ratio = 0.86 if str(st.theme or "terminal") == "terminal" else 0.78
             return (int(rect.center.x), int(rect.y + round(rect.h * ratio)))
         except Exception:
@@ -2418,13 +2437,18 @@ class PacketFastController:
                 shop_exp is True
                 and not detail_open
                 and self.state.round_num is not None
-                and self._viewport_synced_round != self.state.round_num
             ):
                 geo = getattr(owner, "geo", None) or getattr(actor, "geo", None)
                 if geo is not None and hasattr(geo, "update_viewport_from_image"):
                     try:
-                        geo.update_viewport_from_image(img, k=k_val)
-                        self._viewport_synced_round = self.state.round_num
+                        if self.state.theme == "terminal" and not self.state.in_promo_pick:
+                            detected = classic_shop.panel_scale(img, geo)
+                            if detected is not None and k_val != detected:
+                                actor.k = k_val = detected
+                                self._viewport_synced_round = None
+                        if self._viewport_synced_round != self.state.round_num:
+                            geo.update_viewport_from_image(img, k=k_val)
+                            self._viewport_synced_round = self.state.round_num
                     except Exception:
                         pass
             if (shop_exp is True and detail_open is False and getattr(actor, "win32_seize", False) is True
@@ -2576,14 +2600,21 @@ class PacketFastController:
           - 若处于收起态（如切回合或拖拽干员后收起），自动点击右下角展开按钮并静等滑出完成。
         返回 True 表示触发了展开点击，False 表示原本已展开或无实机控制器。
         """
+        previous_scale = self._actor_scale()
         self._dismiss_live_detail_if_open(st, on_status=on_status)
         expanded = self._probe_live_shop_expanded()
         if expanded is None:
             return False
-        if expanded:
-            st.shop_expanded = True
-            self.state.shop_expanded = True
-            return False
+        if not expanded:
+            self._open_live_shop(on_status=on_status)
+            self._probe_live_shop_expanded()
+        st.shop_expanded = self.state.shop_expanded = True
+        self._refresh_shop_targets(st)
+        if on_status is not None and previous_scale != self._actor_scale():
+            on_status(f"[抓包商店校准] 实测缩放 {self._actor_scale():.0%}，已同步选卡、确认及整备区坐标")
+        return not expanded
+
+    def _open_live_shop(self, *, on_status: Callable[[str], None] | None) -> None:
         if on_status is not None:
             on_status("[抓包展开商店] 检测到客户端商店处于收起态，先点击展开商店再执行操作...")
         if self.actor is not None and hasattr(self.actor, "ensure_shop_open"):
@@ -2592,9 +2623,6 @@ class PacketFastController:
                 time.sleep(0.15)
             except Exception:
                 pass
-        st.shop_expanded = True
-        self.state.shop_expanded = True
-        return True
 
     def _sync_live_shop_expanded(self, st: LiveScreenState) -> None:
         """零 OCR 同步实际商店展开态，防止卖出/穿装/换位拖拽后仍沿用过期的 shop_expanded 坐标。"""
