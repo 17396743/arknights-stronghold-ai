@@ -3276,3 +3276,72 @@ def test_force_recovery_manual_skip_uses_fresh_board(force_recovery, case):
         assert ctrl.vision.read_state.call_count >= 2
     assert not ctrl._unattended
     assert ctrl.read_manual_control()["force_continue"] is (case != "valid_toggle_off")
+
+
+@pytest.mark.parametrize("case", ["ack_timeout", "unsupported_version_entry", "observe_aborted", "input_channel_error",
+                                   "pause", "pending", "stop", "other_round", "single", "drawer", "no_auto_ready"])
+def test_packet_force_recovery_checks_actual_turn_and_never_restarts_procurement(force_recovery, case):
+    from contextlib import nullcontext
+
+    ctrl, _, device = force_recovery
+    ctrl._unattended = False
+    ctrl._last_observed_ocr_round = 2  # The packet round is authoritative for this recovery.
+    ctrl._execute_rest_turn_ocr_body = Mock(side_effect=AssertionError("unexpected procurement"))
+    turn = (9, 11)
+    bridge = Mock()
+    bridge.recovery_current.return_value = case != "stop"
+    bridge.suspend_projection_for_ocr.side_effect = nullcontext
+    res = {"recover_turn": turn, "actions": ["sent"], "degraded_reason": case, "ocr_turn": False}
+    cfg = dict(CFG)
+    if case == "other_round":
+        ctrl.vision.read_state.return_value = screen(round_num=12, raw_ready="准备就绪")
+    if case == "drawer":
+        ctrl._write_manual_control({**ctrl.read_manual_control(), "pause_before_ready": True})
+    if case == "single":
+        cfg["mode"] = "single"
+    if case == "no_auto_ready":
+        cfg["auto_ready"] = False
+    if case == "pending":
+        ctrl._write_manual_control({**ctrl.read_manual_control(), "pending_commands": [{"cmd": "click_ready"}]})
+    if case == "pause":
+        ctrl._pause_control(manual=True)
+    out = ctrl._recover_packet_turn(None, device, cfg, bridge, res)
+    if case in {"ack_timeout", "unsupported_version_entry", "observe_aborted", "input_channel_error"}:
+        assert out["ready_submitted"] and out["actions"][0] == "sent"
+        assert ctrl.vision.read_state.call_count == 2
+        ctrl._submit_ready.assert_called_once()
+        assert ctrl._submit_ready.call_args.args[-1] == 11
+        bridge.recovery_ready.assert_called_once_with(turn)
+    else:
+        ctrl._submit_ready.assert_not_called()
+        bridge.recovery_ready.assert_not_called()
+    assert not ctrl._unattended
+    assert ctrl.read_manual_control()["paused"] is (case == "pause")
+
+
+def test_force_control_outweighs_auto_pause_but_user_can_always_pause(force_recovery):
+    from agent.actions import InputChannelError
+    ctrl, _, device = force_recovery
+    assert not ctrl._pause_control()
+    ctrl._run_manual_control = Mock(side_effect=InputChannelError("lost"))
+    assert not ctrl.execute_manual_control(None, device, CFG)["paused"]
+    ctrl._run_rest_turn = Mock(side_effect=InputChannelError("lost"))
+    ctrl.execute_rest_turn(None, device, CFG)
+    assert not ctrl.read_manual_control()["paused"]
+    assert ctrl._pause_control(manual=True)
+    assert ctrl.read_manual_control()["paused"]
+    assert ctrl.execute_manual_control(None, device, CFG)["paused"]
+
+
+def test_verified_receipt_without_packet_hands_only_this_turn_to_ocr(force_recovery):
+    from contextlib import nullcontext
+
+    ctrl, _, device = force_recovery
+    bridge = Mock()
+    bridge.recovery_current.return_value = True
+    bridge.suspend_projection_for_ocr.side_effect = nullcontext
+    ctrl._execute_rest_turn_ocr_body = Mock(return_value={"actions": ["OCR"]})
+    res = {"recover_turn": (2, 11), "degraded_reason": "ocr_confirmed_waiting_sync", "ocr_turn": True}
+    assert ctrl._recover_packet_turn(None, device, CFG, bridge, res)["actions"] == ["OCR"]
+    ctrl._execute_rest_turn_ocr_body.assert_called_once()
+    ctrl._submit_ready.assert_not_called()

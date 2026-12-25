@@ -5,7 +5,7 @@ generate a synthetic action_ack. A missing or contradictory result is not proof.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -22,6 +22,7 @@ class ReviewTarget:
     completed: bool = True
     equips: tuple[str, ...] | None = None
     retry_equip_slot: int | None = None
+    empty_equip_slot: int | None = None
 
     @property
     def label(self) -> str:
@@ -129,6 +130,104 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
     return None
 
 
+@dataclass(frozen=True)
+class ShopObservation:
+    """Evidence from one image only. Never a replacement for the packet inventory."""
+    money: int
+    cards: tuple[tuple[int, str, str, int | None], ...]
+    unchanged: bool = False
+    target: ReviewTarget | None = None
+
+
+def shop_snapshot_current(r: PendingReceipt, s: PacketMatchState) -> bool:
+    """Only a still-identical packet snapshot can use the missing-update fallback."""
+    return bool(
+        r.kind in {"buy", "refresh", "upgrade", "freeze"} and not r.rejected
+        and not r.interrupted(s) and r.round and not r.promo and not s.in_promo_pick
+        and s.is_rest_phase and s.roster_known and r.money is not None and r.level is not None
+        and s.level == r.level and s.money == r.money and s.frozen == r.frozen and s.free_refreshes == r.free
+        and s.shop_cards == r.shop and s.bench_units == r.bench and s.board_units == r.board
+        and s.equip_bag == r.bag
+    )
+
+
+def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
+                          trace: PacketFastTrace) -> ShopObservation | None:
+    """Reconcile a missing shop update using the unselected shelf, wallet and new bench slot."""
+    vis = owner.vision
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+            or vis.has_detail_panel(img) or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
+        return None
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, img):
+        st = vis.read_state(context, img, read_shop=True, k=actor.k)
+        if (not st.is_rest_phase or not st.shop_expanded or st.is_battle or st.is_ready
+                or st.in_promo_pick or st.is_question_round or st.round_num != r.round or st.money is None
+                or st.shop_layout_conflict or st.uncertain_shop_slots or st.level is None
+                or vis.has_facing_prompt(context, img, include_sell=True)):
+            return None
+    cards = st.shop_cards
+    if any(c.uncertain or c.bought or c.confidence < .85 or not c.name or c.slot != i
+           for i, c in cards.items()):
+        return None
+    offers = {i: c for i, c in r.shop.items() if c.get("name") and not c.get("bought")}
+    evidence = tuple(sorted((i, c.kind, c.name, c.price) for i, c in cards.items()))
+    sold = set(st.sold_shop_slots)
+    if (not offers or sold.intersection(cards)
+            or (st.shop_capacity is not None and len(sold) + len(cards) != st.shop_capacity)):
+        return None
+
+    def same_shelf(except_slot=None):
+        visible = set(offers) - {except_slot}
+        return (visible == set(cards) and all(
+            (cards[i].name, cards[i].kind) == (offers[i]["name"], offers[i].get("kind"))
+            and (offers[i].get("price") is None or cards[i].price == offers[i]["price"])
+            for i in visible))
+
+    same_credits = st.free_refreshes == r.free
+    same_freeze = r.frozen is None or st.frozen == r.frozen
+    if (st.level == r.level and st.money == r.money and same_credits and same_freeze and same_shelf()
+            and (r.kind != "freeze" or r.frozen is not None)
+            and (r.kind != "buy" or r.slot in offers)):
+        return ShopObservation(st.money, evidence, unchanged=True)
+
+    if r.kind == "upgrade":
+        if (st.level == r.level + 1 and type(r.upgrade_cost) is int and r.upgrade_cost >= 0
+                and st.money == r.money - r.upgrade_cost):
+            return ShopObservation(st.money, evidence)
+        return None
+    if st.level != r.level:
+        return None
+    if r.kind == "refresh":
+        paid = (not r.free and same_credits and type(r.refresh_cost) is int and r.refresh_cost > 0
+                and st.money == r.money - r.refresh_cost)
+        free = r.free > 0 and st.free_refreshes == r.free - 1 and st.money == r.money
+        if (paid or free) and not sold and len(cards) >= len(offers) and any(
+                (offers.get(i) or {}).get("name") != c.name for i, c in cards.items()):
+            return ShopObservation(st.money, evidence)
+        return None
+    if r.kind == "freeze":
+        if (r.frozen is not None and st.frozen is not None and r.frozen != st.frozen
+                and st.money == r.money and same_credits and same_shelf()):
+            return ShopObservation(st.money, evidence)
+        return None
+
+    card = offers.get(r.slot) or {}
+    price = card.get("price")
+    if (card.get("kind") != "operator" or type(price) is not int or price < 0
+            or st.money != r.money - price or r.slot not in sold or not same_shelf(r.slot)):
+        return None
+    slots = vis.scan_bench_slots(img, shop_expanded=True, k=actor.k)
+    occupied = {b.slot for b in slots if b.occupied and not b.occluded}
+    new = occupied - r.bench.keys()
+    if len(new) != 1 or not r.bench.keys() <= occupied or any(b.occluded for b in slots):
+        return None
+    target = ReviewTarget(next(iter(new)), card["name"], st.money)
+    return ShopObservation(st.money, evidence, target=target)
+
+
 def read_shop_price(*, owner: Any, actor: Any, context: Any, trace: PacketFastTrace,
                     round_num: int, money: int, slot: int, kind: str, name: str) -> int | None:
     """Read an unselected slot from a fresh shop frame. No taps and no writes to the ledger."""
@@ -151,6 +250,30 @@ def read_shop_price(*, owner: Any, actor: Any, context: Any, trace: PacketFastTr
                 or (card.slot, card.kind, card.name) != (slot, kind, name)):
             return None
         return card.price if type(card.price) is int and card.price >= 0 else None
+
+
+def check_equip_source(
+    target: ReviewTarget, item: str, *, owner: Any, actor: Any,
+) -> ReviewTarget:
+    """A newly empty source requires verifying the added gear instead of repeating the drag."""
+    if target.retry_equip_slot is None or not item:
+        return target
+    vis = owner.vision
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+            or vis.has_detail_panel(img)):
+        return target
+    ready, expanded = vis.is_rest_ui_ready_fast(img, k=actor.k)
+    if not ready:
+        return target
+    bench = vis.scan_bench_slots(img, shop_expanded=expanded, k=actor.k)
+    gear = vis.scan_equip_slots(img, shop_expanded=expanded, k=actor.k,
+                                occupied_bench_slots={b.slot for b in bench if b.occupied})
+    if not any(e.slot == target.retry_equip_slot and not e.occupied and not e.occluded for e in gear):
+        return target
+    return replace(target, completed=True, equips=tuple(sorted([*(target.equips or ()), item])),
+                   empty_equip_slot=target.retry_equip_slot, retry_equip_slot=None)
 
 
 def inspect_target(
@@ -183,19 +306,23 @@ def inspect_target(
                     or phase.round_num != round_num or vis.read_money(context, img, k=k) != target.money
                     or vis.has_facing_prompt(context, img, include_sell=True)):
                 return None
-        if isinstance(target.position, int) or target.retry_equip_slot is not None:
+        check_source = target.retry_equip_slot is not None or target.empty_equip_slot is not None
+        if isinstance(target.position, int) or check_source:
             slots = vis.scan_bench_slots(img, shop_expanded=expanded, k=k)
             if isinstance(target.position, int) and not any(
                 b.slot == target.position and b.occupied and not b.occluded for b in slots
             ):
                 return None
-            if target.retry_equip_slot is not None:
+            if check_source:
                 gear = vis.scan_equip_slots(
                     img, shop_expanded=expanded, k=k,
                     occupied_bench_slots={b.slot for b in slots if b.occupied},
                 )
-                if not any(e.slot == target.retry_equip_slot and e.occupied and not e.occluded
-                           and e.confidence >= 0.85 for e in gear):
+                if target.empty_equip_slot is not None:
+                    if not any(e.slot == target.empty_equip_slot and not e.occupied and not e.occluded for e in gear):
+                        return None
+                elif not any(e.slot == target.retry_equip_slot and e.occupied and not e.occluded
+                             and e.confidence >= 0.85 for e in gear):
                     return None
         return img, expanded
 

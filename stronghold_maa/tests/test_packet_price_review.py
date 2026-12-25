@@ -182,3 +182,39 @@ def test_late_packet_price_requires_new_decision_without_blind_payment(game, rep
     assert game.pf.trace.ocr_calls == 1
     assert result["ready_clicked"] is not repeat
     assert result["observe_aborted"] is repeat
+
+
+@pytest.mark.parametrize("action", ["buy", "refresh"])
+def test_unchanged_shop_is_blocked_without_consuming_a_shadow_action(game, action):
+    from agent.packet_fast import ACT_REFRESH
+
+    pf = game.pf
+    pf.source.is_eof = lambda: False
+    del pf._wait_for_ack_or_delta
+    pf.ack_timeout_sec = 0
+    pf.state.level, pf.state.refresh_cost = 5, 1
+    pf.state.shop_expanded = True
+    pf._ensure_live_shop_open_if_needed = Mock(return_value=False)
+    pf._compute_shop_confirm_point = Mock(return_value=(801, 653))
+    pf.owner.geo = Mock()
+    game.brain.record = Mock()
+    game.brain.apply_shadow_action = Mock()
+    game.vis.read_state.return_value = pf.state.to_live_screen_state()
+    code = ACT_REFRESH if action == "refresh" else 4
+    calls = []
+
+    def decide(*a, **kw):
+        calls.append(set(kw["blocked"]))
+        if len(calls) == 1:
+            return Obj(kind=action, slot=4, raw={})
+        return Obj(kind="end")
+    game.brain.decide.side_effect = decide
+    res = pf.execute_rest_turn_packet_fast({"mode": "auto", "auto_ready": False, "pause_on_ack_timeout": True,
+                                            "max_actions_per_round": 4}, on_status=game.logs.append)
+    assert res.get("ok") and not res.get("paused") and not res["observe_aborted"]
+    assert calls == [set(), {code}]
+    assert pf.trace.actions_executed == 1 and pf.trace.ocr_unchanged_skips == 1
+    assert game.actor.buy_shop_card.call_count == int(action == "buy")
+    assert game.actor.refresh_shop.call_count == int(action == "refresh")
+    game.brain.record.assert_not_called()
+    game.brain.apply_shadow_action.assert_not_called()

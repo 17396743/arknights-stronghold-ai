@@ -130,7 +130,9 @@ class PacketFastTrace:
     confirm_view_clicks: int = 0        # 超时复核时的详情查询次数
     post_action_verify_calls: int = 0   # 超时复核次数
     ocr_calls: int = 0                  # 复核过程中交给识图的帧数
-    ocr_receipts_confirmed: int = 0     # 经查名确认完成的操作，不计为网络回执
+    ocr_receipts_confirmed: int = 0     # 经画面核实完成的操作，不计为网络回执
+    ocr_assisted_acks: int = 0          # 查名完成后才收到真实回执，单独统计
+    ocr_unchanged_skips: int = 0         # 两帧确认商店未变，本回合屏蔽该操作
     packet_events_processed: int = 0
     actions_executed: int = 0
     action_acks_received: int = 0
@@ -1746,6 +1748,13 @@ class PacketFastController:
 
     # ── 生命周期 ③：single / auto（专用无冗余触控状态机 + ACK 门控） ─────────────────
 
+    @staticmethod
+    def _shop_action_code(kind: str, slot: int | None) -> int | None:
+        if kind == "buy" and slot is not None:
+            return ACT_BUY_START + int(slot)
+        return {"refresh": ACT_REFRESH, "freeze": ACT_FREEZE,
+                "upgrade": ACT_UPGRADE, "level": ACT_UPGRADE}.get(kind)
+
     def _read_manual_control_safe(self) -> dict[str, Any]:
         if self.owner is not None and hasattr(self.owner, "read_manual_control"):
             try:
@@ -1753,6 +1762,21 @@ class PacketFastController:
             except Exception:
                 pass
         return {"paused": False, "pause_before_ready": False, "pending_commands": [], "auto_equip": True}
+
+    def _force_continue_enabled(self) -> bool:
+        return self._read_manual_control_safe().get("force_continue") is True
+
+    def _pause_after_error(self) -> bool:
+        """The controller rechecks the switch under the control-file lock before writing."""
+        if self._force_continue_enabled():
+            return False
+        if self.owner is not None and hasattr(self.owner, "_pause_control"):
+            try:
+                # Older embedders return None on a successful pause.
+                return self.owner._pause_control() is not False
+            except Exception:
+                pass
+        return True
 
     def _wait_for_ack_or_delta(
         self, prev_seq: int, receipt: PendingReceipt | None = None, *,
@@ -2700,7 +2724,22 @@ class PacketFastController:
             return False
         if not expanded:
             self._open_live_shop(on_status=on_status)
-            self._probe_live_shop_expanded()
+            opened = self._probe_live_shop_expanded()
+            if self._receipt_context is not None:
+                # A delayed drawer can swallow the next refresh. Wait for two
+                # positive samples after opening instead of tapping it again.
+                for _ in range(5):
+                    if self._retry_interrupted(stop_event):
+                        return None
+                    time.sleep(.09)
+                    latest = self._probe_live_shop_expanded()
+                    if opened and latest:
+                        break
+                    opened = latest
+                else:
+                    if on_status:
+                        on_status("[抓包商店] 展开动画尚未稳定，重新识别后再操作")
+                    return None
         st.shop_expanded = self.state.shop_expanded = True
         self._refresh_shop_targets(st)
         if on_status is not None and previous_scale != self._actor_scale():
@@ -2714,6 +2753,8 @@ class PacketFastController:
             try:
                 self.actor.ensure_shop_open(False)
                 time.sleep(0.15)
+            except (AutoInputStopped, InputChannelError):
+                raise
             except Exception:
                 pass
 
@@ -2785,26 +2826,107 @@ class PacketFastController:
             return "finish"
         return None
 
+    def _review_missing_shop_update(
+        self, prev_seq: int, receipt: PendingReceipt, *, stop_event: threading.Event | None,
+        on_status: Callable[[str], None] | None,
+    ) -> bool:
+        """A screen can confirm success, but only real packets can advance the live inventory."""
+        from .packet_ocr_review import inspect_target, read_shop_observation, shop_snapshot_current
+
+        args = dict(owner=self.owner, actor=self.actor, context=self._receipt_context, trace=self.trace)
+        late_ack = False
+
+        def current() -> bool:
+            nonlocal late_ack
+            if self._retry_interrupted(stop_event):
+                return False
+            late_ack = self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0)
+            return (not late_ack and not self._retry_interrupted(stop_event)
+                    and self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                    and shop_snapshot_current(receipt, self.state))
+
+        action = {"buy": "购买", "refresh": "刷新", "freeze": "冻结", "upgrade": "升本"}[receipt.kind]
+        if on_status:
+            on_status(f"[抓包复核] {action}后未收到商店更新，OCR 核对卡位和余额")
+        try:
+            seen = read_shop_observation(receipt, **args)
+            if not current():
+                return late_ack
+            if seen is None:
+                if on_status:
+                    on_status("[抓包复核] 卡位或资金证据不足，不重复操作")
+                return False
+            if seen.target is not None:
+                if on_status:
+                    on_status(f"[抓包复核] 发现新增{seen.target.label}，点开详情查名")
+                if not inspect_target(seen.target, **args, round_num=receipt.round, before_click=current):
+                    return late_ack
+            else:
+                # A shop refresh, freeze or upgrade has no operator to inspect.
+                # Require two independent frames, including every visible offer.
+                time.sleep(0.12)
+                if not current():
+                    return late_ack
+                if seen != read_shop_observation(receipt, **args):
+                    return False
+        except (AutoInputStopped, InputChannelError):
+            raise
+        except Exception as exc:
+            if on_status:
+                on_status(f"[抓包复核] 商店读屏失败，不重复操作：{type(exc).__name__}")
+            return False
+
+        matched = self._wait_for_ack_or_delta(
+            prev_seq, receipt, stop_event=stop_event, timeout=min(self.ack_timeout_sec, .6))
+        if self._retry_interrupted(stop_event) or receipt.rejected or receipt.interrupted(self.state):
+            return False
+        if matched and not shop_snapshot_current(receipt, self.state):
+            if seen.target is not None:
+                self.trace.ocr_assisted_acks += 1
+            if on_status:
+                on_status("[抓包复核] 复核期间收到对应回执与状态更新，继续抓包托管")
+            return True
+        if not shop_snapshot_current(receipt, self.state):
+            return False
+        if seen.unchanged:
+            if self._force_continue_enabled() and not matched:
+                receipt.verified_unchanged = True
+                self.trace.degraded_reason = ""
+                self.trace.ocr_unchanged_skips += 1
+                if on_status:
+                    on_status(f"[抓包复核] 两帧商店与余额 {seen.money} 金均未变，跳过此次操作，继续抓包托管")
+            return False
+
+        self.trace.ocr_receipts_confirmed += 1
+        self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
+        if on_status:
+            label = f"{seen.target.label}「{seen.target.name}」" if seen.target else action
+            on_status(f"[抓包复核] 已核实{label}和余额 {seen.money} 金，等待抓包同步，本回合由 OCR 继续")
+        return False
+
     def _review_timeout(
         self, prev_seq: int, receipt: PendingReceipt, *,
         can_repeat: bool, stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
     ) -> bool | None:
         """True confirms the action, False forbids replay, None keeps the bounded retry policy."""
-        from .packet_ocr_review import inspect_target, review_target
+        from .packet_ocr_review import check_equip_source, inspect_target, review_target, shop_snapshot_current
 
         target = review_target(receipt, self.state, prev_seq)
         if target is None:
+            if (shop_snapshot_current(receipt, self.state)
+                    and self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                    and self.actor is not None and not getattr(self.actor, "dry_run", False)):
+                return self._review_missing_shop_update(prev_seq, receipt, stop_event=stop_event, on_status=on_status)
             if receipt.kind in {"sell", "sell_equip", "buy", "upgrade", "equip"}:
                 if on_status:
                     on_status("[抓包复核] 缺少可查证的干员或交易变化，停止重复操作")
                 return False
             return None
-        if not target.completed and not can_repeat:
-            return False
         if (not self._read_manual_control_safe().get("click_inspect_uncertain", True)
                 or self.actor is None or getattr(self.actor, "dry_run", False)):
             return False
 
+        packet_target = target
         late_ack = False
 
         def still_current() -> bool:
@@ -2818,9 +2940,14 @@ class PacketFastController:
                 late_ack = False
                 return False
             return (not late_ack and self._read_manual_control_safe().get("click_inspect_uncertain", True)
-                    and review_target(receipt, self.state, prev_seq) == target)
+                    and review_target(receipt, self.state, prev_seq) == packet_target)
 
         try:
+            if target.retry_equip_slot is not None:
+                item = (receipt.bag.get(target.retry_equip_slot) or {}).get("name")
+                target = check_equip_source(target, item, owner=self.owner, actor=self.actor)
+            if not target.completed and not can_repeat:
+                return False
             if on_status:
                 on_status(f"[抓包复核] 回执超时，点开{target.label}核对干员名称和资金")
             verified = inspect_target(
@@ -2845,8 +2972,13 @@ class PacketFastController:
             if on_status:
                 on_status(f"[抓包复核] 「{target.name}」与操作前状态一致，按原次数限制重试")
             return None
-        self.trace.degraded_reason = ""
         self.trace.ocr_receipts_confirmed += 1
+        if target.empty_equip_slot is not None:
+            self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
+            if on_status:
+                on_status(f"[抓包复核] 已核实「{target.name}」新增装备，等待抓包同步，本回合由 OCR 继续")
+            return False
+        self.trace.degraded_reason = ""
         if on_status:
             on_status(f"[抓包复核] {target.label}「{target.name}」、{target.money} 金与抓包一致，"
                       "确认动作已完成，继续抓包托管")
@@ -2869,7 +3001,7 @@ class PacketFastController:
         receipt: PendingReceipt | None = None,
     ) -> tuple[bool, bool]:
         """
-        等待动作回执（支持选朝向轮盘原地补滑脱困、收起商店自动展开、点空白清选中 + 重试 + 超时自动切人工暂停）。
+        等待动作回执（支持选朝向轮盘原地补滑脱困、收起商店自动展开、点空白清选中 + 重试 + 超时按热开关恢复）。
         返回 `(ack_ok, paused_for_manual)`。
         """
         if receipt is None:
@@ -2904,6 +3036,8 @@ class PacketFastController:
                     can_repeat=attempt_idx <= attempts and retry_fn is not None,
                 )
                 if self._retry_interrupted(stop_event):
+                    return False, False
+                if receipt.verified_unchanged:
                     return False, False
                 if outcome is True:
                     return True, False
@@ -3030,13 +3164,13 @@ class PacketFastController:
         self.trace.degraded_reason = "ack_timeout"
         if on_status is not None:
             on_status(f"[抓包复核] {receipt.describe(self.state)} 可重试={receipt.can_retry(self.state)}")
+        if self._force_continue_enabled() or (pause_on_timeout and not self._pause_after_error()):
+            if on_status is not None:
+                on_status(f"[强制继续] 「{action_label}」结果不明，不重复操作，交给回合恢复")
+            self.project_to_controller(phase="抓包超时 · 强制继续", save_snapshot=True, refresh_advisor=False)
+            return False, False
         if pause_on_timeout:
             self.trace.degraded_reason = "ack_timeout_paused"
-            if self.owner is not None and hasattr(self.owner, "_pause_control"):
-                try:
-                    self.owner._pause_control()
-                except Exception:
-                    pass
             if on_status is not None:
                 on_status(
                     f"[抓包暂停] 动作「{action_label}」未确认对应回执或状态变化，已自动切入「人工接管暂停」待命"
@@ -3059,12 +3193,9 @@ class PacketFastController:
         dry_run: bool,
         on_status: Callable[[str], None] | None,
         phase_label: str = "抓包版本未收录条目暂停",
-    ) -> None:
-        """
-        新版本表外条目（AlphaArkUnsupportedEntryError）统一即时停手入口：
-        不重试、不盲点就绪，写入 degraded_reason、补齐 brain.last_decision 结构化诊断、
-        非 dry_run 立即暂停自动接管并落盘快照。
-        """
+    ) -> bool:
+        """保留未知条目诊断。强制继续时跳过不兼容的决策，不能在旧名册上重试。"""
+        paused = dry_run or self._pause_after_error()
         self.trace.degraded_reason = _UNSUPPORTED_VERSION_REASON_CODE
         if self.brain is not None:
             try:
@@ -3078,19 +3209,17 @@ class PacketFastController:
                         "unsupported_entries": list(getattr(exc, "entries", ()) or ()),
                         "unsupported_detail": str(exc),
                     }
+                if not paused:
+                    self.brain.last_decision["action"] = "force_continue"
             except Exception:
                 pass
-        if not dry_run and self.owner is not None and hasattr(self.owner, "_pause_control"):
-            try:
-                self.owner._pause_control()
-            except Exception:
-                pass
+        if not paused:
+            phase_label = "抓包版本未收录 · 强制继续"
         if on_status is not None:
-            on_status(
-                f"[抓包版本停手] 检测到新版本表外未收录条目（reason_code={_UNSUPPORTED_VERSION_REASON_CODE}），"
-                f"已立即安全暂停交由人工接管（不重试、不盲点就绪）: {exc}"
-            )
+            message = "已暂停，等待人工接管" if paused else "强制继续，跳过本回合剩余决策"
+            on_status(f"[抓包版本] 未收录条目（reason_code={_UNSUPPORTED_VERSION_REASON_CODE}），{message}：{exc}")
         self.project_to_controller(phase=phase_label, save_snapshot=True, refresh_advisor=False)
+        return paused
 
     @staticmethod
     def _alphaark_board_signature(
@@ -3192,13 +3321,13 @@ class PacketFastController:
                 on_status(rerank_note)
         except Exception as exc:
             if _is_unsupported_version_error(exc):
-                self._handle_unsupported_version_entry(
+                paused = self._handle_unsupported_version_entry(
                     exc,
                     dry_run=dry_run,
                     on_status=on_status,
                     phase_label="抓包摆位版本停手",
                 )
-                return st, False, True
+                return st, False, paused
             if on_status is not None:
                 on_status(f"[抓包摆位跳过] AlphaArk 终局站位规划未触发: {exc}")
             return st, True, False
@@ -3762,14 +3891,14 @@ class PacketFastController:
                     seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
                 except Exception as exc:
                     if _is_unsupported_version_error(exc):
-                        self._handle_unsupported_version_entry(
+                        paused = self._handle_unsupported_version_entry(
                             exc,
                             dry_run=dry_run,
                             on_status=on_status,
                         )
                         return {
                             "ok": False,
-                            "paused": True,
+                            "paused": paused,
                             "degraded": True,
                             "degraded_reason": _UNSUPPORTED_VERSION_REASON_CODE,
                             "observe_aborted": True,
@@ -3788,14 +3917,14 @@ class PacketFastController:
                         seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
                     except Exception as exc2:
                         if _is_unsupported_version_error(exc2):
-                            self._handle_unsupported_version_entry(
+                            paused = self._handle_unsupported_version_entry(
                                 exc2,
                                 dry_run=dry_run,
                                 on_status=on_status,
                             )
                             return {
                                 "ok": False,
-                                "paused": True,
+                                "paused": paused,
                                 "degraded": True,
                                 "degraded_reason": _UNSUPPORTED_VERSION_REASON_CODE,
                                 "observe_aborted": True,
@@ -3849,14 +3978,14 @@ class PacketFastController:
                     break
                 except Exception as exc:
                     if _is_unsupported_version_error(exc):
-                        self._handle_unsupported_version_entry(
+                        paused = self._handle_unsupported_version_entry(
                             exc,
                             dry_run=dry_run,
                             on_status=on_status,
                         )
                         return {
                             "ok": False,
-                            "paused": True,
+                            "paused": paused,
                             "degraded": True,
                             "degraded_reason": _UNSUPPORTED_VERSION_REASON_CODE,
                             "observe_aborted": True,
@@ -3871,7 +4000,10 @@ class PacketFastController:
                     break
                 action_label = str(getattr(choice, "label", "") or getattr(choice, "kind", ""))
                 c_kind = str(getattr(choice, "kind", "") or "")
-                if {"refresh": ACT_REFRESH, "freeze": ACT_FREEZE}.get(c_kind) in held:
+                choice_slot = getattr(choice, "slot", None)
+                if choice_slot is None and c_kind == "buy":
+                    choice_slot = (getattr(choice, "raw", None) or {}).get("slot")
+                if self._shop_action_code(c_kind, choice_slot) in held:
                     observe_aborted = True
                     break
                 if c_kind == "end":
@@ -3989,11 +4121,19 @@ class PacketFastController:
                         receipt=receipt,
                     )
                     if not ack_ok:
-                        if receipt.kind in ("refresh", "freeze"):
-                            code = ACT_REFRESH if receipt.kind == "refresh" else ACT_FREEZE
+                        code = self._shop_action_code(receipt.kind, receipt.slot)
+                        if code is not None and not receipt.promo and (
+                            receipt.kind in ("refresh", "freeze") or receipt.verified_unchanged
+                            or (self.trace.degraded_reason == "ack_timeout" and self._force_continue_enabled())
+                        ):
                             self._held_shop_actions[code] = (receipt.epoch, receipt.round)
+                            if receipt.verified_unchanged:
+                                # Do not commit a shadow action or fake a receipt.
+                                st = self.project_to_controller(phase="抓包复核 · 跳过未生效操作", save_snapshot=True,
+                                                                refresh_advisor=True)
+                                continue
                             if on_status is not None:
-                                on_status(f"[抓包复核] 交还后本回合将跳过未确认的「{action_label}」，避免重复操作")
+                                on_status(f"[抓包复核] 本回合将跳过未确认的「{action_label}」，避免重复操作")
                         return {
                             "ok": bool(paused_manual),
                             "paused": bool(paused_manual),
@@ -4004,6 +4144,11 @@ class PacketFastController:
                             "packet_status": asdict(self.source.status()),
                             "trace": asdict(self.trace),
                         }
+                    if receipt.kind == "refresh":
+                        # A confirmed roll replaces the shelf. A new card in a
+                        # previously blocked position is a different purchase.
+                        for slot in range(SHOP_SLOTS):
+                            self._held_shop_actions.pop(ACT_BUY_START + slot, None)
                     if getattr(self.brain, "is_alphaark", False):
                         self._record_alphaark_receipt(choice, receipt)
                         price_retried = False
@@ -4369,6 +4514,10 @@ class BackgroundPacketBridge:
         self._started = False
         self._last_ready_round: int | None = None
         self._held_rest_turn: tuple[int, int | None] | None = None
+        # Pin an interrupted turn to recovery. Never send its economic action again
+        # just because the pipeline re-entered before the client changed phases.
+        self._recovery_turn: tuple[int, int | None] | None = None
+        self._recovery_reason = ""
         self._last_ready_ts: float = 0.0
         self._paused_timeout_round: int | None = None
         self._observe_abort_round: int | None = None
@@ -4446,8 +4595,51 @@ class BackgroundPacketBridge:
             except Exception:
                 pass
 
+    def _clear_recovery(self) -> None:
+        if self._recovery_turn is not None and self.pf.trace.degraded_reason == self._recovery_reason:
+            self.pf.trace.degraded_reason = ""
+        self._recovery_turn = None
+        self._recovery_reason = ""
+
+    def _recover_turn(self, turn, reason: str, result: dict[str, Any]) -> dict[str, Any]:
+        st = self.pf.state
+        if (turn != (st.match_epoch, st.round_num) or not st.round_num or st.is_ready
+                or st.is_battle or not (st.is_rest_phase or st.in_promo_pick)):
+            return {**result, "paused": False, "degraded_reason": "phase_changed"}
+        if self._recovery_turn != turn and self.on_status is not None:
+            self.on_status(f"[抓包恢复] R{st.round_num} {reason}，本回合不重放操作，转入画面复核")
+        self._recovery_turn, self._recovery_reason = turn, reason
+        self._paused_timeout_round = None
+        self._observe_abort_round = None
+        self._observe_abort_count = 0
+        self.pf.trace.degraded_reason = reason
+        held = tuple(code for code, key in self.pf._held_shop_actions.items() if key == turn)
+        # With an empty board we cannot just submit Ready. Let OCR scan the
+        # actual bench and deploy, keeping any suspect shop action blocked.
+        empty_shop_recovery = reason == "ack_timeout" and not st.board_units and bool(held)
+        return {**result, "ok": True, "paused": False, "degraded": True, "degraded_reason": reason,
+                "recover_turn": turn, "round": turn[1], "ready_clicked": False,
+                "blocked_shop": held,
+                "ocr_turn": reason == "ocr_confirmed_waiting_sync" or st.in_promo_pick or empty_shop_recovery}
+
+    def recovery_current(self, turn) -> bool:
+        with self._lock:
+            st = self.pf.state
+            return (not self._stop_event.is_set() and self._recovery_turn == turn
+                    and turn == (st.match_epoch, st.round_num) and not st.is_battle
+                    and not st.is_ready and (st.is_rest_phase or st.in_promo_pick)
+                    and self._last_ready_round != st.round_num)
+
+    def recovery_ready(self, turn) -> None:
+        with self._lock:
+            if self.recovery_current(turn):
+                self._last_ready_round = turn[1]
+                self._last_ready_ts = time.monotonic()
+
     def _handle_round_or_match_transition(self, events: list[PacketEvent]) -> None:
         st = self.pf.state
+        if st.is_battle or st.is_ready or self._recovery_turn != (st.match_epoch, st.round_num):
+            self._clear_recovery()
         if st.is_battle or st.is_ready or self._held_rest_turn != (st.match_epoch, st.round_num):
             self._held_rest_turn = None
         if st.is_battle:
@@ -4483,6 +4675,7 @@ class BackgroundPacketBridge:
             if src_msg == 300 or (ev.kind == "battle_result" and str(p.get("phase") or "") == "result" and not is_stale_res):
                 match_reset = True
         if match_reset:
+            self._clear_recovery()
             self._held_rest_turn = None
             self._last_ready_round = None
             self._last_ready_ts = 0.0
@@ -4586,7 +4779,8 @@ class BackgroundPacketBridge:
                 return False, "当前协议状态尚未切入休整期"
             if st.is_ready or self._last_ready_round == st.round_num:
                 return False, "本回合抓包已点击就绪，等待战斗开始"
-            if self.pf.trace.degraded_reason == _UNSUPPORTED_VERSION_REASON_CODE:
+            if (self.pf.trace.degraded_reason == _UNSUPPORTED_VERSION_REASON_CODE
+                    and self._recovery_turn != (st.match_epoch, st.round_num)):
                 return False, "检测到新版本表外未收录条目，已安全暂停待人工接管"
             return True, ""
 
@@ -4731,6 +4925,10 @@ class BackgroundPacketBridge:
             # A manual ready or a battle transition can arrive after the UI scheduled this action.
             if st.is_ready or st.is_battle or (st.round_num is not None and self._last_ready_round == st.round_num):
                 return {"ok": True, "actions": [], "ready_clicked": False, "round": st.round_num}
+            if self._recovery_turn is not None:
+                if self._recovery_turn == turn:
+                    return self._recover_turn(turn, self._recovery_reason, {"actions": []})
+                self._clear_recovery()
             if self._held_rest_turn == turn and not st.in_promo_pick:
                 if (self.waiting_for_manual_ready() or cfg.get("pause_before_ready")
                         or not cfg.get("auto_ready", True) or not st.is_rest_phase):
@@ -4793,8 +4991,18 @@ class BackgroundPacketBridge:
                     stop_event=self._stop_event,
                     on_status=self.on_status,
                 )
+            except InputChannelError as exc:
+                if not live_input or not self.pf._force_continue_enabled():
+                    raise
+                return self._recover_turn(turn, "input_channel_error", {"actions": [], "error": str(exc)})
             finally:
                 self.pf._receipt_context = None
+            reason = res.get("degraded_reason")
+            if not run_cfg.get("dry_run") and not res.get("paused") and (
+                reason == "ocr_confirmed_waiting_sync"
+                or (reason in ("ack_timeout", _UNSUPPORTED_VERSION_REASON_CODE) and self.pf._force_continue_enabled())
+            ):
+                return self._recover_turn(turn, reason, res)
             if res.get("ready_clicked") or self.pf.state.is_ready:
                 self._held_rest_turn = None
                 self._last_ready_round = turn[1]
@@ -4819,14 +5027,15 @@ class BackgroundPacketBridge:
                 else:
                     self._observe_abort_round = rd_cur
                     self._observe_abort_count = 1
-                if self._observe_abort_count >= 3 and bool(run_cfg.get("pause_on_ack_timeout", True)):
+                if self._observe_abort_count >= 3 and not run_cfg.get("dry_run"):
+                    if self.pf._force_continue_enabled():
+                        return self._recover_turn(turn, "observe_aborted", res)
+                    if not run_cfg.get("pause_on_ack_timeout", True):
+                        return res
+                    if not self.pf._pause_after_error():
+                        return self._recover_turn(turn, "observe_aborted", res)
                     self._paused_timeout_round = rd_cur
                     self.pf.trace.degraded_reason = "observe_aborted_paused"
-                    if self.owner is not None and hasattr(self.owner, "_pause_control"):
-                        try:
-                            self.owner._pause_control()
-                        except Exception:
-                            pass
                     if self.on_status is not None:
                         self.on_status(
                             f"[抓包暂停] R{rd_cur} 连续 {self._observe_abort_count} 次观测未通过，已自动切入「人工接管暂停」待命（防空转刷屏）"

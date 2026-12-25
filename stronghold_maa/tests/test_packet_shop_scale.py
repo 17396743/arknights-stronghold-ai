@@ -164,3 +164,19 @@ def test_shop_label_requires_an_unambiguous_word(shop, text, score, expected):
     pf, image = shop
     fake = Obj(geo=pf.owner.geo, _run_ocr=lambda *a: [Obj(text=text, score=score)])
     assert StrongholdVision.shop_toggle_expanded(fake, Obj(), image) is expected
+
+
+def test_after_opening_real_shop_waits_for_two_stable_samples(shop, monkeypatch):
+    pf, _ = shop
+    pf._receipt_context = object()
+    pf._dismiss_live_detail_if_open = Mock()
+    pf._open_live_shop = Mock()
+    screen = pf.state.to_live_screen_state()
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda sec: None)
+    pf._probe_live_shop_expanded = Mock(side_effect=[False, False, True, False, True, True])
+    assert pf._ensure_live_shop_open_if_needed(screen) is True
+    assert pf._probe_live_shop_expanded.call_count == 6
+    pf._open_live_shop.assert_called_once()
+    pf._probe_live_shop_expanded = Mock(return_value=False)
+    assert pf._ensure_live_shop_open_if_needed(screen) is None
+    assert pf._open_live_shop.call_count == 2

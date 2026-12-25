@@ -49,7 +49,7 @@ def game():
     device = Mock()
     device.post_screencap.return_value = job
     actor = Mock(ctrl=device, w=1280, h=720, k=1.0, dry_run=False)
-    control = {"paused": False, "force_continue": True, "click_inspect_uncertain": True, "pending_commands": []}
+    control = {"paused": False, "force_continue": False, "click_inspect_uncertain": True, "pending_commands": []}
     owner = Mock()
     owner.read_manual_control.return_value = control
     owner.geo.bench_slot_point.return_value = PixelPoint(315, 482)
@@ -420,3 +420,229 @@ def test_actual_detail_reader_rechecks_the_middle_frame_and_avoids_stray_dismiss
     assert g.vis.read_detail_panel.call_count == int(ok)
     g.actor.dismiss_detail.assert_not_called()
     g.retry.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["ack_timeout", "unsupported_version_entry", "observe_aborted",
+                                    "input_channel_error", "ocr_confirmed_waiting_sync"])
+def test_force_recovers_once_per_turn_without_replaying_or_writing_pause(game, reason):
+    game.control["force_continue"] = True
+    src = game.pf.source
+    game.batches.clear()
+    b = BackgroundPacketBridge(src, owner=game.owner)
+    b.pf.state = game.pf.state
+    if reason == "input_channel_error":
+        run = Mock(side_effect=InputChannelError("unavailable"))
+    elif reason == "observe_aborted":
+        run = Mock(return_value={"observe_aborted": True, "actions": []})
+    else:
+        run = Mock(return_value={"degraded_reason": reason, "degraded": True, "actions": ["sent"]})
+    b.pf.execute_rest_turn_packet_fast = run
+
+    def step():
+        return b.execute_rest_turn(game.actor.ctrl, {"mode": "auto"}, actor=game.actor, ocr_context=object())
+
+    if reason == "observe_aborted":
+        assert "recover_turn" not in step()
+        assert "recover_turn" not in step()
+    result = step()
+    turn = result["recover_turn"]
+    assert turn == (b.pf.state.match_epoch, 15)
+    assert result["ok"] and not result["paused"]
+    assert result["ocr_turn"] is (reason == "ocr_confirmed_waiting_sync")
+    assert b.is_rest_turn_ready()[0] and b._paused_timeout_round is None
+    assert step()["recover_turn"] == turn
+    assert run.call_count == (3 if reason == "observe_aborted" else 1)
+    game.owner._pause_control.assert_not_called()
+    b.recovery_ready(turn)
+    assert not b.recovery_current(turn) and b._last_ready_round == 15
+    assert "recover_turn" not in step()
+    b.pf.state.is_battle = True
+    b._handle_round_or_match_transition([])
+    assert b._recovery_turn is None and not b.pf.trace.degraded_reason
+    b.pf.state.is_battle = False
+    b.pf.state.match_epoch += 1
+    b.recovery_ready(turn)
+    assert b._last_ready_round is None
+
+
+def test_force_unknown_entry_keeps_diagnostics_without_claiming_takeover(game):
+    game.control["force_continue"] = True
+    game.pf.brain = Obj(last_decision={"action": "pause_takeover", "reason_code": "unsupported_version_entry",
+                                       "unsupported_entries": ["new"]})
+    assert not game.pf._handle_unsupported_version_entry(ValueError("new"), dry_run=False, on_status=game.log.append)
+    assert game.pf.brain.last_decision["action"] == "force_continue"
+    assert game.pf.brain.last_decision["unsupported_entries"] == ["new"]
+    game.owner._pause_control.assert_not_called()
+    assert "强制继续" in game.log[-1]
+
+
+def missing_shop(g, kind="buy", *, changed=True):
+    g.control["force_continue"] = True
+    g.batches.clear()
+    st = g.pf.state
+    st._apply_shop_list([dict(slot=4, name="陨星", price=2), dict(slot=5, name="卡达", price=2)])
+    if kind == "upgrade":
+        st.level = 2
+    st.upgrade_cost = 3
+    st.refresh_cost = 1
+    st.frozen = False
+    g.receipt = PendingReceipt(st, kind, slot=4 if kind == "buy" else None)
+    frame = st.to_live_screen_state()
+    frame.shop_expanded = True
+    frame.shop_capacity = 2
+    frame.sold_shop_slots = []
+    g.vis.read_state.return_value = frame
+    if changed:
+        if kind == "buy":
+            frame.sold_shop_slots = [4]
+            frame.shop_cards.pop(4)
+            frame.money = 2
+            g.vis.scan_bench_slots.return_value.append(Obj(slot=2, occupied=True, occluded=False))
+            g.inspect.return_value = replace(g.inspect.return_value, name="陨星")
+        elif kind == "refresh":
+            frame.money = 3
+            frame.shop_cards[5].name = "温蒂"
+        elif kind == "freeze":
+            frame.frozen = True
+        elif kind == "upgrade":
+            frame.level += 1
+            frame.money = 1
+    g.vis.read_money.return_value = frame.money
+    return frame
+
+
+@pytest.mark.parametrize("kind", ["buy", "refresh", "freeze", "upgrade"])
+def test_missing_packet_but_successful_shop_action_does_not_forge_a_receipt(game, kind):
+    missing_shop(game, kind)
+    assert attempt(game) == (False, False)
+    tr = game.pf.trace
+    assert tr.ocr_receipts_confirmed == 1 and tr.action_acks_received == 0
+    assert tr.degraded_reason == "ocr_confirmed_waiting_sync"
+    assert game.pf.state.money == 4 and game.pf.state.shop_cards[4]["name"] == "陨星"
+    assert game.inspect.call_count == int(kind == "buy")
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["buy", "refresh", "freeze", "upgrade"])
+def test_unchanged_shop_blocks_only_that_action_after_two_stable_reads(game, kind):
+    missing_shop(game, kind, changed=False)
+    assert attempt(game) == (False, False)
+    assert game.receipt.verified_unchanged
+    tr = game.pf.trace
+    assert tr.ocr_receipts_confirmed == 0 and tr.ocr_unchanged_skips == 1 and tr.degraded_reason == ""
+    assert game.vis.read_state.call_count == 2
+    game.retry.assert_not_called()
+    game.inspect.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["different_name", "no_slot", "missing_money", "incorrect_debit",
+                                   "no_bench", "two_new", "battle", "promo", "old_round", "other_sale",
+                                   "rejected", "no_lookup", "overlap", "bad_price", "corrupt", "manual"])
+def test_missing_purchase_cannot_use_ambiguous_evidence_or_pause_when_force_enabled(game, case):
+    st = missing_shop(game)
+    if case == "different_name":
+        game.inspect.return_value = replace(game.inspect.return_value, name="伊桑")
+    elif case == "no_slot":
+        st.sold_shop_slots = []
+    elif case == "missing_money":
+        st.money = None
+    elif case == "incorrect_debit":
+        st.money += 1
+    elif case == "no_bench":
+        game.vis.scan_bench_slots.return_value.pop()
+    elif case == "two_new":
+        game.vis.scan_bench_slots.return_value.append(Obj(slot=3, occupied=True, occluded=False))
+    elif case == "battle":
+        st.is_battle = True
+    elif case == "promo":
+        st.in_promo_pick = True
+    elif case == "old_round":
+        st.round_num -= 1
+    elif case == "other_sale":
+        st.shop_cards[5].name = "温蒂"
+    elif case == "rejected":
+        game.receipt.rejected = True
+    elif case == "no_lookup":
+        game.control["click_inspect_uncertain"] = False
+    elif case == "overlap":
+        game.vis.scan_bench_slots.return_value[-1].occluded = True
+    elif case == "bad_price":
+        game.receipt.shop[4]["price"] = None
+    elif case == "corrupt":
+        game.vis.read_state.side_effect = ValueError("ocr")
+    elif case == "manual":
+        def interrupt(*a, **kw):
+            game.control["paused"] = True
+            return st
+        game.vis.read_state.side_effect = interrupt
+    assert attempt(game) == (False, False)
+    assert game.pf.trace.ocr_receipts_confirmed == 0 and not game.receipt.verified_unchanged
+    assert game.pf.trace.degraded_reason == ("manual_paused" if case == "manual" else "ack_timeout")
+    assert game.inspect.call_count == int(case == "different_name")
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+def test_missing_purchase_receives_real_confirmation_after_inspection(game):
+    missing_shop(game)
+    def inspect(*args, **kwargs):
+        game.batches.append([sync(629, money=2, bench=[bench("伊桑"), bench("陨星", 2)],
+                                  shop_cards=[dict(slot=4, bought=True), dict(slot=5, name="卡达", price=2)])])
+        return game.inspect.return_value
+    game.inspect.side_effect = inspect
+    assert attempt(game) == (True, False)
+    assert game.pf.state.money == 2 and game.pf.state.bench_units[2]["name"] == "陨星"
+    assert game.pf.trace.degraded_reason == ""
+    assert game.pf.trace.ocr_assisted_acks == 1
+    game.inspect.assert_called_once()
+    game.retry.assert_not_called()
+
+
+def test_ack_timeout_strict_switch_is_checked_after_inspection(game):
+    game.control["force_continue"] = True
+    def strict(*args, **kwargs):
+        game.control["force_continue"] = False
+        return None
+    game.inspect.side_effect = strict
+    assert attempt(game) == (False, True)
+    game.owner._pause_control.assert_called_once()
+
+
+@pytest.mark.parametrize("board", [True, False])
+@pytest.mark.parametrize("fault", ["none", "different", "missing", "unstable", "occluded", "moved"])
+def test_equipment_without_new_packet_needs_both_detail_and_empty_source(game, board, fault):
+    equipment_review(game, board=board, refill=False)
+    game.control["force_continue"] = True
+    game.vis.scan_equip_slots.return_value[0].occupied = False
+    game.inspect.return_value = replace(game.inspect.return_value, equips=["力量战盔"])
+    if fault == "different":
+        game.inspect.return_value = replace(game.inspect.return_value, equips=["盾牌"])
+    if fault == "missing":
+        game.inspect.return_value = replace(game.inspect.return_value, equips=[])
+    if fault == "occluded":
+        game.vis.scan_equip_slots.return_value[0].occluded = True
+    if fault == "moved":
+        game.inspect.return_value = replace(game.inspect.return_value, name="陨星")
+    if fault == "unstable":
+        empty = game.vis.scan_equip_slots.return_value
+        game.vis.scan_equip_slots.side_effect = [empty, empty, [Obj(slot=0, occupied=True, occluded=False)]]
+    assert attempt(game, retries=0) == (False, False)
+    assert game.pf.trace.ocr_receipts_confirmed == int(fault == "none")
+    assert game.pf.trace.degraded_reason == ("ocr_confirmed_waiting_sync" if fault == "none" else "ack_timeout")
+    assert game.pf.state.equip_bag[0]["name"] == "力量战盔"
+    game.owner._pause_control.assert_not_called()
+    game.retry.assert_not_called()
+
+
+def test_no_board_on_ambiguous_first_buy_preserves_block_on_ocr_handoff(game):
+    game.batches.clear()
+    game.control["force_continue"] = True
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    b.pf.state = game.pf.state
+    b.pf._held_shop_actions[4] = (b.pf.state.match_epoch, 15)
+    b.pf.execute_rest_turn_packet_fast = Mock(return_value={"degraded_reason": "ack_timeout", "actions": []})
+    s = b.execute_rest_turn(game.actor.ctrl, {"mode": "auto"}, actor=game.actor, ocr_context=object())
+    assert s["ocr_turn"] and s["blocked_shop"] == (4,)
+    assert not s["paused"] and not game.owner._pause_control.called

@@ -88,7 +88,7 @@ function syncControls() {
     const forceContinue = byId("chkForceContinue")?.checked;
     const autoModel = isOnnxPureModelMode() || document.body.classList.contains("use-alphaark");
     const idleHint = currentMode === "auto" && autoModel
-      ? (forceContinue ? "遇障先重试，复核当前回合后再就绪" : "按模型指令操作，无法确认时暂停")
+      ? (forceContinue ? "遇障自动复核，跳过存疑操作，不自动暂停" : "按模型指令操作，无法确认时暂停")
       : modes[currentMode][1];
     modeHint.textContent = !connected
       ? "等待本地服务连接"
