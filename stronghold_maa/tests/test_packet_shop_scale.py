@@ -80,3 +80,87 @@ def test_other_panel_never_changes_scale(shop, promo, detail, theme):
     pf.owner.vision.has_detail_panel = lambda image: detail
     pf._probe_live_frame_ui()
     assert pf.actor.k == 1.0
+
+
+@pytest.fixture
+def offer(shop, monkeypatch):
+    from contextlib import nullcontext
+    from agent.packet_capture import PacketIngestStatus
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
+    pf, image = shop
+    pf._receipt_context = Obj()
+    pf.source.poll_events = lambda timeout: []
+    pf.source.status = lambda: PacketIngestStatus(state="active_plaintext", source_kind="live")
+    pf.state.in_promo_pick = True
+    pf.state.is_rest_phase = True
+    pf.state.shop_cards = {i: dict(name=n, kind="operator", price=0) for i, n in
+                           enumerate(["锡人", "折光", "铸铁"], 3)}
+    draw_edges(image, 0.9)
+    st = pf.state.to_live_screen_state(pf.owner.geo)
+    vis = pf.owner.vision
+    vis.has_ready_button_fast = lambda *a: True
+    vis.has_facing_prompt = lambda *a, **kw: False
+    vis.same_frame_ocr = lambda *args: nullcontext()
+    vis._has_free_pick_prices = Mock(return_value=False)
+    vis.shop_toggle_expanded = Mock(return_value=None)
+    vis.read_state = Mock(return_value=Obj(in_promo_pick=False))
+    return pf, st, vis
+
+
+def test_second_free_pick_waits_out_grey_controls_without_closing_drawer(offer):
+    pf, st, vis = offer
+    vis._has_free_pick_prices.side_effect = [False, False, False, True, True]
+    vis.shop_toggle_expanded.return_value = True
+    assert pf._ensure_live_shop_open_if_needed(st) is False
+    assert st.shop_cards[4].tap_point == (894, 651)
+    pf.actor.ensure_shop_open.assert_not_called()
+
+
+def test_closed_free_pick_opens_once_after_positive_label_and_rechecks(offer):
+    pf, st, vis = offer
+    vis._has_free_pick_prices.side_effect = [False] * 5 + [True, True]
+    vis.shop_toggle_expanded.return_value = False
+    st.shop_expanded = pf.state.shop_expanded = False
+    assert pf._ensure_live_shop_open_if_needed(st) is True
+    pf.actor.ensure_shop_open.assert_called_once_with(False)
+    assert st.shop_expanded and pf.state.shop_expanded
+    assert vis._has_free_pick_prices.call_count == 7
+
+
+def test_fading_toggle_cannot_close_a_new_offer(offer):
+    pf, st, vis = offer
+    vis._has_free_pick_prices.side_effect = [False] * 4 + [True, True]
+    vis.shop_toggle_expanded.side_effect = [False, None]
+    assert pf._ensure_live_shop_open_if_needed(st) is False
+    pf.actor.ensure_shop_open.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["phase", "round", "cards", "manual", "unknown"])
+def test_changed_or_unknown_offer_never_opens_or_buys(offer, reason):
+    pf, st, vis = offer
+
+    def mutate(*args):
+        if reason == "round":
+            pf.state.round_num += 1
+        elif reason == "cards":
+            pf.state.shop_cards[4]["name"] = "承曦格雷伊"
+        elif reason == "phase":
+            pf.state.in_promo_pick = False
+        elif reason == "manual":
+            pf.owner.read_manual_control = lambda: {"paused": True}
+        return reason != "unknown"
+
+    vis._has_free_pick_prices.side_effect = mutate
+    assert pf._ensure_live_shop_open_if_needed(st) is None
+    pf.actor.ensure_shop_open.assert_not_called()
+    pf.actor.buy_shop_card.assert_not_called()
+
+
+@pytest.mark.parametrize("text,score,expected", [
+    ("《展开", 0.89, False), ("收起×", 0.93, True), ("展开", 0.42, None), ("展开收起", 1.0, None),
+])
+def test_shop_label_requires_an_unambiguous_word(shop, text, score, expected):
+    from agent.vision import StrongholdVision
+    pf, image = shop
+    fake = Obj(geo=pf.owner.geo, _run_ocr=lambda *a: [Obj(text=text, score=score)])
+    assert StrongholdVision.shop_toggle_expanded(fake, Obj(), image) is expected

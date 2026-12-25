@@ -2589,18 +2589,110 @@ class PacketFastController:
         else:
             self._sync_live_shop_expanded(st)
 
+    def _prepare_live_offer(
+        self, st: LiveScreenState, *, stop_event: threading.Event | None,
+        on_status: Callable[[str], None] | None,
+    ) -> bool | None:
+        """A second band_bonus offer animates with both shop controls greyed out.
+
+        Wait for the free tags. Only a positive closed label may toggle the drawer.
+        Return None if the offer changes or the UI is still ambiguous.
+        """
+        vis, actor = self.owner.vision, self.actor
+        turn = (self.state.match_epoch, st.round_num)
+        expected = {i: c.name for i, c in st.shop_cards.items() if c.name and not c.bought}
+
+        def still_current() -> bool:
+            if self._retry_interrupted(stop_event):
+                return False
+            events = self.source.poll_events(timeout=0.0)
+            if events:
+                self._consume_events(events)
+            state = self.state
+            return (
+                (state.match_epoch, state.round_num) == turn and state.in_promo_pick
+                and not state.is_ready and not state.is_battle and self._check_source_unreadable() is None
+                and expected == {i: c["name"] for i, c in state.shop_cards.items()
+                                 if c.get("name") and not c.get("bought")}
+            )
+
+        reopened = False
+        closed = 0
+        visible = 0
+        for n in range(10):
+            if n:
+                if stop_event is None:
+                    time.sleep(0.14)
+                elif stop_event.wait(0.14):
+                    return None
+            if not still_current():
+                return None
+            job = actor.ctrl.post_screencap().wait()
+            img = job.get() if job.succeeded else None
+            if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
+                    or vis.has_detail_panel(img)):
+                closed = visible = 0
+                continue
+            if st.theme == "terminal":
+                measured = classic_shop.panel_scale(img, self.owner.geo)
+                if measured is not None:
+                    actor.k = measured
+            if vis._has_free_pick_prices(img):
+                visible += 1
+                closed = 0
+                if visible < 2:
+                    continue
+            else:
+                visible = 0
+                if n < 2:
+                    continue
+                self.trace.ocr_calls += 1
+                with vis.same_frame_ocr(self._receipt_context, img):
+                    label = vis.shop_toggle_expanded(self._receipt_context, img)
+                    if label is False and not reopened and vis.has_ready_button_fast(img, actor.k):
+                        closed += 1
+                        if closed >= 2 and still_current() and not vis.has_facing_prompt(
+                            self._receipt_context, img, include_sell=True,
+                        ):
+                            if on_status:
+                                on_status("[抓包晋升] 两帧读到「展开」，打开商店后重新核对免费卡")
+                            actor.ensure_shop_open(False)
+                            reopened = True
+                        continue
+                    closed = 0
+                    if n < 6 or label is False:
+                        continue
+                    screen = vis.read_state(self._receipt_context, img, k=actor.k, read_shop=True)
+                    if (not screen.in_promo_pick or screen.is_ready or screen.is_battle
+                            or screen.round_num != st.round_num or not expected
+                            or any(i not in screen.shop_cards or screen.shop_cards[i].uncertain
+                                   or screen.shop_cards[i].name != name or screen.shop_cards[i].price != 0
+                                   for i, name in expected.items())):
+                        continue
+            if not still_current():
+                return None
+            st.shop_expanded = self.state.shop_expanded = True
+            self._refresh_shop_targets(st)
+            return reopened
+        if on_status:
+            on_status("[抓包晋升] 免费卡尚未确认，保留当前选择，等待重新识别")
+        return None
+
     def _ensure_live_shop_open_if_needed(
         self,
         st: LiveScreenState,
         *,
         on_status: Callable[[str], None] | None = None,
-    ) -> bool:
+        stop_event: threading.Event | None = None,
+    ) -> bool | None:
         """
         在执行购买/刷新/升级/冻结等商店动作前，零 OCR 核验客户端商店抽屉是否已展开：
           - 若已展开则零点击直接放行；
           - 若处于收起态（如切回合或拖拽干员后收起），自动点击右下角展开按钮并静等滑出完成。
-        返回 True 表示触发了展开点击，False 表示原本已展开或无实机控制器。
+        返回 True 表示已点展开，False 表示无需切换，None 表示暂不能确认晋升卡。
         """
+        if st.in_promo_pick and self._receipt_context is not None:
+            return self._prepare_live_offer(st, stop_event=stop_event, on_status=on_status)
         previous_scale = self._actor_scale()
         self._dismiss_live_detail_if_open(st, on_status=on_status)
         expanded = self._probe_live_shop_expanded()
@@ -2855,7 +2947,11 @@ class PacketFastController:
 
             reopened = False
             if is_shop_action and live_state is not None:
-                reopened = self._ensure_live_shop_open_if_needed(live_state, on_status=on_status)
+                reopened = self._ensure_live_shop_open_if_needed(
+                    live_state, on_status=on_status, stop_event=stop_event,
+                )
+                if reopened is None:
+                    break
             if clear_board:
                 if on_status is not None:
                     on_status(f"[抓包重试] {action_label} 商店已展开且无遮挡，重新定位后重试（{attempt_idx}/{attempts}）")
@@ -3785,7 +3881,12 @@ class PacketFastController:
                     is_equip_action = c_kind == "equip"
                     if not dry_run:
                         if is_shop_action:
-                            self._ensure_live_shop_open_if_needed(st, on_status=on_status)
+                            opened = self._ensure_live_shop_open_if_needed(
+                                st, on_status=on_status, stop_event=stop_event,
+                            )
+                            if opened is None:
+                                observe_aborted = True
+                                break
                         elif is_equip_action:
                             raw_c = getattr(choice, "raw", {}) or {}
                             eq_ident_c = self._resolve_alphaark_seat_identity(seat, raw_c.get("item")) or {}
@@ -3831,7 +3932,12 @@ class PacketFastController:
                     is_equip_action = int(act) in (ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP)
                     if not dry_run:
                         if is_shop_action:
-                            self._ensure_live_shop_open_if_needed(st, on_status=on_status)
+                            opened = self._ensure_live_shop_open_if_needed(
+                                st, on_status=on_status, stop_event=stop_event,
+                            )
+                            if opened is None:
+                                observe_aborted = True
+                                break
                         elif is_equip_action:
                             eq_slots_o = sorted(self.state.equip_bag.keys())
                             self._prepare_live_equip_view(st, eq_slots_o[0] if eq_slots_o else None, on_status=on_status)
