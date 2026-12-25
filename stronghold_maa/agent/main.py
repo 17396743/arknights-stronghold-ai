@@ -35,7 +35,8 @@ from agent.actions import AutoInputStopped as _AutoInputStopped
 from agent.actions import COOP_ACTION_TIMINGS, InputChannelError, NativeMaaActions
 from agent.board_swap import select_next_board_reposition_move
 from agent.runtime import (
-    DEFAULT_FORCE_CONTINUE, control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control,
+    DEFAULT_FORCE_CONTINUE, control_lock, control_preferences, debug_dir as runtime_debug_dir,
+    live_task_running, write_control,
 )
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
@@ -2036,6 +2037,7 @@ class StrongholdAgentController:
             if preview_path is not None
             else (runtime_debug_dir() / "ai_memory_state.json")
         )
+        self._last_control_preferences: dict[str, Any] = {}
         self._control_path: Path = control_path or (
             (preview_path.parent / "manual_control.json")
             if preview_path is not None
@@ -7179,7 +7181,7 @@ class StrongholdAgentController:
             state = self.read_manual_control()
             if state["paused"]:
                 return True
-            if not manual and state.get("force_continue", DEFAULT_FORCE_CONTINUE):
+            if not manual and (state.get("control_unavailable") or state.get("force_continue", DEFAULT_FORCE_CONTINUE)):
                 return False
             state["paused"] = True
             self._write_manual_control(state)
@@ -7206,6 +7208,8 @@ class StrongholdAgentController:
 
     def _check_auto_input(self, setting: str | None = None) -> None:
         mc = self.read_manual_control()
+        if mc.get("control_unavailable"):
+            raise _AutoInputStopped("暂时无法读取控制设置，下一帧自动复核")
         guard = self._packet_recovery_guard
         if guard is not None and (mc["pending_commands"] or not guard()):
             raise _AutoInputStopped("抓包回合或控制状态已变化，结束本次复核")
@@ -7242,9 +7246,12 @@ class StrongholdAgentController:
                     if isinstance(cmds, list):
                         state["pending_commands"] = [c for c in cmds if isinstance(c, dict)]
                 else:
-                    state["paused"] = True
+                    raise ValueError("控制设置必须是对象")
         except (OSError, ValueError):
-            state["paused"] = True
+            # A broken read is not a request for takeover. Never replay a queued
+            # command or send input before the next successful control read.
+            return {**state, **self._last_control_preferences, "pending_commands": [], "control_unavailable": True}
+        self._last_control_preferences = control_preferences(state)
         return state
 
     def read_active_preset(self) -> dict[str, Any] | None:
@@ -7520,6 +7527,7 @@ class StrongholdAgentController:
 
     def _write_manual_control(self, state: dict[str, Any]) -> None:
         write_control(self._control_path, state)
+        self._last_control_preferences = control_preferences(state)
 
     def pop_manual_commands(self) -> list[dict[str, Any]]:
         """原子取出并清空待执行的手动纠正热指令队列，确保每条指令只执行一次。"""
@@ -13771,7 +13779,8 @@ class StrongholdAgentController:
     def _can_force_recover(self, cfg: dict[str, Any]) -> bool:
         mc = self.read_manual_control()
         return bool(cfg.get("auto_ready", True) and not cfg.get("dry_run") and mc["force_continue"]
-                    and not (mc["paused"] or mc["pending_commands"] or mc["pause_before_ready"]))
+                    and not (mc["paused"] or mc["pending_commands"] or mc["pause_before_ready"]
+                             or mc.get("control_unavailable")))
 
     def _check_recovery_input(self) -> None:
         self._check_auto_input()

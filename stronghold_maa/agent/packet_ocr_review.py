@@ -6,6 +6,7 @@ generate a synthetic action_ack. A missing or contradictory result is not proof.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import time
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -285,7 +286,7 @@ def inspect_target(
     ctrl = actor.ctrl
     k = actor.k
 
-    def checked_frame(expected_expanded: bool | None = None):
+    def checked_frame(expected_expanded: bool | None = None, *, allow_open: bool = False):
         job = ctrl.post_screencap().wait()
         img = job.get() if job.succeeded else None
         if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
@@ -294,8 +295,10 @@ def inspect_target(
         ready, expanded = vis.is_rest_ui_ready_fast(img, k=k)
         if not ready or (expected_expanded is not None and expanded != expected_expanded):
             return None
-        # 穿装时商店会自动收起。其余动作只在抽屉展开的稳定画面查名。
-        if not expanded and target.equips is None:
+        # Selling a bench unit immediately after equipping can leave the
+        # drawer closed. Only a positive "展开" read permits opening it.
+        closed_bench = not expanded and isinstance(target.position, int) and target.equips is None
+        if not expanded and target.equips is None and not (closed_bench and allow_open):
             return None
         # Full controls-only mode reads the phase and round without a shop scan.
         trace.ocr_calls += 1
@@ -306,6 +309,11 @@ def inspect_target(
                     or phase.round_num != round_num or vis.read_money(context, img, k=k) != target.money
                     or vis.has_facing_prompt(context, img, include_sell=True)):
                 return None
+            if closed_bench:
+                if (vis.shop_toggle_expanded(context, img) is not False
+                        or vis.read_equip_replace_cancel(context, img) is not None):
+                    return None
+                return img, False
         check_source = target.retry_equip_slot is not None or target.empty_equip_slot is not None
         if isinstance(target.position, int) or check_source:
             slots = vis.scan_bench_slots(img, shop_expanded=expanded, k=k)
@@ -327,9 +335,21 @@ def inspect_target(
         return img, expanded
 
     trace.post_action_verify_calls += 1
-    frame = checked_frame()
+    frame = checked_frame(allow_open=True)
     if frame is None:
         return False
+    if not frame[1] and isinstance(target.position, int) and target.equips is None:
+        time.sleep(.12)
+        if checked_frame(False, allow_open=True) is None or not before_click():
+            return False
+        owner._check_auto_input("click_inspect_uncertain")
+        actor.ensure_shop_open(False)
+        # The zoom changes every bench coordinate. Always recapture instead
+        # of mapping the old frame to an expanded shelf.
+        time.sleep(.2)
+        frame = checked_frame(True)
+        if frame is None:
+            return False
     image, expanded = frame
     pos = target.position
     if isinstance(pos, int):

@@ -2949,7 +2949,8 @@ class PacketFastController:
             if not target.completed and not can_repeat:
                 return False
             if on_status:
-                on_status(f"[抓包复核] 回执超时，点开{target.label}核对干员名称和资金")
+                on_status(f"[抓包复核] 回执超时，准备核对{target.label}的干员名称和资金")
+            clicks_before = self.trace.confirm_view_clicks
             verified = inspect_target(
                 target, owner=self.owner, actor=self.actor, context=self._receipt_context,
                 round_num=receipt.round, trace=self.trace, before_click=still_current,
@@ -2964,7 +2965,9 @@ class PacketFastController:
             return True
         if not verified:
             if on_status:
-                on_status(f"[抓包复核] {target.label}画面、资金或名称未能核实，不重复操作")
+                reason = ("详情或复核后的画面不一致" if self.trace.confirm_view_clicks > clicks_before
+                          else "查名前未确认卡位、回合或余额，未点击干员")
+                on_status(f"[抓包复核] {target.label} {reason}，不重复操作")
             return False
         if not still_current():
             return late_ack

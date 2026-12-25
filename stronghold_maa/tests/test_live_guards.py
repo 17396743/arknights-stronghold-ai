@@ -3345,3 +3345,27 @@ def test_verified_receipt_without_packet_hands_only_this_turn_to_ocr(force_recov
     assert ctrl._recover_packet_turn(None, device, CFG, bridge, res)["actions"] == ["OCR"]
     ctrl._execute_rest_turn_ocr_body.assert_called_once()
     ctrl._submit_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("raw", ["{", "null", "123", "[]"])
+@pytest.mark.parametrize("paused", [True, False])
+def test_unreadable_control_file_never_invents_or_clears_a_takeover(force_recovery, tmp_path, raw, paused):
+    from agent.actions import AutoInputStopped
+    ctrl, _, _ = force_recovery
+    web = StrongholdWebController(root_dir=tmp_path)
+    web.control_file = ctrl._control_path
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": paused,
+                                "pending_commands": [{"cmd": "click_ready"}]})
+    assert web.get_manual_control()["paused"] is paused
+    ctrl._control_path.write_text(raw, encoding="utf-8")
+    for state in (ctrl.read_manual_control(), web.get_manual_control()):
+        assert state["paused"] is paused and state["force_continue"]
+        assert state["control_unavailable"] and state["pending_commands"] == []
+    with pytest.raises(AutoInputStopped, match="控制设置"):
+        ctrl._check_auto_input()
+    assert ctrl._pause_control() is paused
+    assert ctrl._control_path.read_text("utf-8") == raw
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": False})
+    ctrl._check_auto_input()
+    assert "control_unavailable" not in web.get_manual_control()
+    assert "control_unavailable" not in ctrl._control_path.read_text("utf-8")

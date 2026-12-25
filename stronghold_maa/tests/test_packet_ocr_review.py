@@ -646,3 +646,51 @@ def test_no_board_on_ambiguous_first_buy_preserves_block_on_ocr_handoff(game):
     s = b.execute_rest_turn(game.actor.ctrl, {"mode": "auto"}, actor=game.actor, ocr_context=object())
     assert s["ocr_turn"] and s["blocked_shop"] == (4,)
     assert not s["paused"] and not game.owner._pause_control.called
+
+
+@pytest.mark.parametrize("case", ["stable", "unreadable", "changed", "cancel", "blocked", "takeover", "not_open",
+                                  "late", "became_battle", "no_slot", "lost_connection"])
+def test_sale_after_equipment_only_opens_confirmed_closed_drawer(game, case, monkeypatch):
+    monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda _: None)
+    v = game.vis
+    v.is_shop_expanded.return_value = False
+    v.shop_toggle_expanded.return_value = False
+    v.read_equip_replace_cancel.return_value = None
+    expanded, closed = (True, True), (True, False)
+    v.is_rest_ui_ready_fast.side_effect = [closed, closed, expanded, expanded]
+    if case == "unreadable":
+        v.shop_toggle_expanded.return_value = None
+    if case == "changed":
+        v.shop_toggle_expanded.side_effect = [False, True]
+    if case == "cancel":
+        v.read_equip_replace_cancel.return_value = PixelPoint(0, 0)
+    if case == "blocked":
+        v.has_facing_prompt.return_value = True
+    if case in ("late", "takeover", "became_battle"):
+        def on_second(*args):
+            if v.shop_toggle_expanded.call_count == 2:
+                if case == "takeover":
+                    game.control["paused"] = True
+                if case == "late":
+                    game.batches.append([sync(630, bench=[])])
+                if case == "became_battle":
+                    game.batches.append([sync(630, is_rest_phase=False, is_battle=True)])
+            return False
+        v.shop_toggle_expanded.side_effect = on_second
+    if case == "not_open":
+        v.is_rest_ui_ready_fast.side_effect = [closed, closed, closed]
+    if case == "no_slot":
+        v.scan_bench_slots.return_value = []
+    if case == "lost_connection":
+        game.actor.ensure_shop_open.side_effect = InputChannelError("lost")
+        with pytest.raises(InputChannelError):
+            attempt(game)
+    else:
+        ok, _ = attempt(game)
+        assert ok is (case in {"stable", "late"})
+    assert game.actor.ensure_shop_open.call_count == int(case in {"stable", "not_open", "no_slot", "lost_connection"})
+    assert game.inspect.call_count == int(case == "stable")
+    if case == "stable":
+        assert game.inspect.call_args.kwargs["shop_expanded"] is True
+        assert game.pf.trace.ocr_receipts_confirmed == 1
+    game.retry.assert_not_called()
