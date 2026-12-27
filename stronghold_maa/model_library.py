@@ -16,11 +16,40 @@ from agent.model_library import ModelLibrary  # noqa: E402
 from agent.model_packages import check_package, pack_onnx  # noqa: E402
 
 
+def selfcheck(library: ModelLibrary) -> str:
+    """Check a fresh on-demand installation without opening a device or network."""
+    import onnxruntime as ort
+    from web_ui import StrongholdWebController
+
+    for name in ("ui/index.html", "ui/model_library.js", "ui/model_library.css",
+                 "resource/base/model/ocr/det.onnx", "resource/base/model/ocr/rec.onnx",
+                 "resource/base/model/ocr/keys.txt", "resource/base/pipeline/stronghold.json"):
+        path = library.root / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"缺少工作台文件 {name}")
+    if "CPUExecutionProvider" not in ort.get_available_providers():
+        raise ValueError("ONNX Runtime 缺少 CPU 推理支持")
+    library.recover_before_start()
+    entries = library.list()["models"]
+    managed = [row for row in entries if row["versions"]]
+    for row in managed:
+        print(library.verify(row["id"]))
+    available = {item["id"] for item in StrongholdWebController(library.root).list_available_models()}
+    for row in managed:
+        for profile in row["profiles"]:
+            if profile["id"] not in available:
+                raise ValueError(f"工作台未能加载 {profile['id']}")
+    if not available:
+        return "工作台与 OCR 文件就绪。尚未安装决策模型，请打开模型库选择，或使用单人规则脚本。"
+    return f"工作台与 OCR 文件就绪。已校验 {len(managed)} 个登记模型包，可选配置 {len(available)} 个。"
+
+
 def main():
     parser = argparse.ArgumentParser(description="卫戍协议 · 模型库")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="查看缓存目录、安装状态与历史版本")
     actions.add_parser("sync", help="从公开模型库更新目录")
+    actions.add_parser("selfcheck", help="离线检查工作台、OCR 文件与已登记的模型")
     install = actions.add_parser("install", help="按需安装或登记原有模型")
     install.add_argument("id")
     install.add_argument("--from-dir", type=Path, help="仅使用该目录的 catalog.json 和 ZIP")
@@ -48,6 +77,8 @@ def main():
     try:
         if args.action == "list":
             print(json.dumps(library.list(), ensure_ascii=False, indent=2))
+        elif args.action == "selfcheck":
+            print(selfcheck(library))
         elif args.action == "sync":
             print(library.sync())
         elif args.action == "install":

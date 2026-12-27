@@ -110,6 +110,19 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 - 先在临时目录校验，再持有与实机启动器相同的文件锁切换。切换中断后，下次写入模型库或启动实机任务时尝试自动恢复。请保留 `model_library/activation/`，恢复报错时不要手工删除。
 - 模型库、安装目录和训练检查点均不应进入主仓库。若本地提交中已经跟踪权重，忽略规则不会清除它们。发布前请检查 `git diff --stat origin/main...HEAD` 及待推送历史。
 
+## 构建按需版
+
+在 Windows x64 发布环境中准备项目运行依赖、PySide6、OCR 文件、干员头像和原有桌面构建所需资源。干员头像位于 `stronghold_maa/data/operator_avatars/`，OCR 位于 `stronghold_maa/resource/base/model/ocr/`，可以从同版公开安装目录取得。按需版构建不读取开发目录中的 `models/` 或 `model_library/`。在仓库根目录运行以下命令。
+
+```powershell
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.5.4-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+```
+
+第二步可选，使用 NSIS 3 生成当前用户的安装程序。按需版独立命名，安装目录、开始菜单和卸载记录与同版本的完整版分开。安装程序只列出随包交付的文件，用户后来下载的模型和数据库不会加入卸载文件表。原有 `--full-experience` 构建继续提供内置模型版。
+
+从新的可写目录启动，首次无需安装决策模型即可运行「离线自检」。也可以执行 `runtime\python\python.exe -X utf8 stronghold_maa/model_library.py selfcheck`，检查工作台及 OCR 文件，逐一校验已登记的模型，再确认它们可以在工作台中选择。无需连接设备。未登记的手工模型不在校验范围内。
+
 ## 给维护者
 
 [目录描述示例](https://github.com/bluenight258/arknights-stronghold-models/blob/main/release.json) 与 [生成的目录](https://github.com/bluenight258/arknights-stronghold-models/blob/main/catalog.json) 在独立模型仓库。Git 中仅维护说明、目录和校验值。ZIP 上传到该仓库的 Releases。

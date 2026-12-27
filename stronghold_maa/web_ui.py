@@ -2245,6 +2245,7 @@ class StrongholdWebController:
             "models": models,
             "coop_models": coop_models,
             "universal_models": True,
+            "models_on_demand": (self.root_dir / "models.on-demand").is_file(),
             "default_coop_fallbacks": {
                 **{key: list(default_coop_fallbacks_for_model(key)) for key in UNIVERSAL_ALPHAARK_IDS},
                 "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
@@ -2802,6 +2803,8 @@ class StrongholdWebController:
                 # 安全校验：仅允许 auto、pivot_coop、pivot_solo、models/<name>.onnx 或 models/coop/<name>.onnx
                 if model_sel != "auto":
                     resolved_rel = self._resolve_allowed_model_rel(model_sel)
+                    if not resolved_rel and mode != "check" and (self.root_dir / "models.on-demand").is_file():
+                        return False, "请先在模型库安装并选用模型，或在单人模式下选择规则脚本"
                     if not resolved_rel and mode != "check" and payload.get("model_path") and selected_mode == MODEL:
                         return False, "未找到选定的 ONNX 模型，请重新扫描。AI 原始决策不会改用其他模型"
                     model_sel = resolved_rel or "models/best.onnx"

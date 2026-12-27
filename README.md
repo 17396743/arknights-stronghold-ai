@@ -145,7 +145,7 @@ python -X utf8 stronghold_maa/model_library.py verify alphaark_carry_v23
 
 使用自训模型时，点「模型库 → 本地导入」，选择兼容的 ONNX 和同名附属网络，或打开可信的 `.shmodel` 模型包。可在本机切换版本，文件不会上传到公开库。打包、接口要求和离线安装见[模型管理指南](stronghold_maa/MODEL_LIBRARY.md)。
 
-OCR 仍按下述方法单独准备。
+维护者可使用 [按需版构建命令](stronghold_maa/MODEL_LIBRARY.md#构建按需版) 单独生成含 OCR 和运行环境的桌面客户端。源码运行时，OCR 仍按下述方法单独准备。
 
 - **最简方式（推荐）**　使用 [Windows x64 完整安装包](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe)。从源码启动时，可从同版安装目录复制 `stronghold_maa/models/` 和 `stronghold_maa/resource/base/model/ocr/` 到对应位置。
 - **V8 完整 ONNX / 4 人叠层 Wave 22 权重**：可在历史 **[GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01)** 按需下载 `models_solo_v8_2801.zip`、`models_coop_wave22.zip` 与 `ocr_resource_ppocrv4.zip` 解压至仓库根目录。

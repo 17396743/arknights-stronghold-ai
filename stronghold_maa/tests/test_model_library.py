@@ -323,3 +323,16 @@ def test_version_switch_releases_idle_sessions_and_refuses_active_tasks(sandbox,
     assert completed.wait(timeout=2)
     runner.close.assert_called_once()
     assert not shadow._brains and shadow._active_brain is None
+
+def test_empty_on_demand_app_redirects_onnx_starts_to_library(tmp_path):
+    from web_ui import StrongholdWebController
+
+    (tmp_path / "models.on-demand").touch()
+    controller = StrongholdWebController(tmp_path)
+    assert controller.get_meta()["models_on_demand"]
+    assert controller.list_available_models() == controller.list_coop_models() == []
+    for model in ("", "models/missing.onnx"):
+        ok, message = controller.start_task(
+            {"mode": "auto", "brain": "onnx", "model_path": model, "decision_mode": "assisted"})
+        assert not ok and "模型库" in message
+    assert controller._proc is None

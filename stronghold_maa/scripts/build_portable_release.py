@@ -35,6 +35,8 @@ COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
 FULL_EXPERIENCE_VERSION = "8.3.5.4"
 FULL_EXPERIENCE_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-FullExperience-Portable"
 FULL_EXPERIENCE_ZIP = f"{FULL_EXPERIENCE_DIR}-win64.zip"
+ON_DEMAND_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-OnDemand-Portable"
+ON_DEMAND_ZIP = f"{ON_DEMAND_DIR}-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 # 精确运行时第三方包闭包（通过 AST 静态扫描验证，基础便携版零 PyTorch / 零 PySide6）
@@ -323,6 +325,7 @@ def _stage_project_files(
     complete: bool = False,
     full_experience: bool = False,
     local_node: bool = False,
+    on_demand: bool = False,
 ) -> None:
     print("[1/5] 正在按白名单拷贝运行闭包...", flush=True)
     maa_src = repo_root / "stronghold_maa"
@@ -396,7 +399,10 @@ def _stage_project_files(
     )
 
     # 按构建模式拷贝决策模型（不含旧 models/coop/ 与旧备份）
-    if complete or full_experience:
+    if on_demand:
+        # Do not inspect or copy the developer's models or local database.
+        (maa_dst / "models.on-demand").write_text("1\n", encoding="ascii")
+    elif complete or full_experience:
         _stage_alphaark(maa_src, maa_dst, exclusive=False)
         if full_experience and (maa_src / "models" / "alphaark_stable" / "manifest.json").is_file():
             _stage_alphaark_variant(
@@ -833,7 +839,7 @@ def _customize_alphaark(stage_root: Path) -> None:
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
-def _customize_full_experience(stage_root: Path) -> None:
+def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> None:
     """
     全内容桌面体验版：
       - 默认开启「遇障强制继续」，可在「人工接管」中关闭；
@@ -985,7 +991,34 @@ def _customize_full_experience(stage_root: Path) -> None:
             'set "AA_RESULT=%ERRORLEVEL%"\r\n'
         )
         bat_selfcheck = bat_selfcheck.replace("/3]", "/4]").replace("\r\n:done", "\r\n" + node_check + ":done")
+    if on_demand:
+        bat_selfcheck = _replace_once(
+            bat_selfcheck, "AlphaArk 引擎与权重哈希离线自检", "工作台与已登记模型离线自检", "按需版自检标题")
+        bat_selfcheck = _replace_once(
+            bat_selfcheck, r'stronghold_maa\alphaark_selfcheck.py"',
+            r'stronghold_maa\model_library.py" selfcheck', "按需版模型自检")
     (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
+
+    if on_demand:
+        guide = f"""# 卫戍协议助手 V{FULL_EXPERIENCE_VERSION} · 桌面按需版
+
+本包自带 Python、桌面控制台、OCR 识别资源和单人规则脚本。决策模型由你选择，启动时不会自动下载。
+
+1. 请使用新的可写目录，保留原版本和已有预设。可以先双击「离线自检.bat」，没有安装模型也能完成。
+2. 双击「启动桌面端控制台.bat」。如果只用单人规则脚本，可直接选择 Astra 或奈奈。
+3. 使用 AI 时，打开「模型库 → 检查更新」，安装一款模型并点「选用」。本地 ONNX 或可信 .shmodel 文件可通过「本地导入」添加。安装后可离线使用。
+4. 断网安装时，请将同一版本的公开目录和 ZIP 放在同一个文件夹。从程序根目录运行下方命令，将路径和模型 ID 换成自己的选择。
+
+```powershell
+.\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\\StrongholdModels
+```
+
+离线组件可从项目主页链接的独立模型库 Releases 获取。不同版本在「模型库」内切换。请先停止实机任务。备份时同时保留 stronghold_maa/models 和 stronghold_maa/model_library。
+
+抓包驱动不随包安装。只使用 OCR 时可普通启动。首次操作请核对设备和画面自检结果，检查「人工接管」里的「遇障强制继续」等设置。
+"""
+        (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
+        return
 
     guide = """# 卫戍协议实机助手 V{app_version} · Windows x64 桌面体验版
 
@@ -1710,6 +1743,10 @@ def audit_release_zip(
             low = "/" + name.lower()
 
             # 1. 路径红线检查
+            if "/stronghold_maa/model_library/" in low or low.endswith((".shmodel", ".sqlite3")):
+                violations.append(f"禁止分发本地模型库或私人模型包：{name}")
+            if package == ON_DEMAND_DIR and "/stronghold_maa/models/" in low:
+                violations.append(f"按需版不能内置决策模型：{name}")
             if not name.startswith(f"{package}/"):
                 violations.append(f"顶层目录不规范：{name}")
             if info.date_time != NEUTRAL_ZIP_TIME:
@@ -1806,6 +1843,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
     parser.add_argument("--full-experience", action="store_true", help=f"生成 V{FULL_EXPERIENCE_VERSION} 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
+    parser.add_argument("--on-demand", action="store_true", help="生成不附带决策模型的 Windows 桌面按需版")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
     parser.add_argument("--node-release", type=Path, help="打包内置 Node.js，指定官方运行时 ZIP 与固定版本源码的父目录")
     args = parser.parse_args(argv)
@@ -1814,11 +1852,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.local_node and (not args.full_experience or not args.out_zip):
         parser.error("--local-node 仅用于 --full-experience 并需显式指定 --out-zip")
 
-    mode_flags = sum(bool(x) for x in (args.complete, args.alphaark, args.full_experience))
+    desktop = args.full_experience or args.on_demand
+    mode_flags = sum(bool(x) for x in (args.complete, args.alphaark, args.full_experience, args.on_demand))
     if mode_flags > 1:
-        raise SystemExit("--full-experience、--complete 与 --alphaark 不能同时指定")
+        raise SystemExit("--full-experience、--complete、--alphaark 和 --on-demand 只能指定一项")
 
-    if args.full_experience:
+    if args.on_demand:
+        package = ON_DEMAND_DIR
+        default_zip = ON_DEMAND_ZIP
+    elif args.full_experience:
         package = FULL_EXPERIENCE_DIR
         default_zip = FULL_EXPERIENCE_ZIP
     elif args.complete:
@@ -1832,7 +1874,7 @@ def main(argv: list[str] | None = None) -> int:
         default_zip = DEFAULT_ZIP_NAME
     out_zip = (args.out_zip or repo_root / "dist" / default_zip).resolve()
     if args.audit_only:
-        audit_release_zip(out_zip, package, allow_desktop=bool(args.full_experience))
+        audit_release_zip(out_zip, package, allow_desktop=desktop)
         size_mb = out_zip.stat().st_size / (1024 * 1024)
         sha_path = out_zip.with_name(out_zip.name + ".sha256")
         digest = sha_path.read_text(encoding="utf-8").strip() if sha_path.is_file() else "(未生成)"
@@ -1848,11 +1890,12 @@ def main(argv: list[str] | None = None) -> int:
             stage_root,
             alphaark=args.alphaark,
             complete=args.complete,
-            full_experience=args.full_experience,
+            full_experience=desktop,
             local_node=args.local_node,
+            on_demand=args.on_demand,
         )
-        _stage_portable_python(stage_root, include_pyside6=bool(args.full_experience))
-        _sanitize_staged_files(stage_root, keep_coop=bool(args.complete or args.full_experience))
+        _stage_portable_python(stage_root, include_pyside6=desktop)
+        _sanitize_staged_files(stage_root, keep_coop=bool(args.complete or desktop))
         _write_launchers_and_docs(stage_root)
         if args.node_release:
             if __package__:
@@ -1860,8 +1903,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 from release_node import stage_node
             stage_node(repo_root, stage_root, args.node_release.resolve())
-        if args.full_experience:
-            _customize_full_experience(stage_root)
+        if desktop:
+            _customize_full_experience(stage_root, on_demand=args.on_demand)
         elif args.complete:
             _customize_complete(stage_root)
         elif args.alphaark:
@@ -1869,7 +1912,7 @@ def main(argv: list[str] | None = None) -> int:
         _stage_licenses_and_sources(repo_root, stage_root)
         file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
         if not args.skip_audit:
-            audit_release_zip(out_zip, package, allow_desktop=bool(args.full_experience))
+            audit_release_zip(out_zip, package, allow_desktop=desktop)
         size_mb = out_zip.stat().st_size / (1024 * 1024)
         print(
             f"\n[构建完成] {out_zip}\n"

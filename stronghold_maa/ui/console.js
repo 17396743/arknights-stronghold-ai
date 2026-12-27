@@ -201,6 +201,12 @@ async function startTask() {
     return;
   }
   const brainCfg = selectedBrainConfig();
+  if (currentMode !== "check" && document.body.classList.contains("models-on-demand")
+      && brainCfg.brain === "onnx" && !brainCfg.model_path) {
+    switchDockTab("model");
+    showToast("请先安装并选用模型，或在单人模式下选择规则脚本");
+    return;
+  }
   const farmEl = byId("chkFarmBadges");
   const farmBadges = currentMode === "auto" && Boolean(farmEl && farmEl.checked);
   if (farmBadges && !byId("chkAutoPickStrategy").checked) {
@@ -508,6 +514,7 @@ async function loadMeta() {
   }
 
   availableModels = data.models || [];
+  document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
   coopModels = data.coop_models || availableModels;
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
     defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS, ...data.default_coop_fallbacks };

@@ -1101,8 +1101,8 @@ function renderSelectedModelInfo() {
     renderStrategyOptions([]);
     renderCoopInlineCard(null);
     renderAlphaArkInlineCard();
-    box.innerHTML = `<div class="model-info-status is-amber">当前分区暂无可用 ONNX 模型</div>
-      <div>可在 <b>单人模式</b> 下选择 Astra 或奈奈，无需模型即可运行。使用 ONNX 时，请将模型放入对应的 models/ 目录。</div>`;
+    box.innerHTML = `<div class="model-info-status is-amber">当前分区暂无可用模型</div>
+      <div>可在 <b>单人模式</b> 下选择 Astra 或奈奈，无需模型即可运行。要使用 AI，请打开「模型库」，安装或导入模型后点「选用」。</div>`;
     renderCoopModels();
     return;
   }
@@ -1144,7 +1144,7 @@ function renderCoopModels() {
 
   const list = coopModels.length ? coopModels : availableModels;
   if (!list.length) {
-    grid.innerHTML = `<div class="coop-empty">暂未检测到可用的最新通用 AI 模型，请检查 AlphaArk 引擎或 <code translate="no">stronghold_maa/models/</code>。</div>`;
+    grid.innerHTML = `<div class="coop-empty">暂无通用 AI 模型。请在「模型库」安装或导入模型，再点「选用」。</div>`;
     return;
   }
 
