@@ -19,11 +19,11 @@
 打开 **模型库 → 本地导入**，选择以下任意一种文件。
 
 - 选择单个 `.shmodel` 包。预览会显示名称、作者自述、版本、文件和整包 SHA-256。与作者通过可信途径提供的摘要核对后，再按 **确认导入**。
-- 选择一个 `.onnx`，需要配套网络时同时选中同名 `.facing.npz` 和 `.item.npz`。检查 ID 和版本号。只选主模型会按不带附属网络的版本安装。
+- 选择一个 `.onnx`，需要配套网络时同时选中同名 `.facing.npz` 和 `.item.npz`。检查 ID、版本号和适用玩法。只选主模型会按不带附属网络的版本安装。
 
 文件经本机回环连接交给本地服务处理，无需 GitHub 账号，不会上传到公开库。确认后会用 CPU 试运行模型。文件摘要有助于发现损坏或变动，作者字段由打包者填写，两者都无法证明来源可信。不要导入来历不明的文件。
 
-本地模型统一使用 `local_` 前缀，不占用公开模型的 ID。不同作者请选用不同 ID，例如 `teamname_demo`。相同 ID、不同版本可以离线切换。相同版本若文件内容不同会中止。单人和联机均可选用，请先确定作者使用了对应的游戏规则和动作语义。
+本地模型统一使用 `local_` 前缀，不占用公开模型的 ID。不同作者请选用不同 ID，例如 `teamname_demo`。相同 ID、不同版本可以离线切换。相同版本若文件内容不同会中止。默认单人和联机均可选用。可限定为「仅单人」或「仅联机」，模型只出现在支持的分区。旧包未标注时按通用处理。请先确认作者使用了对应的游戏规则和动作语义。
 
 ## 命令行
 
@@ -73,6 +73,8 @@ python -X utf8 stronghold_maa/model_library.py check-package D:\AI\demo.shmodel
 python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 ```
 
+`pack-onnx` 和 `import-onnx` 均支持 `--play-mode both`、`--play-mode solo` 或 `--play-mode coop`。玩法限制保存在版本里，更改限制需换用新版本号。切回旧版时会恢复旧版的玩法和接口。实机启动前还会核对已登记的 ONNX 与附属网络的摘要。
+
 `check-package` 在临时目录验证并执行一次推理，不写入模型库。`check-package`、`import-package` 均可在命令后加 `--sha256` 和作者提供的 64 位小写摘要。
 
 `.shmodel` 是一个标准 ZIP，所有文件位于根目录。文件名严格限定为 `model.json`、`model.onnx` 和可选的 `model.facing.npz`、`model.item.npz`。采购网络依赖朝向网络。限单文件 256 MiB、解压总量 512 MiB、清单 8 KiB。清单字段如下。
@@ -82,6 +84,7 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 | `schema`、`game`、`adapter` | 依次为数字 `1`、字符串 `2.8.01`、`onnx` |
 | `id`、`version` | ID 使用小写英文、数字、下划线或连字符，首位是字母或数字，最多 46 位。版本可含大写英文和点，最多 64 位 |
 | `name`、`description`、`author` | 名称最多 80 字符，描述最多 400 字符，作者最多 80 字符，可留空字符串 |
+| `play_mode` | 可选字段，取值为 `both`、`solo` 或 `coop`，默认 `both` |
 | `files` | 模型和附属网络的文件名到各自 SHA-256 小写摘要的映射，清单自身除外 |
 
 公开模型库采用独立的发布流程。本地导入不会申请上架。提交评审时请说明游戏版本、训练和评测条件、适用模式、接口语义、许可与完整摘要，避免提交训练目录或个人截图。

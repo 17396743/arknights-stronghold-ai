@@ -756,7 +756,7 @@ function populateModelOptionsForZone(preferredId) {
   const selModel = byId("selModel");
   if (!selModel) return;
   selModel.innerHTML = "";
-  const list = brainZone === "coop" ? (coopModels.length ? coopModels : availableModels) : availableModels;
+  const list = brainZone === "coop" ? coopModels : availableModels;
   list.forEach(item => {
     const opt = document.createElement("option");
     opt.value = item.id;
@@ -1096,7 +1096,7 @@ function renderSelectedModelInfo() {
 
   const m = (brainZone === "coop"
     ? (coopModels.find(x => x.id === selVal) || coopModels[0])
-    : (availableModels.find(x => x.id === selVal) || coopModels.find(x => x.id === selVal) || availableModels[0]));
+    : (availableModels.find(x => x.id === selVal) || availableModels[0]));
   if (!m || !m.exists) {
     renderStrategyOptions([]);
     renderCoopInlineCard(null);
@@ -1114,8 +1114,8 @@ function renderSelectedModelInfo() {
   renderCoopInlineCard(brainZone === "coop" ? m : null);
   renderAlphaArkInlineCard();
   const coopTag = brainZone === "coop"
-    ? `<span class="info-pill is-amber">联机模式 · 通用 AI</span>`
-    : `<span class="info-pill is-accent">单人模式 · 通用 AI</span>`;
+    ? `<span class="info-pill is-amber">联机模式 · ${m.supports_solo === false ? "联机专用" : "通用 AI"}</span>`
+    : `<span class="info-pill is-accent">单人模式 · ${m.supports_coop === false ? "单人专用" : "通用 AI"}</span>`;
   const met = m.metrics || {};
   const coopMetricLine = "";
   const firstHtml = dm === "assisted" && m.first_choice ? `<div>出现时优先选择 <b>${escHtml(m.first_choice)}</b></div>` : "";
@@ -1142,7 +1142,7 @@ function renderCoopModels() {
   const selBrain = byId("selBrain");
   const curId = (selBrain && selBrain.value === "onnx" && selModel) ? selModel.value : "";
 
-  const list = coopModels.length ? coopModels : availableModels;
+  const list = soloPackage ? availableModels : coopModels;
   if (!list.length) {
     grid.innerHTML = `<div class="coop-empty">暂无通用 AI 模型。请在「模型库」安装或导入模型，再点「选用」。</div>`;
     return;
@@ -1158,7 +1158,7 @@ function renderCoopModels() {
     return `<article class="coop-card${selected ? " is-selected" : ""}" data-model-id="${escHtml(m.id)}">
       <div class="coop-card-head">
         <div class="coop-card-meta">
-          <span class="coop-tier-tag coop-tier-1">单人/联机通用</span>
+          <span class="coop-tier-tag coop-tier-1">${m.supports_solo === false ? "仅联机" : m.supports_coop === false ? "仅单人" : "单人/联机通用"}</span>
           <span class="coop-sub-badge tnum">${escHtml(tagTxt)}</span>
         </div>
         <div class="coop-card-title" title="${escHtml(m.display_name)}">${escHtml(m.display_name)}</div>

@@ -148,3 +148,85 @@ def test_upload_accepts_only_declared_fixed_file_slots():
     with pytest.raises(ModelError, match="中断"):
         with model_upload.receive(io.BytesIO(body[:-1]), len(body), preview=False):
             pytest.fail("truncated upload accepted")
+
+@pytest.mark.parametrize("mode,other", [("coop", "solo"), ("solo", "coop")])
+def test_scope_follows_version_and_rejects_incompatible_saved_selections(tmp_path, mode, other):
+    from types import SimpleNamespace
+    from web_ui import StrongholdWebController
+
+    path = tmp_path / "policy.onnx"
+    path.write_bytes(policy_bytes())
+    app = tmp_path / "app"
+    lib = ModelLibrary(app)
+    lib.import_onnx(path, "team", "1", "专用", mode)
+    assert lib.list()["models"][0]["play_mode"] == mode
+    with pytest.raises(ModelError, match="同一版本"):
+        lib.import_onnx(path, "team", "1", "专用", other)
+    ctrl = StrongholdWebController(app)
+    selected = "models/local_team.onnx"
+    meta = ctrl.get_meta()
+    assert not meta["universal_models"]
+    assert bool(meta["models"]) == (mode == "solo")
+    assert bool(meta["coop_models"]) == (mode == "coop")
+    entry = (meta["models"] or meta["coop_models"])[0]
+    assert entry["supports_solo"] == (mode == "solo")
+    assert entry["supports_coop"] == (mode == "coop")
+    request = {"mode": "auto", "brain": "onnx", "model_path": selected, "play_mode": other}
+    ok, message = ctrl.start_task(request)
+    assert not ok and "仅支持" in message
+    with pytest.raises(ModelError, match="仅支持"):
+        ctrl._resolve_predict_brain(SimpleNamespace(), request)
+    lib.check_play_mode(selected, mode, verify_files=True)
+    with pytest.raises(ModelError, match="仅支持"):
+        lib.check_play_mode(app / selected, other)
+    package = tmp_path / "changed.shmodel"
+    pack_onnx(path, package, "team", "2", play_mode=other)
+    lib.import_package(package)
+    assert lib.list()["models"][0]["play_mode"] == other
+    lib.use("local_team", "1")
+    assert lib.list()["models"][0]["play_mode"] == mode
+    (app / selected).write_bytes(b"changed after installation")
+    with pytest.raises(ModelError, match="更改"):
+        lib.check_play_mode(selected, mode, verify_files=True)
+
+
+def test_single_validation_and_no_caching_on_failure(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    policy = tmp_path / "policy.onnx"
+    policy.write_bytes(policy_bytes())
+    lib = ModelLibrary(tmp_path / "stage")
+    check = Mock(side_effect=ModelError("bad policy"))
+    monkeypatch.setattr(model_adapters, "validate", check)
+    with pytest.raises(ModelError, match="bad policy"):
+        lib.import_onnx(policy, "demo", "1")
+    assert not list(lib.objects.iterdir())
+    assert not lib.models.exists()
+    check.reset_mock()
+    check.side_effect = None
+    check.return_value = None
+    lib.import_onnx(policy, "demo", "1")
+    check.assert_called_once()
+
+def test_cli_preflight_blocks_wrong_mode_modified_payload_and_empty_on_demand(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    import run_live
+
+    lib = ModelLibrary(tmp_path / "app")
+    policy = tmp_path / "policy.onnx"
+    policy.write_bytes(policy_bytes())
+    lib.import_onnx(policy, "team", "1", "专用", "solo")
+    fake = SimpleNamespace(set_play_mode=lambda *_: None, configure_runtime_lock=lambda **k: None,
+                           _get_brain=lambda *a, **k: SimpleNamespace(session=None))
+    monkeypatch.setattr(run_live, "_ROOT", lib.root)
+    monkeypatch.setattr(run_live, "StrongholdAgentController", lambda: fake)
+    monkeypatch.setattr(run_live, "_discover_targets", lambda **k: pytest.fail("device discovery"))
+    choice = "models/local_team.onnx"
+    assert run_live.run_task("auto", model_path=choice, play_mode="coop") == 4
+    assert "仅支持单人" in capsys.readouterr().out
+    (lib.root / choice).write_bytes(b"other")
+    assert run_live.run_task("auto", model_path=choice) == 4
+    assert "已更改" in capsys.readouterr().out
+    (lib.root / "models.on-demand").touch()
+    assert run_live.run_task("auto", model_path="models/missing.onnx", decision_mode="assisted") == 4
+    assert "按需版未加载" in capsys.readouterr().out

@@ -15,6 +15,8 @@ const refreshModelLibrary = (() => {
   const slug = byId("librarySlug");
   const version = byId("libraryVersion");
   const nameField = byId("libraryName");
+  const playMode = byId("libraryMode");
+  const modes = {both: "单人和联机", solo: "仅单人", coop: "仅联机"};
   let selection = null;
   let models = [], filter = "all", timer = null, generation = 0;
 
@@ -40,15 +42,16 @@ const refreshModelLibrary = (() => {
   function busy(value) {
     panel.setAttribute("aria-busy", String(value));
     sync.disabled = openImport.disabled = value;
-    for (const input of importer.querySelectorAll("input, button")) input.disabled = value;
+    for (const input of importer.querySelectorAll("input, select, button")) input.disabled = value;
     confirm.disabled = value || !selection;
     for (const node of rows.querySelectorAll("button")) node.disabled = value;
   }
 
-  function choose(id) {
+  function choose(id, zone) {
     byId("selBrain").value = "onnx";
     syncCustomSelect(byId("selBrain"));
-    setBrainZone(brainZone, id);
+    if (zone === "solo") byId("selBrain").dataset.solo = "onnx";
+    setBrainZone(zone, id);
     onModelChange();
     renderCoopModels();
     byId("utilityDock").close();
@@ -74,6 +77,7 @@ const refreshModelLibrary = (() => {
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
                     upgrade ? installed + " → " + version : (installed || version)];
       if (model.author) info.push("作者 " + model.author);
+      if (model.play_mode && model.play_mode !== "both") info.push(modes[model.play_mode]);
       if (model.facing) info.push("自主朝向");
       if (model.items) info.push("检索采购");
       const signature = model.interface;
@@ -96,8 +100,11 @@ const refreshModelLibrary = (() => {
       }
       if (present) {
         for (const profile of model.profiles || []) {
-          if (!availableModels.some(m => m.id === profile.id)) continue;
-          actions.append(button(profile.label, () => choose(profile.id)));
+          const zone = model.play_mode === "solo" || model.play_mode === "coop" ? model.play_mode : brainZone;
+          const options = zone === "coop" ? coopModels : availableModels;
+          if (!options.some(m => m.id === profile.id)) continue;
+          const label = zone === brainZone ? profile.label : (zone === "coop" ? "联机选用" : "单人选用");
+          actions.append(button(label, () => choose(profile.id, zone)));
         }
       }
       row.append(summary, actions);
@@ -194,15 +201,17 @@ const refreshModelLibrary = (() => {
     busy(true);
     try {
       if (!picked.length) return;
+      if (picked.some(file => !file.size)) throw Error("选择的文件为空，请重新选择。");
       const pack = picked.find(file => file.name.endsWith(".shmodel"));
       if (pack) {
         if (picked.length !== 1) throw Error("一次请选择一个 .shmodel 模型包。");
+        if (pack.size > 513 * 1024 * 1024) throw Error("模型包超过 513 MiB。");
         say("正在读取文件清单和 SHA-256…");
         const info = await sendFiles("preview", { kind: "package" }, [pack]);
         selection = { id: info.id, header: { kind: "package", sha256: info.sha256 }, parts: [pack] };
         preview.append(
           element("strong", info.name + " · " + info.version + (info.author ? " · 作者 " + info.author : "")),
-          element("div", info.description),
+          element("div", (modes[info.play_mode] || modes.both) + " · " + info.description),
           element("div", info.files.join(" · ")),
           element("code", "SHA-256 " + info.sha256)
         );
@@ -213,6 +222,10 @@ const refreshModelLibrary = (() => {
         const stem = policy.name.slice(0, -5);
         const slots = [".onnx", ".facing.npz", ".item.npz"].map(s => picked.find(f => f.name === stem + s));
         const parts = slots.filter(Boolean);
+        if (parts.some(file => file.size > 256 * 1024 * 1024)
+            || parts.reduce((sum, file) => sum + file.size, 0) > 512 * 1024 * 1024) {
+          throw Error("模型单文件上限 256 MiB，合计上限 512 MiB。");
+        }
         if (parts.length !== picked.length || (slots[2] && !slots[1])) {
           throw Error("附属网络须与唯一的 ONNX 同名，采购网络还需要朝向网络。");
         }
@@ -221,6 +234,7 @@ const refreshModelLibrary = (() => {
                          .replace(/^[^a-z0-9]+|_+$/g, "").slice(0, 46);
         nameField.value = stem.slice(0, 80);
         version.value = "1";
+        playMode.value = "both";
         selection = { header: { kind: "onnx", sizes: slots.map(f => f?.size || 0) }, parts };
         preview.textContent = parts.map(f => f.name).join(" · ");
         say("请核对名称、ID 和版本号。同一 ID 的新权重需要使用新版本号。");
@@ -237,6 +251,7 @@ const refreshModelLibrary = (() => {
       header.id = slug.value.trim();
       header.name = nameField.value.trim();
       header.version = version.value.trim();
+      header.play_mode = playMode.value;
       if (!/^[a-z0-9][a-z0-9_-]{0,45}$/.test(header.id)) {
         say("请输入模型 ID，首位为小写字母或数字，可使用下划线和连字符。", true);
         slug.focus();

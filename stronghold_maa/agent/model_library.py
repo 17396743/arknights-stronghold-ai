@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import model_adapters, model_catalog as catalog
+from . import model_catalog as catalog
 from .model_catalog import parse_catalog, require
 from .model_packages import read_package, stage_onnx
 from .model_registry import package_profiles
@@ -44,7 +44,7 @@ class ModelLibrary(ModelStore):
             for key, previous in old["models"].items():
                 item = doc["models"].get(key)
                 if item and previous["version"] == item["version"]:
-                    require(previous["files"] == item["files"], "同一版本的内容发生变化，已保留原目录")
+                    require(catalog.same_version_data(previous, item), "同一版本的内容发生变化，已保留原目录")
         with db:
             db.execute("INSERT OR REPLACE INTO catalog VALUES(1,?)", (raw,))
         return doc
@@ -81,6 +81,7 @@ class ModelLibrary(ModelStore):
                     "profiles": package_profiles(key, item["adapter"]),
                     "interface": active.get(key, {}).get("interface") if present else None,
                     "author": item.get("author", ""),
+                    "play_mode": (active.get(key) or item).get("play_mode", "both"),
                     "facing": key + ".facing.npz" in (active.get(key) or item)["files"],
                     "items": key + ".item.npz" in (active.get(key) or item)["files"],
                 })
@@ -135,17 +136,13 @@ class ModelLibrary(ModelStore):
             return f"{item['name']} 文件与推理接口校验通过"
 
     def _import(self, db, folder, key, item):
-        self.check_target(db, key, item)
-        model_adapters.validate(folder, key, item)
-        for name, sha in item["files"].items():
-            (folder / name).replace(self.objects / sha)
-        self.activate(db, key, item)
+        self.activate(db, key, item, source=folder)
         return f"已导入 {key} {item['version']}"
 
-    def import_onnx(self, path: Path, slug: str, version: str, name: str = ""):
+    def import_onnx(self, path: Path, slug: str, version: str, name: str = "", play_mode: str = "both"):
         with self.writing() as db, tempfile.TemporaryDirectory(dir=self.home) as tmp:
             folder = Path(tmp)
-            key, item = stage_onnx(folder, path, slug, version, name)
+            key, item = stage_onnx(folder, path, slug, version, name, play_mode=play_mode)
             return self._import(db, folder, key, item)
 
     def import_package(self, path: Path, expected: str = ""):

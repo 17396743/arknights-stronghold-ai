@@ -12,6 +12,7 @@ import zipfile
 from .model_registry import reserved_onnx_name
 
 GAME = "2.8.01"
+PLAY_MODES = ("both", "solo", "coop")
 REPOSITORY = "bluenight258/arknights-stronghold-models"
 CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/catalog.json"
 BOOTSTRAP_SHA256 = "6882a8df7bce33f81f0c083b4bb196a605d69bc658cb8c83016881d952f53ffd"
@@ -62,6 +63,11 @@ def _safe_path(name: str) -> bool:
         for part in name.split("/")))
 
 
+def same_version_data(a: dict, b: dict) -> bool:
+    return (a["files"] == b["files"] and a["adapter"] == b["adapter"]
+            and a.get("play_mode", "both") == b.get("play_mode", "both"))
+
+
 def check_model(key: str, item: dict) -> None:
     require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key) and _safe_path(key))
     require(isinstance(item["version"], str) and _VERSION.fullmatch(item["version"]),
@@ -73,12 +79,14 @@ def check_model(key: str, item: dict) -> None:
     require(len(set(map(str.lower, files))) == len(files))
     for name, sha in files.items():
         require(_safe_path(name) and _HASH.fullmatch(sha), "模型路径或摘要无效")
+    require(item.get("play_mode", "both") in PLAY_MODES, "模型适用玩法无效")
     if item["adapter"] == "onnx":
         require(not reserved_onnx_name(key), "ONNX ID 不能包含原生引擎保留名称")
         require(key + ".onnx" in files and set(files) <= {
             key + ".onnx", key + ".facing.npz", key + ".item.npz"})
         require(key + ".item.npz" not in files or key + ".facing.npz" in files)
         return
+    require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
     require(item["adapter"] == "alphaark" and key in RUNNERS, "此版本不支持该模型适配器")
     require(key + "/manifest.json" in files)
     engines = {key + "/alphaark_cpu.exe"}

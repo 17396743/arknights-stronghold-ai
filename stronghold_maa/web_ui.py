@@ -2065,7 +2065,8 @@ class StrongholdWebController:
                     if meta["kind"] == "package":
                         message = self.library.import_package(path, meta["sha256"])
                     else:
-                        message = self.library.import_onnx(path, meta["id"], meta["version"], meta["name"])
+                        message = self.library.import_onnx(
+                            path, meta["id"], meta["version"], meta["name"], meta.get("play_mode", "both"))
                 elif action == "sync":
                     message = self.library.sync()
                 elif action == "install":
@@ -2090,7 +2091,10 @@ class StrongholdWebController:
         return True, "已开始模型库任务"
 
     def list_available_models(self) -> list[dict[str, Any]]:
-        """返回单人/联机通用的最新 AI 模型表（原版 AlphaArk、血狼多策略、三款最新通用 tiny3；旧专精与旧通才不展示但保留磁盘权重）。"""
+        return self._models_for_mode("solo")
+
+    def _models_for_mode(self, mode: str) -> list[dict[str, Any]]:
+        """Legacy bundled policies are universal. Imported profiles can opt into one mode."""
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
@@ -2105,15 +2109,18 @@ class StrongholdWebController:
                 # Keep the bundled list available even on a damaged library database.
                 registered = {}
             for fname in dict.fromkeys([*UNIVERSAL_ONNX_FILENAMES, *registered]):
+                scope = registered.get(fname, {}).get("play_mode", "both")
+                if scope not in (mode, "both"):
+                    continue
                 fp = models_dir / fname
                 if not fp.is_file():
                     continue
                 info = self.inspect_model(fp)
                 if fname in registered and fname not in UNIVERSAL_ONNX_FILENAMES:
                     info.update(display_name=registered[fname]["name"], desc=registered[fname]["description"])
-                info["category"] = "universal"
-                info["supports_solo"] = True
-                info["supports_coop"] = True
+                info["category"] = "universal" if scope == "both" else scope
+                info["supports_solo"] = scope != "coop"
+                info["supports_coop"] = scope != "solo"
                 info["coop_fallback_ids"] = list(COOP_ONNX_DEFAULT_FALLBACKS)
                 order = MODEL_DISPLAY_CATALOG.get(fname, (fp.stem, "", 50, ()))[2]
                 items.append((order, info))
@@ -2121,8 +2128,7 @@ class StrongholdWebController:
         return [info for _, info in items]
 
     def list_coop_models(self) -> list[dict[str, Any]]:
-        """联机模式共享最新通用 AI 模型表（旧 models/coop/*_v7_sb.onnx 不再展示，磁盘权重保留）。"""
-        return [dict(item) for item in self.list_available_models()]
+        return self._models_for_mode("coop")
 
     def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
@@ -2244,7 +2250,7 @@ class StrongholdWebController:
             "model": default_model,
             "models": models,
             "coop_models": coop_models,
-            "universal_models": True,
+            "universal_models": [m["id"] for m in models] == [m["id"] for m in coop_models],
             "models_on_demand": (self.root_dir / "models.on-demand").is_file(),
             "default_coop_fallbacks": {
                 **{key: list(default_coop_fallbacks_for_model(key)) for key in UNIVERSAL_ALPHAARK_IDS},
@@ -2790,7 +2796,7 @@ class StrongholdWebController:
                 if not model_sel:
                     avail = [
                         m
-                        for m in self.list_available_models()
+                        for m in (self.list_coop_models() if play_mode == PLAY_MODE_COOP else self.list_available_models())
                         if m.get("exists") and int(m.get("obs_dim") or 0) > 0
                     ]
                     v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
@@ -2808,6 +2814,10 @@ class StrongholdWebController:
                     if not resolved_rel and mode != "check" and payload.get("model_path") and selected_mode == MODEL:
                         return False, "未找到选定的 ONNX 模型，请重新扫描。AI 原始决策不会改用其他模型"
                     model_sel = resolved_rel or "models/best.onnx"
+                    try:
+                        self.library.check_play_mode(model_sel, play_mode)
+                    except ModelError as exc:
+                        return False, str(exc)
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
             selectable = brain == "onnx" and model_sel not in NATIVE_IDS
@@ -4542,7 +4552,8 @@ class StrongholdWebController:
         if selected is None and self.model_path.is_file() and self.model_path.name != "best.onnx":
             selected = self.model_path
         if selected is None:
-            avail = [m for m in self.list_available_models() if m.get("exists") and int(m.get("obs_dim") or 0) > 0]
+            entries = self.list_coop_models() if eff_play_mode == PLAY_MODE_COOP else self.list_available_models()
+            avail = [m for m in entries if m.get("exists") and int(m.get("obs_dim") or 0) > 0]
             v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
             if v7_avail:
                 selected = self.root_dir / str(v7_avail[0]["id"])
@@ -4552,6 +4563,7 @@ class StrongholdWebController:
                 selected = self.model_path
 
         if selected is not None and selected.is_file():
+            self.library.check_play_mode(selected, eff_play_mode)
             if eff_diff:
                 brain = ctrl._get_brain("onnx", str(selected), decision_mode=selected_mode, difficulty_mode=eff_diff)
             else:

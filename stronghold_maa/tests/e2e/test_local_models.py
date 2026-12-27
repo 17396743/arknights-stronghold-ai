@@ -96,3 +96,33 @@ def test_raw_onnx_and_package_import_preview_selection_and_rollback(workbench, t
     page.wait_for("!byId('utilityDock').open")
     assert page.eval_js("byId('selModel').value") == "models/local_test.onnx"
     assert not controller._proc
+
+def test_importing_coop_only_never_selects_it_for_solo(workbench):
+    page, controller = workbench
+    assert page.click(".library-open")
+    page.wait_for("byId('libraryNotice').textContent.length > 0")
+    assert page.click("#libraryImport")
+    _select(page, "duo.onnx", policy_bytes())
+    assert page.set_value("#libraryMode", "coop")
+    assert page.click("#libraryConfirm")
+    page.wait_for("byId('libraryRows').textContent.includes('联机选用')", timeout_sec=20)
+    assert page.eval_js("brainZone === 'solo' && !byId('selModel').value")
+    assert page.click("[data-model-id='local_duo'] button:last-child")
+    page.wait_for("brainZone === 'coop' && !byId('utilityDock').open")
+    assert page.eval_js("byId('selModel').value") == "models/local_duo.onnx"
+    assert page.click("#btnZoneSolo")
+    page.wait_for("brainZone === 'solo' && !byId('selModel').value")
+    assert controller.list_available_models() == []
+    assert not controller._proc
+
+def test_empty_on_demand_workbench_routes_ai_start_to_library(workbench, monkeypatch):
+    page, controller = workbench
+    (controller.root_dir / "models.on-demand").touch()
+    requests = []
+    monkeypatch.setattr(controller, "start_task", lambda payload: (requests.append(payload) or False, "unexpected"))
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && document.body.classList.contains('models-on-demand')")
+    page.eval_js("currentMode = 'auto', byId('selBrain').value = 'onnx', syncControls()")
+    assert page.click("#btnStart")
+    page.wait_for("byId('utilityDock').open && activeDockTab === 'model'")
+    assert not requests

@@ -38,12 +38,12 @@ def _local_item(key: str, item: dict) -> None:
 
 
 def stage_onnx(folder: Path, path: Path, slug: str, version: str, name: str = "",
-               description: str = "", author: str = "") -> tuple[str, dict]:
+               description: str = "", author: str = "", play_mode: str = "both") -> tuple[str, dict]:
     """Take an isolated snapshot of just the main policy and named sidecars."""
     require(path.suffix == ".onnx", "请选择 .onnx 文件")
     key = _local_key(slug)
     item = dict(name=name or slug, description=description or "本地导入 · 通用 ONNX",
-                author=author, version=version, adapter="onnx", files={})
+                author=author, version=version, adapter="onnx", play_mode=play_mode, files={})
     total = 0
     for suffix in SUFFIXES:
         source = path.with_suffix(suffix)
@@ -70,12 +70,12 @@ def _entry(name: str) -> zipfile.ZipInfo:
 
 
 def pack_onnx(path: Path, output: Path, slug: str, version: str, name: str = "",
-              description: str = "", author: str = "") -> str:
+              description: str = "", author: str = "", play_mode: str = "both") -> str:
     """Never include source paths, extra files or training checkpoints."""
     require(output.suffix == ".shmodel" and not output.exists(), "请指定尚不存在的 .shmodel 文件")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        key, item = stage_onnx(folder, path, slug, version, name, description, author)
+        key, item = stage_onnx(folder, path, slug, version, name, description, author, play_mode)
         model_adapters.validate(folder, key, item)
         files = {"model" + filename[len(key):]: sha for filename, sha in item["files"].items()}
         manifest = dict(item, schema=1, game=GAME, id=slug, files=files)
@@ -118,7 +118,7 @@ def _contents(archive: zipfile.ZipFile) -> tuple[str, dict]:
             total += entry.file_size
             require(0 < entry.file_size <= MAX_PART and total <= MAX_MODEL, "模型文件为空或过大")
     manifest = json.loads(archive.read("model.json").decode("utf-8"), object_pairs_hook=_unique)
-    require(isinstance(manifest, dict) and set(manifest) == _FIELDS
+    require(isinstance(manifest, dict) and set(manifest) - {"play_mode"} == _FIELDS
             and type(manifest["schema"]) is int and manifest["schema"] == 1
             and manifest["game"] == GAME and manifest["adapter"] == "onnx",
             "模型包协议、游戏版本或适配器不兼容")
@@ -127,6 +127,7 @@ def _contents(archive: zipfile.ZipFile) -> tuple[str, dict]:
     require(isinstance(files, dict) and set(files) == names - {"model.json"}
             and all(isinstance(sha, str) for sha in files.values()), "清单与包内文件不符")
     item = {k: manifest[k] for k in ("adapter", "name", "version", "description", "author")}
+    item["play_mode"] = manifest.get("play_mode", "both")
     item["files"] = {key + entry[5:]: sha for entry, sha in files.items()}
     _local_item(key, item)
     return key, item

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "stronghold_rl_ai"))
 sys.path.insert(0, str(ROOT))
 
+from agent.model_catalog import PLAY_MODES  # noqa: E402
 from agent.model_library import ModelLibrary  # noqa: E402
 from agent.model_packages import check_package, pack_onnx  # noqa: E402
 
@@ -34,7 +35,8 @@ def selfcheck(library: ModelLibrary) -> str:
     managed = [row for row in entries if row["versions"]]
     for row in managed:
         print(library.verify(row["id"]))
-    available = {item["id"] for item in StrongholdWebController(library.root).list_available_models()}
+    ctrl = StrongholdWebController(library.root)
+    available = {item["id"] for item in ctrl.list_available_models() + ctrl.list_coop_models()}
     for row in managed:
         for profile in row["profiles"]:
             if profile["id"] not in available:
@@ -64,6 +66,7 @@ def main():
         sub.add_argument("--id", required=True)
         sub.add_argument("--version", required=True)
         sub.add_argument("--name", default="")
+        sub.add_argument("--play-mode", choices=PLAY_MODES, default="both", help="both 通用，solo 单人，coop 联机")
     pack.add_argument("output", type=Path)
     pack.add_argument("--description", default="")
     pack.add_argument("--author", default="")
@@ -89,14 +92,14 @@ def main():
             print(library.verify(args.id))
         elif args.action == "pack-onnx":
             checksum = pack_onnx(args.path, args.output, args.id, args.version, args.name,
-                                 args.description, args.author)
+                                 args.description, args.author, args.play_mode)
             print(f"{checksum}  {args.output.name}")
         elif args.action == "check-package":
             print(json.dumps(check_package(args.path, args.sha256), ensure_ascii=False, indent=2))
         elif args.action == "import-package":
             print(library.import_package(args.path, args.sha256))
         else:
-            print(library.import_onnx(args.path, args.id, args.version, args.name))
+            print(library.import_onnx(args.path, args.id, args.version, args.name, args.play_mode))
     except (ValueError, OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
         parser.exit(1, f"模型库操作失败 · {exc}\n")
 

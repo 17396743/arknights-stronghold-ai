@@ -10,7 +10,7 @@ import stat
 import tempfile
 
 from . import model_adapters
-from .model_catalog import ModelError, check_model, digest, parse_catalog, require
+from .model_catalog import ModelError, check_model, digest, parse_catalog, require, same_version_data
 from .runtime import LockBusy, debug_dir, file_lock
 
 
@@ -133,6 +133,34 @@ class ModelStore:
             return {key + ".onnx": item for key, item in self.active(db).items()
                     if item["adapter"] == "onnx"}
 
+    def check_play_mode(self, path: str | Path, mode: str, *, verify_files: bool = False):
+        """Apply mode restrictions to registered ONNX files, including saved selections."""
+        model = Path(path)
+        if model.suffix.lower() != ".onnx" or not self.db.is_file():
+            return
+        if not model.is_absolute():
+            model = self.root / model
+        if model.parent.resolve() != self.models.resolve():
+            return
+        key = model.stem.lower()
+        try:
+            with self.connect() as db:
+                row = db.execute("SELECT body FROM versions JOIN active USING(id,version) WHERE id=?",
+                                 (key,)).fetchone()
+            item = _manifest(key, row[0]) if row else None
+        except (sqlite3.Error, OSError, KeyError, TypeError, ValueError) as exc:
+            raise ModelError("无法读取本机模型登记信息，请检查模型库") from exc
+        if item and item["adapter"] == "onnx":
+            if item.get("play_mode", "both") not in ("both", mode):
+                supported = "单人" if item["play_mode"] == "solo" else "联机"
+                raise ModelError(f"{item['name']} 仅支持{supported}模式，请切换玩法或选择其他模型")
+            if verify_files:
+                try:
+                    matches = _matches(self.models, key, item)
+                except OSError as exc:
+                    raise ModelError("无法读取模型文件，请检查目录权限") from exc
+                require(matches, "模型文件缺失或已更改，请先在模型库校验")
+
     def protected(self, key):
         return (self.root / "alphaark.only").exists() and key != "alphaark"
 
@@ -190,7 +218,7 @@ class ModelStore:
         check_model(key, item)
         require(not self.protected(key), "此精简版只支持原版 AlphaArk")
         past = self.versions(db, key).get(item["version"])
-        require(not past or past["files"] == item["files"], "同一版本的内容发生变化，请使用新版本号")
+        require(not past or same_version_data(past, item), "同一版本的内容发生变化，请使用新版本号")
         current = self.active(db).get(key)
         if self.exists(key, item):
             require(_matches(self.models, key, current or item),
@@ -224,7 +252,7 @@ class ModelStore:
             with self.writing():
                 pass
 
-    def activate(self, db, key, item):
+    def activate(self, db, key, item, *, source: Path | None = None):
         self.check_target(db, key, item)
         new = self.swap / "new"
         self.swap.mkdir()
@@ -232,13 +260,19 @@ class ModelStore:
         try:
             new.mkdir()
             for name, sha in item["files"].items():
-                require(self.cached(sha), f"缓存缺失或损坏，请重新安装 {key}")
+                src = source / name if source else self.objects / sha
+                require(_plain(src) and src.is_file(), f"缓存缺失或损坏，请重新安装 {key}")
                 target = new / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # Training/export scripts can edit legacy paths in place. Keep
                 # mutable working files independent from other models and rollback.
-                shutil.copyfile(self.objects / sha, target)
+                shutil.copyfile(src, target)
+                require(digest(target) == sha, f"模型文件损坏，请重新安装 {key}")
             item = _validated(new, key, item)
+            if source:
+                # Cache a trusted local snapshot only after the whole package passed.
+                for name, sha in item["files"].items():
+                    (source / name).replace(self.objects / sha)
             with self._live_guard():
                 self.models.mkdir(exist_ok=True)
                 self.check_target(db, key, item)

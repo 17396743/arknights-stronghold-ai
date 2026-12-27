@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from .model_catalog import MAX_MODEL, MAX_PART, ModelError, require
+from .model_catalog import MAX_MODEL, MAX_PART, PLAY_MODES, ModelError, require
 from .model_packages import MAX_ARCHIVE, SUFFIXES, read_package
 
 MAX_HEADER = 4096
@@ -51,7 +51,8 @@ def receive(stream, length: int, *, preview: bool):
             return
 
         require(not preview and header.get("kind") == "onnx"
-                and set(header) == {"kind", "id", "version", "name", "sizes"}
+                and set(header) - {"play_mode"} == {"kind", "id", "version", "name", "sizes"}
+                and header.get("play_mode", "both") in PLAY_MODES
                 and all(isinstance(header[k], str) for k in ("id", "version", "name")),
                 "请选择 ONNX 和同名配套网络，或单个 .shmodel 模型包")
         sizes = header["sizes"]
@@ -68,4 +69,5 @@ def receive(stream, length: int, *, preview: bool):
 def preview_package(path: Path) -> dict:
     key, item, sha = read_package(path)
     return {"id": key, "sha256": sha, "name": item["name"], "version": item["version"],
-            "description": item["description"], "author": item["author"], "files": list(item["files"])}
+            "description": item["description"], "author": item["author"], "files": list(item["files"]),
+            "play_mode": item["play_mode"]}

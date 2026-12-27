@@ -1367,8 +1367,7 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         txt = _replace_once(
             txt,
             '''    def list_coop_models(self) -> list[dict[str, Any]]:
-        """联机模式共享最新通用 AI 模型表（旧 models/coop/*_v7_sb.onnx 不再展示，磁盘权重保留）。"""
-        return [dict(item) for item in self.list_available_models()]''',
+        return self._models_for_mode("coop")''',
             '''    def list_coop_models(self) -> list[dict[str, Any]]:
         """单人便携版不启用联机模型目录，固定返回空列表。"""
         return []''',

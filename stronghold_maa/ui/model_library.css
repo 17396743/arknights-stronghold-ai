@@ -48,18 +48,18 @@
   background: var(--well); font-size: 13px; line-height: 1.6; color: var(--ink-sub);
 }
 #modelLibrary [hidden] { display: none; }
-.library-import input {
+.library-import input, #libraryMode {
   color: var(--ink); background: var(--surface-2); border: 1px solid var(--line-hi);
   border-radius: 6px; padding: 8px; width: 100%; min-width: 0; box-sizing: border-box;
   display: block; font-size: 13px; margin-top: 4px;
 }
-.library-import input:focus { outline: 1px solid var(--accent); }
+.library-import input:focus, #libraryMode:focus { outline: 1px solid var(--accent); }
 #libraryFile { margin: 10px 0; }
 #libraryFile::file-selector-button {
   background: var(--surface-3); color: var(--ink); border: 1px solid var(--line-hi);
   padding: 5px 12px; margin-right: 10px; cursor: pointer; border-radius: 4px;
 }
-#libraryFields { display: grid; grid-template-columns: 2fr 2fr 1fr; gap: 10px; margin-bottom: 10px; }
+#libraryFields { display: grid; grid-template-columns: 2fr 2fr 1fr minmax(130px, 1.25fr); gap: 10px; margin-bottom: 10px; }
 #libraryFields label { min-width: 0; }
 #libraryPreview, #libraryTarget { overflow-wrap: anywhere; }
 #libraryPreview strong { color: var(--ink); }
