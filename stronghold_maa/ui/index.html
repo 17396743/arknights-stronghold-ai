@@ -385,7 +385,28 @@
               <b class="panel-head-title">模型下载与版本管理</b>
               <div class="library-count" id="libraryCount"></div>
             </div>
-            <button class="btn btn-sm btn-primary" type="button" id="librarySync">检查更新</button>
+            <div class="library-actions">
+              <button class="btn btn-sm" type="button" id="libraryImport" aria-expanded="false">本地导入</button>
+              <button class="btn btn-sm btn-primary" type="button" id="librarySync">检查更新</button>
+            </div>
+          </div>
+          <div class="library-import" id="libraryImportPanel" hidden>
+            <label for="libraryFile">选择一个 .shmodel 模型包，或一个 ONNX 和同名的 .facing.npz、.item.npz 配套文件。</label>
+            <input type="file" id="libraryFile" accept=".shmodel,.onnx,.npz" multiple />
+            <div id="libraryFields" hidden>
+              <label>显示名称<input id="libraryName" maxlength="80" autocomplete="off" /></label>
+              <label>模型 ID<input id="librarySlug" maxlength="46" placeholder="小写英文、数字、_ 或 -" autocomplete="off" /></label>
+              <label>版本号<input id="libraryVersion" maxlength="64" value="1" autocomplete="off" /></label>
+            </div>
+            <div id="libraryPreview" aria-live="polite"></div>
+            <div id="libraryTarget"></div>
+            <div class="library-bar">
+              <small>仅在本机处理。导入会运行一次推理检查，请确认来源可信。</small>
+              <div class="library-actions">
+                <button type="button" class="btn btn-sm" id="libraryCancel">取消</button>
+                <button type="button" class="btn btn-sm btn-primary" id="libraryConfirm" disabled>确认导入</button>
+              </div>
+            </div>
           </div>
           <div class="library-tools" id="libraryTools" hidden>
             <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
@@ -398,7 +419,7 @@
           <div id="libraryNotice" role="status" aria-live="polite"></div>
           <div id="libraryRows"></div>
           <details class="library-help">
-            <summary>离线安装和本地 ONNX 导入</summary>
+            <summary>离线安装和命令行导入</summary>
             <p>在源码根目录运行以下命令。离线目录需包含同一版的 catalog.json 和配套 ZIP。仅导入来源可信、符合卫戍接口的 ONNX。</p>
             <code>python stronghold_maa/model_library.py install alphaark --from-dir D:\StrongholdModels</code>
             <code>python stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1</code>

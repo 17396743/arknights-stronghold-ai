@@ -6,6 +6,16 @@ const refreshModelLibrary = (() => {
   const search = byId("librarySearch");
   const filters = byId("libraryFilters");
   const sync = byId("librarySync");
+  const openImport = byId("libraryImport");
+  const importer = byId("libraryImportPanel");
+  const files = byId("libraryFile");
+  const preview = byId("libraryPreview");
+  const fields = byId("libraryFields");
+  const confirm = byId("libraryConfirm");
+  const slug = byId("librarySlug");
+  const version = byId("libraryVersion");
+  const nameField = byId("libraryName");
+  let selection = null;
   let models = [], filter = "all", timer = null, generation = 0;
 
   function element(tag, text, cls) {
@@ -29,7 +39,9 @@ const refreshModelLibrary = (() => {
 
   function busy(value) {
     panel.setAttribute("aria-busy", String(value));
-    sync.disabled = value;
+    sync.disabled = openImport.disabled = value;
+    for (const input of importer.querySelectorAll("input, button")) input.disabled = value;
+    confirm.disabled = value || !selection;
     for (const node of rows.querySelectorAll("button")) node.disabled = value;
   }
 
@@ -50,7 +62,7 @@ const refreshModelLibrary = (() => {
       const {id, name, description, adapter, installed, published, version, present} = model;
       const upgrade = published && installed && installed !== version;
       if (filter === "local" && !present || filter === "updates" && !upgrade) continue;
-      if (![name, description, adapter, id].join(" ").toLowerCase().includes(term)) continue;
+      if (![name, description, adapter, id, model.author].join(" ").toLowerCase().includes(term)) continue;
       const row = element("article", "", "library-row");
       row.dataset.modelId = id;
       const summary = element("div", "", "library-text");
@@ -61,6 +73,9 @@ const refreshModelLibrary = (() => {
       const amount = size > 100000 ? (size / 1e6).toFixed(1) + " MB" : Math.ceil(size / 1000) + " KB";
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
                     upgrade ? installed + " → " + version : (installed || version)];
+      if (model.author) info.push("作者 " + model.author);
+      if (model.facing) info.push("自主朝向");
+      if (model.items) info.push("检索采购");
       const signature = model.interface;
       if (installed && signature) {
         info.push(`${signature.encoder} · ${signature.obs_dim} 维 / ${signature.num_actions} 动作`);
@@ -111,6 +126,9 @@ const refreshModelLibrary = (() => {
       if (afterChange && !state.failed) await loadMeta();
       if (token !== generation) return;
       models = state.models || [];
+      openImport.hidden = state.allow_import === false;
+      if (openImport.hidden) setImportOpen(false);
+      updateTarget();
       byId("libraryTools").hidden = !models.length;
       byId("libraryCount").textContent = models.length
         ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包  ·  游戏 2.8.01"
@@ -137,6 +155,114 @@ const refreshModelLibrary = (() => {
     } catch (err) { busy(false); say(err.message, true); }
   }
 
+  function setImportOpen(open) {
+    openImport.setAttribute("aria-expanded", String(open));
+    importer.hidden = !open;
+    fields.hidden = true;
+    files.value = "";
+    selection = null;
+    preview.replaceChildren();
+    updateTarget();
+    confirm.disabled = true;
+    if (open) files.focus();
+  }
+
+  function updateTarget() {
+    const id = selection?.id || "local_" + slug.value.trim();
+    const current = models.find(m => m.id === id)?.installed;
+    byId("libraryTarget").textContent = !selection ? "" : (current
+      ? id + " 当前版本为 " + current + "。导入新版本后仍可切回。"
+      : "安装为 " + id);
+  }
+
+  async function sendFiles(action, header, parts) {
+    // Fixed slots and local file contents only. No filesystem paths or remote uploads.
+    const body = new Blob([JSON.stringify(header) + "\n", ...parts],
+                          { type: "application/x-stronghold-model" });
+    const response = await fetch("/api/model-library/" + action, { method: "POST", body });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || result.message || "无法导入模型");
+    return result;
+  }
+
+  async function previewFiles() {
+    const picked = Array.from(files.files);
+    preview.replaceChildren();
+    selection = null;
+    fields.hidden = true;
+    updateTarget();
+    busy(true);
+    try {
+      if (!picked.length) return;
+      const pack = picked.find(file => file.name.endsWith(".shmodel"));
+      if (pack) {
+        if (picked.length !== 1) throw Error("一次请选择一个 .shmodel 模型包。");
+        say("正在读取文件清单和 SHA-256…");
+        const info = await sendFiles("preview", { kind: "package" }, [pack]);
+        selection = { id: info.id, header: { kind: "package", sha256: info.sha256 }, parts: [pack] };
+        preview.append(
+          element("strong", info.name + " · " + info.version + (info.author ? " · 作者 " + info.author : "")),
+          element("div", info.description),
+          element("div", info.files.join(" · ")),
+          element("code", "SHA-256 " + info.sha256)
+        );
+        say("已读取清单，请与作者提供的摘要核对。确认导入后将校验文件并试运行。");
+      } else {
+        const policy = picked.find(file => file.name.endsWith(".onnx"));
+        if (!policy) throw Error("请选择 ONNX 主模型或 .shmodel 模型包。");
+        const stem = policy.name.slice(0, -5);
+        const slots = [".onnx", ".facing.npz", ".item.npz"].map(s => picked.find(f => f.name === stem + s));
+        const parts = slots.filter(Boolean);
+        if (parts.length !== picked.length || (slots[2] && !slots[1])) {
+          throw Error("附属网络须与唯一的 ONNX 同名，采购网络还需要朝向网络。");
+        }
+        fields.hidden = false;
+        slug.value = stem.toLowerCase().replace(/^local_/, "").replace(/[^a-z0-9_-]+/g, "_")
+                         .replace(/^[^a-z0-9]+|_+$/g, "").slice(0, 46);
+        nameField.value = stem.slice(0, 80);
+        version.value = "1";
+        selection = { header: { kind: "onnx", sizes: slots.map(f => f?.size || 0) }, parts };
+        preview.textContent = parts.map(f => f.name).join(" · ");
+        say("请核对名称、ID 和版本号。同一 ID 的新权重需要使用新版本号。");
+      }
+      updateTarget();
+    } catch (err) { say(err.message, true); }
+    finally { busy(false); }
+  }
+
+  async function importFiles() {
+    if (!selection) return;
+    const header = { ...selection.header };
+    if (header.kind === "onnx") {
+      header.id = slug.value.trim();
+      header.name = nameField.value.trim();
+      header.version = version.value.trim();
+      if (!/^[a-z0-9][a-z0-9_-]{0,45}$/.test(header.id)) {
+        say("请输入模型 ID，首位为小写字母或数字，可使用下划线和连字符。", true);
+        slug.focus();
+        return;
+      }
+      if (!header.version) { say("请填写版本号。", true); version.focus(); return; }
+    }
+    const id = selection.id || "local_" + header.id;
+    ++generation;
+    clearTimeout(timer);
+    busy(true);
+    say("正在本机校验文件并检查推理接口…");
+    try {
+      await sendFiles("import", header, selection.parts);
+      setImportOpen(false);
+      search.value = id;
+      filters.querySelector('[data-filter="all"]').click();
+      await refresh(true);
+    } catch (err) { busy(false); say(err.message, true); }
+  }
+
+  openImport.onclick = () => setImportOpen(importer.hidden);
+  byId("libraryCancel").onclick = () => setImportOpen(false);
+  files.onchange = previewFiles;
+  slug.oninput = updateTarget;
+  confirm.onclick = importFiles;
   sync.onclick = () => submit("sync");
   search.oninput = render;
   filters.onclick = event => {

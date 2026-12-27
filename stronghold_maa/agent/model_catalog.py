@@ -11,6 +11,7 @@ import zipfile
 
 from .model_registry import reserved_onnx_name
 
+GAME = "2.8.01"
 REPOSITORY = "bluenight258/arknights-stronghold-models"
 CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/catalog.json"
 BOOTSTRAP_SHA256 = "6882a8df7bce33f81f0c083b4bb196a605d69bc658cb8c83016881d952f53ffd"
@@ -63,7 +64,8 @@ def _safe_path(name: str) -> bool:
 
 def check_model(key: str, item: dict) -> None:
     require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key) and _safe_path(key))
-    require(_VERSION.fullmatch(item["version"]))
+    require(isinstance(item["version"], str) and _VERSION.fullmatch(item["version"]),
+            "版本号只可使用英文、数字、点、下划线和连字符，首位为字母或数字，最多 64 位")
     require(all(isinstance(item[k], str) and 0 < len(item[k]) <= n
                 for k, n in (("name", 80), ("description", 400))))
     files = item["files"]
@@ -93,7 +95,7 @@ def parse_catalog(raw: bytes) -> dict:
     try:
         require(len(raw) <= MAX_CATALOG)
         doc = json.loads(raw)
-        require(doc["schema"] == 1 and doc["game"] == "2.8.01", "模型目录与当前程序不兼容")
+        require(doc["schema"] == 1 and doc["game"] == GAME, "模型目录与当前程序不兼容")
         require(type(doc["sequence"]) is int and doc["sequence"] > 0)
         require(0 < len(doc["parts"]) <= 512 and 0 < len(doc["models"]) <= 512)
         sizes = {}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import zipfile
 
 from .model_catalog import ModelError, require
 
@@ -30,6 +31,16 @@ def _native(root: Path, key: str, files: dict) -> None:
         check(root=directory, force=True)
 
 
+def _check_sidecar(path: Path):
+    # Bound the nested NumPy archive before the existing allow_pickle=False readers.
+    with zipfile.ZipFile(path) as zf:
+        entries = zf.infolist()
+        require(0 < len(entries) <= 128 and len(entries) == len(set(zf.namelist()))
+                and all(e.filename.endswith(".npy") and not e.flag_bits & 1 for e in entries)
+                and sum(e.file_size for e in entries) <= 32 * 1024 * 1024,
+                "附属网络内容或解压大小异常")
+
+
 def _onnx(root: Path, key: str, files: dict) -> dict:
     import onnxruntime as ort
     from .onnx_adapter import PolicySession
@@ -45,11 +56,13 @@ def _onnx(root: Path, key: str, files: dict) -> dict:
     if facing.name in files:
         from facing_policy import FacingPolicy
         require(signature["num_actions"] == 56, "自主朝向需要逐格选位模型")
+        _check_sidecar(facing)
         FacingPolicy.load(facing, base_path=path)
     item = path.with_suffix(".item.npz")
     if item.name in files:
         from item_head import ItemHead
         require(signature["obs_dim"] == 2119, "检索采购需要 V8 模型")
+        _check_sidecar(item)
         ItemHead.load(item, base_path=path, facing_path=facing)
     return signature
 

@@ -14,6 +14,17 @@
 
 如果原来已有同版本文件，点 **核验并登记** 可保留原件并建立本机记录。文件有差异、缺失，或模型目录中混入额外文件时拒绝替换。请先备份并把该模型完整移至其他目录，或直接在一份新的源码目录试用。原有手工安装的模型仍可按原方式使用。
 
+## 本地导入
+
+打开 **模型库 → 本地导入**，选择以下任意一种文件。
+
+- 选择单个 `.shmodel` 包。预览会显示名称、作者自述、版本、文件和整包 SHA-256。与作者通过可信途径提供的摘要核对后，再按 **确认导入**。
+- 选择一个 `.onnx`，需要配套网络时同时选中同名 `.facing.npz` 和 `.item.npz`。检查 ID 和版本号。只选主模型会按不带附属网络的版本安装。
+
+文件经本机回环连接交给本地服务处理，无需 GitHub 账号，不会上传到公开库。确认后会用 CPU 试运行模型。文件摘要有助于发现损坏或变动，作者字段由打包者填写，两者都无法证明来源可信。不要导入来历不明的文件。
+
+本地模型统一使用 `local_` 前缀，不占用公开模型的 ID。不同作者请选用不同 ID，例如 `teamname_demo`。相同 ID、不同版本可以离线切换。相同版本若文件内容不同会中止。单人和联机均可选用，请先确定作者使用了对应的游戏规则和动作语义。
+
 ## 命令行
 
 在源码根目录运行。Windows 便携包可用包内的 `runtime\python\python.exe` 代替 `python`。下面的示例命令各自独立。
@@ -51,6 +62,29 @@ python -X utf8 stronghold_maa/model_library.py verify local_demo
 |---|---|
 | `onnx` | V6、V7、V8 通用策略，支持观测与动作维度 879/28、1227/56、2119/56。安装前执行一次 CPU 推理，核对同名附属网络。|
 | `alphaark` | Windows x64，使用受信任的 CPU 引擎。保留原始内部清单、配套表、权重和原有版本约束。只接受已适配的原生配置。|
+
+### 打包和检查社区模型
+
+以下示例从源码根目录操作。`pack-onnx` 会先校验并试运行，只打包主模型和同名的两个可选附属网络，输出文件需要尚不存在。命令打印整包摘要。发布前请检查来源、分发许可和模型内嵌元数据。
+
+```powershell
+python -X utf8 stronghold_maa/model_library.py pack-onnx D:\AI\agent.onnx D:\AI\demo.shmodel --id team_demo --version 1.0 --name 我的模型 --author 示例团队 --description 适用于单人及联机的V8策略
+python -X utf8 stronghold_maa/model_library.py check-package D:\AI\demo.shmodel
+python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
+```
+
+`check-package` 在临时目录验证并执行一次推理，不写入模型库。`check-package`、`import-package` 均可在命令后加 `--sha256` 和作者提供的 64 位小写摘要。
+
+`.shmodel` 是一个标准 ZIP，所有文件位于根目录。文件名严格限定为 `model.json`、`model.onnx` 和可选的 `model.facing.npz`、`model.item.npz`。采购网络依赖朝向网络。限单文件 256 MiB、解压总量 512 MiB、清单 8 KiB。清单字段如下。
+
+| 字段 | 规则 |
+|---|---|
+| `schema`、`game`、`adapter` | 依次为数字 `1`、字符串 `2.8.01`、`onnx` |
+| `id`、`version` | ID 使用小写英文、数字、下划线或连字符，首位是字母或数字，最多 46 位。版本可含大写英文和点，最多 64 位 |
+| `name`、`description`、`author` | 名称最多 80 字符，描述最多 400 字符，作者最多 80 字符，可留空字符串 |
+| `files` | 模型和附属网络的文件名到各自 SHA-256 小写摘要的映射，清单自身除外 |
+
+公开模型库采用独立的发布流程。本地导入不会申请上架。提交评审时请说明游戏版本、训练和评测条件、适用模式、接口语义、许可与完整摘要，避免提交训练目录或个人截图。
 
 ### 通用 ONNX 接口
 
@@ -91,4 +125,4 @@ python -X utf8 stronghold_maa/scripts/build_model_catalog.py D:\Public\stronghol
 4. 校验生成目录和下载组件，在隔离环境逐项安装。先准备同标签 Release 并验证资产，再更新模型仓库默认分支的 `catalog.json` 和 `SHA256SUMS`，保留旧版本。
 5. 新的原生程序和全新推理协议需要在主仓库审查。在 `agent/model_registry.py` 声明原生模型包与可选配置的映射（一个包可提供多种配置）。分别补充 `agent/model_catalog.py` 的信任约束、`agent/model_adapters.py` 的校验、实际运行器和路由测试。更新模型目录无法绕过现有原生权重或引擎校验。
 
-本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/test_policy_adapter.py stronghold_maa/tests/e2e/test_workbench.py`。完整实机测试集还会使用未随源码分发的历史模型与截图。
+本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/test_policy_adapter.py stronghold_maa/tests/test_model_packages.py stronghold_maa/tests/e2e/test_local_models.py stronghold_maa/tests/e2e/test_workbench.py`。完整实机测试集还会使用未随源码分发的历史模型与截图。

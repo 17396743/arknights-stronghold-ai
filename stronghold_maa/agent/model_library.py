@@ -4,11 +4,11 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 import re
-import shutil
 import tempfile
 
 from . import model_adapters, model_catalog as catalog
-from .model_catalog import check_model, digest, parse_catalog, require
+from .model_catalog import parse_catalog, require
+from .model_packages import read_package, stage_onnx
 from .model_registry import package_profiles
 from .model_store import ModelStore, _matches, _plain, _validated
 
@@ -80,6 +80,9 @@ class ModelLibrary(ModelStore):
                     "published": key in doc["models"],
                     "profiles": package_profiles(key, item["adapter"]),
                     "interface": active.get(key, {}).get("interface") if present else None,
+                    "author": item.get("author", ""),
+                    "facing": key + ".facing.npz" in (active.get(key) or item)["files"],
+                    "items": key + ".item.npz" in (active.get(key) or item)["files"],
                 })
             return {"sequence": doc["sequence"], "models": result}
 
@@ -131,27 +134,22 @@ class ModelLibrary(ModelStore):
                 self._remember(db, key, checked)
             return f"{item['name']} 文件与推理接口校验通过"
 
-    def import_onnx(self, path: Path, slug: str, version: str, name: str):
-        """Local trusted files only. No code, pickle or arbitrary import through HTTP."""
-        require(path.suffix == ".onnx" and re.fullmatch("[a-z0-9][a-z0-9_-]{0,45}", slug),
-                "需要 .onnx 文件和小写英文、数字、下划线或连字符组成的 ID")
-        key = "local_" + slug
-        item = dict(name=name or slug, description="本地导入 · 通用 ONNX",
-                    version=version, adapter="onnx", files={})
+    def _import(self, db, folder, key, item):
+        self.check_target(db, key, item)
+        model_adapters.validate(folder, key, item)
+        for name, sha in item["files"].items():
+            (folder / name).replace(self.objects / sha)
+        self.activate(db, key, item)
+        return f"已导入 {key} {item['version']}"
+
+    def import_onnx(self, path: Path, slug: str, version: str, name: str = ""):
         with self.writing() as db, tempfile.TemporaryDirectory(dir=self.home) as tmp:
-            for suffix in (".onnx", ".facing.npz", ".item.npz"):
-                src = path.with_suffix(suffix)
-                if suffix != ".onnx" and not src.exists():
-                    continue
-                require(_plain(src) and src.is_file() and 0 < src.stat().st_size <= catalog.MAX_PART,
-                        "导入文件无效或过大")
-                copy = Path(tmp) / (key + suffix)
-                shutil.copyfile(src, copy)
-                item["files"][copy.name] = digest(copy)
-            check_model(key, item)
-            self.check_target(db, key, item)
-            model_adapters.validate(Path(tmp), key, item)
-            for file, sha in item["files"].items():
-                (Path(tmp) / file).replace(self.objects / sha)
-            self.activate(db, key, item)
-            return f"已导入 {key} {version}"
+            folder = Path(tmp)
+            key, item = stage_onnx(folder, path, slug, version, name)
+            return self._import(db, folder, key, item)
+
+    def import_package(self, path: Path, expected: str = ""):
+        with self.writing() as db, tempfile.TemporaryDirectory(dir=self.home) as tmp:
+            folder = Path(tmp)
+            key, item, _ = read_package(path, folder, expected)
+            return self._import(db, folder, key, item)

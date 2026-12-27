@@ -59,6 +59,7 @@ desktop.ini
 *.econrs
 *.genrs
 *.onnx
+*.shmodel
 *.facing.npz
 *.item.npz
 *.chunkpart

@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT.parent / "stronghold_rl_ai"))
 sys.path.insert(0, str(ROOT))
 
 from agent.model_library import ModelLibrary  # noqa: E402
+from agent.model_packages import check_package, pack_onnx  # noqa: E402
 
 
 def main():
@@ -28,10 +29,20 @@ def main():
     use.add_argument("version")
     actions.add_parser("verify", help="校验当前版本").add_argument("id")
     local = actions.add_parser("import-onnx", help="导入可信本地通用 ONNX 与同名配套网络")
-    local.add_argument("path", type=Path)
-    local.add_argument("--id", required=True)
-    local.add_argument("--version", required=True)
-    local.add_argument("--name", default="")
+    pack = actions.add_parser("pack-onnx", help="检查并导出独立的 .shmodel 模型包")
+    for sub in (local, pack):
+        sub.add_argument("path", type=Path)
+        sub.add_argument("--id", required=True)
+        sub.add_argument("--version", required=True)
+        sub.add_argument("--name", default="")
+    pack.add_argument("output", type=Path)
+    pack.add_argument("--description", default="")
+    pack.add_argument("--author", default="")
+    for cmd, help_text in (("check-package", "离线校验可信模型包并试运行，不安装"),
+                           ("import-package", "安装本机的可信 .shmodel 模型包")):
+        sub = actions.add_parser(cmd, help=help_text)
+        sub.add_argument("path", type=Path)
+        sub.add_argument("--sha256", default="", help="与作者提供的整包 SHA-256 比对")
     args = parser.parse_args()
     library = ModelLibrary(ROOT)
     try:
@@ -45,6 +56,14 @@ def main():
             print(library.use(args.id, args.version))
         elif args.action == "verify":
             print(library.verify(args.id))
+        elif args.action == "pack-onnx":
+            checksum = pack_onnx(args.path, args.output, args.id, args.version, args.name,
+                                 args.description, args.author)
+            print(f"{checksum}  {args.output.name}")
+        elif args.action == "check-package":
+            print(json.dumps(check_package(args.path, args.sha256), ensure_ascii=False, indent=2))
+        elif args.action == "import-package":
+            print(library.import_package(args.path, args.sha256))
         else:
             print(library.import_onnx(args.path, args.id, args.version, args.name))
     except (ValueError, OSError, sqlite3.Error, zipfile.BadZipFile) as exc:

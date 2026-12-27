@@ -397,6 +397,7 @@ from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: 
 from agent.model_catalog import ModelError  # noqa: E402
 from agent.onnx_adapter import ordered_dims  # noqa: E402
 from agent.model_library import ModelLibrary  # noqa: E402
+from agent import model_upload  # noqa: E402
 from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
@@ -2020,14 +2021,17 @@ class StrongholdWebController:
         if job["busy"]:
             return job
         try:
-            return {**job, **self.library.list()}
+            return {**job, **self.library.list(), "allow_import": not self.library.protected("local_")}
         except Exception:
             return {"busy": False, "message": "无法读取模型库，请检查目录权限或数据库。", "failed": True}
 
-    def start_model_job(self, payload: dict[str, Any]) -> tuple[bool, str]:
+    def start_model_job(self, payload: dict[str, Any], *, upload=None) -> tuple[bool, str]:
         action = payload.get("action")
         key, version = payload.get("id", ""), payload.get("version", "")
-        if (action not in ("sync", "install", "use", "verify")
+        if upload is not None:
+            # Only the bounded file endpoint supplies this server-owned snapshot.
+            action = "import"
+        elif (action not in ("sync", "install", "use", "verify")
                 or set(payload) - {"action", "id", "version"}
                 or not all(isinstance(v, str) and len(v) <= 64 for v in (key, version))
                 or (action != "sync" and not key) or (action == "use" and not version)):
@@ -2039,7 +2043,7 @@ class StrongholdWebController:
                                      or (self._proc is not None and self._proc.poll() is None)
                                      or live_task_running(self.debug_dir)):
                 return False, "请先停止实机任务"
-            if action in ("install", "use") and self._shadow_controller is not None:
+            if action in ("install", "use", "import") and self._shadow_controller is not None:
                 # Manual recalculation caches sessions by path, not weight version.
                 # Release idle native executables before renaming their directories.
                 for brain in self._shadow_controller._brains.values():
@@ -2056,7 +2060,13 @@ class StrongholdWebController:
         def worker():
             failed = False
             try:
-                if action == "sync":
+                if upload is not None:
+                    path, meta = upload
+                    if meta["kind"] == "package":
+                        message = self.library.import_package(path, meta["sha256"])
+                    else:
+                        message = self.library.import_onnx(path, meta["id"], meta["version"], meta["name"])
+                elif action == "sync":
                     message = self.library.sync()
                 elif action == "install":
                     message = self.library.install(key, report=progress)
@@ -2071,7 +2081,11 @@ class StrongholdWebController:
             with self._lock:
                 self._model_inspect_cache.clear()
                 self._model_job = {"busy": False, "message": message, "failed": failed}
+            return not failed, message
 
+        if upload is not None:
+            # Stay on this HTTP worker until the temporary snapshot can be removed.
+            return worker()
         threading.Thread(target=worker, name="model-library", daemon=True).start()
         return True, "已开始模型库任务"
 
@@ -5121,6 +5135,7 @@ class _StrongholdHTTPServer(ThreadingHTTPServer):
 def create_server(host: str = "127.0.0.1", port: int = 8765, controller: StrongholdWebController | None = None) -> ThreadingHTTPServer:
     ctrl = controller or StrongholdWebController()
     _MAX_BODY_BYTES = 16 * 1024 * 1024
+    upload_lock = threading.Lock()
 
     class _BadHttpRequest(ValueError):
         pass
@@ -5151,7 +5166,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 # 切页或退出时，客户端可能已取消状态轮询。只结束本连接，不重放请求。
                 self.close_connection = True
 
-        def _parse_content_length(self) -> int:
+        def _parse_content_length(self, limit: int = _MAX_BODY_BYTES) -> int:
             raw_cl = self.headers.get("Content-Length")
             if raw_cl is None or not str(raw_cl).strip():
                 return 0
@@ -5161,7 +5176,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 raise _BadHttpRequest("请求头 Content-Length 非法") from exc
             if length < 0:
                 raise _BadHttpRequest("请求头 Content-Length 不能为负数")
-            if length > _MAX_BODY_BYTES:
+            if length > limit:
                 raise _BadHttpRequest("请求体超过允许上限")
             return length
 
@@ -5391,9 +5406,42 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+        def _model_upload(self, *, preview: bool) -> None:
+            valid, message = self._check_local_origin()
+            origin = self.headers.get("Origin") or ""
+            same_origin = origin == "http://" + (self.headers.get("Host") or "")
+            if (not valid or not same_origin or self.headers.get_content_type() != model_upload.MEDIA_TYPE
+                    or self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1):
+                self._send_json({"error": message or "仅支持本机工作台的文件选择"}, HTTPStatus.FORBIDDEN)
+                return
+            if ctrl.library.protected("local_"):
+                self._send_json({"error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
+                return
+            length = self._parse_content_length(model_upload.MAX_UPLOAD)
+            if not upload_lock.acquire(blocking=False):
+                self._send_json({"error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
+                return
+            try:
+                self.connection.settimeout(30)
+                with model_upload.receive(self.rfile, length, preview=preview) as upload:
+                    if preview:
+                        self._send_json(model_upload.preview_package(upload[0]))
+                    else:
+                        ok, msg = ctrl.start_model_job({}, upload=upload)
+                        self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+            except ModelError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except OSError:
+                self._send_json({"error": "无法接收文件，请检查磁盘空间并重试"}, HTTPStatus.BAD_REQUEST)
+            finally:
+                upload_lock.release()
+
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
+                if path in ("/api/model-library/preview", "/api/model-library/import"):
+                    self._model_upload(preview=path.endswith("/preview"))
+                    return
                 if path == "/api/model-library":
                     valid, message = self._check_local_origin()
                     if not valid or self.headers.get_content_type() != "application/json":
