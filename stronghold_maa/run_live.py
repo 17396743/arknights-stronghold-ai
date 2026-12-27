@@ -566,6 +566,11 @@ def _auto_flow_override(
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
         if auto_next:
+            nodes["Stronghold_FlowCoopSearch"] = {
+                "enabled": True,
+                "custom_action_param": {"step": "search_coop", "play_mode": PLAY_MODE_COOP,
+                                        "auto_next": True},
+            }
             # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
             # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
             for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):

@@ -137,8 +137,14 @@ function syncControls() {
         "彩标跳过，金标继续";
     }
   }
-  byId("repeatHint").textContent = mode !== "auto" ? "自动托管时生效" :
-    !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" : "优先沿用上局策略";
+  const repeatHint = byId("repeatHint");
+  const coop = brainZone === "coop";
+  repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
+    !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
+    coop ? "自动搜寻队友" : "优先沿用上局策略";
+  repeatHint.title = repeat.title = coop
+    ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。关闭后需手动匹配，结算后停止。"
+    : "自动选策优先沿用上局实选。手选和锁定策略优先。";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
@@ -937,10 +943,14 @@ async function pollStatus() {
     if (d.config && typeof syncCoopConfigFromStatus === "function") {
       syncCoopConfigFromStatus(d.config, running || stopping);
     }
+    const phase = d.ai_memory?.phase;
+    const coopNotice = running && lastTaskMode === "auto"
+      && ["联机重连中", "联机限制提示"].includes(phase)
+      && Date.now() / 1000 - Number(d.ai_memory.ts) < 20;
     const dot = byId("statusDot");
-    if (dot) dot.className = "dot" + (running ? " running" : (stopping ? " stopping" : ""));
+    if (dot) dot.className = "dot" + (coopNotice ? " warning" : running ? " running" : stopping ? " stopping" : "");
     const stTxt = byId("statusText");
-    if (stTxt) stTxt.textContent = running ? "运行中" : (stopping ? "停止中…" : "待命中");
+    if (stTxt) stTxt.textContent = coopNotice ? phase : running ? "运行中" : (stopping ? "停止中…" : "待命中");
     const cacheEl = byId("cacheSizeTxt");
     if (cacheEl && d.cache_mb !== undefined && d.cache_mb !== null) {
       cacheEl.textContent = `${Number(d.cache_mb).toFixed(1)}\u00a0MB`;

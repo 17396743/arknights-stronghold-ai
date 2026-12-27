@@ -2196,6 +2196,7 @@ class StrongholdAgentController:
         self._next_opening_strategy: tuple[str, str] | None = None
         self._flow_last_step: str = ""
         self._flow_repeat: int = 0
+        self._coop_search_retry_after: dict[str, float] = {}
         self._strategy_attempts: int = 0
         self._badge_retry_after: float = 0.0
         self._boss_push_done_round: int | None = None
@@ -11372,6 +11373,12 @@ class StrongholdAgentController:
         if self.read_manual_control()["paused"]:
             return {"step": step, "clicked": False, "reason": "paused"}
 
+        if step == "search_coop":
+            if (cfg.get("auto_next") is not True or cfg.get("play_mode") != PLAY_MODE_COOP
+                    or self._play_mode != PLAY_MODE_COOP
+                    or (self._locked_runtime_cfg or {}).get("play_mode", PLAY_MODE_COOP) != PLAY_MODE_COOP):
+                return {"step": step, "clicked": False, "reason": "coop_search_disabled"}
+
         image = controller.post_screencap().wait().get()
         if image is None or getattr(image, "size", 0) == 0:
             return {"step": step, "clicked": False, "reason": "empty_frame"}
@@ -11380,7 +11387,21 @@ class StrongholdAgentController:
         actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=self._check_control_input)
 
         res_label = ""
+        tap: tuple[int, int] | None = None
         hold_report = step == "settlement" and not cfg.get("auto_next", True)
+        if step == "search_coop":
+            # 大厅和难度页共用右下角，不能复用上一次的按钮名或点击框。
+            target = self.vision.coop_search_target(context, image)
+            if target is None:
+                _safe_print("[联机连打] 未确认大厅、难度页或可用的搜寻按钮，等待下一帧复核")
+                return {"step": step, "clicked": False, "reason": "coop_lobby_unconfirmed"}
+            label, point = target
+            if time.monotonic() < self._coop_search_retry_after.get(label, 0.0):
+                return {"step": step, "clicked": False, "reason": "coop_search_pending"}
+            mc = self.read_manual_control()
+            if mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable"):
+                return {"step": step, "clicked": False, "reason": "manual_control"}
+            tap = (point.x, point.y)
         if step == "settlement" and (cfg.get("personal_report") or cfg.get("team_report")) and not hold_report:
             # 联机个人战报的匹配框是标题，不能盲点标题。只在同一新帧同时确认
             # 胜负标题和右下角「下一步」时记账并翻页，后续队伍页继续沿用结算去重。
@@ -11412,10 +11433,11 @@ class StrongholdAgentController:
             b = labels[0][1]
             box = (b.x, b.y, b.w, b.h)
         # 过场期间的未确认读帧没有点击，不应计入卡住重试次数。
-        if step == self._flow_last_step:
+        flow_step = label if step == "search_coop" else step
+        if flow_step == self._flow_last_step:
             self._flow_repeat += 1
         else:
-            self._flow_last_step = step
+            self._flow_last_step = flow_step
             self._flow_repeat = 1
 
         if step == "settlement" and not self._match_settled:
@@ -11450,7 +11472,6 @@ class StrongholdAgentController:
         if hold_report:
             return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
-        tap: tuple[int, int] | None = None
         if step == "confirm_info":
             hit, _, _ = self.detect_and_store_bans(context, image, force=True)
             if not hit:
@@ -11543,7 +11564,7 @@ class StrongholdAgentController:
                         tap = (int(bx[0]) + int(bx[2]) // 2, int(bx[1]) + int(bx[3]) // 2)
                 except Exception:
                     tap = None
-        elif box is not None:
+        elif tap is None and box is not None:
             try:
                 bx = tuple(box)
                 if len(bx) >= 4 and int(bx[2]) > 0 and int(bx[3]) > 0:
@@ -11560,7 +11581,10 @@ class StrongholdAgentController:
         from agent.geometry import PixelPoint
 
         actor.click(PixelPoint(*tap), f"自动开局:{label}")
-        if step == "enter_solo" and not dry_run and self._last_turn_round > 0 and not self._match_settled:
+        if step == "search_coop" and not dry_run:
+            # 匹配请求可能有延迟。若点击丢失，冷却后仍须重新确认完整大厅。
+            self._coop_search_retry_after[label] = time.monotonic() + 15.0
+        if step in ("enter_solo", "search_coop") and not dry_run and self._last_turn_round > 0 and not self._match_settled:
             # 结算动画被跳过时也可能直接回到首页，避免旧地图、禁选和阵容带进下一局。
             self.reset_match_state()
 
@@ -13721,6 +13745,19 @@ class StrongholdAgentController:
                 self._maybe_unlock_override_on_round(st.round_num, None)
             self._reconcile_live_state_with_locks(st, None)
         self._last_live_state = st
+        notice = self.vision.coop_wait_notice(context, image) if not hit and is_coop and context is not None else None
+        if notice in ("coop_reconnecting", "coop_restriction"):
+            if notice == "coop_restriction":
+                phase, message = "联机限制提示", "游戏提示将限制联合模拟，请查看游戏内通知"
+            else:
+                phase, message = "联机重连中", "游戏显示「等待重新连接中」，正在等待客户端恢复连接"
+            now = time.monotonic()
+            changed = self._last_phase_tag != phase
+            if changed or now - self._last_wait_log_ts >= 30.0:
+                self._last_wait_log_ts = now
+                _safe_print(f"[{phase}] {message}")
+            self._save_ai_memory_snapshot(phase=phase, min_interval=0.0 if changed else 0.8)
+            return False, {"round": st.round_num, "is_rest_phase": False, "is_ready": False, "source": notice}
         self._save_ai_memory_snapshot(phase="发现休整期" if hit else "等待休整期", min_interval=0.8 if is_coop else 1.5)
         if not hit and context is not None:
             now = time.monotonic()

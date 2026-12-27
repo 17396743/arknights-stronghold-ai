@@ -1184,32 +1184,98 @@ class StrongholdVision:
         return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
                           round(sum(b.cy for b in parts) / len(parts)))
 
+    def coop_wait_notice(self, context: Any, image: np.ndarray) -> str | None:
+        """识别需要等待或人工查看的提示，不返回点击位置。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        vx, vy, vw, vh = self.geo.resolve_viewport(img.shape[1], img.shape[0])
+
+        def rect(x, y, w, h):
+            return PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
+                             round(w * vw / 1280), round(h * vh / 720))
+
+        def read(roi):
+            try:
+                return "".join(text for text, box in self._opening_labels(context, img, roi)
+                               if box.score >= 0.85)
+            except Exception:
+                return ""
+
+        # 只有符合横条位置和配色才增加 OCR。限制通知有整行红色确认栏。
+        bar = self._crop_rect(img, rect(80, 474, 1120, 20))
+        if bar.size:
+            red = cv2.inRange(bar, (20, 20, 115), (90, 90, 195))
+            if cv2.countNonZero(red) >= 0.70 * red.size:
+                text = read(rect(285, 275, 710, 97))
+                if re.fullmatch(r"检测到多次违规行为[，,]?将限制联合模拟的使用[。.]?", text):
+                    return "coop_restriction"
+
+        # 棋盘底部约 93% 暗底、5% 橙字，和大厅的「断线重连」按钮分开。
+        roi = rect(418, 600, 445, 80)
+        strip = self._crop_rect(img, roi)
+        if strip.size:
+            hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+            orange = cv2.inRange(hsv, (4, 120, 130), (24, 255, 255))
+            if (cv2.countNonZero(orange) >= 0.032 * orange.size and np.mean(hsv[:, :, 2] < 95) >= 0.75
+                    and read(roi).rstrip(".。…") == "等待重新连接中"):
+                return "coop_reconnecting"
+        return None
+
     def solo_lobby_tab_point(self, context: Any, image: np.ndarray) -> PixelPoint | None:
         """只返回个人模拟页签。右下角的匹配按钮仅用来辨认页面。"""
+        target = self._joint_lobby_target(context, image, solo_tab=True)
+        return target[1] if target else None
+
+    def coop_search_target(self, context: Any, image: np.ndarray) -> tuple[str, PixelPoint] | None:
+        """从联合模拟大厅进入难度页，沿用玩家的难度与搜寻方式。"""
+        return self._joint_lobby_target(context, image, solo_tab=False)
+
+    def _joint_lobby_target(
+        self, context: Any, image: np.ndarray, *, solo_tab: bool,
+    ) -> tuple[str, PixelPoint] | None:
         img = _normalize_bgr_uint8(image)
         if img is None:
             return None
         vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
 
-        def label(x, y, w, h, expected):
+        def label(x, y, w, h, *expected):
             roi = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
                             round(w * vw / 1280), round(h * vh / 720))
-            hits = [(text, box) for text, box in self._opening_labels(context, img, roi)
-                    if box.score >= 0.85]
-            if len(hits) != 1 or hits[0][0] != expected:
+            try:
+                hits = [(text, box) for text, box in self._opening_labels(context, img, roi)
+                        if box.score >= 0.85]
+            except Exception:
                 return None
-            return hits[0][1]
+            if len(hits) != 1 or hits[0][0] not in expected:
+                return None
+            return hits[0]
 
         with self.same_frame_ocr(context, img):
-            if label(1080, 631, 186, 75, "搜寻队友") is None:
+            button = label(1080, 631, 186, 75, "搜寻队友", "开始搜寻")
+            if button is None:
                 return None
-            # PC 原始帧中，三人图标可能被单独识别为 iii。仅取右侧文字。
-            if label(1129, 548, 109, 60, "联合模拟") is None:
+            text, queue = button
+            if text == "开始搜寻":
+                if solo_tab or label(992, 0, 218, 90, "请选择模拟难度") is None:
+                    return None
+            else:
+                # PC 原始帧中，三人图标可能被单独识别为 iii。仅取右侧文字。
+                if label(1129, 548, 109, 60, "联合模拟") is None:
+                    return None
+                tab = label(945, 548, 141, 60, "个人模拟")
+                if tab is None:
+                    return None
+                if solo_tab:
+                    return tab[0], PixelPoint(round(tab[1].cx), round(tab[1].cy))
+            # 遮罩下仍可能读到背后的字。检查文字框内的青绿色亮底，避免点到弹窗。
+            patch = self._crop_rect(img, PixelRect(queue.x, queue.y, queue.w, queue.h))
+            if not patch.size:
                 return None
-            tab = label(945, 548, 141, 60, "个人模拟")
-            if tab is not None:
-                return PixelPoint(round(tab.cx), round(tab.cy))
-        return None
+            bright = cv2.inRange(patch, (115, 145, 0), (255, 255, 110))
+            if cv2.countNonZero(bright) < 0.2 * queue.w * queue.h:
+                return None
+            return text, PixelPoint(round(queue.cx), round(queue.cy))
 
     def solo_opening_point(self, context: Any, image: np.ndarray, *, start: bool) -> PixelPoint | None:
         """只点击当前帧右下角的独立模拟或已选规程等级的开始按钮。"""
