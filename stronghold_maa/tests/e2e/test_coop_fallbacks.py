@@ -1,26 +1,35 @@
 """用离屏工作台验证联机备选、开局策略下拉框和启动参数一致。"""
 import time
+from types import SimpleNamespace
 
 
 def test_coop_notice_only_shows_during_active_fresh_task(live_server, qt_browser, monkeypatch):
     controller = live_server["controller"]
-    original = controller.get_status
-    state = {"status": "running", "phase": "联机重连中", "age": 0}
-
-    def status(*args, **kwargs):
-        return dict(original(*args, **kwargs), status=state["status"],
-                    config={"mode": "auto", "play_mode": "coop", "model_path": "alphaark"},
-                    ai_memory={"phase": state["phase"], "ts": time.time() - state["age"]})
-
-    monkeypatch.setattr(controller, "get_status", status)
+    state = {"phase": "联机重连中", "ts": time.time()}
+    monkeypatch.setattr(controller, "get_ai_memory_state", lambda: state.copy())
+    with controller._lock:
+        monkeypatch.setattr(controller, "_proc", SimpleNamespace(poll=lambda: None))
+        controller._current_cfg = {"mode": "auto", "play_mode": "coop", "model_path": "alphaark"}
+        controller._task_started_at = time.time() - 90
+        controller._status = "running"
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for("byId('statusText').textContent === '联机重连中'")
     state["phase"] = "联机限制提示"
     qt_browser.wait_for("byId('statusText').textContent === '联机限制提示'")
-    state["age"] = 60
+    state["ts"] = time.time() - 60
     qt_browser.wait_for("byId('statusText').textContent === '运行中'")
-    state.update(status="idle", age=0)
+    state.update(ts=time.time(), phase="联机重连中")
+    qt_browser.wait_for("byId('statusText').textContent === '联机重连中'")
+    controller._current_cfg["play_mode"] = "solo"
+    qt_browser.wait_for("byId('statusText').textContent === '运行中'")
+    state["ts"] = time.time() - 3
+    controller._current_cfg["play_mode"] = "coop"
+    qt_browser.wait_for("byId('statusText').textContent === '联机重连中'")
+    controller._task_started_at = time.time()
+    qt_browser.wait_for("byId('statusText').textContent === '运行中'")
+    controller._proc = None
     qt_browser.wait_for("byId('statusText').textContent === '待命中'")
+    assert controller.get_status()["task_started_at"] is None
     assert not qt_browser.console_errors
 
 

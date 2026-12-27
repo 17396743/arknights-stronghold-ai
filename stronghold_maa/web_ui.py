@@ -2583,6 +2583,7 @@ class StrongholdWebController:
             metrics = dict(self._live_metrics)
             cfg = dict(self._current_cfg)
             status = self._status
+            task_started_at = self._task_started_at if alive else None
             live_packet_status = self._live_packet_status(snap)
             last_seq = self._log_seq
         shot_ts = 0
@@ -2598,6 +2599,7 @@ class StrongholdWebController:
         preset_state = self._ensure_preset_store().load_state()
         return {
             "status": status,
+            "task_started_at": task_started_at,
             "syncing": syncing,
             "config": cfg,
             "metrics": metrics,

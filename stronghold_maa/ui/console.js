@@ -944,9 +944,13 @@ async function pollStatus() {
       syncCoopConfigFromStatus(d.config, running || stopping);
     }
     const phase = d.ai_memory?.phase;
-    const coopNotice = running && lastTaskMode === "auto"
+    // 切换单人或重新启动托管时，旧对局快照仍然可供复盘。
+    const phaseTime = Number(d.ai_memory?.ts);
+    const phaseAge = Date.now() / 1000 - phaseTime;
+    const coopNotice = running && lastTaskMode === "auto" && d.config?.play_mode === "coop"
+      && Number.isFinite(d.task_started_at) && phaseTime >= d.task_started_at
       && ["联机重连中", "联机限制提示"].includes(phase)
-      && Date.now() / 1000 - Number(d.ai_memory.ts) < 20;
+      && phaseAge >= -1 && phaseAge < 20;
     const dot = byId("statusDot");
     if (dot) dot.className = "dot" + (coopNotice ? " warning" : running ? " running" : stopping ? " stopping" : "");
     const stTxt = byId("statusText");
