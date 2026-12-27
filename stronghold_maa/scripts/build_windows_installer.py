@@ -144,6 +144,7 @@ def prepare_payload(archive: Path, work: Path) -> None:
         uninstall.append(f'RMDir "$INSTDIR\\{PureWindowsPath(directory)}"')
     meta = [
         f'!define VERSION "{VERSION}"',
+        f'!define WIN_VERSION "{VERSION + ".0" * (3 - VERSION.count("."))}"',
         f'!define INSTALL_KB {(size + 1023) // 1024}',
         f'!define MAX_ROOT {min(74, 255 - max(map(len, files)))}',
     ]

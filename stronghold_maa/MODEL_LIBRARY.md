@@ -6,12 +6,12 @@
 
 ## 作战台
 
-[当前公开目录](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v8.3.5.4-2.8.01-r2)提供 7 个模型包和 8 个配置，涵盖 AlphaArk 和 MetaV3。旧目录中已下架的三款 Tiny3 不再出现在列表中。升级保留原文件和登记记录，旧预设请重新选用其他模型。
+[当前公开目录](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v0.8.37-2.8.01-r3)提供 9 个模型包和 10 个配置，涵盖 AlphaArk 和 MetaV3。旧目录中已下架的三款 Tiny3 不再出现在列表中。升级保留原文件和登记记录，旧预设请重新选用其他模型。
 
 1. 打开模型选择框右侧的 **模型库**，也可以从 **局内详情 → 模型库** 进入。
 2. 点击 **检查更新** 获取目录。启动程序、打开模型库、扫描本机模型均不会自动下载。
 3. 按名称、引擎或 ID 搜索。点击 **安装** 后，程序复用已校验的组件，下载剩余文件。遇到网络中断可以重试，已缓存的完整组件会保留。
-4. 点击 **选用**。单人和联机沿用各自的选择记录。MetaV3 一次安装提供上限版、兜底版两个入口。
+4. 点击 **选用**。V4 阿米娅特化 S62 IT64（alphaark_carry_v4_amiya）和复奏特化 S54 IT24（alphaark_carry_v4_bonus）可独立安装并同时保留。单人和联机沿用各自的选择记录。MetaV3 一次安装提供上限版、兜底版两个入口。
 5. **校验** 检查本机模型和配套文件。安装过多个版本后，可切换至保留在本机的版本。运行中请先停止实机任务。
 
 如果原来已有同版本文件，点 **核验并登记** 可保留原件并建立本机记录。文件有差异、缺失，或模型目录中混入额外文件时拒绝替换。请先备份并把该模型完整移至其他目录，或直接在一份新的源码目录试用。原有手工安装的受支持原生模型仍可使用。通用 ONNX 请通过「本地导入」登记。
@@ -53,7 +53,7 @@ python -X utf8 stronghold_maa/model_library.py use unified_metav3 8.3.5.4
 
 ### 离线安装
 
-将模型库同一个 Release 的 `catalog.json`、ZIP 和 `SHA256SUMS` 放在同一个目录，保留文件名。离线安装只读取此目录和已校验缓存。首次离线使用支持客户端内置摘要对应的第 2 版目录，其他版本先在此客户端成功同步一次。
+[R3](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v0.8.37-2.8.01-r3) 新增两个 V4 组件，沿用 [R2](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v8.3.5.4-2.8.01-r2) 的 11 个组件。把两版共 13 个组件 ZIP 和 R3 的 catalog.json、SHA256SUMS 放在同一个目录，保留文件名。只安装 V4 时，可只取 R2 的 shared-data.zip、runtime-alphaark_carry_v2.zip 和所需 V4 ZIP。离线安装只读取此目录和已校验缓存。首次离线使用支持 R2、R3，已登记高版本目录不能降级。
 
 ```powershell
 python -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\StrongholdModels
@@ -131,7 +131,7 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 
 ```powershell
 python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 第二步可选，使用 NSIS 3 生成当前用户的安装程序。按需版独立命名，安装目录、开始菜单和卸载记录与同版本的完整版分开。安装程序只列出随包交付的文件，用户后来下载的模型和数据库不会加入卸载文件表。原有 `--full-experience` 构建继续提供内置模型版。
@@ -140,14 +140,36 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 ## 程序发布约定
 
-程序版本由 `stronghold_maa/VERSION` 统一提供，打包和作战台使用同一个四段数字版本号。为新按需版准备 GitHub Release 时，标签格式为 `v<程序版本>-<游戏版本>`。例如，程序版本为 `8.3.6.0`、游戏版本为 `2.8.01` 时，标签为 `v8.3.6.0-2.8.01`。按需版的文件名如下。
+程序版本由 `stronghold_maa/VERSION` 统一提供，本次起采用 0.8.xx 三段测试版号，Windows 文件元数据自动补第四段零。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 仍需从列表手动选择 0.8.37。为新按需版准备 GitHub Release 时，标签格式为 `v<程序版本>-<游戏版本>`。例如，程序版本为 `0.8.37`、游戏版本为 `2.8.01` 时，标签为 `v0.8.37-2.8.01`。按需版的文件名如下。
 
-- `StrongholdAI-V8.3.6.0-OnDemand-Setup-win64.exe`
-- `StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip`
+- `StrongholdAI-V0.8.37-OnDemand-Setup-win64.exe`
+- `StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip`
 
 以上为命名示例，实际文件以正式发布页为准。发布新程序版本时请使用新的版本号和标签，保留历史文件。发布者应核对构建产物、校验文件与 GitHub 记录的 SHA-256。内置更新器只接受主仓库中带有效摘要的已知程序文件，不运行发布说明里的链接。模型更新仍在独立仓库发布。
 
+## 离线模型安装器
+
+解压 `StrongholdAI-V0.8.37-Offline-Models-R3-win64.zip` 到单独的新目录。退出作战台，运行其中的 Models-R3-Setup，选择能直接看到 `runtime`、`stronghold_maa` 和启动脚本的程序目录。
+
+- 选择 8.3.6.0 按需版时，安装器使用原有运行环境和经过校验的程序差异，在旁边生成 `StrongholdAI-V0.8.37-OnDemand-Portable`。请预留 2.2 GB。原目录的模型、预设和记录保持原样。新版只安装这次勾选的模型。
+- 选择 0.8.37 按需版时，直接向该目录安装选中的模型。若同名文件被手动修改，安装器会停止，保留已有内容。各模型包独立校验和登记。中途发生错误后，先前已完成的包仍可使用。
+- 安装完成后进入 0.8.37 目录运行「离线自检」和「启动桌面端控制台」，从模型库选择想用的配置。默认使用兼容渲染，也可用「启动桌面端控制台(硬件加速).bat」切换。
+
 ## 给维护者
+
+保留模型库根目录原有的 R2 目录供 8.3.6.0 使用。0.8.37 从 v4/catalog.json 获取 R3，避免旧客户端遇到无法识别的原生模型。构建 R3 时，将已校验的 R2 离线文件和两份获准发布的推理导出放在独立输入目录，运行下方命令。脚本只读取指定的经济网络、配置和摆位权重，并核对各自的 SHA-256。新发布只上传两个新增组件和 R3 目录、校验清单，共用组件依然由 R2 提供。验证发布文件后再更新模型仓库 v4 目录。
+
+```powershell
+python -X utf8 stronghold_maa/scripts/build_carry_v4_catalog.py --r2 release-r2 --runs exports --out release-r3
+```
+
+制作 Windows 离线安装器时，需要已发布的 8.3.6.0 便携 ZIP、新版便携 ZIP 及其同名校验文件、完整 R3 组件目录、模型仓库的声明文件和 NSIS。以下示例从主仓库根目录执行。
+
+```powershell
+python -X utf8 stronghold_maa/scripts/build_offline_models.py --previous dist/StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip --program dist/StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip --assets release-r3 --notices D:\ModelRepo --out dist/offline --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+```
+
+以下是从已审核的旧安装包重建基础目录的方法。
 
 [目录描述示例](https://github.com/bluenight258/arknights-stronghold-models/blob/main/release.json) 与 [生成的目录](https://github.com/bluenight258/arknights-stronghold-models/blob/main/catalog.json) 在独立模型仓库。Git 中仅维护说明、目录和校验值。ZIP 上传到该仓库的 Releases。
 

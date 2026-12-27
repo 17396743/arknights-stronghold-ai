@@ -516,6 +516,9 @@ class TestTier5Adversarial(unittest.TestCase):
                 expected_virtual.append("alphaark_carry_v2")
             if (not only_aa) and wctrl.get_alphaark_carry_v23_status().get("available"):
                 expected_virtual.append("alphaark_carry_v23")
+            for key in ("alphaark_carry_v4_amiya", "alphaark_carry_v4_bonus"):
+                if not only_aa and meta["alphaark"].get(key + "_available"):
+                    expected_virtual.append(key)
             if not only_aa and meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
                 expected_virtual.append("alphaark_rain_hs5")
             self.assertEqual(virtual, expected_virtual)

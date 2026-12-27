@@ -403,6 +403,7 @@ from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
     UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
+    ALPHAARK_CARRY_V4_AMIYA_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
@@ -419,7 +420,6 @@ from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_ALPHAARK_DEFAULT_FALLBACKS,
     CARRY_V23_PREFERRED,
-    COOP_CARRY_V23_FALLBACKS,
     COOP_BLOODWOLF_DEFAULT_FALLBACKS,
     COOP_ONNX_DEFAULT_FALLBACKS,
     PLAY_MODE_COOP,
@@ -1480,6 +1480,8 @@ class StrongholdWebController:
     _is_alphaark_model_intent = staticmethod(native_intent)
 
     def _native_status(self, key: str) -> dict[str, Any]:
+        if key in CARRY_V4_PREFERRED:
+            return self._native_carry_status(key)
         return {
             ALPHAARK_MODEL_ID: self.get_alphaark_status,
             ALPHAARK_STABLE_ID: self.get_alphaark_stable_status,
@@ -1493,13 +1495,13 @@ class StrongholdWebController:
         }[key]()
 
     def _native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        if key in NATIVE_CARRY_IDS:
+            return self._build_native_carry_model_entry(key)
         return {
             ALPHAARK_MODEL_ID: lambda: self._build_alphaark_model_entry(status),
             ALPHAARK_STABLE_ID: lambda: self._build_alphaark_stable_model_entry(status),
             ALPHAARK_BLOODWOLF_ID: self._build_alphaark_bloodwolf_model_entry,
             ALPHAARK_DAMAZTIC_ID: self._build_alphaark_damaztic_model_entry,
-            ALPHAARK_CARRY_V2_ID: lambda: self._build_native_carry_model_entry(v23=False),
-            ALPHAARK_CARRY_V23_ID: lambda: self._build_native_carry_model_entry(v23=True),
             UNIFIED_METAV3_ID: self._build_unified_metav3_model_entry,
             UNIFIED_CARRY_ID: lambda: self._build_unified_metav3_model_entry(carry=True),
             RAIN_ID: lambda: self._build_rain_entry(status),
@@ -1745,7 +1747,9 @@ class StrongholdWebController:
         try:
             from agent import alphaark_runtime as engine
 
-            if variant == ALPHAARK_CARRY_V23_ID:
+            if variant in CARRY_V4_PREFERRED:
+                root, check = engine.CARRY_V4_ROOTS[variant], lambda: engine.carry_v4_status(variant)
+            elif variant == ALPHAARK_CARRY_V23_ID:
                 root, check = engine.CARRY_V23_ROOT, engine.carry_v23_status
             else:
                 root, check = engine.CARRY_V2_ROOT, engine.carry_v2_status
@@ -1760,9 +1764,18 @@ class StrongholdWebController:
         error = str(raw.get("error") or "").strip()
         return {"available": available, "error": "" if available else (error or f"{variant} 未就绪")}
 
-    def _build_native_carry_model_entry(self, *, v23: bool) -> dict[str, Any]:
-        variant = ALPHAARK_CARRY_V23_ID if v23 else ALPHAARK_CARRY_V2_ID
-        preferred = CARRY_V23_PREFERRED if v23 else ("band_bonus", "band_amiya")
+    def _build_native_carry_model_entry(self, variant: str) -> dict[str, Any]:
+        if variant in CARRY_V4_PREFERRED:
+            preferred = CARRY_V4_PREFERRED[variant]
+            version = "v4-S62-IT64" if variant == ALPHAARK_CARRY_V4_AMIYA_ID else "v4-S54-IT24"
+            desc = "独立经济与摆位权重。推荐" + "、".join(LABELS.get(b, b) for b in preferred) + "。切换策略时保留已选模型。"
+            econ, placement = "v0.3.2-carry-" + version, "v0.2.0-carry-" + version
+        elif variant == ALPHAARK_CARRY_V23_ID:
+            preferred, desc = CARRY_V23_PREFERRED, ALPHAARK_CARRY_V23_DESC
+            econ, placement = "v0.3.2-carry-v2.3-IT64", "v0.2.0-carry-v2.3-IT64"
+        else:
+            preferred, desc = ("band_bonus", "band_amiya"), ALPHAARK_CARRY_V2_DESC
+            econ, placement = "v0.3.2-carry-v2-999L", "v0.2.0-carry-v2-stable"
         labels = [LABELS.get(band, band) for band in preferred]
         return {
             "exists": True,
@@ -1774,10 +1787,10 @@ class StrongholdWebController:
             "model_facing": False,
             "model_items": False,
             "id": variant,
-            "display_name": ALPHAARK_CARRY_V23_DISPLAY_NAME if v23 else ALPHAARK_CARRY_V2_DISPLAY_NAME,
-            "desc": ALPHAARK_CARRY_V23_DESC if v23 else ALPHAARK_CARRY_V2_DESC,
+            "display_name": NATIVE_PROFILES[variant].display_name,
+            "desc": desc,
             "preferred_strategies": labels,
-            "coop_fallback_ids": list(COOP_CARRY_V23_FALLBACKS if v23 else COOP_ALPHAARK_DEFAULT_FALLBACKS),
+            "coop_fallback_ids": list(default_coop_fallbacks_for_model(variant)),
             "first_choice": labels[0],
             "name": variant,
             "size_mb": 13.3,
@@ -1789,9 +1802,9 @@ class StrongholdWebController:
                 "available": True,
                 "error": "",
                 "variant": variant,
-                "economy_version": "v0.3.2-carry-v2.3-IT64" if v23 else "v0.3.2-carry-v2-999L",
-                "placement_version": "v0.2.0-carry-v2.3-IT64" if v23 else "v0.2.0-carry-v2-stable",
-                "preferred_strategy_id": "band_bonus",
+                "economy_version": econ,
+                "placement_version": placement,
+                "preferred_strategy_id": preferred[0],
                 "preferred_strategy_label": labels[0],
                 "portable_default": False,
             },
@@ -1920,8 +1933,8 @@ class StrongholdWebController:
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
         if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in NATIVE_IDS:
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5。"
+            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
@@ -2250,6 +2263,7 @@ class StrongholdWebController:
         carry_st = self.get_unified_metav3_status(carry=True)
         carry_v2_st = self.get_alphaark_carry_v2_status()
         carry_v23_st = self.get_alphaark_carry_v23_status()
+        carry_v4 = {key: self._native_carry_status(key) for key in CARRY_V4_PREFERRED}
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = self.list_coop_models()
@@ -2290,6 +2304,8 @@ class StrongholdWebController:
                 "alphaark_carry_v2_error": str(carry_v2_st.get("error") or ""),
                 "alphaark_carry_v23_available": bool(carry_v23_st.get("available")),
                 "alphaark_carry_v23_error": str(carry_v23_st.get("error") or ""),
+                **{key + "_available": bool(info.get("available")) for key, info in carry_v4.items()},
+                **{key + "_error": str(info.get("error") or "") for key, info in carry_v4.items()},
                 "portable_default": portable_default,
                 "economy_version": "v" + str(aa_st.get("econ") or "0.3.2"),
                 "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),

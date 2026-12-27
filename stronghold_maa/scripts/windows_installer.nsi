@@ -31,7 +31,7 @@ SetDateSave off
 Name "${APP}"
 OutFile "StrongholdMAA.exe"
 InstallDir "$LOCALAPPDATA\Programs\StrongholdMAA\V${INSTALL_ID}"
-VIProductVersion "${VERSION}"
+VIProductVersion "${WIN_VERSION}"
 VIAddVersionKey /LANG=2052 "ProductName" "StrongholdMAA"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP} 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}"

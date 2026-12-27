@@ -10,6 +10,16 @@ const RAIN_TITLE = "AlphaArk · 幻雨之秋 · 999 层";
 const UNIFIED_CARRY_ID = "unified_metav3_carry";
 const ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2";
 const ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23";
+const CARRY_V4 = new Map([
+  ["alphaark_carry_v4_amiya", {
+    name: "AlphaArk V4 · 阿米娅特化 S62 IT64", version: "v4-S62-IT64",
+    tag: "阿米娅 · S62 IT64", note: "推荐阿米娅 / 重点监护 · 999 层", bands: ["band_amiya", "band_takecare"],
+  }],
+  ["alphaark_carry_v4_bonus", {
+    name: "AlphaArk V4 · 复奏特化 S54 IT24", version: "v4-S54-IT24",
+    tag: "复奏 · S54 IT24", note: "推荐复奏 / 私募基金 · 999 层", bands: ["band_bonus", "band_fund"],
+  }],
+]);
 function isMetaV3Model(id) {
   return id === UNIFIED_METAV3_ID || id === UNIFIED_CARRY_ID;
 }
@@ -22,6 +32,7 @@ const ALPHAARK_MODEL_IDS = new Set([
   UNIFIED_CARRY_ID,
   ALPHAARK_CARRY_V2_ID,
   ALPHAARK_CARRY_V23_ID,
+  ...CARRY_V4.keys(),
 ]);
 const ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）";
 const ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）";
@@ -69,6 +80,10 @@ const DEFAULT_COOP_FALLBACKS = {
     "band_amedic", "band_cannot", "band_smith", "band_lmlee",
   ],
 };
+
+for (const [key, profile] of CARRY_V4) {
+  DEFAULT_COOP_FALLBACKS[key] = [...new Set([...profile.bands, ...DEFAULT_COOP_FALLBACKS.alphaark_carry_v23])];
+}
 
 const DECISION_MODE_META = {
   model: {

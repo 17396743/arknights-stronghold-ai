@@ -41,6 +41,17 @@ def _version(value: str):
     return tuple(int(x) for x in value.split(".")) + (0,) * (3 - value.count("."))
 
 
+def _app_version(value: str):
+    """The old 8.x line ended with 8.3.6.0. Beta 0.8.37 starts a new series."""
+    parts = _version(value)
+    return (parts[0] != 8 and parts >= (0, 8, 37, 0), parts)
+
+
+def _direction(value: str) -> int:
+    target, current = _app_version(value), _app_version(APP_VERSION)
+    return (target > current) - (target < current)
+
+
 def _text(value, limit):
     if not isinstance(value, str):
         return ""
@@ -99,7 +110,7 @@ def parse_releases(raw: bytes) -> list[dict]:
         result.append(dict(tag=tag, version=version, game=game, name=_text(release.get("name"), 160),
                            date=_text(release.get("published_at"), 10),
                            notes=_text(release.get("body"), 8000), packages=packages))
-    result.sort(key=lambda r: (_version(r["version"]), _version(r["game"])), reverse=True)
+    result.sort(key=lambda r: (_app_version(r["version"]), _version(r["game"])), reverse=True)
     _require(result, "没有找到附带 SHA-256 的 Windows 正式版")
     return result
 
@@ -233,7 +244,8 @@ class ProgramUpdates:
 
     def snapshot(self) -> dict:
         with self.lock:
-            return dict(self.job, current=APP_VERSION, game=GAME, releases=self.releases,
+            entries = [dict(r, direction=_direction(r["version"])) for r in self.releases]
+            return dict(self.job, current=APP_VERSION, game=GAME, releases=entries,
                         demand=(self.root / "models.on-demand").is_file(),
                         windows=os.name == "nt")
 
@@ -258,7 +270,7 @@ class ProgramUpdates:
         if action == "check":
             entries = fetch_releases()
             self._check()
-            newer = _version(entries[0]["version"]) > _version(APP_VERSION)
+            newer = _direction(entries[0]["version"]) > 0
             status = "有新版本可选" if newer else "暂无更高版本"
             with self.lock:
                 ready = self.job["ready"]

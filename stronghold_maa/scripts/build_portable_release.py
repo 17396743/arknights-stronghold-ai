@@ -33,8 +33,8 @@ ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
 FULL_EXPERIENCE_VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text("ascii").strip()
-if not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){3}", FULL_EXPERIENCE_VERSION):
-    raise ValueError("VERSION 需要四段数字")
+if not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2,3}", FULL_EXPERIENCE_VERSION):
+    raise ValueError("VERSION 需要三段或四段数字")
 FULL_EXPERIENCE_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-FullExperience-Portable"
 FULL_EXPERIENCE_ZIP = f"{FULL_EXPERIENCE_DIR}-win64.zip"
 ON_DEMAND_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-OnDemand-Portable"
@@ -906,6 +906,9 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         'if errorlevel 1 pause\r\n'
     )
     (stage_root / "启动桌面端控制台.bat").write_bytes(bat_desktop.encode("utf-8"))
+    for label, flag in (("花屏兼容", "--software-gpu"), ("硬件加速", "--hardware-gpu")):
+        launch = bat_desktop.replace('desktop_app.py" %*', f'desktop_app.py" {flag} %*')
+        (stage_root / f"启动桌面端控制台({label}).bat").write_bytes(launch.encode("utf-8"))
 
     bat_overlay = (
         '@echo off\r\n'
@@ -984,9 +987,9 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
 本包自带 Python、桌面控制台、OCR 识别资源和单人规则脚本。决策模型由你选择，启动时不会自动下载。
 
 1. 请使用新的可写目录，保留原版本和已有预设。可以先双击「离线自检.bat」，没有安装模型也能完成。
-2. 双击「启动桌面端控制台.bat」。如果只用单人规则脚本，可直接选择 Astra 或奈奈。
+2. 双击「启动桌面端控制台.bat」。默认采用兼容渲染。如果窗口有黑块或残影，可退出后运行「启动桌面端控制台(花屏兼容).bat」。需要硬件加速时，改用「启动桌面端控制台(硬件加速).bat」。如果只用单人规则脚本，可直接选择 Astra 或奈奈。
 3. 使用 AI 时，打开「模型库 → 检查更新」，安装一款模型并点「选用」。本地 ONNX 或可信 .shmodel 文件可通过「本地导入」添加。安装后可离线使用。
-4. 断网安装时，请将同一版本的公开目录和 ZIP 放在同一个文件夹。从程序根目录运行下方命令，将路径和模型 ID 换成自己的选择。
+4. 断网安装时，请将 R3 目录 catalog.json 和所有组件 ZIP 放在同一个文件夹。从程序根目录运行下方命令，将路径和模型 ID 换成自己的选择。阿米娅 S62 IT64 用 alphaark_carry_v4_amiya，复奏 S54 IT24 用 alphaark_carry_v4_bonus。两套可以分别安装和选用，切换策略不会替换已选模型。
 
 ```powershell
 .\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\\StrongholdModels

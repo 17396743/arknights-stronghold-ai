@@ -1,4 +1,4 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.6.0 (2.8.01) · 实机工作台与 RL 训练框架
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V0.8.37 测试版 (2.8.01) · 实机工作台与 RL 训练框架
 
 > **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
@@ -8,15 +8,17 @@
 
 ## Windows 64 位使用指南
 
-V8.3.6.0 按需版带桌面作战台、悬浮窗、Python 和 OCR。可以直接运行纯规则脚本。要使用 AI 决策，请在作战台安装模型。程序和模型可以分别更新，均由你手动选择。
+V0.8.37 按需版带桌面作战台、悬浮窗、Python 和 OCR。可以直接运行纯规则脚本。要使用 AI 决策，请在作战台安装模型。程序和模型可以分别更新，均由你手动选择。
 
 ### 1. 下载和启动
 
-[V8.3.6.0 安装版 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.6.0-2.8.01/StrongholdAI-V8.3.6.0-OnDemand-Setup-win64.exe) · [便携版 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.6.0-2.8.01/StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.6.0-2.8.01)
+[V0.8.37 安装版 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.37-2.8.01/StrongholdAI-V0.8.37-OnDemand-Setup-win64.exe) · [便携版 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.37-2.8.01/StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.37-2.8.01)
 
 1. 停止旧版任务，退出工作台并备份预设和模型。选择一个新的空目录安装 EXE 或完整解压 ZIP。保留旧目录，方便切回。
-2. 从开始菜单运行「卫戍协议助手 V8.3.6.0 按需版 → 离线自检」。便携版依次双击「离线自检.bat」和「启动桌面端控制台.bat」。
+2. 从开始菜单运行「卫戍协议助手 V0.8.37 按需版 → 离线自检」。便携版依次双击「离线自检.bat」和「启动桌面端控制台.bat」。
 3. 在「作战台 → 模型库」点「检查更新」，按需安装并选用模型。单人和联机分别记住选择。想换程序版本，点右上角「程序更新 → 检查更新」。
+
+**0.8.37 测试版**　从 V8.3.6.0 更新时，请在「程序更新」下拉列表手选 V0.8.37。旧版会按数字把它列在历史版本后面。新版默认使用兼容渲染，提供「启动桌面端控制台(花屏兼容).bat」和「启动桌面端控制台(硬件加速).bat」两种启动方式。
 
 **联机自动连打**　先在游戏中选好联合模拟、难度和搜寻方式。在作战台选择「自动托管 → 联机模式」并打开「自动连打」，结算后会核对大厅按钮再搜寻队友。关闭连打后本局结算即停止。遇到重连或限制提示时请查看游戏并按提示处理。
 
@@ -42,13 +44,15 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 
 ### 2. 选择实机模型
 
-[当前模型库](https://github.com/bluenight258/arknights-stronghold-models)提供 7 个 AlphaArk 与 MetaV3 模型包，共 8 个配置。打开「作战台 → 对局设置」，先选单人或联机，再从对应下拉框选择模型。
+[当前模型库](https://github.com/bluenight258/arknights-stronghold-models)提供 9 个 AlphaArk 与 MetaV3 模型包，共 10 个配置。打开「作战台 → 对局设置」，先选单人或联机，再从对应下拉框选择模型。
 
 | 模型标识 | 适用场景 | 版本与说明 |
 | :--- | :--- | :--- |
 | **`alphaark`**<br>（原版 v0.3.2 · 推荐首选） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（默认优先复奏 `band_bonus`，支持全策略） | 原版经济决策 `v0.3.2` + 站位生成 `v0.2.0` / 评分 `v0.1.0`（五阶自选池含莫菲丝/赤刃明霄陈），兼容旧版 `v0.3.1` 经济与 `v0.2.0` 摆位、`v0.3.0` 经济与 `v0.1.0` 摆位。沿用上游 V3_1_1 规则与战斗修正，实机默认跳过装备「投机骰子」；此前版本已完成多轮规程 20 难实机验收（含高难冰图 `m11`），v0.3.2 为新经济权重，实机表现以实际对局为准。 |
 | **`alphaark_bloodwolf`**<br>（P2 速杀超叠新版 · 强力推荐） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（原生直跑全策略，主打高叠层 + 速杀首领） | 升级至 **`p2_speedstack net_007` + P2 引擎**（解除 300 层观测硬截断至 999 层、屏蔽无效连携枚举、支持全策略直跑）。512 局配对盲测（真实摆位评分）：**R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / 远见+奇迹双电表均值 209.7 层（P90 333 层、最高 525 层）**。 |
 | **`alphaark_stable`** | 希望减少换位 | 采用原版经济与摆位组件，增加换位惩罚并抑制来回交换。 |
+| **`alphaark_carry_v4_amiya`** | V4 阿米娅 S62 IT64 | 单人和联机。优先阿米娅、重点监护，独立经济和摆位权重。 |
+| **`alphaark_carry_v4_bonus`** | V4 复奏 S54 IT24 | 单人和联机。优先复奏、私募基金，独立经济和摆位权重。 |
 | **`alphaark_carry_v23`** | 四策略兜底 V2.3 | IT64 经济与摆位，原生 GELU 双网，999 层。支持单人和联机。 |
 | **`alphaark_carry_v2`** | 原版 999 层兜底 V2 | IT20 经济和摆位权重，使用 GELU 双网。可搭配复奏或阿米娅。 |
 | **`unified_metav3`** | MetaV3 血狼版（上限） | 保留原 3.19M 权重，支持 ReLU 和 999 层盟约输入。与 P2 血狼版分开列出。 |

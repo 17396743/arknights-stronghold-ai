@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 
 from .model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, UNIVERSAL_ALPHAARK_IDS,
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, CARRY_V4_PREFERRED, UNIVERSAL_ALPHAARK_IDS,
 )
 
 # Historical callers can still query the bundled ONNX whitelist. New ONNX
@@ -380,6 +380,9 @@ def parse_strategy_fallbacks(raw: Any) -> tuple[str, ...]:
 def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     """返回指定模型在联机模式下的默认有序策略表（全为已核实可用策略）。"""
     low = str(model_path or "").strip().lower()
+    if low in CARRY_V4_PREFERRED:
+        preferred = CARRY_V4_PREFERRED[low]
+        return preferred + tuple(band for band in COOP_CARRY_V23_FALLBACKS if band not in preferred)
     if low == ALPHAARK_CARRY_V23_ID:
         return COOP_CARRY_V23_FALLBACKS
     if low == ALPHAARK_BLOODWOLF_ID:

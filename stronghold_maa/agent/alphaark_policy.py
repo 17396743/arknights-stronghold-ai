@@ -22,6 +22,7 @@ from .model_registry import (
     ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
+    CARRY_V4_PREFERRED, NATIVE_PROFILES,
 )
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
@@ -29,6 +30,7 @@ from .alphaark_runtime import (
     BLOODWOLF_ROOT,
     CARRY_V2_ROOT,
     CARRY_V23_ROOT,
+    CARRY_V4_ROOTS,
     DAMAZTIC_ROOT,
     ROOT,
     STABLE_ROOT,
@@ -36,6 +38,7 @@ from .alphaark_runtime import (
     bloodwolf_runtime,
     carry_v2_runtime,
     carry_v23_runtime,
+    carry_v4_runtimes,
     damaztic_runtime,
     runtime,
     stable_runtime,
@@ -533,6 +536,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = STABLE_ROOT
             default_runner = stable_runtime
             init_band = BAND
+        elif variant in CARRY_V4_PREFERRED:
+            self.variant = variant
+            self._asset_root = CARRY_V4_ROOTS[variant]
+            default_runner = carry_v4_runtimes[variant]
+            init_band = CARRY_V4_PREFERRED[variant][0]
         elif variant in NATIVE_CARRY_IDS:
             self.variant = variant
             v23 = variant == CARRY_V23_ID
@@ -683,6 +691,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return DAMAZTIC_LABEL
         if self.variant == STABLE_ID:
             return STABLE_LABEL
+        if self.variant in CARRY_V4_PREFERRED:
+            return NATIVE_PROFILES[self.variant].display_name
         if self.variant in NATIVE_CARRY_IDS:
             return CARRY_V23_LABEL if self.variant == CARRY_V23_ID else CARRY_V2_LABEL
         if self.variant == RAIN_ID:
@@ -849,8 +859,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         for pid in preferred_ids or ():
             if pid in cands:
                 return pid, 0.0
-        if BAND in cands:
-            return BAND, 0.0
+        for sid in CARRY_V4_PREFERRED.get(self.variant, (BAND,)):
+            if sid in cands:
+                return sid, 0.0
         for bid in ALPHAARK_DEFAULT_BANDS:
             if bid in cands:
                 return bid, 0.0
@@ -886,7 +897,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if self.variant == DAMAZTIC_ID:
             self.set_strategy(DAMAZTIC_BAND)
         else:
-            self.set_strategy(BAND)
+            self.set_strategy(CARRY_V4_PREFERRED.get(self.variant, (BAND,))[0])
 
     def plan_board_deployment(self, *args, **kwargs):
         return self._placed

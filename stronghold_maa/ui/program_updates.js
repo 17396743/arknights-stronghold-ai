@@ -10,15 +10,6 @@
   const selected = () => status.releases.find(r => r.tag === version.value);
   const asset = () => selected()?.packages.find(p => p.sha256 === file.value);
 
-  function compare(a, b) {
-    const lhs = a.split("."), rhs = b.split(".");
-    for (let i = 0; i < 4; i++) {
-      const diff = Number(lhs[i] || 0) - Number(rhs[i] || 0);
-      if (diff) return diff;
-    }
-    return 0;
-  }
-
   function notice(text, failed = false, ok = false) {
     msg.classList.toggle("failed", failed);
     msg.classList.toggle("success", !failed && ok);
@@ -57,7 +48,7 @@
   function renderFile() {
     const r = selected(), p = asset();
     if (!r || !p) { controls(); return; }
-    const direction = compare(r.version, status.current);
+    const direction = r.direction;
     const labels = [direction < 0 ? "历史版本" : direction === 0 ? "同版本号" : "可升级", "游戏 " + r.game];
     if (r.tag === status.releases[0].tag) labels.push("最新发布");
     el("updateBadge").textContent = labels.join("  ·  ");

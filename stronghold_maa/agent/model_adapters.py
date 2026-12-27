@@ -6,6 +6,7 @@ from pathlib import Path
 import zipfile
 
 from .model_catalog import ModelError, require
+from .model_registry import NATIVE_CARRY_IDS
 
 
 def _native(root: Path, key: str, files: dict) -> None:
@@ -18,7 +19,7 @@ def _native(root: Path, key: str, files: dict) -> None:
     # invoking even its file validator. Keep the original bytes unchanged.
     require(all(files.get(key + "/" + name) == sha and isinstance(sha, str)
                 for name, sha in meta["sha256"].items()), "原生模型清单与发布内容不一致")
-    if key in ("alphaark_carry_v2", "alphaark_carry_v23"):
+    if key in NATIVE_CARRY_IDS:
         engine._check_native_carry_install(directory, key, force=True)
     else:
         check = {

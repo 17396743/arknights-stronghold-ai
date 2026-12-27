@@ -811,6 +811,10 @@ class StrongholdMaaTests(unittest.TestCase):
             expected_names["alphaark_carry_v2"] = ALPHAARK_CARRY_V2_DISPLAY_NAME
         if ctrl.get_alphaark_carry_v23_status().get("available"):
             expected_names["alphaark_carry_v23"] = ALPHAARK_CARRY_V23_DISPLAY_NAME
+        if ctrl._native_carry_status("alphaark_carry_v4_amiya").get("available"):
+            expected_names["alphaark_carry_v4_amiya"] = "AlphaArk V4 · 阿米娅特化 S62 IT64"
+        if ctrl._native_carry_status("alphaark_carry_v4_bonus").get("available"):
+            expected_names["alphaark_carry_v4_bonus"] = "AlphaArk V4 · 复奏特化 S54 IT24"
         if meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
             expected_names["alphaark_rain_hs5"] = RAIN_DISPLAY_NAME
         self.assertEqual(model_names, expected_names)

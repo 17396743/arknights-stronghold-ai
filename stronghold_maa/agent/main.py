@@ -42,7 +42,7 @@ from agent.runtime import (
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
 from agent.model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID, NATIVE_IDS, reserved_onnx_name,
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID, CARRY_V4_PREFERRED, NATIVE_IDS, reserved_onnx_name,
 )
 from agent.onnx_brain import (
     route_decision_mode,
@@ -9838,6 +9838,7 @@ class StrongholdAgentController:
         is_alphaark_bw = model_path == ALPHAARK_BLOODWOLF_ID
         is_alphaark_dm = model_path == ALPHAARK_DAMAZTIC_ID
         is_alphaark_orig = is_alphaark and not (is_alphaark_bw or is_alphaark_dm)
+        native_opening = CARRY_V4_PREFERRED.get(model_path, ("band_bonus",))
         custom_fallbacks = parse_strategy_fallbacks(cfg.get("strategy_fallbacks")) if is_coop else ()
         coop_priority: tuple[str, ...] = (
             build_coop_strategy_priority(
@@ -10109,7 +10110,7 @@ class StrongholdAgentController:
                 try:
                     best_id, value = brain.predict_opening_strategy(
                         [c.strategy_id for c in pool],
-                        preferred_ids=coop_priority or ("band_bonus",),
+                        preferred_ids=coop_priority or native_opening,
                     )
                 except Exception as exc:
                     if not dry_run and self._is_force_continue() and pool:
@@ -10332,7 +10333,8 @@ class StrongholdAgentController:
                 min_fast_hits = 1
             elif is_coop and coop_priority:
                 rem_prio = [sid for sid in coop_priority if sid not in self._unavailable_strategies]
-                fast_targets = set(rem_prio[:1] if ((is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == "band_bonus") else rem_prio[:3])
+                prefer_first = (is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == native_opening[0]
+                fast_targets = set(rem_prio[:1] if prefer_first else rem_prio[:3])
                 min_fast_hits = 1
             elif scan_strategy:
                 fast_targets = {scan_strategy}
@@ -10341,7 +10343,7 @@ class StrongholdAgentController:
                 fast_targets = {"band_damaztic"}
                 min_fast_hits = 1
             elif is_alphaark_orig or is_alphaark_bw:
-                fast_targets = {"band_bonus"}
+                fast_targets = {native_opening[0]}
                 min_fast_hits = 1
             elif preferred_ids:
                 fast_targets = {preferred_ids[0]}
@@ -10631,14 +10633,8 @@ class StrongholdAgentController:
                                 or (not avail_pool and self._is_force_continue())
                             )
                         elif is_alphaark_orig or is_alphaark_bw:
-                            top_need = (
-                                "band_bonus"
-                                if (
-                                    "band_bonus" not in self._unavailable_strategies
-                                    and "band_bonus" not in tried_in_call
-                                )
-                                else ""
-                            )
+                            top_need = next((sid for sid in native_opening
+                                             if sid not in self._unavailable_strategies and sid not in tried_in_call), "")
                             need_more_scan = bool((top_need and top_need not in avail_ids_now) or not avail_pool)
                         elif preferred_ids:
                             rem_pref_now = [

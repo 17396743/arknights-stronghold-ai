@@ -69,6 +69,21 @@ def setup_service(tmp_path, monkeypatch, data=b"example", suffix="Setup-win64.ex
     return service, result["releases"][0]["packages"][0]["sha256"], urls, opened
 
 
+def test_beta_numbering_follows_legacy_8x_releases(monkeypatch, tmp_path):
+    entries = index(*(release(v) for v in ("8.3.6.0", "0.8.37", "0.8.100", "8.3.5.4", "0.8.38")))
+    assert [r["version"] for r in entries] == ["0.8.100", "0.8.38", "0.8.37", "8.3.6.0", "8.3.5.4"]
+    service = updates.ProgramUpdates(tmp_path)
+    monkeypatch.setattr(updates, "APP_VERSION", "0.8.37")
+    monkeypatch.setattr(updates, "fetch_releases", lambda: entries)
+    state = finish(service, "check")
+    assert [r["direction"] for r in state["releases"]] == [1, 1, 0, -1, -1]
+    assert "有新版本" in state["message"]
+    monkeypatch.setattr(updates, "fetch_releases", lambda: entries[2:])
+    assert "暂无更高" in finish(service, "check")["message"]
+    monkeypatch.setattr(updates, "APP_VERSION", "8.3.6.0")
+    assert "有新版本" in finish(service, "check")["message"]
+
+
 def test_semantic_order_and_compatible_formats():
     row = release("8.3.10", asset("8.3.10"), asset("8.3.10", b"zip", "FullExperience-Portable-win64.zip"),
                   asset("8.3.10", b"demand", "OnDemand-Setup-win64.exe"),

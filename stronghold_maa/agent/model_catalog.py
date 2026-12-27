@@ -9,13 +9,16 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
-from .model_registry import reserved_onnx_name
+from .model_registry import NATIVE_CARRY_IDS, reserved_onnx_name
 
 GAME = "2.8.01"
 PLAY_MODES = ("both", "solo", "coop")
 REPOSITORY = "bluenight258/arknights-stronghold-models"
-CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/catalog.json"
-BOOTSTRAP_SHA256 = "33ce75b0572bb05f0710bd6a32ba4232a6e56dba975e500ff427ee6cd3e4fb35"
+# The older client rejects an entire catalog containing an unknown native ID.
+# Its original catalog.json stays independently usable on the same branch.
+CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/v4/catalog.json"
+BOOTSTRAP_SHA256 = "666634508b7f6a06b5fcdec063098110649906f9c17d049803dd68d0cc394dc2"
+R2_SHA256 = "33ce75b0572bb05f0710bd6a32ba4232a6e56dba975e500ff427ee6cd3e4fb35"
 MAX_CATALOG = 2 * 1024 * 1024
 MAX_PART = 256 * 1024 * 1024
 MAX_MODEL = 512 * 1024 * 1024
@@ -26,7 +29,7 @@ RUNNERS = {
     "alphaark": _BASE, "alphaark_stable": _BASE,
     "alphaark_bloodwolf": "98170058c3dd98be8c5ce733bac4505711bb5ec45e90b1d85f67d6f4cd3a19d3",
     "alphaark_rain_hs5": "82c20d2e9af4ad5cc337a237b2dbbef917b1adeb79d16d782efa33ebe20b1658",
-    "alphaark_carry_v2": _DUAL, "alphaark_carry_v23": _DUAL, "unified_metav3": _DUAL,
+    **dict.fromkeys(NATIVE_CARRY_IDS, _DUAL), "unified_metav3": _DUAL,
 }
 _VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 _HASH = re.compile(r"[a-f0-9]{64}")
