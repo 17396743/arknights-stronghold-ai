@@ -32,7 +32,9 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
-FULL_EXPERIENCE_VERSION = "8.3.5.4"
+FULL_EXPERIENCE_VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text("ascii").strip()
+if not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){3}", FULL_EXPERIENCE_VERSION):
+    raise ValueError("VERSION 需要四段数字")
 FULL_EXPERIENCE_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-FullExperience-Portable"
 FULL_EXPERIENCE_ZIP = f"{FULL_EXPERIENCE_DIR}-win64.zip"
 ON_DEMAND_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-OnDemand-Portable"
@@ -111,6 +113,7 @@ NANA_RUNTIME_FILES: tuple[str, ...] = (
 )
 
 MAA_ROOT_FILES: tuple[str, ...] = (
+    "VERSION",
     "web_ui.py",
     "model_library.py",
     "run_live.py",
@@ -989,6 +992,8 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
 .\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\\StrongholdModels
 ```
 
+5. 更新程序时，点作战台右上角「程序更新 → 检查更新」，选择 GitHub 上的版本和文件，下载后确认校验结果。安装包需要再次确认启动，便携 ZIP 只解压到新目录。旧版本可能没有模型库和更新入口。
+
 离线组件可从项目主页链接的独立模型库 Releases 获取。不同版本在「模型库」内切换。请先停止实机任务。备份时同时保留 stronghold_maa/models 和 stronghold_maa/model_library。
 
 抓包驱动不随包安装。只使用 OCR 时可普通启动。首次操作请核对设备和画面自检结果，检查「人工接管」里的「遇障强制继续」等设置。
@@ -1717,6 +1722,8 @@ def audit_release_zip(
                     # One reviewed public origin for opt-in model sync. Any other
                     # account, URL or workspace reference still fails the audit.
                     txt = txt.replace('REPOSITORY = "bluenight258/arknights-stronghold-models"', "", 1)
+                if name == f"{package}/stronghold_maa/agent/program_updates.py":
+                    txt = txt.replace('REPOSITORY = "bluenight258/arknights-stronghold-ai"', "", 1)
                 patterns = FORBIDDEN_TEXT_PATTERNS
                 if not name.startswith(f"{package}/runtime/"):
                     patterns = patterns + PROJECT_ONLY_FORBIDDEN_PATTERNS

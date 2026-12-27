@@ -278,7 +278,7 @@ def create_isolated_root(
         shutil.copytree(MAA_ROOT / "ui", root / "ui", dirs_exist_ok=True)
 
     # 拷贝根目录入口文件
-    for fname in ("web_ui.py", "run_live.py", "desktop_app.py", "interface.json", "README.md", "requirements.txt"):
+    for fname in ("VERSION", "web_ui.py", "run_live.py", "desktop_app.py", "interface.json", "README.md", "requirements.txt"):
         src_f = MAA_ROOT / fname
         if src_f.is_file():
             shutil.copy2(src_f, root / fname)

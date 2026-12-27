@@ -397,6 +397,7 @@ from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: 
 from agent.model_catalog import ModelError  # noqa: E402
 from agent.onnx_adapter import ordered_dims  # noqa: E402
 from agent.model_library import ModelLibrary  # noqa: E402
+from agent.program_updates import ProgramUpdates  # noqa: E402
 from agent import model_upload  # noqa: E402
 from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
@@ -645,6 +646,7 @@ class StrongholdWebController:
     def __init__(self, root_dir: Path | None = None, *, reset_memory_on_init: bool = False):
         self.root_dir = root_dir or _ROOT
         self.library = ModelLibrary(self.root_dir)
+        self.program_updates = ProgramUpdates(self.root_dir)
         self._model_job = {"busy": False, "message": "", "failed": False}
         self.data_dir = resolve_data_dir()
         self.ui_dir = self.root_dir / "ui"
@@ -2015,6 +2017,16 @@ class StrongholdWebController:
             return str(COOP_MODEL_DISPLAY_CATALOG[fname]["display_name"])
         return Path(model_rel).stem
 
+    def request_program_update(self, payload: dict[str, Any]) -> tuple[bool, str]:
+        with self._lock:
+            if payload.get("action") == "install" and (
+                self._model_job["busy"] or self._attached_controller is not None
+                or self._proc is not None and self._proc.poll() is None
+                or live_task_running(self.debug_dir)
+            ):
+                return False, "请先停止实机任务并等待模型库操作完成"
+            return self.program_updates.submit(payload)
+
     def model_library_state(self) -> dict[str, Any]:
         with self._lock:
             job = self._model_job.copy()
@@ -2696,6 +2708,8 @@ class StrongholdWebController:
         with self._lock:
             if self._model_job["busy"]:
                 return False, "请等待模型库任务完成后再启动"
+            if self.program_updates.snapshot()["action"] in ("install", "unpack"):
+                return False, "请等待程序更新操作完成后再启动"
             if self._proc is not None and self._proc.poll() is None:
                 return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
 
@@ -5314,12 +5328,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 mime = "text/css" if name.endswith(".css") else "text/javascript"
                 self._send_bytes(asset.read_bytes(), mime + "; charset=utf-8")
                 return
-            if path == "/api/model-library":
+            if path in ("/api/model-library", "/api/program-updates"):
                 valid, message = self._check_local_origin()
                 if not valid:
                     self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
                     return
-                self._send_json(ctrl.model_library_state())
+                self._send_json(ctrl.model_library_state() if path == "/api/model-library"
+                                else ctrl.program_updates.snapshot())
                 return
             if path == "/api/meta":
                 self._send_json(ctrl.get_meta())
@@ -5455,6 +5470,21 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             try:
                 if path in ("/api/model-library/preview", "/api/model-library/import"):
                     self._model_upload(preview=path.endswith("/preview"))
+                    return
+                if path == "/api/program-updates":
+                    valid, message = self._check_local_origin()
+                    if (not valid or self.headers.get_content_type() != "application/json"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")
+                            or self.headers.get("X-Stronghold-Update") != "1"):
+                        self._send_json({"error": message or "请使用本机工作台更新"}, HTTPStatus.FORBIDDEN)
+                        return
+                    self._parse_content_length(limit=2048)
+                    body, err = self._read_json_strict()
+                    if err or body is None:
+                        self._send_json({"error": err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    ok, msg = ctrl.request_program_update(body)
+                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/model-library":
                     valid, message = self._check_local_origin()

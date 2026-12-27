@@ -23,6 +23,7 @@ def selfcheck(library: ModelLibrary) -> str:
     from web_ui import StrongholdWebController
 
     for name in ("ui/index.html", "ui/model_library.js", "ui/model_library.css",
+                 "VERSION", "ui/program_updates.js", "ui/program_updates.css",
                  "resource/base/model/ocr/det.onnx", "resource/base/model/ocr/rec.onnx",
                  "resource/base/model/ocr/keys.txt", "resource/base/pipeline/stronghold.json"):
         path = library.root / name

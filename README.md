@@ -135,6 +135,8 @@ pip install -r stronghold_maa/requirements.txt PySide6
 
 ### 2. 准备模型与 OCR 资源
 
+**选择程序版本**　新版作战台右上角点「程序更新 → 检查更新」，从[主仓库 Releases](https://github.com/bluenight258/arknights-stronghold-ai/releases)选择 Windows 安装包或便携 ZIP。下载后会核对 SHA-256，再次确认才会打开安装程序或解压到新目录。历史安装包可能没有更新入口。详见[选择程序版本](stronghold_maa/MODEL_LIBRARY.md#选择程序版本)。
+
 **源码版可从[独立模型库](https://github.com/bluenight258/arknights-stronghold-models)按需安装。** 打开作战台模型选择框旁的「模型库」，点「检查更新」，安装后点「选用」。不启动游戏也可以完成安装和校验。现有完整安装包仍可离线使用，旧版本没有此下载入口。
 
 ```powershell

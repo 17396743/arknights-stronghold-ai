@@ -16,6 +16,16 @@
 
 如果原来已有同版本文件，点 **核验并登记** 可保留原件并建立本机记录。文件有差异、缺失，或模型目录中混入额外文件时拒绝替换。请先备份并把该模型完整移至其他目录，或直接在一份新的源码目录试用。原有手工安装的受支持原生模型仍可使用。通用 ONNX 请通过「本地导入」登记。
 
+## 选择程序版本
+
+**程序更新** 从[主仓库的 GitHub Releases](https://github.com/bluenight258/arknights-stronghold-ai/releases)读取程序版本。**模型库** 单独管理决策模型。启动程序、打开这两个窗口都不会自动联网更新。
+
+1. 点作战台右上角 **程序更新**。小窗口也可以从 **设备与偏好 → 程序更新** 进入。点 **检查更新**，选定程序版本，查看适用游戏版本、发布日期和更新说明，再选择安装包或便携 ZIP。
+2. 确认下载。可在下载期间取消。文件放在用户主目录下的 `Downloads/StrongholdAI/<发布标签>/`，按 GitHub 发布记录核对大小及 SHA-256，不覆盖已有同名文件。
+3. 停止实机任务，备份预设和模型库。再次确认后程序会复核文件。Windows 安装包会启动安装向导，请使用新的空目录。便携 ZIP 仅解压到新建的 `Portable` 目录，需要手动启动。选择历史版本时也请保留原程序和数据。
+
+列表从最近 100 条发布记录中筛选带有 SHA-256 和受支持文件名的 Windows x64 正式包。草稿、预发布和纯模型附件不显示。历史完整版可能内置已下架模型，也可能没有上述入口。同一版本号的完整版与按需版功能可能不同，请核对下载内容。
+
 ## 本地导入
 
 打开 **模型库 → 本地导入**，选择以下任意一种文件。
@@ -128,6 +138,15 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 从新的可写目录启动，首次无需安装决策模型即可运行「离线自检」。也可以执行 `runtime\python\python.exe -X utf8 stronghold_maa/model_library.py selfcheck`，检查工作台及 OCR 文件，逐一校验已登记的模型，再确认它们可以在工作台中选择。无需连接设备。未登记的手工模型不在校验范围内。
 
+## 程序发布约定
+
+程序版本由 `stronghold_maa/VERSION` 统一提供，打包和作战台使用同一个四段数字版本号。为新按需版准备 GitHub Release 时，标签格式为 `v<程序版本>-<游戏版本>`。例如，程序版本为 `8.3.5.4`、游戏版本为 `2.8.01` 时，标签为 `v8.3.5.4-2.8.01`。按需版的文件名如下。
+
+- `StrongholdAI-V8.3.5.4-OnDemand-Setup-win64.exe`
+- `StrongholdAI-V8.3.5.4-OnDemand-Portable-win64.zip`
+
+以上为命名示例，实际文件以正式发布页为准。发布新程序版本时请使用新的版本号和标签，保留历史文件。发布者应核对构建产物、校验文件与 GitHub 记录的 SHA-256。内置更新器只接受主仓库中带有效摘要的已知程序文件，不运行发布说明里的链接。模型更新仍在独立仓库发布。
+
 ## 给维护者
 
 [目录描述示例](https://github.com/bluenight258/arknights-stronghold-models/blob/main/release.json) 与 [生成的目录](https://github.com/bluenight258/arknights-stronghold-models/blob/main/catalog.json) 在独立模型仓库。Git 中仅维护说明、目录和校验值。ZIP 上传到该仓库的 Releases。
@@ -143,4 +162,4 @@ python -X utf8 stronghold_maa/scripts/build_model_catalog.py D:\Public\stronghol
 4. 校验生成目录和下载组件，在隔离环境逐项安装。先准备同标签 Release 并验证资产，再更新模型仓库默认分支的 `catalog.json` 和 `SHA256SUMS`，保留旧版本。
 5. 新的原生程序和全新推理协议需要在主仓库审查。在 `agent/model_registry.py` 声明原生模型包与可选配置的映射（一个包可提供多种配置）。分别补充 `agent/model_catalog.py` 的信任约束、`agent/model_adapters.py` 的校验、实际运行器和路由测试。更新模型目录无法绕过现有原生权重或引擎校验。
 
-本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/test_policy_adapter.py stronghold_maa/tests/test_model_packages.py stronghold_maa/tests/e2e/test_local_models.py stronghold_maa/tests/e2e/test_workbench.py`。完整实机测试集还会使用未随源码分发的历史模型与截图。
+本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/test_policy_adapter.py stronghold_maa/tests/test_model_packages.py stronghold_maa/tests/e2e/test_local_models.py stronghold_maa/tests/e2e/test_workbench.py stronghold_maa/tests/test_program_updates.py stronghold_maa/tests/e2e/test_program_updates_ui.py`。完整离线回归套件还会使用未随源码分发的历史模型与截图。

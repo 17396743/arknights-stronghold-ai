@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/ui/exusiai.css" />
   <link rel="stylesheet" href="/ui/workbench.css" />
   <link rel="stylesheet" href="/ui/model_library.css" />
+  <link rel="stylesheet" href="/ui/program_updates.css" />
 </head>
 <body>
   <a class="skip-link" href="#mainContent">跳至主内容</a>
@@ -38,6 +39,7 @@
         <span class="status-pill" role="status"><i id="statusDot" class="dot"></i><span id="statusText">连接中</span></span>
         <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
         <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        <button type="button" id="openProgramUpdates" class="btn btn-sm" title="从 GitHub 选择程序版本" aria-label="程序更新"><i data-icon="refresh"></i><span>程序更新</span></button>
         <button class="icon-btn" id="openSettings" title="设备和偏好设置" aria-label="打开设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
       </div>
     </div>
@@ -611,9 +613,60 @@
       </div>
     </div>
   </div>
+  <dialog id="programUpdates" aria-labelledby="updatesTitle">
+    <div class="section-title">
+      <h2 id="updatesTitle">程序更新</h2>
+      <button type="button" id="closeProgramUpdates" class="icon-btn" aria-label="关闭程序更新"><i data-icon="close"></i></button>
+    </div>
+    <div class="update-source">
+      <div>
+        <strong id="updateCurrent">当前版本</strong>
+        <p>GitHub Releases · Windows x64</p>
+      </div>
+      <button class="btn btn-sm btn-primary" type="button" id="checkProgramUpdates">检查更新</button>
+    </div>
+    <p id="updateMessage" role="status" aria-live="polite">点击「检查更新」获取可选版本。不会自动下载或安装。</p>
+    <div id="updateChoices" hidden>
+      <div class="update-selects">
+        <label>程序版本<select id="updateVersion" data-native-select></select></label>
+        <label>下载内容<select id="updatePackage" data-native-select></select></label>
+      </div>
+      <div class="update-release">
+        <div class="update-release-meta"><span id="updateBadge"></span><time id="updateDate"></time></div>
+        <h3 id="updateName"></h3>
+        <div id="updateNotes" tabindex="0" aria-label="版本说明"></div>
+      </div>
+      <p id="updateCompatibility"></p>
+      <details id="updateFileInfo">
+        <summary id="updateFileName"></summary>
+        <div>SHA-256</div>
+        <code id="updateDigest"></code>
+      </details>
+      <p id="updateLocation" hidden></p>
+      <div id="updateConfirmBox" hidden>
+        <p id="updateWarning"></p>
+        <div class="update-actions">
+          <button class="btn btn-sm" type="button" id="updateBack">返回</button>
+          <button class="btn btn-sm btn-primary" type="button" id="updateConfirm">确认</button>
+        </div>
+      </div>
+    </div>
+    <div id="updateTransfer" hidden>
+      <progress id="updateProgress" max="100" value="0" aria-label="程序更新进度"></progress>
+      <span id="updatePercent"></span>
+    </div>
+    <div class="update-actions" id="updateActions">
+      <button class="btn btn-sm" type="button" id="updateCancel" hidden>取消操作</button>
+      <button class="btn btn-sm" type="button" id="updateFolder" hidden>打开下载目录</button>
+      <button class="btn btn-sm btn-primary" type="button" id="updateDownload" hidden>下载并校验</button>
+      <button class="btn btn-sm btn-primary" type="button" id="updateInstall" hidden>安装</button>
+    </div>
+  </dialog>
+
   <dialog id="settingsDialog" aria-labelledby="settingsTitle">
     <div class="section-title">
       <h2 id="settingsTitle">设备与偏好</h2>
+      <button type="button" id="settingsProgramUpdates" class="link"><i data-icon="refresh"></i>程序更新</button>
       <button class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
     </div>
 
@@ -1057,6 +1110,7 @@
   <script src="/ui/selects.js"></script>
   <script src="/ui/models.js"></script>
   <script src="/ui/model_library.js"></script>
+  <script src="/ui/program_updates.js"></script>
   <script src="/ui/board.js"></script>
   <script src="/ui/presets.js"></script>
   <script src="/ui/editor.js"></script>
