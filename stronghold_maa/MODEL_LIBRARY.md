@@ -1,0 +1,81 @@
+# 模型管理指南
+
+[公开目录](https://github.com/bluenight258/arknights-stronghold-models) · [下载组件](https://github.com/bluenight258/arknights-stronghold-models/releases) · [回到源码运行指南](../README.md#开发者源码运行指南)
+
+首次使用请安装主程序依赖。模型库处理决策模型，OCR、游戏资源与模拟器连接沿用原流程。安装和校验无需连接游戏。
+
+## 作战台
+
+1. 打开模型选择框右侧的 **模型库**，也可以从 **局内详情 → 模型库** 进入。
+2. 点击 **检查更新** 获取目录。启动程序、打开模型库、扫描本机模型均不会自动下载。
+3. 按名称、引擎或 ID 搜索。点击 **安装** 后，程序复用已校验的组件，下载剩余文件。遇到网络中断可以重试，已缓存的完整组件会保留。
+4. 点击 **选用**。单人和联机沿用各自的选择记录。MetaV3 一次安装提供上限版、兜底版两个入口。
+5. **校验** 检查本机模型和配套文件。安装过多个版本后，可切换至保留在本机的版本。运行中请先停止实机任务。
+
+如果原来已有同版本文件，点 **核验并登记** 可保留原件并建立本机记录。文件有差异、缺失，或模型目录中混入额外文件时拒绝替换。请先备份并把该模型完整移至其他目录，或直接在一份新的源码目录试用。原有手工安装的模型仍可按原方式使用。
+
+## 命令行
+
+在源码根目录运行。Windows 便携包可用包内的 `runtime\python\python.exe` 代替 `python`。下面的示例命令各自独立。
+
+```powershell
+python -X utf8 stronghold_maa/model_library.py sync
+python -X utf8 stronghold_maa/model_library.py list
+python -X utf8 stronghold_maa/model_library.py install unified_metav3
+python -X utf8 stronghold_maa/model_library.py verify unified_metav3
+python -X utf8 stronghold_maa/model_library.py use unified_metav3 8.3.5.4
+```
+
+`list` 仅读取本机记录。在线 `install` 在首次使用时获取目录，此后使用最近一次成功同步的版本。更新前请运行 `sync`。用 `use` 指定 `versions` 列出的历史版本，无需联网。
+
+### 离线安装
+
+将模型库同一个 Release 的 `catalog.json`、ZIP 和 `SHA256SUMS` 放在同一个目录，保留文件名。离线安装只读取此目录和已校验缓存。第一次离线使用支持客户端固定摘要的首版目录，其他版本先在此客户端成功同步一次。
+
+```powershell
+python -X utf8 stronghold_maa/model_library.py install solo20_tiny3_recruit --from-dir D:\StrongholdModels
+```
+
+组件按内容去重。一个 ZIP 可能只包含采购网络，也可能含有多个模型共享的文件。请使用安装命令还原路径。
+
+### 导入可信的通用 ONNX
+
+```powershell
+python -X utf8 stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1 --name 我的模型
+python -X utf8 stronghold_maa/model_library.py verify local_demo
+```
+
+同目录的 `agent.facing.npz` 和 `agent.item.npz` 会随主模型一起检查。成功后在工作台点「重新扫描模型」。新训练结果使用同一 ID 和新版本号，回退示例为 `python -X utf8 stronghold_maa/model_library.py use local_demo 1`。
+
+| 适配器 | 接口和限制 |
+|---|---|
+| `onnx` | 依次输入二维 `obs` 浮点张量和 `action_mask` 布尔张量。支持观测与动作维度 879/28、1227/56、2119/56。依次输出 `logits[batch, actions]` 和 `value[batch]`。安装前执行一次 CPU 推理并校验附属网络。|
+| `alphaark` | Windows x64，使用受信任的 CPU 引擎。保留原始内部清单、配套表、权重和原有版本约束。只接受已适配的原生配置。|
+
+通过输入输出检查只说明接口可用。模型还需要使用相同的特征、动作编码和适用模式。只导入来源可信的文件。训练用的 PyTorch 检查点需先导出为兼容格式。客户端不会按目录里的任意命令启动程序。
+
+## 存储与恢复
+
+以下路径都相对 `stronghold_maa/`。切换程序目录前请先停止任务并备份这两个目录。
+
+- `model_library/models.sqlite3` 记录目录快照、安装版本、当前版本与切换事务。`model_library/objects/` 按 SHA-256 缓存文件，供其他模型及离线回退复用。
+- `models/` 保持运行器原有布局。工作文件使用独立副本，修改一款模型不会连带改写历史权重或另一款模型。缓存与工作副本会同时占用磁盘空间。
+- 先在临时目录校验，再持有与实机启动器相同的文件锁切换。切换中断后，下次写入模型库或启动实机任务时尝试自动恢复。请保留 `model_library/activation/`，恢复报错时不要手工删除。
+- 模型库、安装目录和训练检查点均不应进入主仓库。若本地提交中已经跟踪权重，忽略规则不会清除它们。发布前请检查 `git diff --stat origin/main...HEAD` 及待推送历史。
+
+## 给维护者
+
+[目录描述示例](https://github.com/bluenight258/arknights-stronghold-models/blob/main/release.json) 与 [生成的目录](https://github.com/bluenight258/arknights-stronghold-models/blob/main/catalog.json) 在独立模型仓库。Git 中仅维护说明、目录和校验值。ZIP 上传到该仓库的 Releases。
+
+1. 准备审查过的发布目录和逐文件 SHA-256 清单，键为 `stronghold_maa/models/...`，值为小写摘要。核对来源、许可、声明和对应源码。不要将训练工作区直接作为发布输入。
+2. 编辑 `release.json`，递增 `sequence`，填写新标签、来源和模型描述。每个 ID 对应独立的版本，缺省时采用顶层 `version`。已有 ID 和版本号对应的文件应保持不变。新通用 ONNX 使用与文件名相同的小写 ID，不带扩展名。`local_` 仅供本机导入。
+3. 从主仓库根目录生成发布资产。最后一个参数为新的空目录。
+
+```powershell
+python -X utf8 stronghold_maa/scripts/build_model_catalog.py D:\Public\stronghold_maa\models D:\Public\inventory.json D:\ModelRepo\release.json D:\Output
+```
+
+4. 校验生成目录和下载组件，在隔离环境逐项安装。先准备同标签 Release 并验证资产，再更新模型仓库默认分支的 `catalog.json` 和 `SHA256SUMS`，保留旧版本。
+5. 新的原生程序和全新推理协议需要在主仓库审查。分别补充 `agent/model_catalog.py` 的信任约束、`agent/model_adapters.py` 的校验、实际运行器和路由测试。更新模型目录无法绕过现有原生权重或引擎校验。
+
+本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/e2e/test_workbench.py`。完整实机测试集还会使用未随源码分发的历史模型与截图。

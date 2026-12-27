@@ -16,6 +16,7 @@ import unicodedata
 from typing import Any, Sequence
 
 from .alphaark_ready import ranked_probabilities
+from .model_catalog import shared_data
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
     AlphaArkError,
@@ -229,7 +230,7 @@ def _resolve_choice_data_root(asset_root: Path | None = None) -> Path:
     if asset_root is not None:
         if (asset_root / "data" / "choices.json").is_file() and (asset_root / "data" / "items.json").is_file():
             return asset_root
-    return ROOT
+    return shared_data(ROOT.parent, "choices.json", "items.json").parent
 
 
 def _load_official_choice_tables(asset_root: Path | None = None) -> dict[str, dict[str, Any]]:

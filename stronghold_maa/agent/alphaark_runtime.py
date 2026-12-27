@@ -85,10 +85,11 @@ def _original_version(meta: dict[str, Any]) -> dict[str, str]:
     return version
 
 
-def _check_install(*, force: bool = False) -> dict[str, str]:
+def _check_install(*, force: bool = False, root: Path | None = None) -> dict[str, str]:
+    root = ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/alphaark，需解压完整的 AlphaArk 版本")
     meta = json.loads(manifest.read_bytes())
@@ -98,7 +99,7 @@ def _check_install(*, force: bool = False) -> dict[str, str]:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -129,10 +130,11 @@ def _stable_version(meta: dict[str, Any]) -> dict[str, str]:
     return _original_version({**meta, "variant": None})
 
 
-def _check_stable_install(*, force: bool = False) -> dict[str, str]:
+def _check_stable_install(*, force: bool = False, root: Path | None = None) -> dict[str, str]:
+    root = STABLE_ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = STABLE_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/alphaark_stable，未安装原版低换位衍生版")
     meta = json.loads(manifest.read_bytes())
@@ -142,7 +144,7 @@ def _check_stable_install(*, force: bool = False) -> dict[str, str]:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = STABLE_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -165,10 +167,11 @@ def stable_status() -> dict[str, Any]:
     return {"available": True, "error": "", "variant": "stable", **version}
 
 
-def _check_bloodwolf_install(*, force: bool = False) -> None:
+def _check_bloodwolf_install(*, force: bool = False, root: Path | None = None) -> None:
+    root = BLOODWOLF_ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = BLOODWOLF_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/alphaark_bloodwolf，未安装血狼破军衍生版")
     meta = json.loads(manifest.read_bytes())
@@ -188,7 +191,7 @@ def _check_bloodwolf_install(*, force: bool = False) -> None:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = BLOODWOLF_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -287,13 +290,14 @@ def _check_carry_v61(meta: dict) -> None:
             raise AlphaArkError(f"UnifiedBrain V6.1 组件清单不符 {name}")
 
 
-def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") -> None:
+def _check_unified_metav3_install(*, force: bool = False, root: Path | None = None, profile: str = "all") -> None:
     """Full verification by default. A selected runner only reads its own weights."""
+    root = UNIFIED_METAV3_ROOT if root is None else root
     if profile not in ("all", "upper", "carry"):
         raise AlphaArkError("未知的 MetaV3 权重版本")
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = UNIFIED_METAV3_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/unified_metav3，未安装 UnifiedBrain-MetaV3 全合一版")
     meta = json.loads(manifest.read_bytes())
@@ -309,7 +313,7 @@ def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") 
     ):
         raise AlphaArkError("UnifiedBrain-MetaV3 全合一版清单或评分器校验不符")
     if profile == "carry" or (profile == "all" and (
-            "profiles" in meta or (UNIFIED_METAV3_ROOT / "carry_v61").is_dir())):
+            "profiles" in meta or (root / "carry_v61").is_dir())):
         _check_carry_v61(meta)
     with _verify_lock:
         for name, expected in hashes.items():
@@ -319,7 +323,7 @@ def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") 
                 continue
             if profile == "carry" and not name.startswith("carry_v61/") and name != "UnifiedBrain-MetaV3-source.zip":
                 continue
-            path = UNIFIED_METAV3_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:

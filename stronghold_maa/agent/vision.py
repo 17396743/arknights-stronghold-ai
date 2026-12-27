@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from . import classic_shop
+from .model_catalog import shared_data
 from .geometry import BoardHomography, BoardSampling, PixelPoint, PixelRect, StrongholdGeometry
 from .strategy_badges import Badge, read_badge
 from .strategy_catalog import (
@@ -899,7 +900,7 @@ class StrongholdVision:
 
         aa_dir = alphaark_data_dir
         if aa_dir is None and has_profiles:
-            cand = Path(__file__).resolve().parents[1] / "models" / "alphaark" / "data"
+            cand = shared_data(Path(__file__).resolve().parents[1] / "models", "chess.json")
             if cand.is_dir():
                 aa_dir = cand
         if aa_dir is not None and aa_dir.is_dir():

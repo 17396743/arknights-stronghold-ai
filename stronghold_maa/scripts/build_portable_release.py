@@ -110,6 +110,7 @@ NANA_RUNTIME_FILES: tuple[str, ...] = (
 
 MAA_ROOT_FILES: tuple[str, ...] = (
     "web_ui.py",
+    "model_library.py",
     "run_live.py",
     "interface.json",
     "requirements.txt",
@@ -1733,6 +1734,10 @@ def audit_release_zip(
                 scanned_text += 1
                 raw = zf.read(info)
                 txt = raw.decode("utf-8", errors="ignore")
+                if name == f"{package}/stronghold_maa/agent/model_catalog.py":
+                    # One reviewed public origin for opt-in model sync. Any other
+                    # account, URL or workspace reference still fails the audit.
+                    txt = txt.replace('REPOSITORY = "bluenight258/arknights-stronghold-models"', "", 1)
                 patterns = FORBIDDEN_TEXT_PATTERNS
                 if not name.startswith(f"{package}/runtime/"):
                     patterns = patterns + PROJECT_ONLY_FORBIDDEN_PATTERNS

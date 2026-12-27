@@ -394,6 +394,8 @@ from agent.runtime import (
 from agent.roi_preview import RoiPreview  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
+from agent.model_catalog import ModelError  # noqa: E402
+from agent.model_library import ModelLibrary  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -642,6 +644,8 @@ class StrongholdWebController:
 
     def __init__(self, root_dir: Path | None = None, *, reset_memory_on_init: bool = False):
         self.root_dir = root_dir or _ROOT
+        self.library = ModelLibrary(self.root_dir)
+        self._model_job = {"busy": False, "message": "", "failed": False}
         self.data_dir = resolve_data_dir()
         self.ui_dir = self.root_dir / "ui"
         self.debug_dir = runtime_debug_dir(self.root_dir)
@@ -2082,6 +2086,67 @@ class StrongholdWebController:
             return str(COOP_MODEL_DISPLAY_CATALOG[fname]["display_name"])
         return Path(model_rel).stem
 
+    def model_library_state(self) -> dict[str, Any]:
+        with self._lock:
+            job = self._model_job.copy()
+        if job["busy"]:
+            return job
+        try:
+            return {**job, **self.library.list()}
+        except Exception:
+            return {"busy": False, "message": "无法读取模型库，请检查目录权限或数据库。", "failed": True}
+
+    def start_model_job(self, payload: dict[str, Any]) -> tuple[bool, str]:
+        action = payload.get("action")
+        key, version = payload.get("id", ""), payload.get("version", "")
+        if (action not in ("sync", "install", "use", "verify")
+                or set(payload) - {"action", "id", "version"}
+                or not all(isinstance(v, str) and len(v) <= 64 for v in (key, version))
+                or (action != "sync" and not key) or (action == "use" and not version)):
+            return False, "模型库请求无效"
+        with self._lock:
+            if self._model_job["busy"]:
+                return False, "上一个模型库任务还在进行中"
+            if action != "sync" and (self._attached_controller is not None
+                                     or (self._proc is not None and self._proc.poll() is None)
+                                     or live_task_running(self.debug_dir)):
+                return False, "请先停止实机任务"
+            if action in ("install", "use") and self._shadow_controller is not None:
+                # Manual recalculation caches sessions by path, not weight version.
+                # Release idle native executables before renaming their directories.
+                for brain in self._shadow_controller._brains.values():
+                    if getattr(brain, "is_alphaark", False):
+                        brain.runner.close()
+                self._shadow_controller._brains.clear()
+                self._shadow_controller._active_brain = None
+            self._model_job = {"busy": True, "message": "正在处理模型库请求…", "failed": False}
+
+        def progress(message):
+            with self._lock:
+                self._model_job["message"] = message
+
+        def worker():
+            failed = False
+            try:
+                if action == "sync":
+                    message = self.library.sync()
+                elif action == "install":
+                    message = self.library.install(key, report=progress)
+                elif action == "use":
+                    message = self.library.use(key, version)
+                else:
+                    message = self.library.verify(key)
+            except ModelError as exc:
+                failed, message = True, str(exc)
+            except Exception as exc:
+                failed, message = True, f"模型库操作失败（{type(exc).__name__}），请检查文件和磁盘空间"
+            with self._lock:
+                self._model_inspect_cache.clear()
+                self._model_job = {"busy": False, "message": message, "failed": failed}
+
+        threading.Thread(target=worker, name="model-library", daemon=True).start()
+        return True, "已开始模型库任务"
+
     def list_available_models(self) -> list[dict[str, Any]]:
         """返回单人/联机通用的最新 AI 模型表（原版 AlphaArk、血狼多策略、三款最新通用 tiny3；旧专精与旧通才不展示但保留磁盘权重）。"""
         only_aa = (self.root_dir / "alphaark.only").is_file()
@@ -2107,11 +2172,18 @@ class StrongholdWebController:
         if rain.get("available"):
             items.append((5, self._build_rain_entry(rain)))
         if (not only_aa) and models_dir.is_dir():
-            for fname in UNIVERSAL_ONNX_FILENAMES:
+            try:
+                registered = self.library.onnx_entries()
+            except Exception:
+                # Keep the bundled list available even on a damaged library database.
+                registered = {}
+            for fname in dict.fromkeys([*UNIVERSAL_ONNX_FILENAMES, *registered]):
                 fp = models_dir / fname
                 if not fp.is_file():
                     continue
                 info = self.inspect_model(fp)
+                if fname in registered and fname not in UNIVERSAL_ONNX_FILENAMES:
+                    info.update(display_name=registered[fname]["name"], desc=registered[fname]["description"])
                 info["category"] = "universal"
                 info["supports_solo"] = True
                 info["supports_coop"] = True
@@ -2696,6 +2768,8 @@ class StrongholdWebController:
 
     def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
         with self._lock:
+            if self._model_job["busy"]:
+                return False, "请等待模型库任务完成后再启动"
             if self._proc is not None and self._proc.poll() is None:
                 return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
 
@@ -4607,6 +4681,8 @@ class StrongholdWebController:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": err or "参数校验失败"}
 
         with self._lock:
+            if trigger_predict and self._model_job["busy"]:
+                return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "请等待模型库任务完成后再重算"}
             self._canonicalize_unlock_patch(patch)
             ctrl = self._get_or_create_shadow_controller()
             effective_locked = self._compute_effective_locked(ctrl, patch)
@@ -5334,6 +5410,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 mime = "text/css" if name.endswith(".css") else "text/javascript"
                 self._send_bytes(asset.read_bytes(), mime + "; charset=utf-8")
                 return
+            if path == "/api/model-library":
+                valid, message = self._check_local_origin()
+                if not valid:
+                    self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
+                    return
+                self._send_json(ctrl.model_library_state())
+                return
             if path == "/api/meta":
                 self._send_json(ctrl.get_meta())
                 return
@@ -5436,6 +5519,18 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
+                if path == "/api/model-library":
+                    valid, message = self._check_local_origin()
+                    if not valid or self.headers.get_content_type() != "application/json":
+                        self._send_json({"error": message or "需要 JSON 请求"}, HTTPStatus.FORBIDDEN)
+                        return
+                    body, err = self._read_json_strict()
+                    if err:
+                        self._send_json({"error": err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    ok, msg = ctrl.start_model_job(body)
+                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
+                    return
                 if path == "/api/start":
                     ok, msg = ctrl.start_task(self._read_json())
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)

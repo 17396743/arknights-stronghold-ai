@@ -22,6 +22,61 @@ def workbench(tmp_path, live_server_factory, qt_browser, monkeypatch):
     assert not qt_browser.console_errors
 
 
+def test_model_endpoints_are_local_and_never_accept_paths(tmp_path, live_server_factory):
+    service = live_server_factory(tmp_path)
+    client = service["client"]
+    path = "/api/model-library"
+    external = {"Origin": "https://example.invalid"}
+    assert client.get(path, headers=external).status_code == 403
+    assert client.post(path, {"action": "sync"}, headers=external).status_code == 403
+    assert client.post_raw(path, b"{}", content_type="text/plain").status_code == 403
+    assert client.post_raw(path, b"{").status_code == 400
+    assert client.post(path, {"action": "install", "id": "alphaark", "url": "x"}).status_code == 409
+    assert client.post(path, {"action": "import-onnx", "path": "x"}).status_code == 409
+    assert not (tmp_path / "model_library").exists()
+
+
+def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
+    page, ctrl = workbench
+    from agent.model_catalog import ModelError
+
+    items = []
+
+    def sync():
+        items.extend([
+            dict(id="example", adapter="onnx", name="ONNX 试验", version="1",
+                 description="<img src=x onerror=alert(1)>", installed=None,
+                 present=False, published=True, versions=[], download_bytes=1024),
+            dict(id="alphaark", adapter="alphaark", name="原版", version="2",
+                 description="测试", installed="1", present=True, published=True,
+                 versions=["1"], download_bytes=4096),
+        ])
+        return "目录更新完成"
+
+    def fail(key, report):
+        assert key == "example"
+        raise ModelError("文件校验失败")
+
+    monkeypatch.setattr(ctrl.library, "list", lambda: {"models": items})
+    monkeypatch.setattr(ctrl.library, "sync", sync)
+    monkeypatch.setattr(ctrl.library, "install", fail)
+    assert page.click(".library-open")
+    page.wait_for("byId('libraryNotice').textContent.includes('检查更新')")
+    assert items == []
+    assert page.click("#librarySync")
+    page.wait_for("byId('libraryRows').children.length === 2")
+    assert not page.eval_js("!!byId('libraryRows').querySelector('img')")
+    assert page.click("#libraryFilters [data-filter='updates']")
+    assert page.eval_js("byId('libraryRows').children.length === 1")
+    assert page.click("#libraryFilters [data-filter='all']")
+    page.eval_js("byId('librarySearch').value='onnx', byId('librarySearch').dispatchEvent(new Event('input'))")
+    assert page.eval_js("byId('libraryRows').children.length === 1")
+    assert page.click("#libraryRows [data-model-id='example'] button")
+    page.wait_for("byId('libraryNotice').textContent === '文件校验失败'")
+    assert page.eval_js("!byId('librarySync').disabled")
+    assert not ctrl._proc
+
+
 def test_ready_review_threshold_survives_reload(workbench):
     page, controller = workbench
     assert page.click("#openSettings")

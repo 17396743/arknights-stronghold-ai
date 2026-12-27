@@ -67,6 +67,13 @@ def _single_instance(fn):
     @wraps(fn)
     def guarded(*args, **kwargs):
         lock = file_lock(debug_dir(_ROOT) / "run_live.lock", timeout=0)
+        if (_ROOT / "model_library" / "activation").exists():
+            from agent.model_store import ModelStore
+            try:
+                ModelStore(_ROOT).recover_before_start()
+            except Exception as exc:
+                print(f"模型库正在更新或恢复失败（{type(exc).__name__}），已取消启动。", flush=True)
+                return 5
         try:
             with lock:
                 return fn(*args, **kwargs)

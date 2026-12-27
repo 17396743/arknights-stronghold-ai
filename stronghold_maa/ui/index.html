@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/ui/console.css" />
   <link rel="stylesheet" href="/ui/exusiai.css" />
   <link rel="stylesheet" href="/ui/workbench.css" />
+  <link rel="stylesheet" href="/ui/model_library.css" />
 </head>
 <body>
   <a class="skip-link" href="#mainContent">跳至主内容</a>
@@ -124,6 +125,7 @@
             </div>
 
             <div class="field" id="fieldModel">
+              <button type="button" class="library-open" onclick="switchDockTab('model')">模型库</button>
               <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
               <select id="selModel" onchange="onModelChange()">
                 <option value="">正在读取本地 AI 列表…</option>
@@ -377,6 +379,31 @@
     </div>
     <div id="dpaneModel" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabModel" hidden="until-found">
       <div class="dock-pane-inner">
+        <section id="modelLibrary" aria-label="模型下载与版本管理">
+          <div class="library-bar">
+            <div>
+              <b class="panel-head-title">模型下载与版本管理</b>
+              <div class="library-count" id="libraryCount"></div>
+            </div>
+            <button class="btn btn-sm btn-primary" type="button" id="librarySync">检查更新</button>
+          </div>
+          <div class="library-tools" id="libraryTools" hidden>
+            <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
+            <div id="libraryFilters" role="group" aria-label="筛选模型">
+              <button type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" data-filter="local" aria-pressed="false">本机</button>
+              <button type="button" data-filter="updates" aria-pressed="false">可更新</button>
+            </div>
+          </div>
+          <div id="libraryNotice" role="status" aria-live="polite"></div>
+          <div id="libraryRows"></div>
+          <details class="library-help">
+            <summary>离线安装和本地 ONNX 导入</summary>
+            <p>在源码根目录运行以下命令。离线目录需包含同一版的 catalog.json 和配套 ZIP。仅导入来源可信、符合卫戍接口的 ONNX。</p>
+            <code>python stronghold_maa/model_library.py install alphaark --from-dir D:\StrongholdModels</code>
+            <code>python stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1</code>
+          </details>
+        </section>
         <div class="panel-head-row">
           <b class="panel-head-title">当前引擎与模型状态</b>
           <button type="button" class="btn btn-xs" onclick="loadMeta()">重新扫描模型</button>
@@ -1001,6 +1028,7 @@
   <script src="/ui/state.js"></script>
   <script src="/ui/selects.js"></script>
   <script src="/ui/models.js"></script>
+  <script src="/ui/model_library.js"></script>
   <script src="/ui/board.js"></script>
   <script src="/ui/presets.js"></script>
   <script src="/ui/editor.js"></script>
