@@ -8,7 +8,9 @@
 
 ### 模型与开局设置
 
-[下载 V8.3.5.4 完整安装包](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe) · [SHA-256 校验文件](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe.sha256) · [更新说明](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)。请安装到空目录，首次使用从开始菜单运行「离线自检」。仅克隆源码不会安装推理模型和 OCR 权重。需要从源码启动时，可从同版安装目录复制 `stronghold_maa/models/` 和 `stronghold_maa/resource/base/model/ocr/` 到对应位置。
+[V8.3.6.0 安装版 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.6.0-2.8.01/StrongholdAI-V8.3.6.0-OnDemand-Setup-win64.exe) · [便携版 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.6.0-2.8.01/StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.6.0-2.8.01)
+
+使用新的空目录，先运行「离线自检」。在「模型库」点击「检查更新」，安装后选用。程序版本可从右上角的「程序更新」选择。老版本没有这些入口时，请先下载按需版。需要预装模型或实验性 Node.js 抓包后端时可保留 [V8.3.5.4 完整版](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)。从源码运行请单独准备 OCR 资源，参阅[模型管理指南](MODEL_LIBRARY.md)。
 
 - 在「对局设置」中分别选择单人或联机模型。工作台会记住两种模式的模型、识别方式、设备和连打选项。重启不会自动执行上次的任务。
 - 选择「AlphaArk · 四策略兜底 V2.3 IT64（999 层）」即可启用 `alphaark_carry_v23`。经济和摆位均使用 IT64，联机默认顺位以复奏、阿米娅、私募基金（小贾斯汀）、重点监护（华法琳）开头。手动选择与自定义备选顺位仍然有效。
@@ -140,13 +142,13 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 ### 生成 Windows 发行文件
 
-本次发布完整安装程序和 SHA-256 校验文件。以下步骤先生成用于构建的 ZIP，再生成 Windows 安装程序。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
+V8.3.6.0 按需版的构建步骤见[按需版构建指南](MODEL_LIBRARY.md#构建按需版)。以下步骤供另行构建自带决策模型的完整版时使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
 
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.5.4-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.5.4-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.6.0-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.6.0-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

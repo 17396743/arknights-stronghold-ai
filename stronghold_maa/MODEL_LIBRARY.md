@@ -131,7 +131,7 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 
 ```powershell
 python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.5.4-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 第二步可选，使用 NSIS 3 生成当前用户的安装程序。按需版独立命名，安装目录、开始菜单和卸载记录与同版本的完整版分开。安装程序只列出随包交付的文件，用户后来下载的模型和数据库不会加入卸载文件表。原有 `--full-experience` 构建继续提供内置模型版。
@@ -140,10 +140,10 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 ## 程序发布约定
 
-程序版本由 `stronghold_maa/VERSION` 统一提供，打包和作战台使用同一个四段数字版本号。为新按需版准备 GitHub Release 时，标签格式为 `v<程序版本>-<游戏版本>`。例如，程序版本为 `8.3.5.4`、游戏版本为 `2.8.01` 时，标签为 `v8.3.5.4-2.8.01`。按需版的文件名如下。
+程序版本由 `stronghold_maa/VERSION` 统一提供，打包和作战台使用同一个四段数字版本号。为新按需版准备 GitHub Release 时，标签格式为 `v<程序版本>-<游戏版本>`。例如，程序版本为 `8.3.6.0`、游戏版本为 `2.8.01` 时，标签为 `v8.3.6.0-2.8.01`。按需版的文件名如下。
 
-- `StrongholdAI-V8.3.5.4-OnDemand-Setup-win64.exe`
-- `StrongholdAI-V8.3.5.4-OnDemand-Portable-win64.zip`
+- `StrongholdAI-V8.3.6.0-OnDemand-Setup-win64.exe`
+- `StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip`
 
 以上为命名示例，实际文件以正式发布页为准。发布新程序版本时请使用新的版本号和标签，保留历史文件。发布者应核对构建产物、校验文件与 GitHub 记录的 SHA-256。内置更新器只接受主仓库中带有效摘要的已知程序文件，不运行发布说明里的链接。模型更新仍在独立仓库发布。
 

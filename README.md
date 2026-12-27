@@ -1,4 +1,4 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.5.4 (2.8.01) · 实机工作台与 RL 训练框架
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.6.0 (2.8.01) · 实机工作台与 RL 训练框架
 
 > **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
@@ -8,19 +8,23 @@
 
 ## Windows 64 位使用指南
 
-完整包包含桌面作战台、悬浮窗、Python 环境、OCR 资源、推理模型和可选的 Node.js 抓包后端。使用 CPU 即可运行。
+V8.3.6.0 按需版带桌面作战台、悬浮窗、Python 和 OCR。可以直接运行纯规则脚本。要使用 AI 决策，请在作战台安装模型。程序和模型可以分别更新，均由你手动选择。
 
 ### 1. 下载和启动
 
-[下载 V8.3.5.4 完整安装包](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe) · [SHA-256 校验文件](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe.sha256) · [更新说明](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)
+[V8.3.6.0 安装版 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.6.0-2.8.01/StrongholdAI-V8.3.6.0-OnDemand-Setup-win64.exe) · [便携版 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.6.0-2.8.01/StrongholdAI-V8.3.6.0-OnDemand-Portable-win64.zip) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.6.0-2.8.01)
 
-1. 双击安装程序，选择空目录。新旧版本可以并存。迁移前先备份个人预设，避免混装旧补丁和模型。
-2. 从开始菜单打开「卫戍协议助手 V8.3.5.4 → 离线自检」。通过后用桌面快捷方式打开工作台，在作战台选择设备，先做画面自检。
-3. 默认使用 OCR 识图。抓包请从开始菜单选择「管理员启动」。未安装 Npcap 可选「自动」或「ETW 全网卡」。安装包已内置 [Node.js 实验后端](stronghold_maa/packet_sidecar/README.md)。
+1. 停止旧版任务，退出工作台并备份预设和模型。选择一个新的空目录安装 EXE 或完整解压 ZIP。保留旧目录，方便切回。
+2. 从开始菜单运行「卫戍协议助手 V8.3.6.0 按需版 → 离线自检」。便携版依次双击「离线自检.bat」和「启动桌面端控制台.bat」。
+3. 在「作战台 → 模型库」点「检查更新」，按需安装并选用模型。单人和联机分别记住选择。想换程序版本，点右上角「程序更新 → 检查更新」。
+
+**联机自动连打**　先在游戏中选好联合模拟、难度和搜寻方式。在作战台选择「自动托管 → 联机模式」并打开「自动连打」，结算后会核对大厅按钮再搜寻队友。关闭连打后本局结算即停止。遇到重连或限制提示时请查看游戏并按提示处理。
+
+**旧版用户**　没有「程序更新」入口时，请先下载上面的按需版。需要预装决策模型和实验性 Node.js 抓包后端时，可使用 [V8.3.5.4 完整版](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)。新按需版保留 OCR 和原生抓包，未捆绑 Node.js 后端。详见[模型与更新指南](stronghold_maa/MODEL_LIBRARY.md)。
 
 **V8.3.5.4 实机更新**　单人和联机的「通用 AI 模型」新增「AlphaArk · 四策略兜底 V2.3 IT64（999 层）」。推荐复奏、阿米娅、私募基金（小贾斯汀）和重点监护（华法琳）。原版兜底 V2 IT20、MetaV3 血狼版和兜底版、幻雨高叠层版仍可独立选择。工作台分别记住单人和联机选项，换策略不会更换权重。
 
-本版同时纳入可露希尔主题的抓包适配、单人空场恢复和移动回执自检。移动回执迟到时，每席每回合最多借用一次计划内的独立移动核对站位。交易、装备和余额仍需相应回执或局部画面证据。[查看模型与复核说明](stronghold_maa/README.md#模型与开局设置)
+V8.3.5.4 同时纳入可露希尔主题的抓包适配、单人空场恢复和移动回执自检。移动回执迟到时，每席每回合最多借用一次计划内的独立移动核对站位。交易、装备和余额仍需相应回执或局部画面证据。[查看模型与复核说明](stronghold_maa/README.md#模型与开局设置)
 
 **联机六选一**　核对自己的顺位，跳过队友拿走的卡片，等待遮挡选项的动画结束。收到本机选卡回执后继续。淘汰后进入观战，等待结算。
 
@@ -73,7 +77,7 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 使用[雷电 9](stronghold_maa/README.md#雷电-9) 时，开启本地 ADB 调试，在「设备与偏好 → 设备连接」选择「雷电 9（增强截图）」。多开时点选对应实例，再运行「画面自检」。夜神、蓝叠等模拟器可选择[通用 ADB](stronghold_maa/README.md#通用-adb)。
 
 - **多引擎决策大脑（单人 / 联机通用，单页秒切）**
-  - **AlphaArk 高胜率系列（强烈推荐）**：内置 `alphaark`（原版 v0.3.2，兼容 v0.3.1 和 v0.3.0）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
+  - **AlphaArk 系列**　可从模型库安装 `alphaark`（原版 v0.3.2，兼容 v0.3.1 和 v0.3.0）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
   - **自选模型和纯规则引擎**。可在「模型库」中导入可信的 ONNX。无需模型即可使用 [gpt6.3Astra规则脚本](stronghold_maa/README.md#astra) 与[奈奈纯规则脚本](stronghold_maa/README.md#nana)。
   - **联机模式深度改造（体验态）**：支持 `mode_multi_abyss` 低延时管线、禁误进单人护栏、4 人轮选策略与有序备选顺位、6 选项动态悬赏/奖励布局聚类与置灰过滤，以及官方回合倒计时预算安全收口。
 - **全自动实机闭环、高危格回核提速与锁策略保护**
@@ -137,7 +141,7 @@ pip install -r stronghold_maa/requirements.txt PySide6
 
 **选择程序版本**　新版作战台右上角点「程序更新 → 检查更新」，从[主仓库 Releases](https://github.com/bluenight258/arknights-stronghold-ai/releases)选择 Windows 安装包或便携 ZIP。下载后会核对 SHA-256，再次确认才会打开安装程序或解压到新目录。历史安装包可能没有更新入口。详见[选择程序版本](stronghold_maa/MODEL_LIBRARY.md#选择程序版本)。
 
-**源码版可从[独立模型库](https://github.com/bluenight258/arknights-stronghold-models)按需安装。** 打开作战台模型选择框旁的「模型库」，点「检查更新」，安装后点「选用」。不启动游戏也可以完成安装和校验。现有完整安装包仍可离线使用，旧版本没有此下载入口。
+**按需版与源码版可从[独立模型库](https://github.com/bluenight258/arknights-stronghold-models)按需安装。** 打开作战台模型选择框旁的「模型库」，点「检查更新」，安装后点「选用」。不启动游戏也可以完成安装和校验。现有完整安装包仍可离线使用，旧版本没有此下载入口。
 
 ```powershell
 python -X utf8 stronghold_maa/model_library.py sync
@@ -149,7 +153,7 @@ python -X utf8 stronghold_maa/model_library.py verify alphaark_carry_v23
 
 维护者可使用 [按需版构建命令](stronghold_maa/MODEL_LIBRARY.md#构建按需版) 单独生成含 OCR 和运行环境的桌面客户端。源码运行时，OCR 仍按下述方法单独准备。
 
-- **最简方式（推荐）**　使用 [Windows x64 完整安装包](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe)。从源码启动时，可从同版安装目录复制 `stronghold_maa/models/` 和 `stronghold_maa/resource/base/model/ocr/` 到对应位置。
+- **复用旧版资源**　使用 [V8.3.5.4 完整安装包](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe)。从源码启动时，可从同版安装目录复制 `stronghold_maa/models/` 和 `stronghold_maa/resource/base/model/ocr/` 到对应位置。
 - **V8 完整 ONNX / 4 人叠层 Wave 22 权重**：可在历史 **[GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01)** 按需下载 `models_solo_v8_2801.zip`、`models_coop_wave22.zip` 与 `ocr_resource_ppocrv4.zip` 解压至仓库根目录。
 - **纯规则零权重启动**：无需下载模型，在控制台「推理引擎」直接选 **奈奈纯规则脚本** 或 **Astra 规则脚本** 即可运行。
 
