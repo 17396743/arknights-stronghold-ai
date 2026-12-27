@@ -204,7 +204,7 @@ def test_t1_f1_04_windows_pythonw_bat_launcher_exists() -> None:
 def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) -> None:
     """T1-F1-05: 无 PyTorch 仅 onnxruntime 下 GET /api/meta 返回合法通用 V8 与可用虚拟引擎及维度。"""
     ensure_maa_import_paths()
-    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
 
     resp = live_server["client"].get("/api/meta")
     assert resp.status_code == 200
@@ -241,7 +241,7 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
     assert len(onnx_items) >= 1, f"默认模型列表缺少真实通用 V8 ONNX 模型: {models}"
     for item in onnx_items:
         assert item.get("exists") is True
-        assert item["name"] in UNIVERSAL_ONNX_FILENAMES, f"默认列表混入非通用 ONNX 模型: {item}"
+        assert item["name"] == "local_e2e.onnx", f"默认列表混入非通用 ONNX 模型: {item}"
         assert (item["obs_dim"], item["num_actions"]) == (2119, 56), f"通用 V8 模型输入输出维度不匹配: {item}"
 
 
@@ -516,16 +516,17 @@ def test_t1_f4_04_ten_faction_v7_catalog_support(live_server: dict[str, Any]) ->
     """T1-F4-04: 默认展示表仅暴露通用 V8 与支持的 AlphaArk，同时保留十阵营 V7 路由与真实 inspect_model 维度解析。"""
     ensure_maa_import_paths()
     import web_ui
-    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
     from agent.main import EXTENDED_SPECIALIST_MODEL_CANDIDATES, StrongholdAgentController
 
-    assert set(web_ui.MODEL_DISPLAY_CATALOG.keys()) == set(UNIVERSAL_ONNX_FILENAMES)
+    from agent.model_registry import RETIRED_PACKAGE_IDS
+    assert set(web_ui.MODEL_DISPLAY_CATALOG) == {key + ".onnx" for key in RETIRED_PACKAGE_IDS}
     meta = live_server["client"].get("/api/meta").json()
     for m in meta["models"]:
         if m.get("virtual"):
             assert m["id"] in UNIVERSAL_ALPHAARK_IDS and (m["obs_dim"], m["num_actions"]) == (0, 0)
         else:
-            assert m["name"] in UNIVERSAL_ONNX_FILENAMES and (m["obs_dim"], m["num_actions"]) == (2119, 56)
+            assert m["name"] == "local_e2e.onnx" and (m["obs_dim"], m["num_actions"]) == (2119, 56)
 
     expected_factions = ("ursus", "sargon", "kazimierz", "kjerag", "leithanien", "yan", "iberia", "victoria", "siracusa", "aegir")
     assert len(EXTENDED_SPECIALIST_MODEL_CANDIDATES) == 10

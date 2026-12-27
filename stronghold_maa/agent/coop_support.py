@@ -4,7 +4,7 @@
 ===============================================================================
 集中维护单人/联机通用配置与联机专属能力，确保单人默认逻辑零回归：
   1. 玩法模式归一化（solo / coop）与联机管线低延时覆写（含禁进单人节点、禁盲点中心悬赏）；
-  2. 通用最新 AI 模型白名单（原版 AlphaArk、血狼多策略、三款最新通用 tiny3）与有序备选策略链；
+  2. 通用最新 AI 模型白名单（原版 AlphaArk、血狼多策略、本机登记的通用 ONNX）与有序备选策略链；
   3. 联机 6 选项悬赏/奖励动态布局聚类（自动适配 2x3 与 1x6，不猜造未确认坐标）与置灰/错位保护。
 """
 
@@ -17,8 +17,12 @@ from typing import Any
 import numpy as np
 
 from .model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES,
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, UNIVERSAL_ALPHAARK_IDS,
 )
+
+# Historical callers can still query the bundled ONNX whitelist. New ONNX
+# entries come from ModelStore.onnx_entries() and carry their own play mode.
+UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = ()
 
 PLAY_MODE_SOLO = "solo"
 PLAY_MODE_COOP = "coop"
@@ -87,7 +91,7 @@ COOP_BLOODWOLF_DEFAULT_FALLBACKS: tuple[str, ...] = (
     "band_bond",
 )
 
-# - 通用 tiny3 ONNX：复奏优先，阿米娅第一备选，随后为 V5 完整建模通用被动策略
+# - 通用 ONNX：复奏优先，阿米娅第一备选，随后为 V5 完整建模通用被动策略
 COOP_ONNX_DEFAULT_FALLBACKS: tuple[str, ...] = (
     "band_bonus",
     "band_amiya",

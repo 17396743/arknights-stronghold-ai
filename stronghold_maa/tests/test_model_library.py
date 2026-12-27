@@ -63,7 +63,7 @@ def test_shared_downloads_offline_and_legacy_adoption(sandbox):
     assert not (lib.models / "unpublished.pt").exists()
     assert not (lib.models / "other.onnx").exists()
     assert lib.list()["models"][1]["download_bytes"] == (src / "other.zip").stat().st_size
-    (src / "shared-tiny3.zip").unlink()
+    (src / "shared-onnx.zip").unlink()
     lib.install("other", src)
     assert len(list(lib.objects.iterdir())) == 4
     assert lib.onnx_entries().keys() == {"demo.onnx", "other.onnx"}
@@ -336,3 +336,39 @@ def test_empty_on_demand_app_redirects_onnx_starts_to_library(tmp_path):
             {"mode": "auto", "brain": "onnx", "model_path": model, "decision_mode": "assisted"})
         assert not ok and "模型库" in message
     assert controller._proc is None
+
+
+@pytest.mark.parametrize("key", ["solo20_junge_tiny3", "solo20_tiny3_recruit", "solo20_tiny3_facing"])
+def test_retired_model_stays_on_disk_but_cannot_be_selected_or_reinstalled(sandbox, key):
+    lib, src = sandbox
+    raw = json.loads((src / "catalog.json").read_bytes())
+    item = raw["models"].pop("demo")
+    item["files"] = {path.replace("demo", key): value for path, value in item["files"].items()}
+    raw["models"][key] = item
+    # Simulate a local catalog snapshot and installed release from the previous client.
+    lib.models.mkdir(parents=True)
+    for name in item["files"]:
+        (lib.models / name).write_bytes(b"keep this file")
+    with lib.connect() as db, db:
+        db.execute("INSERT INTO catalog VALUES(1,?)", (json.dumps(raw).encode(),))
+        lib._remember(db, key, item)
+    assert [m["id"] for m in lib.list()["models"]] == ["other"]
+    assert lib.onnx_entries() == {}
+    for command in (lambda: lib.install(key), lambda: lib.verify(key), lambda: lib.use(key, "1")):
+        with pytest.raises(ModelError, match="已下架"):
+            command()
+    for mode in ("solo", "coop"):
+        with pytest.raises(ModelError, match="已下架"):
+            lib.check_play_mode("models/" + key.upper() + ".ONNX", mode, verify_files=True)
+    # A normal catalog update must not reintroduce the retired active row.
+    raw = json.loads((src / "catalog.json").read_bytes())
+    raw["sequence"] = 2
+    new_catalog = json.dumps(raw).encode()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(catalog, "download", lambda _, dest, *args: dest.write_bytes(new_catalog))
+        lib.sync()
+    assert {m["id"] for m in lib.list()["models"]} == {"demo", "other"}
+    with lib.connect() as db:
+        assert lib.versions(db, key)["1"] == item
+    for name in item["files"]:
+        assert (lib.models / name).read_bytes() == b"keep this file"

@@ -255,6 +255,8 @@ def test_full_experience_stages_only_whitelisted_tables_and_ignores_extra_files(
 
     bpr._stage_project_files(fake_repo, stage_root, full_experience=True)
 
+    staged_models = stage_root / "stronghold_maa" / "models"
+    assert not any((staged_models / name).exists() for name in EXTRA_ONNX_MODELS)
     staged_proto_dir = stage_root / "stronghold_maa" / "data" / "stronghold_proto"
     assert staged_proto_dir.is_dir()
 
@@ -382,7 +384,10 @@ def test_non_full_experience_branches_do_not_stage_proto_tables(
     ):
         stage_root = tmp_path / f"stage_{label}"
         bpr._stage_project_files(fake_repo, stage_root, **kwargs)
-        assert not (stage_root / "stronghold_maa" / "data" / "stronghold_proto").exists()
+        app = stage_root / "stronghold_maa"
+        assert not (app / "data" / "stronghold_proto").exists()
+        assert not any((app / "models" / name).exists() for name in EXTRA_ONNX_MODELS)
+        assert (app / "models.on-demand").exists() == (label == "solo")
 
 
 def test_stage_portable_python_and_pack_exclude_case_insensitive_log_files(

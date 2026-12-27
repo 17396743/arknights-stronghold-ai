@@ -38,7 +38,7 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 
 ### 2. 选择实机模型
 
-完整包里有 7 个 AlphaArk 系列选项和 3 个 ONNX 模型。打开「作战台 → 对局设置」，先选单人或联机，再从对应下拉框选择模型。
+[当前模型库](https://github.com/bluenight258/arknights-stronghold-models)提供 7 个 AlphaArk 与 MetaV3 模型包，共 8 个配置。打开「作战台 → 对局设置」，先选单人或联机，再从对应下拉框选择模型。
 
 | 模型标识 | 适用场景 | 版本与说明 |
 | :--- | :--- | :--- |
@@ -50,7 +50,7 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 | **`unified_metav3`** | MetaV3 血狼版（上限） | 保留原 3.19M 权重，支持 ReLU 和 999 层盟约输入。与 P2 血狼版分开列出。 |
 | **`unified_metav3_carry`** | MetaV3 兜底版 V6.1 | 单独加载 IT24 权重，可手动切回上限版。 |
 | **`alphaark_rain_hs5`** | 幻雨之秋高叠层 999 | 由幻雨之秋提供 hs-iter5 经济权重，沿用原版摆位。 |
-| **`solo20_junge_tiny3.onnx`**<br>**`solo20_tiny3_recruit.onnx`**<br>**`solo20_tiny3_facing.onnx`** | 单人 20 难 / 联机通用 · V8 3M 轻量自主朝向 / 检索采购模型 | 3 款 3M 轻量通用 ONNX 模型（均配套自主朝向头，其中 `recruit` 额外支持通讯机/寻呼检索采购评估），CPU 毫秒级推理，同时兼容自定义「预设阵容」可视化锁位。 |
+| **本地导入 ONNX** | 单人、联机或两者 | 支持兼容的 V6、V7、V8 接口，可搭配朝向和采购网络。详见[导入说明](stronghold_maa/MODEL_LIBRARY.md#本地导入)。 |
 
 > 表中的离线盲测数据来自仿真环境。实际对局还受画面识别、触控延迟、队友和禁用组配置影响。使用 AlphaArk 系列时请关闭自定义预设阵容。联机可手动匹配后开启局内托管。
 
@@ -74,7 +74,7 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 
 - **多引擎决策大脑（单人 / 联机通用，单页秒切）**
   - **AlphaArk 高胜率系列（强烈推荐）**：内置 `alphaark`（原版 v0.3.2，兼容 v0.3.1 和 v0.3.0）与 `alphaark_bloodwolf`（P2 速杀超叠新版），均已解除复奏锁定，纯 CPU 本地进程毫秒级推理。
-  - **最新 V8 3M 通用 ONNX 与纯规则引擎**：内置 `solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`（自主朝向 / 检索采购），以及零权重依赖的 [gpt6.3Astra规则脚本](stronghold_maa/README.md#astra) 与[奈奈纯规则脚本](stronghold_maa/README.md#nana)。
+  - **自选模型和纯规则引擎**。可在「模型库」中导入可信的 ONNX。无需模型即可使用 [gpt6.3Astra规则脚本](stronghold_maa/README.md#astra) 与[奈奈纯规则脚本](stronghold_maa/README.md#nana)。
   - **联机模式深度改造（体验态）**：支持 `mode_multi_abyss` 低延时管线、禁误进单人护栏、4 人轮选策略与有序备选顺位、6 选项动态悬赏/奖励布局聚类与置灰过滤，以及官方回合倒计时预算安全收口。
 - **全自动实机闭环、高危格回核提速与锁策略保护**
   - **仅高危格回核·提速**：左侧「启动前重置记忆」旁新增一键开关（`board_verify_mode="high_risk"`），正常两帧确认或已现场核验的棋盘格跳过回合初重复点查，仅复核高危/异常格；回合初若 HUD 人口与场上记录不符则自动升级全量回核兜底。

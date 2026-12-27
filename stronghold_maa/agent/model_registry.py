@@ -51,11 +51,11 @@ _PROFILES = (
 NATIVE_PROFILES = {p.id: p for p in _PROFILES}
 NATIVE_IDS = tuple(NATIVE_PROFILES)
 UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.universal)
-UNIVERSAL_ONNX_FILENAMES = (
-    "solo20_junge_tiny3.onnx",
-    "solo20_tiny3_recruit.onnx",
-    "solo20_tiny3_facing.onnx",
-)
+# Catalog revision 1 also distributed these policies. Keep their files and
+# history on upgrade, but never offer them through cached or saved selections.
+RETIRED_PACKAGE_IDS = frozenset({
+    "solo20_junge_tiny3", "solo20_tiny3_recruit", "solo20_tiny3_facing",
+})
 
 
 def native_intent(raw: object) -> bool:

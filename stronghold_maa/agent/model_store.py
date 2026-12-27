@@ -11,6 +11,7 @@ import tempfile
 
 from . import model_adapters
 from .model_catalog import ModelError, check_model, digest, parse_catalog, require, same_version_data
+from .model_registry import RETIRED_PACKAGE_IDS
 from .runtime import LockBusy, debug_dir, file_lock
 
 
@@ -131,12 +132,15 @@ class ModelStore:
             return {}
         with self.connect() as db:
             return {key + ".onnx": item for key, item in self.active(db).items()
-                    if item["adapter"] == "onnx"}
+                    if item["adapter"] == "onnx" and not self.protected(key)}
 
     def check_play_mode(self, path: str | Path, mode: str, *, verify_files: bool = False):
         """Apply mode restrictions to registered ONNX files, including saved selections."""
         model = Path(path)
-        if model.suffix.lower() != ".onnx" or not self.db.is_file():
+        if model.suffix.lower() != ".onnx":
+            return
+        self.check_supported(model.stem.lower())
+        if not self.db.is_file():
             return
         if not model.is_absolute():
             model = self.root / model
@@ -162,7 +166,11 @@ class ModelStore:
                 require(matches, "模型文件缺失或已更改，请先在模型库校验")
 
     def protected(self, key):
-        return (self.root / "alphaark.only").exists() and key != "alphaark"
+        return key in RETIRED_PACKAGE_IDS or ((self.root / "alphaark.only").exists() and key != "alphaark")
+
+    def check_supported(self, key):
+        require(key not in RETIRED_PACKAGE_IDS, "此模型已下架，请在模型库重新选用其他模型。原文件已保留。")
+        require(not self.protected(key), "此精简版只支持原版 AlphaArk")
 
     def exists(self, key, item):
         return any((self.models / name).exists() for name in _units(key, item))
@@ -216,7 +224,7 @@ class ModelStore:
 
     def check_target(self, db, key, item):
         check_model(key, item)
-        require(not self.protected(key), "此精简版只支持原版 AlphaArk")
+        self.check_supported(key)
         past = self.versions(db, key).get(item["version"])
         require(not past or same_version_data(past, item), "同一版本的内容发生变化，请使用新版本号")
         current = self.active(db).get(key)

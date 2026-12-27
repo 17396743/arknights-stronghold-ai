@@ -422,7 +422,6 @@ from agent.coop_support import (
     COOP_BLOODWOLF_DEFAULT_FALLBACKS,
     COOP_ONNX_DEFAULT_FALLBACKS,
     PLAY_MODE_COOP,
-    UNIVERSAL_ONNX_FILENAMES,
     default_coop_fallbacks_for_model,
     normalize_play_mode,
     parse_strategy_fallbacks,
@@ -530,7 +529,8 @@ VALID_STRATEGY_IDS: frozenset[str] = frozenset(
 )
 
 
-# 单人/联机通用最新 ONNX 模型目录（旧十阵营联机策略、旧 generalist_v7 与单人阵营专精已移出展示表，磁盘权重保留）
+# Historical names are still useful in saved logs and file inspection. Only
+# registered, available ONNX models can enter either workbench selector.
 MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
     "solo20_junge_tiny3.onnx": (
         "通用 3M · 血狼军哥特化版（自主朝向）",
@@ -2094,7 +2094,7 @@ class StrongholdWebController:
         return self._models_for_mode("solo")
 
     def _models_for_mode(self, mode: str) -> list[dict[str, Any]]:
-        """Legacy bundled policies are universal. Imported profiles can opt into one mode."""
+        """Offer installed native profiles and registered ONNX policies for this mode."""
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
@@ -2108,16 +2108,15 @@ class StrongholdWebController:
             except Exception:
                 # Keep the bundled list available even on a damaged library database.
                 registered = {}
-            for fname in dict.fromkeys([*UNIVERSAL_ONNX_FILENAMES, *registered]):
-                scope = registered.get(fname, {}).get("play_mode", "both")
+            for fname, entry in registered.items():
+                scope = entry.get("play_mode", "both")
                 if scope not in (mode, "both"):
                     continue
                 fp = models_dir / fname
                 if not fp.is_file():
                     continue
                 info = self.inspect_model(fp)
-                if fname in registered and fname not in UNIVERSAL_ONNX_FILENAMES:
-                    info.update(display_name=registered[fname]["name"], desc=registered[fname]["description"])
+                info.update(display_name=entry["name"], desc=entry["description"])
                 info["category"] = "universal" if scope == "both" else scope
                 info["supports_solo"] = scope != "coop"
                 info["supports_coop"] = scope != "solo"

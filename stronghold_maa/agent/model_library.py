@@ -52,7 +52,8 @@ class ModelLibrary(ModelStore):
     def sync(self, source=None):
         with self.writing() as db:
             doc = self._sync(db, source)
-            return f"目录已更新，共 {len(doc['models'])} 个模型包"
+            count = sum(not self.protected(key) for key in doc["models"])
+            return f"目录已更新，共 {count} 个模型包"
 
     def list(self):
         if not self.db.exists():
@@ -89,6 +90,7 @@ class ModelLibrary(ModelStore):
 
     def install(self, key: str, source: Path | None = None, report=_silent):
         require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key), "模型 ID 无效")
+        self.check_supported(key)
         with self.writing() as db:
             doc = self._sync(db, source) if source else self.catalog(db) or self._sync(db)
             require(key in doc["models"], "目录中没有此模型")
@@ -120,6 +122,7 @@ class ModelLibrary(ModelStore):
             return f"{item['name']} {item['version']} 已安装"
 
     def use(self, key: str, version: str):
+        self.check_supported(key)
         with self.writing() as db:
             item = self.versions(db, key).get(version)
             require(item, "此版本未在本机安装")
@@ -127,6 +130,7 @@ class ModelLibrary(ModelStore):
             return f"已切换至 {item['name']} {version}"
 
     def verify(self, key: str):
+        self.check_supported(key)
         with self.writing() as db:
             item = self.active(db).get(key)
             require(item and _matches(self.models, key, item), "模型未登记、文件缺失或已更改")

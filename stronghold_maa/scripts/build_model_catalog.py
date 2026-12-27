@@ -29,7 +29,7 @@ def group(path: str, owners: set[str], size: int) -> str:
     if path.endswith(".exe"):
         return "runtime-" + min(owners)
     if path.endswith((".onnx", ".npz")):
-        return "shared-tiny3"
+        return "shared-onnx"
     return "shared-" + Path(path).name.split("-")[0]
 
 

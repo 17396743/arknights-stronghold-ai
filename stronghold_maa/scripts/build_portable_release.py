@@ -4,7 +4,7 @@
 ===============================================================================
 职责：
   1. 以严格白名单拷贝单人实机最小运行闭包（stronghold_maa + stronghold_rl_ai 切片
-     + nana_placement 切片 + live_log_visualizer + PP-OCRv4 + 干员头像 + 单人通才 ONNX）；
+     + nana_placement 切片 + live_log_visualizer + PP-OCRv4 + 干员头像 + 模型库）；
   2. 从当前 Python 解释器组装脱敏精简版便携 Python 运行时（仅含 9 个必需运行时包，
      不含 PySide6/Scripts/Doc/测试/缓存），并通过 python314._pth 彻底隔离宿主机环境；
   3. 仅在临时 staging 副本上执行去联机、默认模型回退修正与彻底匿名脱敏，绝不改动原工作区；
@@ -435,25 +435,11 @@ def _stage_project_files(
         )
         _stage_unified_metav3(maa_src, maa_dst)
         _stage_extra_alphaark_models(maa_src, maa_dst)
-        for extra_model in (
-            "solo20_junge_tiny3.onnx",
-            "solo20_junge_tiny3.facing.npz",
-            "solo20_tiny3_recruit.onnx",
-            "solo20_tiny3_recruit.facing.npz",
-            "solo20_tiny3_recruit.item.npz",
-            "solo20_tiny3_facing.onnx",
-            "solo20_tiny3_facing.facing.npz",
-        ):
-            extra_src = maa_src / "models" / extra_model
-            _copy_file(extra_src, maa_dst / "models" / extra_model)
     elif alphaark:
         _stage_alphaark(maa_src, maa_dst, exclusive=True)
     else:
-        for extra_model in (
-            "solo20_junge_tiny3.onnx",
-            "solo20_junge_tiny3.facing.npz",
-        ):
-            _copy_file(maa_src / "models" / extra_model, maa_dst / "models" / extra_model)
+        # The browser-only solo edition also starts without a bundled policy.
+        (maa_dst / "models.on-demand").write_text("1\n", encoding="ascii")
 
     # 创建干净的运行时空目录（不包含任何个人截图、日志或本机校准配置）
     (maa_dst / "debug").mkdir(parents=True, exist_ok=True)
@@ -746,7 +732,7 @@ def _customize_complete(stage_root: Path) -> None:
 
     guide = """# 卫戍协议实机助手 V8.2 · AlphaArk 高胜率全系列绿色便携版（Windows x64）
 
-本压缩包为**完整开箱即用绿色便携版（单人 20 难 / 联机通用模型版）**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**强烈推荐的 2 款 AlphaArk 高胜率全策略模型 + 3 款最新 3M 通用模型 + 2 套纯规则脚本**。无需安装 Python、Rust 或 CUDA，解压即可直接运行。
+本压缩包为**完整开箱即用绿色便携版（单人 20 难 / 联机通用模型版）**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**AlphaArk 系列、MetaV3 和两套纯规则脚本**。无需安装 Python、Rust 或 CUDA，解压即可直接运行。
 
 ## 一、快速上手步骤
 
@@ -760,9 +746,9 @@ def _customize_complete(stage_root: Path) -> None:
    - 在右上角「设备与偏好 → 设备连接」选择对应模拟器并执行一次「画面自检」确认识别无误，即可开始全自动单人托管。
 5. **日志回放台**：双击 **`启动日志可视化演示.bat`** 可在本地复盘对局日志（默认 `http://127.0.0.1:8785/`）。
 
-## 二、强烈推荐：5 款单人/联机通用 AI 模型（下拉框一键切换）
+## 二、单人和联机可选的策略
 
-在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / 3M）** 后，可在模型列表中一键切换全部内置通用模型：
+在控制台左侧「推理引擎」选择 **通用 AI 模型（AlphaArk / ONNX）** 后，可在模型列表中一键切换全部内置通用模型：
 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**
    - 原版经济 `{aa_econ}`、摆位生成 `{aa_placement}`、评分 `{aa_scorer}`，**已解除复奏锁定**（默认优先复奏 `band_bonus`，也支持自由指定或锁定任意策略）。
@@ -770,17 +756,15 @@ def _customize_complete(stage_root: Path) -> None:
 2. **`AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 · 全策略）`（`alphaark_bloodwolf`，强力推荐）**
    - 升级为 **P2 速杀超叠引擎**（解除 300 层观测上限至 999 层、屏蔽无效连携枚举），同样**已解除复奏锁定**，原生直跑全策略且擅长拉高远见/奇迹双电表与速杀首领。
    - 512 局配对盲测（真实摆位评分）：**R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / 双电表均值 209.7 层（P90 333 层、最高 525 层）**。
-3. **3 款最新 V8 3M 通用 ONNX 模型**
-   - `solo20_junge_tiny3.onnx`（血狼军哥特化 · 自主朝向）
-   - `solo20_tiny3_recruit.onnx`（自主朝向 + 检索采购评估）
-   - `solo20_tiny3_facing.onnx`（自由选策 + 自主朝向）
+3. **MetaV3 和 AlphaArk 衍生版**
+   - MetaV3 提供上限与兜底两个配置。已安装的变体可从模型选择框独立选用。
 4. **纯规则零权重引擎**
-   - 同时内置 **奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**（规则与常规 3M ONNX 引擎支持自定义预设阵容锁位）。
+   - 同时内置 **奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**（规则与通用 ONNX 引擎支持自定义预设阵容锁位）。
 
 ## 三、新版亮点与联机试跑提示
 
 - **锁定手选策略**。选择具体开局策略后可勾选「锁定手选策略」。策略不可用时任务暂停，等待手动处理。
-- **单人 / 联机模式切换**：5 款通用模型均支持切换到「联机模式」（内置联机低延时参数、防误进单人护栏、4 人轮选策略备选顺位、6 选项动态悬赏/奖励识别与官方倒计时预算收口）。
+- **单人 / 联机模式切换**：通用模型均支持切换到「联机模式」（内置联机低延时参数、防误进单人护栏、4 人轮选策略备选顺位、6 选项动态悬赏/奖励识别与官方倒计时预算收口）。
   - **注意**：联机模式目前为**手动匹配进局后开启局内托管的体验态**（暂无自动匹配进房与自动连刷，倒计时按本机计时估算），建议先手动匹配进房，在选策或 R1 开头启动托管，并保持「仅高危格回核·提速」开启。
 
 > 使用 AlphaArk 系列时请保持自定义预设阵容关闭、保持详情查名与自动穿装开启、窗口无遮挡；需要人工接手时随时点击暂停。
@@ -808,14 +792,6 @@ def _customize_alphaark(stage_root: Path) -> None:
         raise RuntimeError("AlphaArk 引擎入口未匹配")
     html = html.replace("单人兜底模型", "单人决策模型")
     index.write_text(html, encoding="utf-8", newline="\n")
-    cli = maa / "run_live.py"
-    src = cli.read_text(encoding="utf-8")
-    src = _replace_once(src, '    model_path: str = "models/solo20_junge_tiny3.onnx",',
-                        '    model_path: str = "alphaark",', "AlphaArk run_live")
-    src = _replace_once(src, '        default="models/solo20_junge_tiny3.onnx",\n'
-                        '        help="ONNX 模型路径（默认 models/solo20_junge_tiny3.onnx，可放入自定义单人模型）",',
-                        '        default="alphaark",\n        help="单人 AlphaArk 标识",', "AlphaArk CLI 默认")
-    cli.write_text(src, encoding="utf-8", newline="\n")
     bat = (
         '@echo off\r\ncd /d "%~dp0"\r\nchcp 65001 >nul\r\n'
         '"%~dp0runtime\\python\\python.exe" -B -X utf8 -s -E "%~dp0stronghold_maa\\alphaark_selfcheck.py"\r\n'
@@ -846,7 +822,7 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
       - 默认开启「仅高危格回核·提速」（board_verify_mode=high_risk，用于 OCR 模式提速）；
       - 内置独立桌面端窗口（PySide6 + WebEngine）、棋盘透明悬浮窗（出怪路线 + 建议箭头 + 能天使 HUD）、
         纯被动本地旁路抓包快速模式（stronghold_cap.exe）、AI 战斗预测与手操辅助建议、能天使主题、
-        全 61 策略自动选策，以及 AlphaArk 原版 / 稳态低换位版 / 血狼 P2 超叠版 + 3 款通用 3M + 2 套纯规则。
+        全 61 策略自动选策，以及 AlphaArk 原版 / 稳态低换位版 / 血狼 P2 超叠版、MetaV3 与两套纯规则脚本。
     """
     _enable_portable_high_risk_verification(stage_root)
 
@@ -1084,7 +1060,7 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
 1. **`AlphaArk · 原版（单人/联机通用）`（`alphaark`，推荐首选）**：原版经济 `{aa_econ}`、摆位生成 `{aa_placement}`、评分 `{aa_scorer}`，已解除复奏锁定并支持全 61 策略。
 2. **`AlphaArk · 原版稳态低换位版`（`alphaark_stable`，护眼省时推荐）**：将当前阵型纳入评分，减少互换和转向。具体版本见模型卡片和该模型目录的 README.md。
 3. **`AlphaArk · 血狼电表倒转超叠版`（`alphaark_bloodwolf`）**：P2 速杀超叠引擎（观测上限 999 层、全策略直跑），512 局配对盲测 R14 92.2% / R15 85.4% / 双电表均值 209.7 层。
-4. **3 款最新 V8 3M 通用 ONNX 模型**：`solo20_junge_tiny3.onnx`、`solo20_tiny3_recruit.onnx`、`solo20_tiny3_facing.onnx`。
+4. **MetaV3 与 AlphaArk 衍生版**。MetaV3 上限版和兜底版可分别选用，衍生版以实际安装的模型为准。
 5. **2 套纯规则零权重脚本**：**奈奈纯规则脚本** 与 **gpt6.3Astra规则脚本**。
 
 ## 开源出处、隐私与非商业声明
@@ -1399,27 +1375,7 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         "web_ui.py 禁用 /api/sync-model 路由",
     )
 
-    # 6d. 默认 ONNX 模型回退改为包内实际内置的 models/solo20_junge_tiny3.onnx
-    txt = _replace_once(
-        txt,
-        'self.model_path = self.root_dir / "models" / "best.onnx"',
-        'self.model_path = self.root_dir / "models" / "solo20_junge_tiny3.onnx"',
-        "web_ui.py 默认 model_path",
-    )
-    txt = _replace_once(
-        txt,
-        '                        model_sel = "models/best.onnx"',
-        '                        model_sel = "models/solo20_junge_tiny3.onnx"',
-        "web_ui.py 回退 model_sel 1",
-    )
-    txt = _replace_once(
-        txt,
-        '                    model_sel = resolved_rel or "models/best.onnx"',
-        '                    model_sel = resolved_rel or "models/solo20_junge_tiny3.onnx"',
-        "web_ui.py 回退 model_sel 2",
-    )
-
-    # 6e. main() 增加端口冲突自动回退并输出真实端口 URL
+    # 6d. main() 增加端口冲突自动回退并输出真实端口 URL
     txt = _replace_once(
         txt,
         '''    ctrl = StrongholdWebController()  # 只在启动任务时按前端选项清空记忆
@@ -1442,40 +1398,27 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     )
     p.write_text(txt, encoding="utf-8", newline="\n")
 
-    # 7. stronghold_maa/run_live.py 默认模型修正
-    p = stage_root / "stronghold_maa" / "run_live.py"
-    txt = p.read_text(encoding="utf-8")
-    txt = _replace_once(
-        txt,
-        '    model_path: str = "models/best.onnx",',
-        '    model_path: str = "models/solo20_junge_tiny3.onnx",',
-        "run_live.py 函数默认 model_path",
-    )
-    txt = _replace_once(
-        txt,
-        '        preview_model_path, _ = core.resolve_specialist_model_path(\n            "models/best.onnx",',
-        '        preview_model_path, _ = core.resolve_specialist_model_path(\n            "models/solo20_junge_tiny3.onnx",',
-        "run_live.py preview_model_path 默认值",
-    )
-    txt = _replace_once(
-        txt,
-        '        default="models/best.onnx",\n        help="ONNX 模型路径（支持十阵营 V7 如 models/ursus_v7_grid.onnx、models/best.onnx 或 auto 按Ban自动路由）",',
-        '        default="models/solo20_junge_tiny3.onnx",\n        help="ONNX 模型路径（默认 models/solo20_junge_tiny3.onnx，可放入自定义单人模型）",',
-        "run_live.py CLI 默认 --model",
-    )
-    p.write_text(txt, encoding="utf-8", newline="\n")
+    # Use the native ID only when its engine was actually included. A fresh
+    # on-demand app must prompt for a selection, never fall back to an old policy.
+    maa = stage_root / "stronghold_maa"
+    if (maa / "models" / "alphaark" / "manifest.json").is_file():
+        cli = maa / "run_live.py"
+        txt = cli.read_text(encoding="utf-8")
+        txt = _replace_once(txt, '    model_path: str = "models/best.onnx",',
+                            '    model_path: str = "alphaark",', "原生版 run_live 默认模型")
+        txt = _replace_once(
+            txt,
+            '        default="models/best.onnx",\n'
+            '        help="ONNX 模型路径（支持十阵营 V7 如 models/ursus_v7_grid.onnx、models/best.onnx 或 auto 按Ban自动路由）",',
+            '        default="alphaark",\n        help="模型标识，默认为 alphaark",',
+            "原生版 CLI 默认模型",
+        )
+        cli.write_text(txt, encoding="utf-8", newline="\n")
 
-    # 8. stronghold_maa/interface.json 默认模型修正
-    p = stage_root / "stronghold_maa" / "interface.json"
-    txt = p.read_text(encoding="utf-8")
-    txt = _replace_at_least(
-        txt,
-        '"models/best.onnx"',
-        '"models/solo20_junge_tiny3.onnx"',
-        1,
-        "interface.json 默认模型路径",
-    )
-    p.write_text(txt, encoding="utf-8", newline="\n")
+        interface = maa / "interface.json"
+        txt = _replace_at_least(interface.read_text(encoding="utf-8"), '"models/best.onnx"',
+                                '"alphaark"', 1, "原生版接口默认模型")
+        interface.write_text(txt, encoding="utf-8", newline="\n")
 
     # 9. stronghold_maa/ui/index.html（仅纯单人包隐藏联机分区；完整通用包保留单人/联机切换）
     if not keep_coop:
@@ -1614,11 +1557,11 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
 
 - **奈奈纯规则脚本（推荐单人 20 难）**：纯确定性规则全接管与联合摆位，无需神经网络权重，支持自定义预设锁位与避开阵营。
 - **gpt6.3Astra规则脚本**：纯规则试摆与决策脚本，同样无需神经网络权重。
-- **ONNX 强化学习**：已内置单人 20 难通才模型（`stronghold_maa/models/generalist_v7_2801.onnx`），CPU 毫秒级推理。如需扩展其他单人 `.onnx` 权重，直接放入 `stronghold_maa/models/` 目录并在控制台点击「重新扫描模型」即可自动识别。
+- **模型库**。本包不预装决策权重。在「模型库 → 检查更新」安装并选用一个支持单人玩法的模型，或使用「本地导入」添加可信的 .shmodel 或 ONNX 文件。
 
 ## 三、本地隐私与安全说明
 
-- 本工具所有 Web 服务**仅监听本机回环地址 `127.0.0.1`**，不向外部服务器上传截图、日志或账号信息，也不包含任何远端模型同步脚本。
+- 本工具所有 Web 服务**仅监听本机回环地址 `127.0.0.1`**，不向外部服务器上传截图、日志或账号信息，模型库仅在手动检查更新或安装时访问公开下载源。
 - 运行中产生的截图、对局日志、自定义预设与 ROI 校准仅保存在本地 `stronghold_maa/debug/` 与 `stronghold_maa/presets/` 目录，可在控制台随时一键清理缓存。
 
 ## 四、常见问题
@@ -1840,7 +1783,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-audit", action="store_true", help="跳过隐私审计（不推荐）")
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
-    parser.add_argument("--complete", action="store_true", help="生成含全部 AlphaArk 高胜率系列与单人通才/纯规则引擎的轻量浏览器便携包")
+    parser.add_argument("--complete", action="store_true", help="生成含 AlphaArk、MetaV3 与纯规则引擎的轻量浏览器便携包")
     parser.add_argument("--full-experience", action="store_true", help=f"生成 V{FULL_EXPERIENCE_VERSION} 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--on-demand", action="store_true", help="生成不附带决策模型的 Windows 桌面按需版")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
