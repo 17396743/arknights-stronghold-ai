@@ -1105,7 +1105,7 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
         self.assertIn((640, 260), fc.clicks)
 
     def test_coop_turn_budget_and_self_heal_guards(self) -> None:
-        """联机回合倒计时预算与自愈上限：R1-3=65s/R15=215s，剩余不足时收口、禁启全盘对账且不空场就绪。"""
+        """联机回合倒计时预算与自愈上限：R1-3=65s/R15=215s，到时由游戏开战，余时不足禁启全盘对账。"""
         from agent.coop_support import coop_turn_budget_status, coop_turn_prep_limit_sec
 
         self.assertEqual(coop_turn_prep_limit_sec(1), 65.0)
@@ -1122,14 +1122,18 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
         self.assertEqual(early["max_entry_verify_cells"], 5)
 
         tight = coop_turn_budget_status(3, 46.0, is_alphaark=True)
-        self.assertTrue(tight["stop_shop"])
+        self.assertFalse(tight["stop_shop"])
+        self.assertEqual(tight["reserve_sec"], 0)
         self.assertFalse(tight["allow_self_heal"])
         self.assertFalse(tight["skip_reposition"])
         self.assertEqual(tight["max_entry_verify_cells"], 2)
 
         urgent = coop_turn_budget_status(3, 53.0, is_alphaark=True)
-        self.assertTrue(urgent["stop_shop"])
-        self.assertTrue(urgent["skip_reposition"])
+        self.assertFalse(urgent["stop_shop"])
+        self.assertFalse(urgent["skip_reposition"])
+        expired = coop_turn_budget_status(3, 65.0, is_alphaark=True)
+        self.assertTrue(expired["stop_shop"])
+        self.assertTrue(expired["skip_reposition"])
 
         ctrl = StrongholdAgentController()
         err = RuntimeError("棋盘落点未确认")
@@ -1140,38 +1144,28 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
         self.assertFalse(ctrl._can_auto_reconcile_alphaark(err, {}, heal_count=1, is_coop=True, round_num=3, turn_elapsed_sec=20.0))
         self.assertFalse(ctrl._can_auto_reconcile_alphaark(err, {}, heal_count=0, is_coop=True, round_num=3, turn_elapsed_sec=35.0))
 
-    def test_alphaark_finish_turn_under_budget_guards_empty_board_and_skip_reposition(self) -> None:
-        """AlphaArk 联机限时收口：空场绝不提前就绪；有阵容且时间极紧时跳过重排直接安全就绪。"""
+    def test_alphaark_model_end_needs_a_confirmed_nonempty_board(self) -> None:
         from agent.alphaark_live import AlphaArkTurn
+        from agent.alphaark_runtime import AlphaArkError
 
-        owner = mock.MagicMock()
-        owner.read_manual_control.return_value = {"pending_commands": [], "paused": False}
-        brain = mock.MagicMock()
-        empty_seat = mock.MagicMock(unknown_board=[], state={"board": []})
-        nonempty_seat = mock.MagicMock(unknown_board=[], state={"board": [{"uid": 1, "name": "陨星"}]})
-        brain.observe.side_effect = [empty_seat, nonempty_seat, nonempty_seat]
-
-        turn = AlphaArkTurn(owner, brain, None, mock.MagicMock(), 1.0, [])
-        turn._verify_previous = mock.MagicMock()
+        turn = AlphaArkTurn(mock.MagicMock(), mock.MagicMock(), None, mock.MagicMock(), 1.0, [])
+        turn.locked = set()
         turn._reposition = mock.MagicMock()
         turn._snapshot = mock.MagicMock()
-        st = mock.MagicMock()
-
-        # 空场拒绝收口
-        self.assertFalse(turn.finish_turn_under_budget(mock.MagicMock(), st, None, set(), "m01", lambda _: True, skip_reposition=True))
+        seat = mock.MagicMock(unknown_board=[], state={"board": []})
+        with self.assertRaisesRegex(AlphaArkError, "空场"):
+            turn._finish_purchase(seat, "结束采购")
+        self.assertFalse(turn.ended)
+        seat.state["board"].append({"uid": 1, "name": "陨星"})
+        seat.unknown_board = [(1, 3)]
+        with self.assertRaisesRegex(AlphaArkError, "未确认"):
+            turn._finish_purchase(seat, "结束采购")
         self.assertFalse(turn.ended)
         turn._reposition.assert_not_called()
-
-        # 非空场且 skip_reposition=True：跳过重排直接就绪
-        self.assertTrue(turn.finish_turn_under_budget(mock.MagicMock(), st, None, set(), "m01", lambda _: True, skip_reposition=True))
+        seat.unknown_board = []
+        turn._finish_purchase(seat, "结束采购")
         self.assertTrue(turn.ended)
-        turn._reposition.assert_not_called()
-
-        # 非空场且 skip_reposition=False：正常执行一次摆位再就绪
-        turn.ended = False
-        self.assertTrue(turn.finish_turn_under_budget(mock.MagicMock(), st, None, set(), "m01", lambda _: True, skip_reposition=False))
-        self.assertTrue(turn.ended)
-        turn._reposition.assert_called_once_with(nonempty_seat)
+        turn._reposition.assert_called_once_with(seat)
 
     def test_coop_strategy_auto_layout_and_red_taken_badge_synthetic(self) -> None:
         """纯合成联机选策网格（零路人信息）：展开态/收起态 auto_layout 均全量识别，仅红标格标记 taken=True。"""
@@ -1999,10 +1993,9 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
         self.assertEqual(res2["reason"], "after_reading_empty")
         self.assertEqual(len(dev2.clicks), 1)
 
-    def test_coop_budget_alphaark_false_or_error_skips_step_and_onnx_skips_slow_post_shop(self) -> None:
-        """#5 P1-6：finish_turn_under_budget 返回 False/抛错时安全退出不进 alpha.step；ONNX 联机限时跳过换位/回核/穿装。"""
+    def test_coop_expiry_does_not_force_ready_and_onnx_skips_slow_post_shop(self) -> None:
+        """AlphaArk 倒计时结束后由游戏开战，ONNX 仍保留部署阶段。"""
         from agent.alphaark_live import AlphaArkTurn
-        from agent.alphaark_runtime import AlphaArkError
         from agent.onnx_brain import ACT_END_TURTLE
         from agent.vision import LiveScreenState
 
@@ -2022,8 +2015,8 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
             height=720,
         )
 
-        # 1) AlphaArk finish_turn_under_budget 返回 False 或抛 AlphaArkError -> 均不进入 alpha.step，直接安全暂停
-        for side_eff in (False, AlphaArkError("收口重排失败")):
+        # 1) 到时不追加操作，不论是否允许自动就绪。
+        for auto_ready in (False, True):
             with tempfile.TemporaryDirectory() as td:
                 ctrl = StrongholdAgentController(
                     preview_path=Path(td) / "preview.png",
@@ -2052,13 +2045,13 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
                 ctrl.vision.read_state = mock.MagicMock(return_value=st_r6)
                 ctrl._verify_turn_money = mock.MagicMock(return_value=5)
                 ctrl._recover_missing_roster = mock.MagicMock(return_value=False)
-                step_spy = mock.MagicMock(side_effect=AssertionError("限时收口退出后不得再调用 alpha.step"))
+                step_spy = mock.MagicMock(side_effect=AssertionError("整备结束后不得再调用 alpha.step"))
                 dev = _FakeController([np.full((720, 1280, 3), 24, dtype=np.uint8)] * 4)
                 tight_budget = {
                     "limit_sec": 100.0,
-                    "elapsed_sec": 88.0,
-                    "remaining_sec": 12.0,
-                    "reserve_sec": 20.0,
+                    "elapsed_sec": 100.0,
+                    "remaining_sec": 0.0,
+                    "reserve_sec": 0.0,
                     "stop_shop": True,
                     "allow_self_heal": False,
                     "skip_reposition": True,
@@ -2066,17 +2059,17 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
                 }
                 with mock.patch("agent.main.coop_turn_budget_status", return_value=tight_budget), \
                      mock.patch("agent.main.ShopChangeDetector.wait_for_stability", side_effect=lambda fn, **kw: fn()), \
-                     mock.patch.object(AlphaArkTurn, "finish_turn_under_budget", side_effect=[side_eff]), \
+                     mock.patch.object(ctrl, "_submit_ready") as submit_ready, \
                      mock.patch.object(AlphaArkTurn, "step", step_spy), \
                      mock.patch("time.sleep", return_value=None):
-                    res = ctrl.execute_rest_turn(
+                    ctrl.execute_rest_turn(
                         None,
                         dev,
-                        {"brain": "onnx", "model_path": "alphaark", "play_mode": "coop", "map_id": "m06", "auto_ready": False},
+                        {"brain": "onnx", "model_path": "alphaark", "play_mode": "coop", "map_id": "m06", "auto_ready": auto_ready},
                     )
                 step_spy.assert_not_called()
-                self.assertTrue(ctrl.read_manual_control()["paused"])
-                self.assertIn("联机限时收口", res.get("reason", ""))
+                submit_ready.assert_not_called()
+                self.assertFalse(ctrl.read_manual_control()["paused"])
 
         # 2) 非 AlphaArk 联机后半段剩余 < 8s：跳过换人、Boss 前压、逐格回核与自动穿装，直接收尾
         with tempfile.TemporaryDirectory() as td:

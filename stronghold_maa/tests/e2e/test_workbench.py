@@ -22,6 +22,24 @@ def workbench(tmp_path, live_server_factory, qt_browser, monkeypatch):
     assert not qt_browser.console_errors
 
 
+def test_ready_review_threshold_survives_reload(workbench):
+    page, controller = workbench
+    assert page.click("#openSettings")
+    page.wait_for("byId('settingsDialog').open && byId('selReadyReviewPct').value === '60'")
+    assert controller.get_manual_control()["ready_review_pct"] == 60
+    for pct in (0, 40, 50, 60):
+        assert page.click("[data-for=selReadyReviewPct] .cselect-trigger")
+        assert page.click(f"[data-for=selReadyReviewPct] [data-value='{pct}']")
+        deadline = time.monotonic() + 5
+        while controller.get_manual_control()["ready_review_pct"] != pct and time.monotonic() < deadline:
+            page.pump_events(50)
+        assert controller.get_manual_control()["ready_review_pct"] == pct
+        assert page.open(page.eval_js("location.href"))
+        page.wait_for(f"connected && metadataReady && byId('selReadyReviewPct').value === '{pct}'")
+        assert page.click("#openSettings")
+        page.wait_for("byId('settingsDialog').open")
+
+
 def test_alphaark_battle_sim_setting_survives_reload(workbench):
     page, controller = workbench
     assert page.click("#openSettings")

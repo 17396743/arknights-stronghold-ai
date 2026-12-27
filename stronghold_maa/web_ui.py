@@ -403,6 +403,7 @@ from agent.onnx_brain import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
+from agent.alphaark_ready import DEFAULT_READY_REVIEW_PCT, normalize_ready_review_pct
 from agent.alphaark_sim_rerank import LEVEL_LABELS, normalize_battle_sim_level
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
@@ -730,6 +731,7 @@ class StrongholdWebController:
             "click_inspect_uncertain": True,
             "battle_sim_rerank": True,
             "battle_sim_level": "auto",
+            "ready_review_pct": DEFAULT_READY_REVIEW_PCT,
             "board_verify_mode": "full",
             "equip_priority_ops": [],
             "pending_commands": [],
@@ -755,6 +757,7 @@ class StrongholdWebController:
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
+                    state["ready_review_pct"] = normalize_ready_review_pct(raw.get("ready_review_pct"))
                     bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
                     state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
                     pri = raw.get("equip_priority_ops")
@@ -793,6 +796,8 @@ class StrongholdWebController:
                     st[key] = bool(patch[key])
             if "battle_sim_level" in patch:
                 st["battle_sim_level"] = normalize_battle_sim_level(patch["battle_sim_level"])
+            if "ready_review_pct" in patch:
+                st["ready_review_pct"] = normalize_ready_review_pct(patch["ready_review_pct"])
             if "board_verify_mode" in patch:
                 bv_raw = str(patch.get("board_verify_mode") or "").strip().lower()
                 st["board_verify_mode"] = "high_risk" if bv_raw == "high_risk" else "full"
@@ -829,6 +834,9 @@ class StrongholdWebController:
             level = LEVEL_LABELS[st["battle_sim_level"]]
             status = f"已开启（{level}档）" if st["battle_sim_rerank"] else "已关闭"
             self.append_log("info", "摆位深度思考" + status)
+        elif "ready_review_pct" in patch:
+            pct = st["ready_review_pct"]
+            self.append_log("info", f"准备前复核门槛已设为 {pct}%" if pct else "准备前复核已关闭，沿用模型排序")
         elif "board_verify_mode" in patch:
             self.append_log(
                 "info",

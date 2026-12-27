@@ -185,7 +185,7 @@ def test_changed_control_or_context_forbids_close_and_replay(case, monkeypatch):
     g.owner.inspect_point_via_detail.assert_not_called()
 
 
-@pytest.mark.parametrize("remaining,stop", [(14.01, False), (14, False), (13.99, True), (0, True)])
+@pytest.mark.parametrize("remaining,stop", [(14.01, False), (14, False), (13.99, False), (1., False), (.01, False), (0, True)])
 def test_original_prep_deadline_applies_between_drags(remaining, stop, monkeypatch):
     turn = AlphaArkTurn(Mock(), Mock(), None, None, 1., [])
     turn.coop_prep = CoopPrepBudget(12, 100., 1, 3)
@@ -224,7 +224,7 @@ def test_budget_rechecked_after_inference_and_each_verified_landing(where, drags
     dep = Obj(visual_blocks=lambda: set(), place=Mock(side_effect=place))
     turn._deployment = Mock(return_value=dep)
     turn.coop_prep = CoopPrepBudget(12, 100., 1, 3)
-    now[0] = end - (12. if where == "before" else 17.9)
+    now[0] = end - (0. if where == "before" else 3.9)
     monkeypatch.setattr("agent.alphaark_live.time.monotonic", lambda: now[0])
     turn._reposition(seat)
     assert brain.layout.call_count == int(where != "before")

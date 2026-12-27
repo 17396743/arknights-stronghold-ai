@@ -202,7 +202,7 @@ def test_respect_takeover_and_protected_cells(demo, monkeypatch, case):
 
 
 @pytest.mark.parametrize("slot", ["unverified-board", "bench", "replaced", "clear"])
-def test_time_limit_respects_same_board_quarantine_as_model_end(demo, monkeypatch, slot):
+def test_model_end_respects_board_quarantine(demo, monkeypatch, slot):
     t = live_turn(demo, monkeypatch)
     seat = t.brain.observe(t.owner, t.st, (), map_id="m10")
     uid = 109 if slot == "bench" else t.brain.board_uid((3, 3))
@@ -213,11 +213,10 @@ def test_time_limit_respects_same_board_quarantine_as_model_end(demo, monkeypatc
             t.owner.board_unit_records[3, 3] = "慕斯"
             t.owner._set_board_unit_meta((3, 3), "慕斯", elite=False)
     t._reposition = Mock()
-    assert t.finish_turn_under_budget(t.actor, t.st, t.current(), set(), "m10",
-                                      t.same_rest, skip_reposition=False)
+    current_seat = t.brain.observe(t.owner, t.st, (), map_id="m10")
+    t._finish_purchase(current_seat, "结束采购")
     assert t._reposition.call_count == int(slot != "unverified-board")
-    if slot == "unverified-board":
-        assert "跳过重排" in t.actions[-1]
+    assert t.ended
 
 
 @pytest.mark.parametrize("area", ["board", "bag", "bench"])

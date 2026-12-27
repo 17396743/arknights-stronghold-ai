@@ -795,6 +795,12 @@ function applyManualState(mc) {
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
   setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
+  const readyReview = byId("selReadyReviewPct");
+  const threshold = String(mc.ready_review_pct ?? 60);
+  if (readyReview && readyReview.value !== threshold) {
+    readyReview.value = threshold;
+    syncCustomSelect(readyReview);
+  }
   const simLevel = byId("selBattleSimLevel");
   if (simLevel) {
     const level = mc.battle_sim_level || "auto";

@@ -64,6 +64,7 @@ from agent.onnx_brain import (
 from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
+from agent.alphaark_ready import DEFAULT_READY_REVIEW_PCT, normalize_ready_review_pct
 from agent.alphaark_sim_rerank import normalize_battle_sim_level
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
@@ -2021,6 +2022,7 @@ class StrongholdAgentController:
         "click_inspect_uncertain": True,
         "battle_sim_rerank": True,
         "battle_sim_level": "auto",
+        "ready_review_pct": DEFAULT_READY_REVIEW_PCT,
         "board_verify_mode": BOARD_VERIFY_MODE_FULL,
         "equip_priority_ops": [],
         "pending_commands": [],
@@ -3303,6 +3305,9 @@ class StrongholdAgentController:
                         )
                         adv_fp = (
                             id(brain),
+                            getattr(brain, "advice_limits", None),
+                            tuple(sorted((getattr(brain, "links", None) or {}).items()))
+                            if getattr(brain, "is_alphaark", False) else (),
                             str(map_data.map_id),
                             int(ocr_round),
                             ocr_money,
@@ -7388,6 +7393,7 @@ class StrongholdAgentController:
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
+                    state["ready_review_pct"] = normalize_ready_review_pct(raw.get("ready_review_pct"))
                     state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
@@ -15019,7 +15025,6 @@ class StrongholdAgentController:
         alpha = None
         prep_budget: CoopPrepBudget | None = None
         alpha_heal_count = 0
-        coop_budget_unended_reason: str | None = None
         stray_modal_dismisses = 0
         alpha_error_cls: type[Exception] = _AutoInputStopped
         if getattr(brain, "is_alphaark", False):
@@ -16251,45 +16256,11 @@ class StrongholdAgentController:
                 )
                 if coop_budget["stop_shop"]:
                     if alpha is not None:
-                        try:
-                            finished_under_budget = alpha.finish_turn_under_budget(
-                                actor,
-                                st,
-                                image,
-                                locked_after_sync,
-                                eff_map_sync,
-                                _same_rest,
-                                skip_reposition=bool(coop_budget["skip_reposition"]),
-                            )
-                        except (alpha_error_cls, _AutoInputStopped) as exc:
-                            exc_str = str(exc)
-                            if (
-                                self.read_manual_control()["paused"]
-                                or (self._packet_recovery_guard is not None and not self._packet_recovery_guard())
-                                or getattr(exc, "reason_code", None) == "unsupported_version_entry"
-                                or any(tok in exc_str for tok in ("人工接管", "已离开", "切换阶段", "未取得画面"))
-                            ):
-                                raise
-                            _safe_print(
-                                f"  [联机限时收口异常] R{self._round_log_tag(st)} 收口时遇到异常（{exc}），停止继续采购安全收尾"
-                            )
-                            coop_budget_unended_reason = f"联机限时收口异常：{exc}"
-                            break
-                        if finished_under_budget:
-                            _safe_print(
-                                f"  [联机限时收口] R{self._round_log_tag(st)} 已耗时 {coop_budget['elapsed_sec']:.1f}s"
-                                f"（限时 {coop_budget['limit_sec']:.0f}s，余 {coop_budget['remaining_sec']:.1f}s），"
-                                + ("保留已确认站位" if getattr(alpha, "reposition_cut_short", False)
-                                   else "跳过重排直接就绪" if coop_budget["skip_reposition"] else "完成站位规划后就绪")
-                            )
-                            break
-                        _safe_print(
-                            f"  [联机限时收口] R{self._round_log_tag(st)} 已耗时 {coop_budget['elapsed_sec']:.1f}s"
-                            f"（限时 {coop_budget['limit_sec']:.0f}s，余 {coop_budget['remaining_sec']:.1f}s），"
-                            "当前为空场或棋盘待核实，停止继续采购直接安全收尾"
-                        )
-                        coop_budget_unended_reason = "联机限时收口时棋盘为空或待核实，已停止继续采购"
-                        break
+                        # AlphaArk deploys during shopping. At zero the game
+                        # starts combat itself, so no late drag or Ready input.
+                        if prep_budget is not None and prep_budget.known_start:
+                            _safe_print(f"  [联机整备结束] R{self._round_log_tag(st)} 倒计时已到，等待自动开战")
+                            return alpha.result()
                     else:
                         _safe_print(
                             f"  [联机限时收口] R{self._round_log_tag(st)} 已耗时 {coop_budget['elapsed_sec']:.1f}s"
@@ -17271,6 +17242,9 @@ class StrongholdAgentController:
                 break
 
         if alpha is not None:
+            if (prep_budget is not None and prep_budget.known_start and not dry_run
+                    and prep_budget.status(time.monotonic(), is_alphaark=True)["stop_shop"]):
+                return alpha.result()
             if alpha.ended and actor is not None and last_state is not None and not paused_mid_turn:
                 if self._pending_board_merges or pending_purchase or upgrade_check:
                     self._pause_for_verification("AlphaArk 有待核实的操作，未就绪")
@@ -17291,7 +17265,7 @@ class StrongholdAgentController:
                 if auto_ready and not dry_run and ready_round and not self.read_manual_control()["paused"]:
                     self._alpha_ready_submitted_round = ready_round
             elif not dry_run and not paused_mid_turn and entered_valid_rest:
-                self._pause_for_verification(coop_budget_unended_reason or "AlphaArk 尚未给出结束指令，已停止本回合操作")
+                self._pause_for_verification("AlphaArk 尚未给出结束指令，已停止本回合操作")
             return alpha.result()
 
         if model_only and not dry_run and entered_valid_rest and last_state is not None and not paused_mid_turn:

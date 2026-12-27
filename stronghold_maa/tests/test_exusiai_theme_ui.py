@@ -382,7 +382,15 @@ const memAdviceOnly = {
     advices: [{ rank: 1, kind: "buy", title: "购买 #2 拜松", confidence: 0.85 }],
   },
 };
+els.advisorReadyPill = makeStubEl();
+ctx.renderBattleAdvisor({ ...memAdviceOnly, hand_advice: {
+  ...memAdviceOnly.hand_advice, ready_probability: 0.00284, ready_rank: 15,
+}}, ovR1OldAdvice);
+assert.equal(els.advisorReadyPill.hidden, false);
+assert.equal(els.advisorReadyPill.textContent, "准备 0.28% · 可用候选第 15 名");
 ctx.renderBattleAdvisor(memAdviceOnly, ovR1OldAdvice);
+assert.equal(els.advisorReadyPill.hidden, true);
+assert.equal(els.advisorReadyPill.textContent, "");
 ctx.renderExusiaiMascot(memAdviceOnly, ovR1OldAdvice);
 assert.equal(els.advisorBasisPill.textContent, "等待对局数据");
 assert.equal(els.advWinProb.textContent, "-");

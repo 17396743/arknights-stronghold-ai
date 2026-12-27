@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import time
 from typing import Any, Callable, Mapping
 
-from .coop_support import COOP_SKIP_REPOSITION_REMAINING_SEC, coop_turn_prep_limit_sec
+from .coop_support import coop_turn_prep_limit_sec
 
 
 DEFAULT_LAYOUT_SEARCH_EVALS = 400
@@ -68,8 +68,8 @@ class LayoutControl:
         if not self.is_coop:
             return limit
         if self.turn_started is not None:
-            reserve_at = self.turn_started + coop_turn_prep_limit_sec(round_num) - COOP_SKIP_REPOSITION_REMAINING_SEC
-            limit = min(limit, reserve_at)
+            turn_end = self.turn_started + coop_turn_prep_limit_sec(round_num)
+            limit = min(limit, turn_end)
         return limit
 
 
@@ -148,8 +148,8 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
             return "[AlphaArk 战斗推演] 推演预算已用完，保留当前阵型"
         if reason == "engine_time":
             return "[AlphaArk 战斗推演] 生成候选已用完推演预算，沿用引擎摆位"
-        if reason == "coop_reserve":
-            return "[AlphaArk 战斗推演] 联机整备时间不足，跳过推演并预留就绪时间"
+        if reason == "coop_expired":
+            return "[AlphaArk 战斗推演] 联机整备倒计时已到，停止推演"
         if reason and reason not in {"no_candidates", "disabled", "interrupted"}:
             detail = str(meta.get("error") or "").strip()
             suffix = f"（{detail[:160]}）" if detail else ""

@@ -38,9 +38,16 @@ def partial(demo, monkeypatch):
 def test_one_held_cell_does_not_discard_unrelated_model_move(demo, monkeypatch, ending):
     t, seat, dep = partial(demo, monkeypatch)
     if ending == "budget":
-        assert t.finish_turn_under_budget(t.actor, t.st, t.current(), set(), "m10", t.same_rest)
-    else:
-        step(t)
+        import time
+        from agent.coop_support import CoopPrepBudget, coop_turn_prep_limit_sec
+        t.coop_prep = CoopPrepBudget(t.st.round_num, time.monotonic() - coop_turn_prep_limit_sec(t.st.round_num) + 5)
+    old, new = t.brain.board_uid((4, 3)), t.brain.board_uid((4, 2))
+    t.brain.fielded.add(old)
+    t._rejected_equips.add((0, old))
+    step(t)
+    assert not t.ended
+    assert t.brain.fielded == {new} and t._rejected_equips == {(0, new)}
+    step(t)
     t.brain.layout.assert_called_once()
     dep.visual_blocks.assert_called_once()
     dep.place.assert_called_once_with(None, "霜叶", (4, 2), "right", source=(4, 3))
@@ -96,8 +103,9 @@ def test_partial_plan_never_moves_blocked_units_or_via_a_buffer(demo, monkeypatc
 
 def test_budget_never_starts_layout_too_late(demo, monkeypatch):
     t, seat, dep = partial(demo, monkeypatch)
-    assert t.finish_turn_under_budget(t.actor, t.st, t.current(), set(), "m10", t.same_rest,
-                                      skip_reposition=True)
+    from agent.coop_support import CoopPrepBudget
+    t.coop_prep = CoopPrepBudget(t.st.round_num, -1000.)
+    step(t)
     t.brain.layout.assert_not_called()
     dep.place.assert_not_called()
 
