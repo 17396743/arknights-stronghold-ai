@@ -65,7 +65,7 @@ def test_decision_does_not_start_prep_and_reentry_is_not_a_new_turn(clock):
     clock.now += 6
     assert b.coop_prep_budget(recovering(b)) is start
     assert start.status(clock.now, is_alphaark=True)["remaining_sec"] == 19
-    assert start.status(clock.now, is_alphaark=True)["stop_shop"]
+    assert not start.status(clock.now, is_alphaark=True)["stop_shop"]
     assert not start.status(clock.now, is_alphaark=False)["stop_shop"]
     assert not b.reserve_prep_heal(start, turn)
 
@@ -219,29 +219,25 @@ def test_hoederer_recovery_spends_one_scan_even_when_first_scan_fails(clock, dem
     assert not o.read_manual_control()["paused"]
 
 
-@pytest.mark.parametrize("elapsed,cells", [(47., 2), (52., 0)])
-def test_empty_board_near_timeout_does_not_scan_or_ready(clock, demo, monkeypatch, elapsed, cells):
+@pytest.mark.parametrize("elapsed", [47., 52., 64., 65.])
+def test_no_early_ready_or_scan_on_empty_board(clock, demo, monkeypatch, elapsed):
     o, device, cfg, b, st = setup_live(demo, monkeypatch, 1)
     o.board_unit_records.clear()
     o.occupied_board_cells.clear()
     o.live_bench_slots = [(9, "镜匠")]
     st.remaining_deploy = 8
     clock.now += elapsed
-    attempted = []
-
-    def end(turn, actor, state, *args, **kwargs):
-        attempted.append((turn.turn_started_mono, kwargs["skip_reposition"]))
-        return False  # empty board
-
-    step = Mock(side_effect=AssertionError("no new purchase"))
+    step = Mock(side_effect=AlphaArkError("等待上场"))
     monkeypatch.setattr("agent.alphaark_live.AlphaArkTurn.step", step)
-    monkeypatch.setattr("agent.alphaark_live.AlphaArkTurn.finish_turn_under_budget", end)
-    with pytest.raises(main._AutoInputStopped, match="棋盘为空|待核实"):
+    if elapsed < 65.:
+        with pytest.raises(AlphaArkError, match="等待上场"):
+            o._run_rest_turn(object(), device, cfg)
+        step.assert_called_once()
+    else:
         o._run_rest_turn(object(), device, cfg)
-    assert attempted == [(1000., not cells)]
+        step.assert_not_called()
     assert b.coop_prep_budget().heals_used == 0
-    assert all(call.kwargs["max_cells"] <= cells for call in o._verify_operated_board_cells.call_args_list)
-    step.assert_not_called()
+    assert all(call.kwargs["max_cells"] <= 2 for call in o._verify_operated_board_cells.call_args_list)
     o._self_heal_alphaark_state.assert_not_called()
     o._submit_ready.assert_not_called()
     assert not o.read_manual_control()["paused"]

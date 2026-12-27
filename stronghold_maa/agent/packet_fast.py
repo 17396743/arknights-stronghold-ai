@@ -35,6 +35,7 @@ from . import classic_shop
 from .board_swap import select_next_board_reposition_move
 from .coop_support import CoopPrepBudget
 from .alphaark_policy import AlphaArkOfferFull, AlphaArkPriceMismatch, equip_capacity
+from .alphaark_ready import live_ready_threshold
 from .alphaark_sim_rerank import format_layout_rerank_note
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
@@ -1553,6 +1554,11 @@ class PacketFastController:
             return replace(st, shop_expanded=True)
         return st
 
+    def _held_for_turn(self):
+        turn = (self.state.match_epoch, self.state.round_num)
+        return ({code for code, key in self._held_shop_actions.items() if key == turn},
+                {slot for slot, key in self._held_equip_slots.items() if key == turn})
+
     def _refresh_advisor(
         self, owner: Any, brain: Any, st: LiveScreenState, *,
         formation: tuple[Any, tuple[Any, ...]] | None = None,
@@ -1585,7 +1591,12 @@ class PacketFastController:
         if hasattr(advisor, "advise_hand_play") and st.round_num is not None:
             try:
                 st_adv = self._state_for_alphaark_observe(st) if getattr(brain, "is_alphaark", False) else st
-                self.last_advice = advisor.advise_hand_play(brain, owner, st_adv)
+                limits = {}
+                if getattr(brain, "is_alphaark", False):
+                    held, held_equips = self._held_for_turn()
+                    if held or held_equips:
+                        limits = dict(blocked=held, rejected_equips={(i, None) for i in held_equips})
+                self.last_advice = advisor.advise_hand_play(brain, owner, st_adv, **limits)
                 updated = updated or (self.last_advice is not None)
             except Exception:
                 self.last_advice = None
@@ -4512,6 +4523,7 @@ class PacketFastController:
         pause_on_timeout: bool,
         stop_event: threading.Event | None,
         on_status: Callable[[str], None] | None,
+        rejected_equips: set[tuple[int, int | None]] | None = None,
     ) -> tuple[LiveScreenState, bool | None, bool]:
         """
         AlphaArk 采购结束后的纯抓包终局摆位调优：
@@ -4633,6 +4645,7 @@ class PacketFastController:
         legal = {(int(c), int(r)) for c, r, _ in (seat.state.get("tiles") or ())}
         buffered: set[int] = set()
         max_moves = max(8, len(pending) * 3)
+        record_move = getattr(self.brain, "record_reposition", None)
 
         for step_idx in range(max_moves):
             if not pending:
@@ -4718,12 +4731,18 @@ class PacketFastController:
                 receipt=receipt,
             )
             if self._commit_probe_step(receipt, pos, cur_dir, pending, buffered, actions_log):
+                if callable(record_move):
+                    probe = receipt.layout_probe.step
+                    record_move(probe.origin, probe.target, rejected_equips=rejected_equips)
                 if not ack_ok:
-                    st = self.project_to_controller(phase="抓包自检 · 更新站位", save_snapshot=True)
+                    st = self.project_to_controller(phase="抓包自检 · 更新站位", save_snapshot=True,
+                                                    refresh_advisor=True)
                     continue
             if not ack_ok:
                 return st, False, paused
 
+            if callable(record_move):
+                record_move(src_cell, dest_cell, rejected_equips=rejected_equips)
             pos[uid] = dest_cell
             cur_dir[uid] = dest_dir
             if is_final:
@@ -6119,6 +6138,24 @@ class PacketFastController:
         self.trace.degraded_reason = ""
         return True
 
+    def _ready_input_still_current(self, st: LiveScreenState, stop_event: threading.Event | None) -> bool:
+        """The game can auto-start between our last decision and the Ready tap."""
+        state = self.state
+        if not state.is_coop_mode or not self._requires_live_camera():
+            return True
+        turn = (state.match_epoch, st.round_num, state.my_seat)
+        # Non-blocking: use events already queued, never reserve seconds for Ready.
+        for ev in self.source.poll_events(timeout=0.0):
+            if ev.seq > state.last_seq:
+                self._consume_events([ev])
+        if self._check_source_unreadable() is not None or self._retry_interrupted(stop_event):
+            return False
+        return bool(
+            turn == (state.match_epoch, state.round_num, state.my_seat)
+            and state.is_rest_phase and not state.is_ready and not state.is_battle
+            and not state.is_spectating and not state.decision_active and not state.in_promo_pick
+        )
+
     def execute_rest_turn_packet_fast(
         self,
         cfg: dict[str, Any] | None = None,
@@ -6274,6 +6311,15 @@ class PacketFastController:
                 "ready_clicked": False, "waiting_for_ready": False,
                 "packet_status": asdict(self.source.status()), "trace": asdict(self.trace),
             }
+
+        def run_alphaark_layout(live):
+            return self._reposition_alphaark_board_packet_fast(
+                live, actions_log, dry_run=dry_run, ack_retries=ack_retries,
+                pause_on_timeout=pause_on_timeout, stop_event=stop_event,
+                on_status=on_status, rejected_equips=aa_rejected_equips,
+            )
+
+        layout_result = None
         while (max_steps is None or step_idx < max_steps) and not ready_only:
             step_idx += 1
             mc = self._read_manual_control_safe()
@@ -6292,12 +6338,9 @@ class PacketFastController:
 
             # A handoff rebuilds the local decision loop. Do not allow an
             # unconfirmed roll/toggle to be replayed on that same round.
-            held = {a for a, key in self._held_shop_actions.items()
-                    if key == (self.state.match_epoch, self.state.round_num)}
+            held, held_equips = self._held_for_turn()
             blocked.update(held)
             aa_blocked.update(held)
-            held_equips = {i for i, key in self._held_equip_slots.items()
-                           if key == (self.state.match_epoch, self.state.round_num)}
             redirected = False
             prev_seq = self.state.last_seq
             executed = False
@@ -6387,6 +6430,7 @@ class PacketFastController:
                         blocked=aa_blocked,
                         auto_equip=bool(mc.get("auto_equip", True)),
                         rejected_equips=rejected_now,
+                        ready_review_pct=0 if dry_run else live_ready_threshold(mc),
                     )
                 except AlphaArkOfferFull as exc:
                     # There is no other legal offer while all ten slots are occupied.
@@ -6485,7 +6529,28 @@ class PacketFastController:
                         observe_aborted = True
                         break
                     redirected = True
+                review = getattr(choice, "ready_review", "")
+                if review and on_status and not dry_run:
+                    on_status(f"[准备复核] R{st.round_num} {review}")
                 if c_kind == "end":
+                    if not dry_run and live_ready_threshold(mc) and layout_result is None:
+                        # An end decision covers the board the model saw. Once
+                        # pieces have moved, rank the confirmed board before Ready.
+                        turn = (self.state.match_epoch, st.round_num, self.state.my_seat)
+                        previous_len = len(actions_log)
+                        st, ok, paused = run_alphaark_layout(st)
+                        layout_result = (ok, paused)
+                        if ok and len(actions_log) > previous_len:
+                            if (turn != (self.state.match_epoch, self.state.round_num, self.state.my_seat)
+                                    or not st.is_rest_phase or st.is_ready or st.in_promo_pick
+                                    or self.state.is_battle or self.state.is_spectating
+                                    or self._retry_interrupted(stop_event)
+                                    or (max_steps is not None and step_idx >= max_steps)):
+                                observe_aborted = True
+                                break
+                            if on_status:
+                                on_status(f"[摆位复核] R{st.round_num} 换位已确认，按最终棋盘重新决策")
+                            continue
                     should_end = True
                 else:
                     is_shop_action = c_kind in ("buy", "offer", "refresh", "level", "upgrade", "freeze")
@@ -6569,6 +6634,7 @@ class PacketFastController:
                 break
 
             if executed:
+                layout_result = None
                 last_failed_sig = None
                 if needs_ack:
                     consecutive_logical_no_ack = 0
@@ -6696,24 +6762,15 @@ class PacketFastController:
                 and not self.trace.degraded_reason and self._force_continue_enabled()):
             observe_aborted = True
 
-        # AlphaArk：采购结束后执行终局站位重排与朝向调优（纯抓包 s2c:328 回执确认）
-        if (
-            not ready_only
-            and not self.trace.degraded_reason
-            and not observe_aborted
-            and not dry_run
-            and self.brain is not None
-            and getattr(self.brain, "is_alphaark", False)
+        # Reuse the reviewed layout, including a rejected move or interrupted turn.
+        if layout_result is not None or (
+            not ready_only and not self.trace.degraded_reason and not observe_aborted
+            and not dry_run and getattr(self.brain, "is_alphaark", False)
         ):
-            st, repo_ok, repo_paused = self._reposition_alphaark_board_packet_fast(
-                st,
-                actions_log,
-                dry_run=dry_run,
-                ack_retries=ack_retries,
-                pause_on_timeout=pause_on_timeout,
-                stop_event=stop_event,
-                on_status=on_status,
-            )
+            if layout_result is None:
+                st, repo_ok, repo_paused = run_alphaark_layout(st)
+            else:
+                repo_ok, repo_paused = layout_result
             if repo_ok is None:
                 observe_aborted = True
             elif not repo_ok:
@@ -6803,7 +6860,8 @@ class PacketFastController:
             and not st.is_ready
         )
         waiting_for_ready = can_finish and (pause_before_ready or not auto_ready)
-        if can_finish and not waiting_for_ready and self.actor is not None:
+        if (can_finish and not waiting_for_ready and self.actor is not None
+                and self._ready_input_still_current(st, stop_event)):
             prev_seq = self.state.last_seq
             if on_status is not None:
                 on_status(f"[抓包动作] R{st.round_num} 准备就绪")

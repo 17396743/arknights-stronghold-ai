@@ -409,16 +409,22 @@ def test_layout_deep_coop_without_turn_clock_uses_short_budget(demo, monkeypatch
 
 
 @pytest.mark.parametrize("level", ["auto", "deep"])
-def test_layout_coop_reserves_ready_time(demo, monkeypatch, level):
+def test_layout_coop_uses_final_seconds_until_auto_ready(demo, monkeypatch, level):
     import time
     from agent.coop_support import coop_turn_prep_limit_sec
     brain, runner, seat, _, ctl = _timed_layout(demo, monkeypatch, coop=True)
     ctl["battle_sim_level"] = level
     assert seat.layout_control.is_coop
     seat.layout_control.turn_started = time.monotonic() - coop_turn_prep_limit_sec(seat.state["round"]) + 9
-    monkeypatch.setattr(brain, "_predict_layout_candidate", lambda *_: pytest.fail("out of prep time"))
+    predict = Mock(return_value=_fake_battle_prediction(good=True))
+    monkeypatch.setattr(brain, "_predict_layout_candidate", predict)
+    assert brain.layout(seat)["sim_rerank"]["used"]
+    assert predict.call_count >= 2
+    predict.reset_mock()
+    seat.layout_control.turn_started -= 10
     result = brain.layout(seat)
-    assert result["sim_rerank"]["reason"] == "coop_reserve"
+    predict.assert_not_called()
+    assert result["sim_rerank"]["reason"] == "coop_expired"
     assert result["plan"] == runner.plan
 
 
@@ -1522,6 +1528,30 @@ def test_bench_slots_snapshot_preserves_duplicate_operator_equips(demo):
     assert by_slot[5]["equip_items"] == [{"name": "灵巧涡轮手套", "elite": False}]
     assert by_slot[8]["equips"] == ["奥术法阵"]
     assert by_slot[8]["equip_items"] == [{"name": "奥术法阵", "elite": True}]
+
+
+@pytest.mark.parametrize("threshold,expected", [(0, False), (50, True), (60, True)])
+def test_ready_review_ocr_reads_live_setting_without_touching_device(demo, threshold, expected):
+    o, b, runner, st, device = demo
+    o.read_manual_control = Mock(return_value={**o.read_manual_control(), "ready_review_pct": threshold})
+    turn = AlphaArkTurn(o, b, object(), device, 1, [])
+    turn._try_reposition = Mock()
+    turn.current = Mock()
+    actor = Mock(history=[])
+    runner.rows = [
+        dict(kind="end", logit=1.0),
+        dict(kind="link", source=224, target=225, logit=.9),
+        dict(kind="sell", uid=225, logit=.7),
+    ]
+    turn.step(actor, st, None, set(), set(), "m10", lambda _: True)
+    assert bool(b.links) == expected
+    if expected:
+        assert b.last_decision["action"] == "link" and not turn.ended
+        runner.rows = [dict(kind="end", logit=3.), dict(kind="sell", uid=225, logit=.7)]
+        turn.step(actor, st, None, set(), set(), "m10", lambda _: True)
+    assert turn.ended and b.last_decision["action"] == "end"
+    turn._try_reposition.assert_called_once()
+    assert not actor.history
 
 
 def test_duplicate_link_candidate_is_skipped(demo):

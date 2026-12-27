@@ -857,6 +857,14 @@ function renderBattleAdvisor(mem, ov) {
   if (panelEl) panelEl.classList.toggle("is-idle", !hasPredOrAdvice);
 
   const basisEl = byId("advisorBasisPill");
+  const readyEl = byId("advisorReadyPill");
+  const hasReady = Number.isFinite(advice?.ready_probability) && advice.ready_rank > 0;
+  if (readyEl) {
+    readyEl.hidden = !hasReady;
+    readyEl.textContent = hasReady
+      ? "准备 " + (advice.ready_probability * 100).toFixed(2) + "% · 可用候选第 " + advice.ready_rank + " 名"
+      : "";
+  }
   const engineEl = byId("advisorEngineTag");
   const winEl = byId("advWinProb");
   const hpEl = byId("advHpDelta");
@@ -939,7 +947,8 @@ function renderBattleAdvisor(mem, ov) {
     const rank = Number(adv.rank || (i + 1));
     const kind = String(adv.kind || "").toLowerCase();
     const kindCn = ADVICE_KIND_LABELS[kind] || kind || "建议";
-    const confPct = Math.round(Number(adv.confidence || 0) * 100);
+    const weight = Number(adv.confidence || 0) * 100;
+    const confPct = hasReady ? weight.toFixed(2) : Math.round(weight);
     const wpDelta = adv.win_prob_delta !== null && adv.win_prob_delta !== undefined
       ? ` · 胜率 ${adv.win_prob_delta >= 0 ? "+" : ""}${Math.round(Number(adv.win_prob_delta) * 100)}%`
       : "";

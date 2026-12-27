@@ -9,6 +9,7 @@ from .actions import AutoInputStopped, InputChannelError
 from .alphaark_policy import (
     NEEDS_FREE_SLOT_ON_USE, AlphaArkBrain, AlphaArkOfferFull, AlphaArkPriceMismatch, Choice, Seat, equip_capacity,
 )
+from .alphaark_ready import live_ready_threshold
 from .alphaark_runtime import AlphaArkError
 from .board_swap import select_next_board_reposition_move
 from .main import (
@@ -87,6 +88,8 @@ class AlphaArkTurn:
         self.k, self.actions = scale, actions
         self.actor = None
         self.ended = False
+        self._layout_review_pending = False
+        self._layout_moved = False
         self._pending_refresh = None
         self._pending_freeze = False
         self._last_offer = None
@@ -1241,9 +1244,11 @@ class AlphaArkTurn:
             # Keep the original locks for observation, purchase, verification and later steps.
             decision_locks = self.locked - {"bench"}
         try:
+            control = o.read_manual_control()
+            threshold = 0 if preview else live_ready_threshold(control)
             choice = brain.decide(seat, st, locked=decision_locks, blocked=decision_blocked,
-                                  auto_equip=o.read_manual_control()["auto_equip"],
-                                  rejected_equips=effective_rejected)
+                                  auto_equip=control["auto_equip"], rejected_equips=effective_rejected,
+                                  ready_review_pct=threshold)
         except AlphaArkOfferFull:
             if not full_offer or not o._is_force_continue():
                 raise
@@ -1282,15 +1287,9 @@ class AlphaArkTurn:
                 raise _UnconfirmedShopAction("卖牌复核期间仅允许已核实的免费晋升，不执行其他操作")
             _safe_print("  [抓包复核] 免费三选一、余额和整备空位一致，仅领取一次，保留卖牌保护")
         if choice.kind == "end":
-            if seat.unknown_board:
-                raise AlphaArkError("有身份未确认的棋盘格，请核对后就绪")
-            if not seat.state["board"]:
-                raise AlphaArkError("没有确认已上场的干员，已阻止空场就绪")
-            self._try_reposition(seat)
-            self.actions.append(choice.label)
-            self.ended = True
-            self._snapshot("AlphaArk · 等待就绪")
+            self._finish_purchase(seat, choice.label, review=bool(threshold))
             return Step()
+        self._layout_review_pending = False
         if choice.kind in ("buy", "offer"):
             # A purchase can fuse three units, release gear, or refill the bag.
             self._verified_details.clear()
@@ -1345,38 +1344,25 @@ class AlphaArkTurn:
         self._snapshot("AlphaArk 已执行 · " + choice.label)
         return step
 
-    def finish_turn_under_budget(
-        self,
-        actor,
-        st,
-        img,
-        locked,
-        map_id,
-        same_rest,
-        *,
-        skip_reposition: bool = False,
-    ) -> bool:
-        """联机回合倒计时收口：先完成上步交易回执校验，在不空场前提下安全结束采购并决定是否执行重排。"""
-        self.actor, self.st, self.locked = actor, st, set(locked)
-        self.deployment, self.same_rest = None, same_rest
-        st = self._verify_previous(st)
-        self.st = st
-        try:
-            self.brain.sync_live_state(st, map_id=None if "map_id" in locked else map_id)
-        except Exception:
-            pass
-        seat = self.brain.observe(self.owner, st, locked, map_id=map_id)
-        if seat.unknown_board or not seat.state["board"]:
-            return False
-        self.check()
-        skip_reposition = skip_reposition or not self._try_reposition(seat)
-        label = "联机限时收口（跳过重排直接就绪）" if skip_reposition else "联机限时收口（规划站位后就绪）"
-        if self.reposition_cut_short:
-            label = "联机限时收口（保留已确认站位）"
+    def _finish_purchase(self, seat, label: str, *, review: bool = False) -> None:
+        """Only a model end decision can initiate the normal ready sequence."""
+        if seat.unknown_board:
+            raise AlphaArkError("有身份未确认的棋盘格，请核对后就绪")
+        if not seat.state["board"]:
+            raise AlphaArkError("没有确认已上场的干员，已阻止空场就绪")
+        if not self._layout_review_pending:
+            self._layout_moved = False
+            self._try_reposition(seat)
+            if review and self._layout_moved:
+                # The next normal OCR step observes the new squares and asks
+                # the economy model again. A second end needs no new layout.
+                self._layout_review_pending = True
+                _safe_print(f"  [摆位复核] R{seat.state['round']} 已换位，按实落棋盘重新决策")
+                self._snapshot("AlphaArk · 换位后重新决策")
+                return
         self.actions.append(label)
         self.ended = True
-        self._snapshot("AlphaArk · 联机限时收口")
-        return True
+        self._snapshot("AlphaArk · 等待就绪")
 
     def _purchase(self, choice, img, blocked):
         o, st, slot = self.owner, self.st, choice.slot
@@ -2011,7 +1997,7 @@ class AlphaArkTurn:
             return False
         self.reposition_cut_short = True
         _safe_print(
-            f"  [联机限时收口] R{prep.round_num} 余约 {budget['remaining_sec']:.1f}s，"
+            f"  [联机整备结束] R{prep.round_num} 倒计时已到，"
             "保留已确认的站位，不再开始下一次换位"
         )
         return True
@@ -2156,6 +2142,10 @@ class AlphaArkTurn:
             # 源格已通过 place() 清空/详情确认空位，且未核风险已单向迁移至新格 landed，旧格/中转格绝不留红
             self._vacate(source, high_risk=False, risk_reason="")
             self._land(landed, p, direction, high_risk=bool(reasons), risk_reason=land_reason_str)
+            self._layout_moved = True
+            record_move = getattr(self.brain, "record_reposition", None)
+            if callable(record_move):
+                record_move(source, landed, rejected_equips=self._rejected_equips)
             if was_full:
                 if confirmed_full is not None and hasattr(confirmed_full, "add"):
                     confirmed_full.add(landed)

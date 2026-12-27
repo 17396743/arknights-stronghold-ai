@@ -15,6 +15,7 @@ import time
 import unicodedata
 from typing import Any, Sequence
 
+from .alphaark_ready import ranked_probabilities
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
     AlphaArkError,
@@ -157,7 +158,7 @@ class AlphaArkUnsupportedEntryError(AlphaArkError):
 
 # Confirmed in live play. These effects need a free equip slot before
 # consumption. A full recipient opens the destructive replacement dialog.
-NEEDS_FREE_SLOT_ON_USE = frozenset({"驮兽储蓄罐", "人事部文档", "随身身份牌"})
+NEEDS_FREE_SLOT_ON_USE = frozenset({"驮兽储蓄罐", "人事部文档", "随身身份牌", "一次性促销券"})
 
 
 def equip_capacity(name: str) -> int:
@@ -196,6 +197,7 @@ class Choice:
     raw: dict
     slot: int | None = None
     placement: dict | None = None
+    ready_review: str = ""
 
 
 @dataclass(frozen=True)
@@ -876,6 +878,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.links: dict[int, int] = {}
         self._placed: tuple = ()
         self.last_seat: Seat | None = None
+        self.advice_limits = None
         self.last_layout: dict = {}
 
     def reset_for_new_match(self):
@@ -1540,6 +1543,30 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 self.benched.add(dest)
         self.env.steps_this_round = self.counts["steps"]
         self.env.refreshes_this_round = self.counts["refreshes"]
+
+    def record_reposition(self, source, landed, *, rejected_equips=None):
+        """Transfer per-piece memory after a confirmed move into a vacant square.
+
+        The layout plan keeps the original UIDs until it finishes, but a fresh
+        observation assigns UIDs by square. Use the actual source on every hop,
+        including buffers. A rotation changes neither identity nor action counts.
+        """
+        old, new = self.board_uid(source), self.board_uid(landed)
+        if old == new:
+            return
+        self.links = {
+            new if src == old else src: new if dst == old else dst
+            for src, dst in self.links.items() if new not in (src, dst)
+        }
+        self.fielded.discard(new)
+        if old in self.fielded:
+            self.fielded.remove(old)
+            self.fielded.add(new)
+        if rejected_equips:
+            moved = {(slot, new if uid == old else uid)
+                     for slot, uid in rejected_equips if uid != new}
+            rejected_equips.clear()
+            rejected_equips.update(moved)
 
     @staticmethod
     def board_uid(cell):
@@ -2347,8 +2374,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         # still allows the original candidate comparison.
         search_deadline = control.deadline(seat.state.get("round"), started, budget_seconds)
         if time.monotonic() >= search_deadline:
-            reserve = control.is_coop and control.turn_started is not None and search_deadline <= started
-            return {"used": False, "reason": "coop_reserve" if reserve else "engine_time"}
+            expired = control.is_coop and control.turn_started is not None and search_deadline <= started
+            return {"used": False, "reason": "coop_expired" if expired else "engine_time"}
         eval_limit = budget_evals if budget_evals > 0 else DEFAULT_LAYOUT_SEARCH_EVALS
         eval_limit = min(eval_limit, control.search_limits()[0])
         candidate_evals = 0
@@ -2905,7 +2932,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_layout = reply
         return reply
 
-    def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=()):
+    def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=(), *, check_only=False):
         kind = row["kind"]
         q = seat.state
         if q["promo"] and kind != "offer":
@@ -2980,6 +3007,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if kind == "field" and not on_board:
                 if st.remaining_deploy == 0 or len(q["board"]) + len(seat.unknown_board) >= q["cap"]:
                     return "部署人数已满"
+                if check_only:
+                    return None  # Eligible without planning or changing layout memory.
                 plan = self.layout(seat, row["uid"])["plan"][0]
                 return Choice(kind, f"上场{loc}「{p['name']}」→ {plan['cell']} {plan['dir']}",
                               row, slot=p["slot"], placement=plan)
@@ -3008,32 +3037,121 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return Choice(kind, "结束采购，规划站位", row)
         return f"当前客户端无法执行 {kind}"
 
-    def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=()):
+    def _ranked_candidates(self, ranked, seat, st, locked, blocked, auto_equip, rejected_equips,
+                           *, check_only=False):
+        """Use the same eligibility rules for review, advice and execution."""
+        locked = set(locked)
+        skip_substitute_sales = False
+        for i, row in enumerate(ranked):
+            # An unverified preferred sale never authorizes a different sale.
+            if row.get("kind") == "sell":
+                if ("unverified", row.get("uid")) in blocked:
+                    skip_substitute_sales = True
+                if skip_substitute_sales:
+                    yield i, "原出售目标未核实，本次不改卖其他干员"
+                    continue
+            try:
+                choice = self._candidate(row, seat, st, locked, blocked, auto_equip,
+                                         rejected_equips, check_only=check_only)
+            except (AlphaArkError, KeyError, TypeError, ValueError, IndexError, OverflowError):
+                if not check_only:
+                    raise  # Real selection still performs price and identity reconciliation.
+                choice = "候选数据未通过核对"
+            yield i, choice
+
+    @staticmethod
+    def _advice_key(q):
+        # A slot or UID may be reused on the next action. Keep transient vetoes
+        # out of the next shop, changed formation, next round and next match.
+        return (q["round"], q.get("steps"), q.get("money"), q.get("promo"),
+                tuple((row.get("uid", row.get("idx")), row["name"])
+                      for area in ("board", "bench", "bag", "shop") for row in q.get(area, ())))
+
+    def current_advice_limits(self, q):
+        limits = self.advice_limits
+        if limits and limits[0] == self._advice_key(q):
+            return limits[1:]
+        return (), (), ()
+
+    def eligible_probabilities(self, ranked, seat, st, *, locked=(), blocked=(),
+                               auto_equip=True, rejected_equips=(), reasons=None):
+        """Return T=1 probabilities keyed by original rank, without running layout."""
+        full = ranked_probabilities(ranked)
+        if full is None:
+            return None
+        allowed = []
+        for i, choice in self._ranked_candidates(
+                ranked, seat, st, locked, blocked, auto_equip, rejected_equips, check_only=True):
+            if isinstance(choice, str):
+                if reasons is not None:
+                    reasons.append(f"{ranked[i]['kind']} {choice}")
+            else:
+                allowed.append(i)
+        # Re-center at the best *available* score. Dividing raw probabilities
+        # by their remaining mass can underflow when a held item dominates.
+        probs = full if len(allowed) == len(ranked) else ranked_probabilities([ranked[i] for i in allowed])
+        return dict(zip(allowed, probs or ()))
+
+    def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=(),
+               ready_review_pct=0):
         rank_state = seat.state
         if self.variant == STABLE_ID and STABLE_NO_LINK:
             rank_state = {**seat.state, "no_link": True}
         result = self.runner.request("rank", rank_state)
         if result.get("phase") != ("offer" if seat.state["promo"] else "econ"):
             raise AlphaArkError("当前商店与模型的决策阶段不符")
+        # Preserve the exact per-target OCR/packet exclusions for a read-only
+        # advice refresh on this same position. Never reuse them for execution.
+        self.advice_limits = ((self._advice_key(seat.state), frozenset(locked), frozenset(blocked),
+                               frozenset(rejected_equips))
+                              if locked or blocked or rejected_equips else None)
         reasons = list(seat.notes)
-        skip_substitute_sales = False
-        for i, row in enumerate(result["ranked"]):
-            # A failed identity check on the model's preferred sale must not
-            # turn into the sale of a different unit lower in this ranking.
-            if row.get("kind") == "sell":
-                if skip_substitute_sales:
-                    continue
-                if ("unverified", row.get("uid")) in blocked:
-                    skip_substitute_sales = True
-                    reasons.append("原出售目标未核实，本次不改卖其他干员")
-                    continue
-            choice = self._candidate(row, seat, st, set(locked), blocked, auto_equip, rejected_equips)
+        selected = deferred_end = None
+        review = ""
+        probabilities = None
+        for i, choice in self._ranked_candidates(
+                result["ranked"], seat, st, locked, blocked, auto_equip, rejected_equips):
+            row = result["ranked"][i]
             if isinstance(choice, str):
                 reasons.append(f"{row['kind']} {choice}")
                 continue
+            if (choice.kind == "end" and result["phase"] == "econ" and ready_review_pct
+                    and not getattr(st, "is_ready", False) and not getattr(st, "is_battle", False)):
+                # Defer only End. Every other candidate follows the exact same
+                # validation and ordering as the ordinary decision path above.
+                if deferred_end is not None:
+                    continue
+                probabilities = self.eligible_probabilities(
+                    result["ranked"], seat, st, locked=locked, blocked=blocked,
+                    auto_equip=auto_equip, rejected_equips=rejected_equips, reasons=reasons)
+                if probabilities and i in probabilities:
+                    review = f"结束采购 {probabilities[i]:.2%}（门槛 {ready_review_pct}%）"
+                    excluded = len(result["ranked"]) - len(probabilities)
+                    if excluded:
+                        review += f"，已排除 {excluded} 个不可执行候选"
+                    if probabilities[i] < ready_review_pct / 100:
+                        deferred_end = (i, choice)
+                        continue
+                    review += "，没有其他可执行动作，正常准备" if len(probabilities) == 1 else "，达到门槛"
+            selected = (i, choice)
+            break
+
+        if deferred_end is not None:
+            if selected is None:
+                selected = deferred_end
+                review += "，没有其他可执行动作，正常准备"
+            else:
+                rank, alternative = selected
+                review += f"，改选第 {rank + 1} 名（{probabilities[rank]:.2%}）{alternative.label}，执行后重新决策"
+        if selected is not None:
+            i, choice = selected
+            row = result["ranked"][i]
+            if review:
+                choice.ready_review = review
+                reasons.append("[准备复核] " + review)
             self.last_decision = dict(
                 round=seat.state["round"], action=choice.kind, label=choice.label,
-                reason="AlphaArk 原版候选排序" + (" / " + " / ".join(reasons) if reasons else ""),
+                reason="AlphaArk 原版候选排序" + (" / " + " / ".join(dict.fromkeys(reasons)) if reasons else ""),
                 rank=i + 1, logit=float(row["logit"]), value=float(result["value"]),
                 phase=result["phase"], tokens=result["tokens"], engine=ID,
             )

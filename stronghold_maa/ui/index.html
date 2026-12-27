@@ -356,6 +356,7 @@
             <div class="advisor-title-group">
               <h2><i data-icon="radar"></i>战斗预测与手操建议</h2>
               <span id="advisorBasisPill" class="advisor-basis-pill">等待对局数据</span>
+              <span id="advisorReadyPill" class="advisor-basis-pill" hidden title="准备占比按当前可执行的全部动作计算，已排除被拦截的候选。托管在换位后会重新判断能否准备。"></span>
             </div>
             <span id="advisorEngineTag" class="advisor-engine-tag">影子推演</span>
           </div>
@@ -608,6 +609,27 @@
       <div class="rail-fold-body">
         <div id="avoidModeHint" class="context-note is-passive">已保留阵营选择。切换到规则辅助或规则脚本后生效。</div>
         <div id="avoidChips" class="chip-wrap"></div>
+      </div>
+    </details>
+
+    <details class="rail-fold" open>
+      <summary>
+        <span>准备前复核</span>
+        <span class="fold-meta">AlphaArk / MetaV3<span class="fold-caret" aria-hidden="true">▾</span></span>
+      </summary>
+      <div class="rail-fold-body">
+        <div class="field settings-scale-row">
+          <label for="selReadyReviewPct">准备门槛</label>
+          <select id="selReadyReviewPct" class="sel-inline" onchange="updateManualSetting({ready_review_pct: Number(this.value)})">
+            <option value="0">关 · 沿用模型排序</option>
+            <option value="30">30%</option>
+            <option value="40">40%</option>
+            <option value="50">50%</option>
+            <option value="60" selected>60% · 默认</option>
+            <option value="70">70%</option>
+          </select>
+        </div>
+        <div class="context-note is-passive">只用可执行动作计算占比。模型要结束采购时，若占比低于门槛，就按排名执行下一个可用动作，包括买卖、刷新和撤回。每步重算，不限次数。达到门槛或没有其他可用动作时正常准备，联机到时自动开战。</div>
       </div>
     </details>
 

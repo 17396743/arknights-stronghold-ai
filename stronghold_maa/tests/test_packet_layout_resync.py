@@ -560,6 +560,8 @@ def test_full_model_layout_plan_consumes_each_proven_move_once(monkeypatch, mode
     assert gestures == [first, second] + ([first] if mode == "only-second" else [])
     assert not paused
     assert ok is (mode not in ("lost", "manual-during-drag"))
+    moves = [call.args for call in pf.brain.record_reposition.call_args_list]
+    assert sorted(moves) == (sorted([first[:2], second[:2]]) if ok else [])
     if ok:
         assert st.board_entity_ids == {(3, 1): 10, (2, 2): 20}
         assert not pf.trace.degraded_reason

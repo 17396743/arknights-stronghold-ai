@@ -556,6 +556,11 @@ def test_advise_hand_play_alphaark_no_deepcopy_no_state_op_no_mutation(tmp_path:
 
     assert len(advice.advices) == 3
     assert [a.kind for a in advice.advices] == ["buy", "upgrade", "deploy"]
+    probs = np.exp([3.5, 2.4, 1.8, 0.1])
+    probs /= probs.sum()
+    assert advice.to_dict()["ready_rank"] == 4
+    assert advice.to_dict()["ready_probability"] == pytest.approx(probs[-1])
+    assert [a.confidence for a in advice.advices] == pytest.approx(probs[:3], abs=.00005)
     # level=2 时物理槽位 [2,3,4,5,1] 对应引擎 idx 0..4，故 idx=2 映射到物理槽位 #4（角峰）
     assert advice.advices[0].board_arrow == BoardArrow(from_kind="shop", from_slot=4)
     assert "角峰" in advice.advices[0].title

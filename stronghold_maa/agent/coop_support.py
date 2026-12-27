@@ -147,7 +147,7 @@ COOP_SPECIAL_FIRST_PICK_SEC = 30.0
 COOP_SPECIAL_OTHER_PICK_SEC = 16.0
 COOP_MAX_AUTO_HEALS = 1
 COOP_ONNX_RESERVE_SEC = 18.0
-COOP_ALPHAARK_RESERVE_SEC = 20.0
+COOP_ALPHAARK_RESERVE_SEC = 0.0  # 随采购实时部署，游戏倒计时结束自动开战。
 COOP_SELF_HEAL_MIN_REMAINING_SEC = 35.0
 COOP_SKIP_REPOSITION_REMAINING_SEC = 14.0
 
@@ -199,9 +199,9 @@ def coop_turn_budget_status(
 ) -> dict[str, Any]:
     """
     计算联机当前休整回合的剩余时间与安全收口档位（仅联机生效，单人不调用）：
-      - stop_shop: 已触达收口红线（预留部署+点准备时间），应安全结束继续采购进入收尾；
+      - stop_shop: AlphaArk 到时停止发起操作，ONNX 另有采购后的独立部署阶段；
       - allow_self_heal: 剩余时间是否仍足够发起耗时 25–35s 的全盘详情对账；
-      - skip_reposition: 剩余时间已极紧（<14s），跳过耗时的全盘二次换位直接就绪；
+      - skip_reposition: AlphaArk 在整备结束前可继续调位，ONNX 保留独立部署时间；
       - max_entry_verify_cells: 联机回合开头摆阵回核格数上限（避免开头光回核就吃掉过多倒计时）。
     """
     limit_sec = coop_turn_prep_limit_sec(round_num)
@@ -215,7 +215,7 @@ def coop_turn_budget_status(
         "reserve_sec": reserve,
         "stop_shop": remaining <= reserve,
         "allow_self_heal": remaining >= COOP_SELF_HEAL_MIN_REMAINING_SEC,
-        "skip_reposition": remaining < COOP_SKIP_REPOSITION_REMAINING_SEC,
+        "skip_reposition": remaining <= 0 if is_alphaark else remaining < COOP_SKIP_REPOSITION_REMAINING_SEC,
         "max_entry_verify_cells": 2 if elapsed >= 20.0 else 5,
     }
 

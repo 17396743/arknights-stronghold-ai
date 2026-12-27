@@ -259,14 +259,19 @@ class HandPlayAdvice:
     engine_name: str
     advices: list[AdviceAction]
     recommended_placements: list[dict[str, Any]]
+    ready_probability: float | None = None
+    ready_rank: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "round_num": int(self.round_num),
             "engine_name": self.engine_name,
             "advices": [a.to_dict() for a in self.advices],
             "recommended_placements": [dict(p) for p in self.recommended_placements],
         }
+        if self.ready_probability is not None:
+            result.update(ready_probability=self.ready_probability, ready_rank=self.ready_rank)
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -1774,6 +1779,8 @@ class BattleAdvisor:
         live_state: Any,
         *,
         locked_board: dict[tuple[int, int], str] | None = None,
+        blocked=(),
+        rejected_equips=(),
     ) -> HandPlayAdvice:
         """
         为玩家手操提供 Top-3 可执行动作建议与棋盘落位指引。
@@ -1787,7 +1794,8 @@ class BattleAdvisor:
         engine_name = str(getattr(brain, "active_engine_name", type(brain).__name__))
 
         if getattr(brain, "is_alphaark", False):
-            return self._advise_alphaark(brain, view, st, rnd, engine_name)
+            return self._advise_alphaark(brain, view, st, rnd, engine_name,
+                                         blocked=blocked, rejected_equips=rejected_equips)
 
         # 情况 A & 情况 C：先通过 fork_for_preview() 取得隔离预览副本
         preview_brain = brain.fork_for_preview()
@@ -2146,6 +2154,9 @@ class BattleAdvisor:
         st: Any,
         rnd: int,
         engine_name: str,
+        *,
+        blocked=(),
+        rejected_equips=(),
     ) -> HandPlayAdvice:
         seat, q, locked, _mid = self._build_alphaark_readonly_seat(brain, view, st, rnd)
         auto_equip = bool(view["auto_equip"])
@@ -2223,10 +2234,28 @@ class BattleAdvisor:
                 recommended_placements=rec_placements,
             )
 
+        from .alphaark_ready import ranked_probabilities
+
         ranked = list(result.get("ranked") or ())
+        # Compute over every executable alternative, including those beyond the
+        # three visible cards. Never request placement for these eligibility checks.
+        eligible = getattr(brain, "eligible_probabilities", None)
+        all_probs = None
+        if not q["promo"]:
+            if callable(eligible):
+                locks, vetoes, rejected = brain.current_advice_limits(q)
+                all_probs = eligible(
+                    ranked, seat, st, locked=locked.union(locks), auto_equip=auto_equip,
+                    blocked=set(blocked).union(vetoes), rejected_equips=set(rejected_equips).union(rejected))
+            else:
+                probs = ranked_probabilities(ranked)
+                if probs:
+                    all_probs = dict(enumerate(probs))
         valid_choices: list[tuple[dict[str, Any], str, str, BoardArrow | None]] = []
 
-        for row in ranked:
+        for index, row in enumerate(ranked):
+            if all_probs is not None and index not in all_probs:
+                continue
             kind = str(row.get("kind") or "")
             if q["promo"] and kind != "offer":
                 continue
@@ -2370,7 +2399,13 @@ class BattleAdvisor:
 
         top_valid = valid_choices[:3]
         logits_v = [float(item[0].get("logit", 0.0)) for item in top_valid]
-        probs = _softmax(logits_v)
+        eligible_order = list(all_probs or ())
+        ready_idx = next((i for i in eligible_order if ranked[i].get("kind") == "end"), None)
+        show_ready = ready_idx is not None
+        if show_ready:
+            probs = [all_probs[ranked.index(item[0])] for item in top_valid]
+        else:
+            probs = _softmax(logits_v)
         end_logit = next((float(item[0].get("logit", 0.0)) for item in valid_choices if item[1] == "end"), None)
 
         advices: list[AdviceAction] = []
@@ -2399,6 +2434,8 @@ class BattleAdvisor:
             engine_name=engine_name,
             advices=advices,
             recommended_placements=rec_placements,
+            ready_probability=all_probs[ready_idx] if show_ready else None,
+            ready_rank=eligible_order.index(ready_idx) + 1 if show_ready else None,
         )
 
     # ------------------------------------------------------------------
