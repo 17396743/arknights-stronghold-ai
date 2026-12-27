@@ -1,0 +1,80 @@
+"""Code-owned runtime profiles. A package can provide multiple selectable brains.
+
+Keep this module independent of the web UI, SQLite, runtime DLLs and game data.
+A downloaded manifest can supply weights, but cannot register a new native route.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+ALPHAARK_MODEL_ID = "alphaark"
+ALPHAARK_STABLE_ID = "alphaark_stable"
+ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
+ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
+UNIFIED_METAV3_ID = "unified_metav3"
+UNIFIED_CARRY_ID = "unified_metav3_carry"
+ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2"
+ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23"
+RAIN_ID = "alphaark_rain_hs5"
+
+UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
+NATIVE_CARRY_IDS = (ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID)
+
+
+@dataclass(frozen=True)
+class NativeProfile:
+    id: str
+    display_name: str
+    order: int
+    select_label: str = "选用"
+    package: str = ""
+    # Legacy single-player routes may still be referenced by saved configurations.
+    universal: bool = True
+
+    @property
+    def package_id(self) -> str:
+        return self.package or self.id
+
+
+_PROFILES = (
+    NativeProfile(ALPHAARK_MODEL_ID, "AlphaArk · 原版（单人/联机通用）", 0),
+    NativeProfile(ALPHAARK_STABLE_ID, "AlphaArk · 原版低换位（单人/联机通用）", 1),
+    NativeProfile(ALPHAARK_BLOODWOLF_ID, "AlphaArk · 血狼电表倒转版（单人/联机通用）", 2),
+    NativeProfile(UNIFIED_METAV3_ID, "MetaV3 · 血狼版（上限）", 3, "选上限版"),
+    NativeProfile(UNIFIED_CARRY_ID, "MetaV3 · 兜底版（V6.1）", 3, "选兜底版", UNIFIED_METAV3_ID),
+    NativeProfile(ALPHAARK_CARRY_V2_ID, "AlphaArk · 原版999层兜底V2（终极模拟3倍波）", 4),
+    NativeProfile(ALPHAARK_CARRY_V23_ID, "AlphaArk · 四策略兜底 V2.3 IT64（999 层）", 4),
+    NativeProfile(RAIN_ID, "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）", 5),
+    NativeProfile(ALPHAARK_DAMAZTIC_ID, "AlphaArk · 血狼变形者集群专精版（单人 20）", 6, universal=False),
+)
+NATIVE_PROFILES = {p.id: p for p in _PROFILES}
+NATIVE_IDS = tuple(NATIVE_PROFILES)
+UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.universal)
+UNIVERSAL_ONNX_FILENAMES = (
+    "solo20_junge_tiny3.onnx",
+    "solo20_tiny3_recruit.onnx",
+    "solo20_tiny3_facing.onnx",
+)
+
+
+def native_intent(raw: object) -> bool:
+    """Recognize malformed native IDs too, so they cannot fall through to ONNX."""
+    for part in str(raw or "").strip().lower().replace("\\", "/").split("/"):
+        if part.partition(":")[0] in NATIVE_IDS or part.removesuffix(".onnx") in NATIVE_IDS:
+            return True
+    return False
+
+
+def reserved_onnx_name(name: str) -> bool:
+    low = name.lower()
+    return "alphaark" in low or "unified_metav3" in low or native_intent(low)
+
+
+def package_profiles(key: str, adapter: str) -> list[dict[str, str]]:
+    if adapter == "onnx":
+        return [{"id": f"models/{key}.onnx", "label": "选用"}]
+    if adapter == "alphaark":
+        return [{"id": p.id, "label": p.select_label}
+                for p in _PROFILES if p.universal and p.package_id == key]
+    return []

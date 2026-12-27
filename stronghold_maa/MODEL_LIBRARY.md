@@ -49,8 +49,21 @@ python -X utf8 stronghold_maa/model_library.py verify local_demo
 
 | 适配器 | 接口和限制 |
 |---|---|
-| `onnx` | 依次输入二维 `obs` 浮点张量和 `action_mask` 布尔张量。支持观测与动作维度 879/28、1227/56、2119/56。依次输出 `logits[batch, actions]` 和 `value[batch]`。安装前执行一次 CPU 推理并校验附属网络。|
+| `onnx` | V6、V7、V8 通用策略，支持观测与动作维度 879/28、1227/56、2119/56。安装前执行一次 CPU 推理，核对同名附属网络。|
 | `alphaark` | Windows x64，使用受信任的 CPU 引擎。保留原始内部清单、配套表、权重和原有版本约束。只接受已适配的原生配置。|
+
+### 通用 ONNX 接口
+
+输入和输出各有两个张量，名称和各自的排列顺序可不同。按以下形状匹配，批次维需支持单条推理。输入宽度和动作数必须固定，与上表中的一组匹配。
+
+| 张量 | 类型 | 形状 |
+|---|---|---|
+| 观测 | float32 | [批次, 观测维度] |
+| 动作掩码 | bool、uint8、int32、int64 或 float32 | [批次, 动作数]，合法为 1，禁止为 0 |
+| 动作分数 | float32 | [批次, 动作数]，分数越高越优先 |
+| 价值 | float32 | [批次] 或 [批次, 1] |
+
+导入、校验和实际推理使用同一个适配器。已安装版本的接口信息随版本存入 SQLite，可用 `list` 查看。此前登记的 ONNX 可通过「校验」补齐信息。未登记的旧模型仍保留原兼容路径。
 
 通过输入输出检查只说明接口可用。模型还需要使用相同的特征、动作编码和适用模式。只导入来源可信的文件。训练用的 PyTorch 检查点需先导出为兼容格式。客户端不会按目录里的任意命令启动程序。
 
@@ -76,6 +89,6 @@ python -X utf8 stronghold_maa/scripts/build_model_catalog.py D:\Public\stronghol
 ```
 
 4. 校验生成目录和下载组件，在隔离环境逐项安装。先准备同标签 Release 并验证资产，再更新模型仓库默认分支的 `catalog.json` 和 `SHA256SUMS`，保留旧版本。
-5. 新的原生程序和全新推理协议需要在主仓库审查。分别补充 `agent/model_catalog.py` 的信任约束、`agent/model_adapters.py` 的校验、实际运行器和路由测试。更新模型目录无法绕过现有原生权重或引擎校验。
+5. 新的原生程序和全新推理协议需要在主仓库审查。在 `agent/model_registry.py` 声明原生模型包与可选配置的映射（一个包可提供多种配置）。分别补充 `agent/model_catalog.py` 的信任约束、`agent/model_adapters.py` 的校验、实际运行器和路由测试。更新模型目录无法绕过现有原生权重或引擎校验。
 
-本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/e2e/test_workbench.py`。完整实机测试集还会使用未随源码分发的历史模型与截图。
+本地回归命令为 `python -m pytest -q stronghold_maa/tests/test_model_library.py stronghold_maa/tests/test_policy_adapter.py stronghold_maa/tests/e2e/test_workbench.py`。完整实机测试集还会使用未随源码分发的历史模型与截图。

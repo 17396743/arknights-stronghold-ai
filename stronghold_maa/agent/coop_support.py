@@ -16,26 +16,13 @@ from typing import Any
 
 import numpy as np
 
+from .model_registry import (
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES,
+)
+
 PLAY_MODE_SOLO = "solo"
 PLAY_MODE_COOP = "coop"
 VALID_PLAY_MODES: tuple[str, str] = (PLAY_MODE_SOLO, PLAY_MODE_COOP)
-
-# 单人 / 联机共享展示的最新通用 AI 模型（旧十阵营与专精保留磁盘权重，仅移出展示表）
-UNIVERSAL_ALPHAARK_IDS: tuple[str, ...] = (
-    "alphaark",
-    "alphaark_stable",
-    "alphaark_bloodwolf",
-    "unified_metav3",
-    "unified_metav3_carry",
-    "alphaark_carry_v2",
-    "alphaark_carry_v23",
-    "alphaark_rain_hs5",
-)
-UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = (
-    "solo20_junge_tiny3.onnx",
-    "solo20_tiny3_recruit.onnx",
-    "solo20_tiny3_facing.onnx",
-)
 
 # 血狼多策略权重真实支持的 14 个非复奏策略（与 alphaark_policy.BLOODWOLF_BANDS 严格对齐）
 BLOODWOLF_SUPPORTED_STRATEGIES: tuple[str, ...] = (
@@ -389,11 +376,11 @@ def parse_strategy_fallbacks(raw: Any) -> tuple[str, ...]:
 def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     """返回指定模型在联机模式下的默认有序策略表（全为已核实可用策略）。"""
     low = str(model_path or "").strip().lower()
-    if low == "alphaark_carry_v23":
+    if low == ALPHAARK_CARRY_V23_ID:
         return COOP_CARRY_V23_FALLBACKS
-    if low == "alphaark_bloodwolf":
+    if low == ALPHAARK_BLOODWOLF_ID:
         return COOP_BLOODWOLF_DEFAULT_FALLBACKS
-    if low in ("alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2"):
+    if low in UNIVERSAL_ALPHAARK_IDS:
         return COOP_ALPHAARK_DEFAULT_FALLBACKS
     return COOP_ONNX_DEFAULT_FALLBACKS
 

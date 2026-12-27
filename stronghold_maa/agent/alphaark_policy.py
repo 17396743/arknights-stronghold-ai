@@ -17,6 +17,12 @@ from typing import Any, Sequence
 
 from .alphaark_ready import ranked_probabilities
 from .model_catalog import shared_data
+from .model_registry import (
+    ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID,
+    ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
+    ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
+    UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
+)
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
     AlphaArkError,
@@ -51,16 +57,6 @@ from .alphaark_sim_rerank import (
     prediction_score,
 )
 
-ID = "alphaark"
-STABLE_ID = "alphaark_stable"
-BLOODWOLF_ID = "alphaark_bloodwolf"
-DAMAZTIC_ID = "alphaark_damaztic"
-UNIFIED_METAV3_ID = "unified_metav3"
-UNIFIED_CARRY_ID = "unified_metav3_carry"
-CARRY_V2_ID = "alphaark_carry_v2"
-CARRY_V23_ID = "alphaark_carry_v23"
-NATIVE_CARRY_IDS = (CARRY_V2_ID, CARRY_V23_ID)
-UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 LABEL = "AlphaArk · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
 STABLE_LABEL = "AlphaArk · 原版低换位（原版权重 / 极小换位惩罚 + 防互换）"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"

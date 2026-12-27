@@ -232,7 +232,7 @@ def _read_onnx_input_dims_fast(model_path: Path) -> tuple[int, int]:
         if (len(real_inputs) >= 2 and len(real_inputs[1][1]) >= 2 and isinstance(real_inputs[1][1][1], int))
         else 0
     )
-    return obs_dim, num_actions
+    return ordered_dims(obs_dim, num_actions)
 
 
 def _live_output_lines(proc: subprocess.Popen[bytes]) -> Iterator[str]:
@@ -395,7 +395,13 @@ from agent.roi_preview import RoiPreview  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
 from agent.model_catalog import ModelError  # noqa: E402
+from agent.onnx_adapter import ordered_dims  # noqa: E402
 from agent.model_library import ModelLibrary  # noqa: E402
+from agent.model_registry import (  # noqa: E402
+    ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
+    ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
+    UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
+)
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -416,6 +422,7 @@ from agent.coop_support import (
     COOP_ONNX_DEFAULT_FALLBACKS,
     PLAY_MODE_COOP,
     UNIVERSAL_ONNX_FILENAMES,
+    default_coop_fallbacks_for_model,
     normalize_play_mode,
     parse_strategy_fallbacks,
 )
@@ -432,24 +439,16 @@ from agent.strategy_preferences import (
 )
 
 
-ALPHAARK_MODEL_ID = "alphaark"
-ALPHAARK_STABLE_ID = "alphaark_stable"
-ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
-ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
-UNIFIED_METAV3_ID = "unified_metav3"
-UNIFIED_CARRY_ID = "unified_metav3_carry"
-ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2"
-ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23"
-RAIN_ID = "alphaark_rain_hs5"
-RAIN_DISPLAY_NAME = "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）"
-ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
-ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）"
-ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
-ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
-UNIFIED_METAV3_DISPLAY_NAME = "MetaV3 · 血狼版（上限）"
-UNIFIED_CARRY_DISPLAY_NAME = "MetaV3 · 兜底版（V6.1）"
-ALPHAARK_CARRY_V23_DISPLAY_NAME = "AlphaArk · 四策略兜底 V2.3 IT64（999 层）"
-ALPHAARK_CARRY_V2_DISPLAY_NAME = "AlphaArk · 原版999层兜底V2（终极模拟3倍波）"
+# Preserve the display constants imported by existing desktop clients.
+ALPHAARK_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_MODEL_ID].display_name
+ALPHAARK_STABLE_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_STABLE_ID].display_name
+ALPHAARK_BLOODWOLF_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_BLOODWOLF_ID].display_name
+ALPHAARK_DAMAZTIC_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_DAMAZTIC_ID].display_name
+UNIFIED_METAV3_DISPLAY_NAME = NATIVE_PROFILES[UNIFIED_METAV3_ID].display_name
+UNIFIED_CARRY_DISPLAY_NAME = NATIVE_PROFILES[UNIFIED_CARRY_ID].display_name
+ALPHAARK_CARRY_V2_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_CARRY_V2_ID].display_name
+ALPHAARK_CARRY_V23_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_CARRY_V23_ID].display_name
+RAIN_DISPLAY_NAME = NATIVE_PROFILES[RAIN_ID].display_name
 ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
 ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 {econ} / 极小换位惩罚 + 防互换摆位 {placement}"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
@@ -1399,6 +1398,7 @@ class StrongholdWebController:
                     msh = sess.get_inputs()[1].shape
                     if len(msh) >= 2 and isinstance(msh[1], int):
                         num_actions = int(msh[1])
+                obs_dim, num_actions = ordered_dims(obs_dim, num_actions)
             except Exception:
                 pass
             finally:
@@ -1474,47 +1474,33 @@ class StrongholdWebController:
         "pivot_solo": "动态转型接力（先规则等核 → 单人V7 AI）",
     }
 
-    @staticmethod
-    def _is_alphaark_model_intent(raw: Any) -> bool:
-        """判断模型标识是否指向 AlphaArk（含原版与血狼衍生版，及非法前缀/后缀/大小写/联机变体）。"""
-        txt = str(raw or "").strip().replace("\\", "/")
-        if not txt:
-            return False
-        parts = [p.lower() for p in txt.split("/") if p]
-        for seg in parts:
-            if (
-                seg in (
-                    ALPHAARK_MODEL_ID,
-                    f"{ALPHAARK_MODEL_ID}.onnx",
-                    ALPHAARK_STABLE_ID,
-                    f"{ALPHAARK_STABLE_ID}.onnx",
-                    ALPHAARK_BLOODWOLF_ID,
-                    f"{ALPHAARK_BLOODWOLF_ID}.onnx",
-                    ALPHAARK_DAMAZTIC_ID,
-                    f"{ALPHAARK_DAMAZTIC_ID}.onnx",
-                    UNIFIED_METAV3_ID,
-                    UNIFIED_CARRY_ID,
-                    ALPHAARK_CARRY_V2_ID,
-                    ALPHAARK_CARRY_V23_ID,
-                    RAIN_ID,
-                    f"{UNIFIED_METAV3_ID}.onnx",
-                    f"{RAIN_ID}.onnx",
-                    f"{UNIFIED_CARRY_ID}.onnx",
-                    f"{ALPHAARK_CARRY_V2_ID}.onnx",
-                    f"{ALPHAARK_CARRY_V23_ID}.onnx",
-                )
-                or seg.startswith(f"{ALPHAARK_MODEL_ID}:")
-                or seg.startswith(f"{ALPHAARK_STABLE_ID}:")
-                or seg.startswith(f"{ALPHAARK_BLOODWOLF_ID}:")
-                or seg.startswith(f"{ALPHAARK_DAMAZTIC_ID}:")
-                or seg.startswith(f"{UNIFIED_METAV3_ID}:")
-                or seg.startswith(f"{RAIN_ID}:")
-                or seg.startswith(f"{UNIFIED_CARRY_ID}:")
-                or seg.startswith(f"{ALPHAARK_CARRY_V2_ID}:")
-                or seg.startswith(f"{ALPHAARK_CARRY_V23_ID}:")
-            ):
-                return True
-        return False
+    _is_alphaark_model_intent = staticmethod(native_intent)
+
+    def _native_status(self, key: str) -> dict[str, Any]:
+        return {
+            ALPHAARK_MODEL_ID: self.get_alphaark_status,
+            ALPHAARK_STABLE_ID: self.get_alphaark_stable_status,
+            ALPHAARK_BLOODWOLF_ID: self.get_alphaark_bloodwolf_status,
+            ALPHAARK_DAMAZTIC_ID: self.get_alphaark_damaztic_status,
+            ALPHAARK_CARRY_V2_ID: self.get_alphaark_carry_v2_status,
+            ALPHAARK_CARRY_V23_ID: self.get_alphaark_carry_v23_status,
+            UNIFIED_METAV3_ID: self.get_unified_metav3_status,
+            UNIFIED_CARRY_ID: lambda: self.get_unified_metav3_status(carry=True),
+            RAIN_ID: self._rain_status,
+        }[key]()
+
+    def _native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        return {
+            ALPHAARK_MODEL_ID: lambda: self._build_alphaark_model_entry(status),
+            ALPHAARK_STABLE_ID: lambda: self._build_alphaark_stable_model_entry(status),
+            ALPHAARK_BLOODWOLF_ID: self._build_alphaark_bloodwolf_model_entry,
+            ALPHAARK_DAMAZTIC_ID: self._build_alphaark_damaztic_model_entry,
+            ALPHAARK_CARRY_V2_ID: lambda: self._build_native_carry_model_entry(v23=False),
+            ALPHAARK_CARRY_V23_ID: lambda: self._build_native_carry_model_entry(v23=True),
+            UNIFIED_METAV3_ID: self._build_unified_metav3_model_entry,
+            UNIFIED_CARRY_ID: lambda: self._build_unified_metav3_model_entry(carry=True),
+            RAIN_ID: lambda: self._build_rain_entry(status),
+        }[key]()
 
     def _is_alphaark_portable_default(self) -> bool:
         """仅当分发包内置标记文件 models/alphaark/portable.default 存在时返回 True。"""
@@ -1929,17 +1915,7 @@ class StrongholdWebController:
         if raw_brain and raw_brain.lower() != "onnx":
             return f"AlphaArk 仅支持 onnx 路由，禁止与阵营或规则脚本（{raw_brain}）混用。"
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
-        if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in (
-            ALPHAARK_MODEL_ID,
-            ALPHAARK_STABLE_ID,
-            ALPHAARK_BLOODWOLF_ID,
-            ALPHAARK_DAMAZTIC_ID,
-            UNIFIED_METAV3_ID,
-            UNIFIED_CARRY_ID,
-            ALPHAARK_CARRY_V2_ID,
-            ALPHAARK_CARRY_V23_ID,
-            RAIN_ID,
-        ):
+        if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in NATIVE_IDS:
             if "coop" in norm_parts:
                 return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5。"
             return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
@@ -1963,24 +1939,7 @@ class StrongholdWebController:
         if preset_state.get("enabled") and active_preset:
             pname = str(active_preset.get("name") or "当前预设").strip()
             return f"AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「{pname}」后再启动。"
-        if raw_model == ALPHAARK_DAMAZTIC_ID:
-            aa_st = self.get_alphaark_damaztic_status()
-        elif raw_model == ALPHAARK_BLOODWOLF_ID:
-            aa_st = self.get_alphaark_bloodwolf_status()
-        elif raw_model == ALPHAARK_STABLE_ID:
-            aa_st = self.get_alphaark_stable_status()
-        elif raw_model == ALPHAARK_CARRY_V23_ID:
-            aa_st = self.get_alphaark_carry_v23_status()
-        elif raw_model == ALPHAARK_CARRY_V2_ID:
-            aa_st = self.get_alphaark_carry_v2_status()
-        elif raw_model == RAIN_ID:
-            aa_st = self._rain_status()
-        elif raw_model == UNIFIED_CARRY_ID:
-            aa_st = self.get_unified_metav3_status(carry=True)
-        elif raw_model == UNIFIED_METAV3_ID:
-            aa_st = self.get_unified_metav3_status()
-        else:
-            aa_st = self.get_alphaark_status()
+        aa_st = self._native_status(raw_model)
         if not aa_st.get("available"):
             err = str(aa_st.get("error") or "模型或运行时未就绪").strip()
             return f"AlphaArk 引擎不可用，已拒绝启动：{err}"
@@ -1998,24 +1957,8 @@ class StrongholdWebController:
         txt = str(raw or "").strip().replace("\\", "/")
         if not txt or "\x00" in txt or ":" in txt or txt.startswith("/"):
             return None
-        if txt == ALPHAARK_MODEL_ID:
-            return ALPHAARK_MODEL_ID if self.get_alphaark_status().get("available") else None
-        if txt == ALPHAARK_STABLE_ID:
-            return ALPHAARK_STABLE_ID if self.get_alphaark_stable_status().get("available") else None
-        if txt == ALPHAARK_BLOODWOLF_ID:
-            return ALPHAARK_BLOODWOLF_ID if self.get_alphaark_bloodwolf_status().get("available") else None
-        if txt == ALPHAARK_DAMAZTIC_ID:
-            return ALPHAARK_DAMAZTIC_ID if self.get_alphaark_damaztic_status().get("available") else None
-        if txt == ALPHAARK_CARRY_V23_ID:
-            return ALPHAARK_CARRY_V23_ID if self.get_alphaark_carry_v23_status().get("available") else None
-        if txt == ALPHAARK_CARRY_V2_ID:
-            return ALPHAARK_CARRY_V2_ID if self.get_alphaark_carry_v2_status().get("available") else None
-        if txt == RAIN_ID:
-            return RAIN_ID if self._rain_status().get("available") else None
-        if txt == UNIFIED_CARRY_ID:
-            return UNIFIED_CARRY_ID if self.get_unified_metav3_status(carry=True).get("available") else None
-        if txt == UNIFIED_METAV3_ID:
-            return UNIFIED_METAV3_ID if self.get_unified_metav3_status().get("available") else None
+        if txt in NATIVE_IDS:
+            return txt if self._native_status(txt).get("available") else None
         if self._is_alphaark_model_intent(txt):
             return None
         while txt.startswith("./"):
@@ -2056,24 +1999,9 @@ class StrongholdWebController:
     def _model_display_label(self, model_rel: str) -> str:
         if model_rel == "auto":
             return "自动按Ban选绝活"
-        if str(model_rel or "").strip() == ALPHAARK_MODEL_ID:
-            return ALPHAARK_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_STABLE_ID:
-            return ALPHAARK_STABLE_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_BLOODWOLF_ID:
-            return ALPHAARK_BLOODWOLF_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_DAMAZTIC_ID:
-            return ALPHAARK_DAMAZTIC_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_CARRY_V23_ID:
-            return ALPHAARK_CARRY_V23_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_CARRY_V2_ID:
-            return ALPHAARK_CARRY_V2_DISPLAY_NAME
-        if str(model_rel or "").strip() == RAIN_ID:
-            return RAIN_DISPLAY_NAME
-        if str(model_rel or "").strip() == UNIFIED_CARRY_ID:
-            return UNIFIED_CARRY_DISPLAY_NAME
-        if str(model_rel or "").strip() == UNIFIED_METAV3_ID:
-            return UNIFIED_METAV3_DISPLAY_NAME
+        profile = NATIVE_PROFILES.get(str(model_rel or "").strip())
+        if profile is not None:
+            return profile.display_name
         low_key = str(model_rel or "").strip().lower()
         if low_key in self._VIRTUAL_PIVOT_LABELS:
             return self._VIRTUAL_PIVOT_LABELS[low_key]
@@ -2152,25 +2080,10 @@ class StrongholdWebController:
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        aa_st = self.get_alphaark_status()
-        if aa_st.get("available"):
-            items.append((0, self._build_alphaark_model_entry(aa_st)))
-        stable = self.get_alphaark_stable_status() if not only_aa else {}
-        if stable.get("available"):
-            items.append((1, self._build_alphaark_stable_model_entry(stable)))
-        if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
-            items.append((2, self._build_alphaark_bloodwolf_model_entry()))
-        if (not only_aa) and self.get_unified_metav3_status().get("available"):
-            items.append((3, self._build_unified_metav3_model_entry()))
-        if (not only_aa) and self.get_unified_metav3_status(carry=True).get("available"):
-            items.append((3, self._build_unified_metav3_model_entry(carry=True)))
-        if (not only_aa) and self.get_alphaark_carry_v2_status().get("available"):
-            items.append((4, self._build_native_carry_model_entry(v23=False)))
-        if (not only_aa) and self.get_alphaark_carry_v23_status().get("available"):
-            items.append((4, self._build_native_carry_model_entry(v23=True)))
-        rain = self._rain_status() if not only_aa else {}
-        if rain.get("available"):
-            items.append((5, self._build_rain_entry(rain)))
+        for key in (ALPHAARK_MODEL_ID,) if only_aa else UNIVERSAL_ALPHAARK_IDS:
+            status = self._native_status(key)
+            if status.get("available"):
+                items.append((NATIVE_PROFILES[key].order, self._native_entry(key, status)))
         if (not only_aa) and models_dir.is_dir():
             try:
                 registered = self.library.onnx_entries()
@@ -2319,14 +2232,7 @@ class StrongholdWebController:
             "coop_models": coop_models,
             "universal_models": True,
             "default_coop_fallbacks": {
-                ALPHAARK_MODEL_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_STABLE_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_BLOODWOLF_ID: list(COOP_BLOODWOLF_DEFAULT_FALLBACKS),
-                UNIFIED_METAV3_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                RAIN_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                UNIFIED_CARRY_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_CARRY_V2_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_CARRY_V23_ID: list(COOP_CARRY_V23_FALLBACKS),
+                **{key: list(default_coop_fallbacks_for_model(key)) for key in UNIVERSAL_ALPHAARK_IDS},
                 "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
             },
             "presets_state": presets_state,
@@ -2859,17 +2765,7 @@ class StrongholdWebController:
                 if err_msg:
                     return False, err_msg
                 brain = "onnx"
-                if model_sel not in (
-                    ALPHAARK_MODEL_ID,
-                    ALPHAARK_STABLE_ID,
-                    ALPHAARK_BLOODWOLF_ID,
-                    ALPHAARK_DAMAZTIC_ID,
-                    UNIFIED_METAV3_ID,
-                    UNIFIED_CARRY_ID,
-                    ALPHAARK_CARRY_V2_ID,
-                    ALPHAARK_CARRY_V23_ID,
-                    RAIN_ID,
-                ):
+                if model_sel not in NATIVE_IDS:
                     model_sel = ALPHAARK_MODEL_ID
             try:
                 selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
@@ -2897,17 +2793,7 @@ class StrongholdWebController:
                     model_sel = resolved_rel or "models/best.onnx"
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
-            selectable = brain == "onnx" and model_sel not in (
-                ALPHAARK_MODEL_ID,
-                ALPHAARK_STABLE_ID,
-                ALPHAARK_BLOODWOLF_ID,
-                ALPHAARK_DAMAZTIC_ID,
-                UNIFIED_METAV3_ID,
-                UNIFIED_CARRY_ID,
-                ALPHAARK_CARRY_V2_ID,
-                ALPHAARK_CARRY_V23_ID,
-                RAIN_ID,
-            )
+            selectable = brain == "onnx" and model_sel not in NATIVE_IDS
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             farm_badges = mode == "auto" and payload.get("farm_badges") is True
@@ -4598,18 +4484,7 @@ class StrongholdWebController:
                 raise ValueError(err_msg)
             target_aa = (
                 cfg_mp
-                if cfg_mp
-                in (
-                    ALPHAARK_MODEL_ID,
-                    ALPHAARK_STABLE_ID,
-                    ALPHAARK_BLOODWOLF_ID,
-                    ALPHAARK_DAMAZTIC_ID,
-                    UNIFIED_METAV3_ID,
-                    UNIFIED_CARRY_ID,
-                    ALPHAARK_CARRY_V2_ID,
-                    ALPHAARK_CARRY_V23_ID,
-                    RAIN_ID,
-                )
+                if cfg_mp in NATIVE_IDS
                 else ALPHAARK_MODEL_ID
             )
             if eff_diff:

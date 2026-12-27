@@ -61,6 +61,11 @@ const refreshModelLibrary = (() => {
       const amount = size > 100000 ? (size / 1e6).toFixed(1) + " MB" : Math.ceil(size / 1000) + " KB";
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
                     upgrade ? installed + " → " + version : (installed || version)];
+      const signature = model.interface;
+      if (installed && signature) {
+        info.push(`${signature.encoder} · ${signature.obs_dim} 维 / ${signature.num_actions} 动作`);
+        info.push("掩码 " + signature.mask_dtype);
+      }
       if (published && (!present || upgrade)) info.push(size ? "需下载 " + amount : "已有缓存");
       summary.append(header, element("p", description), element("small", info.join("  ·  ")));
       const actions = element("div", "", "library-actions");
@@ -75,12 +80,9 @@ const refreshModelLibrary = (() => {
         actions.append(button("切换至 " + previous, () => submit("use", id, previous)));
       }
       if (present) {
-        const target = adapter === "onnx" ? "models/" + id + ".onnx" : id;
-        const ids = id === "unified_metav3" ? [target, "unified_metav3_carry"] : [target];
-        for (const option of ids) {
-          if (!availableModels.some(m => m.id === option)) continue;
-          const title = ids.length === 1 ? "选用" : option === target ? "选上限版" : "选兜底版";
-          actions.append(button(title, () => choose(option)));
+        for (const profile of model.profiles || []) {
+          if (!availableModels.some(m => m.id === profile.id)) continue;
+          actions.append(button(profile.label, () => choose(profile.id)));
         }
       }
       row.append(summary, actions);

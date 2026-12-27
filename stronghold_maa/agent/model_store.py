@@ -51,6 +51,16 @@ def _matches(models: Path, key: str, item: dict) -> bool:
         digest(models / name) == sha for name, sha in item["files"].items())
 
 
+def _validated(root, key, item):
+    # Only persist interface information measured on these exact local files.
+    checked = dict(item)
+    checked.pop("interface", None)
+    signature = model_adapters.validate(root, key, item)
+    if signature:
+        checked["interface"] = signature
+    return checked
+
+
 def _manifest(key, raw):
     value = json.loads(raw)
     check_model(key, value)
@@ -171,7 +181,8 @@ class ModelStore:
 
     @staticmethod
     def _remember(db, key, item):
-        db.execute("INSERT OR IGNORE INTO versions VALUES(?,?,?)",
+        db.execute("INSERT INTO versions VALUES(?,?,?) "
+                   "ON CONFLICT(id,version) DO UPDATE SET body=excluded.body",
                    (key, item["version"], json.dumps(item, ensure_ascii=False)))
         db.execute("INSERT OR REPLACE INTO active VALUES(?,?)", (key, item["version"]))
 
@@ -190,7 +201,7 @@ class ModelStore:
         """Register matching manually installed packages without rewriting any file."""
         with self._live_guard():
             require(_matches(self.models, key, item), "本地模型与目录版本不符")
-            model_adapters.validate(self.models, key, item)
+            item = _validated(self.models, key, item)
             with tempfile.TemporaryDirectory(dir=self.home) as tmp:
                 for name, sha in item["files"].items():
                     if self.cached(sha):
@@ -227,7 +238,7 @@ class ModelStore:
                 # Training/export scripts can edit legacy paths in place. Keep
                 # mutable working files independent from other models and rollback.
                 shutil.copyfile(self.objects / sha, target)
-            model_adapters.validate(new, key, item)
+            item = _validated(new, key, item)
             with self._live_guard():
                 self.models.mkdir(exist_ok=True)
                 self.check_target(db, key, item)

@@ -9,7 +9,8 @@ import tempfile
 
 from . import model_adapters, model_catalog as catalog
 from .model_catalog import check_model, digest, parse_catalog, require
-from .model_store import ModelStore, _matches, _plain
+from .model_registry import package_profiles
+from .model_store import ModelStore, _matches, _plain, _validated
 
 
 def _parts(doc, item, cached):
@@ -77,6 +78,8 @@ class ModelLibrary(ModelStore):
                     "present": present, "versions": list(versions),
                     "download_bytes": sum(p["size"] for p in parts.values()),
                     "published": key in doc["models"],
+                    "profiles": package_profiles(key, item["adapter"]),
+                    "interface": active.get(key, {}).get("interface") if present else None,
                 })
             return {"sequence": doc["sequence"], "models": result}
 
@@ -123,7 +126,9 @@ class ModelLibrary(ModelStore):
         with self.writing() as db:
             item = self.active(db).get(key)
             require(item and _matches(self.models, key, item), "模型未登记、文件缺失或已更改")
-            model_adapters.validate(self.models, key, item)
+            checked = _validated(self.models, key, item)
+            with db:
+                self._remember(db, key, checked)
             return f"{item['name']} 文件与推理接口校验通过"
 
     def import_onnx(self, path: Path, slug: str, version: str, name: str):

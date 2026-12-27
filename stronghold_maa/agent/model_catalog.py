@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
+from .model_registry import reserved_onnx_name
+
 REPOSITORY = "bluenight258/arknights-stronghold-models"
 CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/catalog.json"
 BOOTSTRAP_SHA256 = "6882a8df7bce33f81f0c083b4bb196a605d69bc658cb8c83016881d952f53ffd"
@@ -70,7 +72,7 @@ def check_model(key: str, item: dict) -> None:
     for name, sha in files.items():
         require(_safe_path(name) and _HASH.fullmatch(sha), "模型路径或摘要无效")
     if item["adapter"] == "onnx":
-        require("alphaark" not in key and "unified_metav3" not in key, "ONNX ID 不能包含原生引擎保留名称")
+        require(not reserved_onnx_name(key), "ONNX ID 不能包含原生引擎保留名称")
         require(key + ".onnx" in files and set(files) <= {
             key + ".onnx", key + ".facing.npz", key + ".item.npz"})
         require(key + ".item.npz" not in files or key + ".facing.npz" in files)

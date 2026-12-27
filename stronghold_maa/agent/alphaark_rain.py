@@ -8,12 +8,12 @@ import os
 from pathlib import Path
 import platform
 
+from .model_registry import NATIVE_PROFILES, RAIN_ID
 from .alphaark_runtime import (AlphaArkError, AlphaArkRuntime, COMMIT, VERSION, WEIGHTS,
                                _REQUIRED, _verified, _verify_lock)
 
-RAIN_ID = "alphaark_rain_hs5"
 RAIN_ROOT = Path(__file__).resolve().parents[1] / "models" / RAIN_ID
-RAIN_LABEL = "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）"
+RAIN_LABEL = NATIVE_PROFILES[RAIN_ID].display_name
 MANIFEST_DIGEST = "5dd641cd083a725482cc3aa704f612308ab511a0f9218f446bdf497ddde2e592"
 RAIN_WEIGHTS = {**WEIGHTS, "econ-v0.3.2": "06d6e955df3e7c7aaab4d0cd2e5d1b1de67924865d4a78183d6f3d5dfaa77f1e", "alphaark_cpu.exe": "82c20d2e9af4ad5cc337a237b2dbbef917b1adeb79d16d782efa33ebe20b1658"}
 
