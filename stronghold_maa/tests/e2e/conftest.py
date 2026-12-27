@@ -60,10 +60,9 @@ def data_2801() -> dict[str, Any]:
 @pytest.fixture
 def isolated_root(tmp_path: Path) -> Iterator[Path]:
     """Keep the registry and its writable models folder private to each test."""
-    # Only the legacy inspection and routing cases need these read-only files.
-    # Never register a policy into a junction pointing to the development tree.
-    legacy = ("best.onnx", *(p.name for p in (MAA_ROOT / "models").glob("*_v7_grid.onnx")))
-    root = create_isolated_root(tmp_path, models_mode="subset", subset_models=legacy)
+    # Do not copy legacy checkpoints for every UI test. Hard links fall back to
+    # full copies when the temp directory is on a different volume.
+    root = create_isolated_root(tmp_path, models_mode="empty")
     try:
         register_test_policy(root)
         link_installed_runners(root)

@@ -520,6 +520,13 @@ def test_t1_f4_04_ten_faction_v7_catalog_support(live_server: dict[str, Any]) ->
     from agent.main import EXTENDED_SPECIALIST_MODEL_CANDIDATES, StrongholdAgentController
 
     from agent.model_registry import RETIRED_PACKAGE_IDS
+    from policy_fixture import policy_bytes
+
+    expected_factions = ("ursus", "sargon", "kazimierz", "kjerag", "leithanien", "yan", "iberia", "victoria", "siracusa", "aegir")
+    models_dir = live_server["root_dir"] / "models"
+    graph = policy_bytes(1227, 56)
+    for fac in expected_factions:
+        (models_dir / f"{fac}_v7_grid.onnx").write_bytes(graph)
     assert set(web_ui.MODEL_DISPLAY_CATALOG) == {key + ".onnx" for key in RETIRED_PACKAGE_IDS}
     meta = live_server["client"].get("/api/meta").json()
     for m in meta["models"]:
@@ -528,7 +535,6 @@ def test_t1_f4_04_ten_faction_v7_catalog_support(live_server: dict[str, Any]) ->
         else:
             assert m["name"] == "local_e2e.onnx" and (m["obs_dim"], m["num_actions"]) == (2119, 56)
 
-    expected_factions = ("ursus", "sargon", "kazimierz", "kjerag", "leithanien", "yan", "iberia", "victoria", "siracusa", "aegir")
     assert len(EXTENDED_SPECIALIST_MODEL_CANDIDATES) == 10
     inferred_factions = set()
     for fac in expected_factions:
@@ -541,14 +547,13 @@ def test_t1_f4_04_ten_faction_v7_catalog_support(live_server: dict[str, Any]) ->
     assert len(inferred_factions) == 10
 
     wctrl = live_server["controller"]
-    models_dir = live_server["root_dir"] / "models"
     v7_files = [
         models_dir / fn
         for _fac_cn, cands in EXTENDED_SPECIALIST_MODEL_CANDIDATES
         for fn in cands
         if "_v7_" in fn and (models_dir / fn).is_file()
     ]
-    assert len(v7_files) >= 1, f"models/ 下未找到任何阵营 V7 模型文件: {models_dir}"
+    assert len(set(v7_files)) == len(expected_factions)
     inspected_specialists = []
     for fp in v7_files:
         assert wctrl._resolve_allowed_model_rel(f"models/{fp.name}") == f"models/{fp.name}"
@@ -558,7 +563,7 @@ def test_t1_f4_04_ten_faction_v7_catalog_support(live_server: dict[str, Any]) ->
         inspected_specialists.append(info)
 
     v7_models = [m for m in inspected_specialists if m.get("obs_dim") == 1227]
-    assert len(v7_models) >= 1
+    assert len(v7_models) == len(expected_factions)
     assert all(m.get("num_actions") == 56 and "V7 逐格选位" in m.get("arch_label", "") for m in v7_models)
 
 

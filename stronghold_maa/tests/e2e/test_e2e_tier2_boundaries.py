@@ -385,6 +385,11 @@ def test_t2_f4_05_mixed_v6_and_v7_models_distinguished_by_dim(live_server: dict[
     ensure_maa_import_paths()
     from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
 
+    from policy_fixture import policy_bytes
+
+    models_dir = live_server["root_dir"] / "models"
+    (models_dir / "best.onnx").write_bytes(policy_bytes(879, 28))
+    (models_dir / "ursus_v7_grid.onnx").write_bytes(policy_bytes(1227, 56))
     meta = live_server["client"].get("/api/meta").json()
     for m in meta["models"]:
         if m.get("virtual"):
@@ -393,7 +398,6 @@ def test_t2_f4_05_mixed_v6_and_v7_models_distinguished_by_dim(live_server: dict[
             assert m["name"] == "local_e2e.onnx" and (m["obs_dim"], m["num_actions"]) == (2119, 56)
 
     wctrl = live_server["controller"]
-    models_dir = live_server["root_dir"] / "models"
     inspected = [wctrl.inspect_model(fp) for fp in sorted(models_dir.glob("*.onnx"))]
     dims = {(m["obs_dim"], m["num_actions"]) for m in inspected if m.get("exists")}
     assert (879, 28) in dims
