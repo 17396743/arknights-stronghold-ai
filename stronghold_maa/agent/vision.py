@@ -241,6 +241,7 @@ class LiveScreenState:
     stand_in_variants: dict[str, tuple[str, ...]] | None = None
     free_equipment_slots: frozenset[int] = frozenset()  # 促销券可选槽位，独立于被确认按钮遮住的卡名
     strategy_skill_ready: bool | None = None  # 主动策略技（如铃兰「御守之力」）就绪态：None 表示未确认/模糊
+    short_free_slots: frozenset[int] = frozenset()  # 寻呼模块不足三人，右侧有独立零价签的物理槽
 
 
 LiveRestState = LiveScreenState
@@ -1223,6 +1224,40 @@ class StrongholdVision:
                 return "coop_reconnecting"
         return None
 
+    def claimed_pv_close_point(self, context: Any, image: np.ndarray) -> PixelPoint | None:
+        """跨日签到后的播放量纪念页。只关已领完的双栏弹窗，不点奖励。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+        if not vw or not vh:
+            return None
+        # 活动页的圆形关闭键比签到页靠右。只接受深灰底上的浅色双对角线。
+        view = cv2.resize(img[vy:vy + vh, vx:vx + vw], (1280, 720), interpolation=cv2.INTER_AREA)
+        icon = view[56:77, 1220:1241]
+        light = icon[[3, 3, 10, 17, 17], [3, 17, 10, 3, 17]]
+        dark = icon[[1, 10, 10, 19], [10, 1, 19, 10]]
+        if light.min() < 145 or dark.max() > 125 or dark.min() < 55:
+            return None
+
+        def labels(x, y, w, h):
+            rect = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
+                             round(w * vw / 1280), round(h * vh / 720))
+            return [(text, b) for text, b in self._opening_labels(context, img, rect) if b.score >= 0.9]
+
+        try:
+            if not any("全平台PV播放量" in text for text, _ in labels(51, 498, 445, 70)):
+                return None
+            claimed = labels(502, 557, 672, 86)
+        except Exception:
+            return None
+        if len(claimed) != 2 or any(
+            text != "已领取" or abs((b.cx - vx) * 1280 / vw - x) > 40
+            for (text, b), x in zip(claimed, (653, 974))
+        ):
+            return None
+        return PixelPoint(vx + round(1230 * vw / 1280), vy + round(66 * vh / 720))
+
     def solo_lobby_tab_point(self, context: Any, image: np.ndarray) -> PixelPoint | None:
         """只返回个人模拟页签。右下角的匹配按钮仅用来辨认页面。"""
         target = self._joint_lobby_target(context, image, solo_tab=True)
@@ -1290,7 +1325,9 @@ class StrongholdVision:
                             round(w * vw / 1280), round(h * vh / 720))
             return self._opening_labels(context, img, roi)
 
-        point = self._opening_button(labels(1080, 631, 186, 75), "开始模拟" if start else "独立模拟")
+        # 大厅按钮左侧的箭头在雷电 14 上可能被并入「←独立模拟」。与入口节点同样只截文字。
+        button_roi = (1080, 631, 186, 75) if start else (1096, 631, 170, 75)
+        point = self._opening_button(labels(*button_roi), "开始模拟" if start else "独立模拟")
         if point is not None and start:
             # 其他模式也有「开始模拟」。只看左下角当前等级，右侧列表可能显示未选中的等级。
             levels = [text for text, _ in labels(0, 595, 370, 125)]
@@ -1642,17 +1679,6 @@ class StrongholdVision:
         # 右上提示有时被分成“资金”和“不足”，或者左半截落在识别框外。
         text = "".join(b.text.strip().replace(" ", "") for b in sorted(boxes, key=lambda b: b.x))
         return "资金不足" in text or any(b.text.strip() == "不足" and b.score >= 0.85 for b in boxes)
-
-    def is_bench_full_toast(self, context: Any, image: np.ndarray) -> bool:
-        """检测右上角是否弹出『整备区已满，无法从调度中心购买』浮窗提示（仅在买卡未扣钱时按需调用，平时零开销）。"""
-        img = _normalize_bgr_uint8(image)
-        if img is None or (context is None and self._custom_ocr_fn is None):
-            return False
-        h, w = img.shape[:2]
-        roi = PixelRect(int(w * 0.56), int(h * 0.08), int(w * 0.43), int(h * 0.20))
-        boxes = self._run_ocr(context, img, roi)
-        joined = "".join(b.text.replace(" ", "") for b in boxes)
-        return any(tok in joined for tok in ("整备区已满", "干员已满", "无法从调度中心购买"))
 
     def _load_strategy_portrait_bank(self) -> dict[str, Any] | None:
         """懒加载 61 个官方策略 32x32 头像特征库（约 120 KB .npz，单屏 16 头像批量匹配仅约 20ms）。"""
@@ -3777,58 +3803,9 @@ class StrongholdVision:
         y2 = max(y1, min(h, rect.y + rect.h))
         return image[y1:y2, x1:x2]
 
-    def _is_promo_overflow_notice(self, context: Any, image: np.ndarray, st: LiveScreenState, k: float) -> bool:
-        """A temporary unplaced unit has the same red banner as a full reserve."""
-        if not (st.hand_full and st.in_promo_pick and st.is_rest_phase and st.shop_expanded
-                and not st.is_ready and not st.is_battle and st.shop_cards):
-            return False
-        if any(card.kind != "operator" or card.price != 0 or not card.name or card.uncertain or card.bought
-               for card in st.shop_cards.values()):
-            return False
-        h, w = image.shape[:2]
-        boxes = self._run_ocr(context, image, self.geo.roi_hand_full_banner(w, h, k))
-        label = self._join_ocr_text(sorted(boxes, key=lambda box: box.x))
-        if ("无法放置的单位" not in label or "休整期结束" not in label
-                or any(token in label for token in ("已满", "无法继续调度", "满员"))):
-            return False
-        occupied = set(self.detect_occupied_bench_slots(image, k=k))
-        return bool(occupied) and occupied < set(range(10))
-
     def is_hand_full(self, image: np.ndarray, k: float = 1.0) -> bool:
-        """
-        毫秒级检测整备区/手牌区是否满载（融合 MaaAutoReverse HSV 橙/红警示条判定 + 实机半透明白字横幅逐像素宽带占比）：
-        手牌满时顶部警示条亮起高饱和橙色或红色；逐像素占比 + 横向连续宽带双重门限免疫白字/渐变边稀释与攻击范围橙色斜条纹误报！
-        """
-        img = _normalize_bgr_uint8(image)
-        if img is None:
-            return False
-        h, w = img.shape[:2]
-        if w < 16 or h < 16:
-            return False
-        roi = self._crop_rect(img, self.geo.roi_hand_full_banner(w, h, k))
-        if roi.size == 0:
-            return False
-        b, g, r, _ = cv2.mean(roi)
-        px = np.uint8([[[b, g, r]]])
-        ph, ps, pv = cv2.cvtColor(px, cv2.COLOR_BGR2HSV)[0][0]
-        is_orange = bool(5 <= ph <= 25 and ps > 140 and pv > 140)
-        roi_hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        rh, rs, rv, _ = cv2.mean(roi_hsv)
-        is_red = bool((rh <= 10 or rh >= 170) and rs > 120 and rv > 120)
-        if is_orange or is_red:
-            return True
-        # 实机『干员已满，无法继续调度干员』半透明橙底+居中白字横幅：均值 V 易被稀释到 115–135，改按逐像素橙/红宽带占比精准判定
-        h_ch = roi_hsv[:, :, 0]
-        s_ch = roi_hsv[:, :, 1]
-        v_ch = roi_hsv[:, :, 2]
-        warn_mask = (
-            ((h_ch >= 5) & (h_ch <= 26) & (s_ch >= 115) & (v_ch >= 105))
-            | (((h_ch <= 10) | (h_ch >= 170)) & (s_ch >= 115) & (v_ch >= 105))
-        )
-        warn_ratio = float(warn_mask.mean())
-        row_cov = warn_mask.mean(axis=1)
-        wide_band_ratio = float((row_cov >= 0.60).mean())
-        return bool(warn_ratio >= 0.50 and wide_band_ratio >= 0.25)
+        """展开商店时按实际整备格判断。装备满和临时单位提示也会覆盖同一处横幅。"""
+        return set(self.detect_occupied_bench_slots(image, k=k)) == set(range(10))
 
     def board_cell_texture(self, image: np.ndarray, cell: tuple[int, int]) -> float:
         """仅用于三连后优先查名更可能有人物的地格，不作为占用证据。"""
@@ -4098,6 +4075,7 @@ class StrongholdVision:
 
         slot_w = w_roi / 10.0
         scores: list[tuple[int, float, float]] = []
+        dense_slots: set[int] = set()
         for i in range(10):
             xs = int(i * slot_w)
             xe = int((i + 1) * slot_w) if i < 9 else w_roi
@@ -4130,7 +4108,12 @@ class StrongholdVision:
                 scores.append((i, 0.0, 0.0))
                 continue
             color_std = float(np.mean(np.std(cell.astype(np.float32), axis=(0, 1))))
-            scores.append((i, edge_energy + color_std * 0.8, color_std))
+            score = edge_energy + color_std * 0.8
+            scores.append((i, score, color_std))
+            # 警示条遮掉脚部时，暗色干员（如陨星）剩余区域的均分会偏低。
+            # 只数未被遮挡的躯干在水平方向的密集明暗变化，排除横向木纹和单条接缝。
+            if score >= 82.0 and color_std >= 22.0 and float(np.mean(np.abs(gx) > 55)) >= 0.28:
+                dense_slots.add(i)
 
         vals = sorted(s for _, s, _ in scores)
         # 取最安静的 3 格作为空地砖动态基线，但强制封顶 base_cap <= 76.0，严防 7–10 人满编时最安静 3 格全为干员导致门限自抬至 150–233 而整备区全盘失明！
@@ -4142,6 +4125,9 @@ class StrongholdVision:
             # 真实干员头部与躯干均在 200+，抬高门限底线至 125 可消除红条上方空槽抖动且不影响常规帧。
             threshold = max(threshold, 125.0)
         occupied = [idx for idx, sc, cstd in scores if sc >= threshold and cstd >= 22.0]
+        if 8 <= len(occupied) < 10 and len(set(occupied) | dense_slots) == 10:
+            # 仅在每个缺口各自都有轮廓证据时补齐，不能按人数猜空格。
+            return list(range(9, -1, -1))
         occupied.sort(reverse=True)  # 卫戍协议新干员从右往左排队（9 -> 0）
         return occupied
 
@@ -5481,6 +5467,7 @@ class StrongholdVision:
         preserve_camera: bool = False,
         read_covenants: bool = True,
         read_hp: bool = True,
+        confirming_short_slot: int | None = None,
     ) -> LiveScreenState:
         """controls_only 跳过经济和商品详情，保留商店条晋升判断。叠加 read_shop=False 时仅核验阶段。"""
         img = _normalize_bgr_uint8(image)
@@ -5677,13 +5664,15 @@ class StrongholdVision:
                         nearest = max(peers, key=lambda b: b.cx)
                         st.refresh_cost = int(str(nearest.text).strip())
 
-        # 3) 右下资金数字 + 手牌区满载状态（HSV 橙红警示条，零 OCR 耗时）
+        # 3) 右下资金数字
         if not controls_only:
             st.money = self.read_money(context, img, k=k)
-        st.hand_full = self.is_hand_full(img, k)
 
         # 4) 判断商店是否展开（实机优先精准识别右下角「收起」字样，同时兼容晋升/复奏二次特招弹窗可能遮挡「收起」的场景！）
         st.shop_expanded = self.is_shop_expanded(context, img, k)
+        # 收起时整备格移到底部，不能把此时的棋盘当作整备区。
+        if st.shop_expanded:
+            st.hand_full = self.is_hand_full(img, k)
 
         # 5) 若商店已展开或正处于晋升特招弹窗，读取动态移动的底部升级卡与商品/晋升卡名称
         if st.shop_expanded or st.in_promo_pick:
@@ -5733,6 +5722,8 @@ class StrongholdVision:
                     st.free_equipment_slots = classic_shop.coupon_slots(tags)
                     if not st.free_equipment_slots:
                         short_offer_count = classic_shop.short_free_pick(img, classic_cards, controls, tags)
+                        if short_offer_count:
+                            st.short_free_slots = frozenset(range(6 - short_offer_count, 6))
                     if st.free_equipment_slots or short_offer_count:
                         st.in_promo_pick = True
                 if not controls_only:
@@ -6002,9 +5993,15 @@ class StrongholdVision:
                         or any(c[3] != "equipment" for c in deduped_cards)):
                     st.shop_layout_conflict = "促销券的装备名称与零价签不符"
                     return st
-            if short_offer_count and set(physical) != set(range(6 - short_offer_count, 6)):
-                st.shop_layout_conflict = "免费招募数量与已确认卡名不符"
-                return st
+            if st.short_free_slots and set(physical) != st.short_free_slots:
+                # 仅确认购买时允许目标列被按钮遮名。保留其它列给调用方逐一核对；
+                # 单列全被遮住时返回空表，绝不合成三张占位牌。
+                if (confirming_short_slot not in st.short_free_slots
+                        or set(physical) != st.short_free_slots - {confirming_short_slot}):
+                    st.shop_layout_conflict = "免费招募数量与已确认卡名不符"
+                    return st
+                if not physical:
+                    return st
             if st.in_promo_pick and not deduped_cards:
                 # 兜底：右上角「请选择奖励」已确认处于 0 金晋级三选一但 OCR 漏扫卡名时，按实机三卡中心位构造可点槽位防白扔！
                 vx_p, vy_p, vw_p, vh_p = self.geo.resolve_viewport(w, h)
@@ -6419,8 +6416,6 @@ class StrongholdVision:
                     if overlap:
                         st.shop_slot_visuals[s_chk]["upgrade_overlap"] = True
 
-        if self._is_promo_overflow_notice(context, img, st, k):
-            st.hand_full = False
         return st
 
     read_rest_state = read_state

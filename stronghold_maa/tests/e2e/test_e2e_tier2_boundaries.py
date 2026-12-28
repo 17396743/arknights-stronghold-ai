@@ -565,15 +565,22 @@ def test_t2_f6_04_coop_noise_text_skipped_in_covenant_bar() -> None:
 
 
 def test_t2_f6_05_hand_full_orange_banner_and_shop_change_guard() -> None:
-    """T2-F6-05: 满手牌橙红警示条亮起时 is_hand_full 为 True 且结合刷新检测拦截假刷新。"""
+    """T2-F6-05: 相同横幅下辨别整备区和装备区，保留商店刷新检查。"""
     ensure_maa_import_paths()
     from agent.geometry import StrongholdGeometry
     from agent.vision import ShopChangeDetector, StrongholdVision
 
-    img, boxes = build_scene_frame_and_boxes(SceneSpec(hand_full=True))
-    vision = StrongholdVision(StrongholdGeometry(RL_DATA_DIR), RL_DATA_DIR, ocr_fn=make_roi_ocr_fn(boxes))
-    st = vision.read_state(None, img, read_shop=True)
-    assert st.hand_full is True
+    for slots, banner, expected in [
+        ([4, 5, 6, 8, 9], True, False),  # R10 装备满，干员仍有五个空位
+        (list(range(9)), True, False),
+        (list(range(10)), False, True),
+        (list(range(10)), True, True),
+    ]:
+        img, boxes = build_scene_frame_and_boxes(SceneSpec(
+            hand_full=banner, bench_occupied=slots, equip_occupied=list(range(5))))
+        vision = StrongholdVision(StrongholdGeometry(RL_DATA_DIR), RL_DATA_DIR, ocr_fn=make_roi_ocr_fn(boxes))
+        st = vision.read_state(None, img, read_shop=True)
+        assert st.hand_full is expected, (slots, banner)
     refreshed, _, _ = ShopChangeDetector.eval_shop_refresh(
         vision.crop_shop_display(img),
         vision.crop_shop_display(img),

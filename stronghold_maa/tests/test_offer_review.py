@@ -1,4 +1,4 @@
-"""One full co-op bench, one verified sale and one new personal 306 snapshot."""
+"""满整备区的免费晋升只在本人卖牌结果和一条新 306 完全一致时交还抓包。"""
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace as Obj
@@ -28,12 +28,12 @@ def offer(seq, *, sold=None, **updates):
     return sync(seq, **(data | updates))
 
 
-def setup(g):
+def setup(g, mode_id="mode_multi_abyss"):
     g.batches.clear()
     g.pf.source.open = Mock()
     g.control.update(force_continue=True, click_inspect_uncertain=True, pause_before_ready=False)
     b = BackgroundPacketBridge(g.pf.source, owner=g.owner)
-    b.pf.state.apply_event(offer(1))
+    b.pf.state.apply_event(offer(1, mode_id=mode_id))
     b._seen_match_epoch = b.pf.state.match_epoch
     b.pf.brain = Mock(is_alphaark=True)
     b.pf.brain.decide.side_effect = AlphaArkOfferFull("only skipOffer")
@@ -48,9 +48,10 @@ def run(g, b, *, camera=True, **options):
                                ocr_context=object() if camera else None)
 
 
-def test_known_full_offer_goes_to_inspection_without_three_decisions(packet_game):
+@pytest.mark.parametrize("mode_id", ["mode_multi_abyss", "mode_single_20"])
+def test_known_full_offer_goes_to_inspection_without_three_decisions(packet_game, mode_id):
     g = packet_game
-    b = setup(g)
+    b = setup(g, mode_id)
     first = run(g, b)
     again = run(g, b)
     assert first["degraded_reason"] == again["degraded_reason"] == "promo_full"
@@ -78,7 +79,7 @@ def test_immediate_offer_review_is_narrow(packet_game, case):
     if case == "not-full":
         b.pf.state.bench_units.pop(3)
     if case == "solo":
-        b.pf.state.mode_id = "mode_solo"
+        b.pf.state.mode_id = "mode_solo"  # 不能凭非联机就认定已同步真实单人模式
     if case == "other-error":
         b.pf.brain.decide.side_effect = RuntimeError("other")
     result = run(g, b, camera=case != "no-camera", mode="single" if case == "single" else "auto",
@@ -88,17 +89,53 @@ def test_immediate_offer_review_is_narrow(packet_game, case):
 
 
 @pytest.mark.parametrize("case", [
+    "missing-id", "duplicate-id", "unknown", "no-seat", "unobserved", "not-rest", "spectator",
+    "not-full", "wrong-slot", "paid", "bought", "uncertain", "equipment", "not-promo",
+])
+def test_solo_promo_needs_a_complete_bench_and_free_operator_cards(packet_game, case):
+    st = setup(packet_game, "mode_single_20").pf.state
+    assert st.can_review_full_offer
+    if case == "missing-id":
+        st.bench_entity_ids.pop(1)
+    elif case == "duplicate-id":
+        st.bench_entity_ids[1] = st.bench_entity_ids[0]
+    elif case == "unknown":
+        st.mode_id = None
+    elif case == "no-seat":
+        st.my_seat = None
+    elif case == "unobserved":
+        st.roster_known = False
+    elif case == "not-rest":
+        st.is_rest_phase = False
+    elif case == "spectator":
+        st.is_spectating = True
+    elif case in ("not-full", "wrong-slot"):
+        piece, uid = st.bench_units.pop(0), st.bench_entity_ids.pop(0)
+        if case == "wrong-slot":
+            st.bench_units[10], st.bench_entity_ids[10] = piece, uid
+    elif case == "not-promo":
+        st.in_promo_pick = False
+    else:
+        st.shop_cards[3].update({
+            "paid": dict(price=1), "bought": dict(bought=True),
+            "uncertain": dict(uncertain=True), "equipment": dict(kind="equipment"),
+        }[case])
+    assert not st.can_review_full_offer
+
+
+@pytest.mark.parametrize("mode_id", ["mode_multi_abyss", "mode_single_20"])
+@pytest.mark.parametrize("case", [
     "ok", "peer-status", "no-proof", "wrong-piece", "different-slot", "not-received",
     "different-id", "missing-id", "duplicate-id", "same-seat-changed", "peer", "slot",
     "missing", "cached", "old", "delayed", "battle", "another-round", "changed-price",
     "unknown", "offer-ended", "new-offer", "source-error", "paid", "promo-picked",
     "wrong-amount", "money", "no-amount", "old-balance", "title", "occupied", "later",
     "commands", "manual", "hold", "force-off", "inspect-off", "shop-closed", "roster",
-    "bag", "equipped", "elite", "summon", "unrelated",
+    "bag", "equipped", "elite", "summon", "unrelated", "changed-mode",
 ])
-def test_handoff_only_when_that_slot_is_verified_empty(packet_game, case):
+def test_handoff_only_when_that_slot_is_verified_empty(packet_game, case, mode_id):
     g = packet_game
-    b = setup(g)
+    b = setup(g, mode_id)
     st = b.pf.state
     turn = (st.match_epoch, 10)
     if case in ("elite", "summon", "equipped"):
@@ -109,7 +146,9 @@ def test_handoff_only_when_that_slot_is_verified_empty(packet_game, case):
     if case == "duplicate-id":
         st.bench_entity_ids[2] = st.bench_entity_ids[3]
     b._recover_turn(turn, "observe_aborted" if case == "unrelated" else "promo_full", {})
-    ev = offer(1 if case == "old" else 2, sold=4 if case == "slot" else 2)
+    ev = offer(1 if case == "old" else 2, sold=4 if case == "slot" else 2, mode_id=mode_id)
+    if case == "changed-mode":
+        ev.payload["mode_id"] = "mode_single_20" if st.is_coop_mode else "mode_multi_abyss"
     p = ev.payload
     if case == "different-id":
         p["bench"][0]["entity_id"] += 100

@@ -424,16 +424,16 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertEqual(b_core_new, {"莱塔尼亚", "维多利亚", "炎", "卡西米尔", "叙拉古"})
 
     def test_maa_autoreverse_hand_full_and_slot_change_detection(self) -> None:
-        """校验融合自 MaaAutoReverse 的橙红满手牌检测、10 格均值+方差新干员定位与 OCR 纠错。"""
+        """校验横幅不影响整备容量、10 格新干员定位与 OCR 纠错。"""
         vis = StrongholdVision(self.geo, self.data_dir)
         base = np.full((1080, 1920, 3), 25, dtype=np.uint8)
         self.assertFalse(vis.is_hand_full(base))
 
-        # 1) 在手牌满警示条区域涂上高饱和橙色（BGR: 0, 140, 255）应秒判满手牌
+        # 1) 橙色警示条不能替代整备槽占用证据
         full_img = base.copy()
         banner = self.geo.roi_hand_full_banner(1920, 1080)
         full_img[banner.y : banner.y + banner.h, banner.x : banner.x + banner.w] = (0, 140, 255)
-        self.assertTrue(vis.is_hand_full(full_img))
+        self.assertFalse(vis.is_hand_full(full_img))
 
         # 2) 模拟买卡后第 6 号整备格落入新干员，其余格子有轻微待机动画波动
         after = base.copy()

@@ -61,9 +61,59 @@ function selectMode(mode) {
   });
 }
 
+// 开局前保存表单，托管中把变更交给当前任务。轮询及旧窗口不能覆盖刚提交的值。
+let matchLoop = null;
+let savingLoop = false;
+
+function displayMatchLoop(cfg) {
+  matchLoop = cfg?.loop_id ? cfg : null;
+  if (typeof cfg?.auto_next !== "boolean") return;
+  byId("chkAutoNext").checked = cfg.auto_next;
+  const farm = byId("chkFarmBadges");
+  if (farm) farm.checked = cfg.farm_badges === true;
+}
+
+async function changeMatchLoop(key, checked) {
+  const previous = matchLoop;
+  if (!previous || savingLoop || pendingTask || lastTaskMode !== "auto") return;
+  savingLoop = true;
+  statusEpoch++;
+  syncControls();
+  try {
+    const res = await fetch("/api/match-loop", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({loop_id: previous.loop_id, [key]: checked}),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok || data.config?.loop_id !== previous.loop_id) {
+      throw new Error(data.message || data.error || "任务已变化");
+    }
+    displayMatchLoop(data.config);
+    if (key === "farm_badges" && checked) byId("chkAutoPickStrategy").checked = true;
+    launchSaved = "";
+    showToast(data.message);
+  } catch (error) {
+    displayMatchLoop(previous);
+    showToast("正在核对连打设置 · " + error.message);
+  } finally {
+    savingLoop = false;
+    syncControls();
+    pollStatus();
+  }
+}
+
+function onAutoNextChange() {
+  const checked = byId("chkAutoNext").checked;
+  if (lastTaskStatus === "running") return changeMatchLoop("auto_next", checked);
+  if (!checked) byId("chkFarmBadges").checked = false;
+  syncControls();
+}
+
 async function onFarmBadgesChange() {
   const farm = byId("chkFarmBadges");
   if (!farm) return;
+  if (lastTaskStatus === "running") return changeMatchLoop("farm_badges", farm.checked);
   if (farm.checked) {
     byId("chkAutoNext").checked = true;
     if (!byId("chkAutoPickStrategy").checked) {
@@ -123,10 +173,11 @@ function syncControls() {
   }
   const repeat = byId("chkAutoNext");
   const mode = running ? lastTaskMode : currentMode;
-  repeat.disabled = running || stopping || Boolean(pendingTask);
+  repeat.disabled = stopping || savingLoop || Boolean(pendingTask)
+    || (running && (!connected || !metadataReady || mode !== "auto" || !matchLoop));
   const farm = byId("chkFarmBadges");
   if (farm) {
-    const locked = !running && !stopping && isStrategyLockActive();
+    const locked = running ? Boolean(matchLoop?.lock_strategy) : !stopping && isStrategyLockActive();
     if (locked) farm.checked = false;
     farm.disabled = repeat.disabled || locked || mode !== "auto";
     const farmHint = byId("badgeFarmHint");
@@ -134,17 +185,18 @@ function syncControls() {
       farmHint.textContent = locked ? "请先取消手选锁定" :
         mode !== "auto" ? "自动托管时生效" :
         farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
-        "彩标跳过，金标继续";
+        running && !farm.checked ? "已关闭" : "彩标跳过，金标继续";
     }
   }
   const repeatHint = byId("repeatHint");
   const coop = brainZone === "coop";
   repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
-    !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
+    savingLoop ? "正在更新…" : !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
     coop ? "自动搜寻队友" : "优先沿用上局策略";
-  repeatHint.title = repeat.title = coop
-    ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。关闭后需手动匹配，结算后停止。"
-    : "自动选策优先沿用上局实选。手选和锁定策略优先。";
+  repeatHint.title = repeat.title = (coop
+    ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。"
+    : "自动选策优先沿用上局实选。手选和锁定策略优先。")
+    + "关闭时同时关闭刷角标，打完本局停在战报页。";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
@@ -175,7 +227,10 @@ async function submitTask(kind, payload) {
     if (!res.ok || !data.ok) throw new Error(data.message || data.error || "操作失败");
     if (start && payload.reset_memory) clearAiMemoryView(true);
     lastTaskStatus = start ? "running" : "stopping";
-    if (start) lastTaskMode = payload.mode;
+    if (start) {
+      lastTaskMode = payload.mode;
+      matchLoop = null;
+    }
     syncPacketTask({ status: lastTaskStatus, config: payload });
     showToast(data.message || (start ? "任务已启动" : "正在停止"));
   } catch (e) {
@@ -366,6 +421,8 @@ function launchRestore(p) {
   }
   for (const [key, id] of [["hotkeys", "chkHotkeys"], ["resetMemory", "chkResetMemoryOnStart"],
                             ["autoNext", "chkAutoNext"], ["farmBadges", "chkFarmBadges"]]) {
+    // 刷新页面时，对局状态可能先于启动偏好返回。只恢复本局没有接管的开关。
+    if (matchLoop && (key === "autoNext" || key === "farmBadges")) continue;
     const el = byId(id);
     if (el && typeof p[key] === "boolean") el.checked = p[key];
   }
@@ -417,6 +474,7 @@ function watchLaunchChoices() {
     "selMap", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
     "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "selCoopExtraFallback"]);
   document.addEventListener("change", e => {
+    if (lastTaskStatus === "running" && ["chkAutoNext", "chkFarmBadges"].includes(e.target.id)) return;
     if (fields.has(e.target.id)) setTimeout(saveLaunchChoices, 0);
   }, true);
   document.addEventListener("click", e => {
@@ -623,7 +681,7 @@ function selectedDevice() {
   const device = byId("selDevice").value;
   if (device === "ldplayer9") {
     const choice = byId("deviceList").querySelector('.adb-instance[aria-pressed="true"]');
-    if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电 9 实例");
+    if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电实例");
     return { device, adb_address: choice.value, ld_touch: byId("selLdTouch").value };
   }
   return usesAdbAddress(device) ? { device, adb_address: byId("adbAddress").value.trim() } : { device };
@@ -667,7 +725,7 @@ async function scanDevices() {
     summary(total ? `已发现 ${total} 台` : "未检测到", total > 0);
     if (generic || ld) {
       box.replaceChildren();
-      if (!adbs.length) box.textContent = d.message || (ld ? "未发现雷电 9 实例" : "未发现在线的本机模拟器");
+      if (!adbs.length) box.textContent = d.message || (ld ? "未发现雷电实例" : "未发现在线的本机模拟器");
       if (ld && !lastLdAddress && adbs.length === 1) lastLdAddress = adbs[0].detail;
 
       function syncChoice() {
@@ -676,9 +734,10 @@ async function scanDevices() {
           button.setAttribute("aria-pressed", String(button.value === selected));
         }
         if (ld && adbs.length) {
-          const found = adbs.some(x => x.detail === selected);
+          const found = adbs.find(x => x.detail === selected);
           const prompt = selected ? "原实例离线，请重选" : "请选择雷电实例";
-          summary(found ? "雷电 9 · " + selected : prompt, found);
+          const label = found?.ldVersion === 14 ? "雷电 14" : "雷电 9";
+          summary(found ? label + " · " + selected : prompt, !!found);
         }
       }
 
@@ -809,16 +868,12 @@ function applyManualState(mc) {
   setC("chkForceContinue", mc.force_continue !== false);
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
+  setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
   setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
-  const readyReview = byId("selReadyReviewPct");
-  const threshold = String(mc.ready_review_pct ?? 60);
-  if (readyReview && readyReview.value !== threshold) {
-    readyReview.value = threshold;
-    syncCustomSelect(readyReview);
-  }
+  window.ReadyReview?.sync(mc);
   const simLevel = byId("selBattleSimLevel");
   if (simLevel) {
     const level = mc.battle_sim_level || "auto";
@@ -921,7 +976,7 @@ function onShotBoxClick(ev) {
 
 // 日志、游标和计数由同一份状态快照驱动，旧请求不能覆盖刚提交的任务。
 async function pollStatus() {
-  if (pollingInFlight || pendingTask) return;
+  if (pollingInFlight || pendingTask || savingLoop) return;
   const epoch = statusEpoch;
   pollingInFlight = true;
   const controller = new AbortController();
@@ -940,11 +995,8 @@ async function pollStatus() {
     syncPacketTask(d);
     const running = d.status === "running";
     const stopping = d.status === "stopping";
-    if ((running || stopping) && lastTaskMode === "auto" && typeof d.config?.auto_next === "boolean") {
-      byId("chkAutoNext").checked = d.config.auto_next;
-      const farm = byId("chkFarmBadges");
-      if (farm) farm.checked = d.config.farm_badges === true;
-    }
+    if ((running || stopping) && lastTaskMode === "auto") displayMatchLoop(d.config);
+    else matchLoop = null;
     if (d.config && typeof syncCoopConfigFromStatus === "function") {
       syncCoopConfigFromStatus(d.config, running || stopping);
     }
@@ -988,7 +1040,8 @@ async function pollStatus() {
     if (d.ai_memory && !d.ai_memory.empty) {
       const sig = (d.ai_memory.ts !== undefined && d.ai_memory.ts !== null)
         ? String(d.ai_memory.ts)
-        : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop]);
+        : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop,
+            d.ai_memory.battle_prediction, d.ai_memory.hand_advice]);
       if (sig !== lastMemSig) {
         lastMemSig = sig;
         renderAiMemory(d.ai_memory, true);
@@ -1001,6 +1054,7 @@ async function pollStatus() {
     if (typeof syncAdvisorWithMemory === "function" && (!d.ai_memory || d.ai_memory.empty)) {
       syncAdvisorWithMemory(null);
     }
+    window.ReadyReview?.render(d);
     const tick = statusPollTick++;
     if (typeof pollOverlayState === "function" && (running || (tick % 3 === 0 && (!d.ai_memory || d.ai_memory.empty || !d.ai_memory.battle_prediction)))) {
       pollOverlayState();
@@ -1013,6 +1067,7 @@ async function pollStatus() {
     if (epoch === statusEpoch) {
       connected = false;
       Workbench.disconnect();
+      window.ReadyReview?.render(null);
       syncPacketTask(null);
       const dot = byId("statusDot");
       const stTxt = byId("statusText");

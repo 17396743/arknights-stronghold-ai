@@ -269,6 +269,7 @@
     },
     "post_delay": 3000,
     "next": [
+      "Stronghold_FlowClaimedPvNotice",
       "Stronghold_AutoPlay"
     ]
   },
@@ -285,6 +286,7 @@
     },
     "post_delay": 2500,
     "next": [
+      "Stronghold_FlowClaimedPvNotice",
       "Stronghold_AutoPlay"
     ]
   },
@@ -301,6 +303,7 @@
     },
     "post_delay": 2500,
     "next": [
+      "Stronghold_FlowClaimedPvNotice",
       "Stronghold_AutoPlay"
     ]
   },
@@ -316,6 +319,23 @@
       "label": "关闭活动公告"
     },
     "post_delay": 2500,
+    "next": [
+      "Stronghold_FlowClaimedPvNotice",
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowClaimedPvNotice": {
+    "doc": "仅在跨日弹窗后检查播放量纪念活动页。再次确认两栏均已领取和右上角关闭键。",
+    "recognition": "OCR",
+    "expected": "全平台PV播放量",
+    "roi": [51, 498, 445, 70],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "claimed_pv_notice",
+      "label": "关闭已领取的播放量活动页"
+    },
+    "post_delay": 1800,
     "next": [
       "Stronghold_AutoPlay"
     ]
@@ -388,7 +408,7 @@
     "doc": "只识别活动主页右下的独立模拟按钮，排除左侧极速模拟与上方模式页签",
     "recognition": "OCR",
     "expected": "^独立模拟$",
-    "roi": [1080, 631, 186, 75],
+    "roi": [1096, 631, 170, 75],
     "threshold": 0.75,
     "action": "Custom",
     "custom_action": "Stronghold_MatchFlow",

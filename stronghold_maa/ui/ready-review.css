@@ -1,0 +1,170 @@
+/* Ready review is scoped to the settings drawer and a compact live strip. */
+#readyReviewPanel { scroll-margin-top: 10px; }
+.rr-settings { display: grid; gap: 9px; }
+.rr-settings fieldset { min-width: 0; border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
+.rr-settings [hidden], .rr-live[hidden], .rr-live [hidden] { display: none !important; }
+.rr-settings .remember { font-size: 13px; color: var(--ink); }
+.rr-help, #rrSaveStatus { color: var(--ink-dim); font-size: 12px; line-height: 1.65; margin: 0; }
+#rrSaveStatus, .rr-help.rr-warn { color: var(--amber); }
+.rr-limit { display: grid; grid-template-columns: auto minmax(36px, 1fr) auto; gap: 9px; align-items: center; font-size: 12px; color: var(--ink-sub); }
+#rrSlider { width: 100%; min-width: 0; padding: 0; height: 24px; accent-color: var(--accent); cursor: pointer; }
+#rrPct { width: 61px; height: 32px; padding: 0 4px; margin-right: 4px; font: inherit; font-size: 14px; font-weight: 700; text-align: center; color: var(--ink); border: 1px solid var(--line-hi); background: var(--well); border-radius: 6px; }
+.rr-actions-title { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 12px; }
+.rr-actions-title strong { margin-right: auto; }
+.rr-actions-title button { padding: 3px 6px; border-radius: 5px; color: var(--ink-sub); border: 1px solid var(--line); }
+.rr-actions-title button:hover { border-color: var(--accent); color: var(--accent); }
+#rrKinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#rrKinds label { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 34px; font-size: 12px; padding: 5px 7px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; color: var(--ink-sub); }
+#rrKinds input { margin: 0; flex: none; width: 14px; height: 14px; accent-color: var(--ok); }
+#rrKinds label:has(input:checked) { color: var(--ink); border-color: var(--ok-line); background: var(--ok-soft); }
+#rrKinds label:has(input:checked:is([value=sell],[value=bench])) { border-color: var(--amber-line); background: var(--amber-soft); }
+#rrKinds label:has(input:focus-visible) { outline: 2px solid var(--accent); }
+/* The same live suggestions as the details drawer, alongside the main log. */
+#reviewConsole { flex: none; min-width: 0; overflow: hidden; padding: 0; border-radius: 10px; }
+/* Give the log the full height until this round has something to show. */
+#reviewConsole:has(#rrAdvEmpty:not([hidden])):has(#decisionOrder[hidden]),
+#liveBattleAdvisor:has(#rrAdvEmpty:not([hidden])) { display: none; }
+#liveBattleAdvisor:has(#rrAdvEmpty[hidden]) + #decisionOrder { border-top: 1px solid var(--line); }
+.rr-adv-head, #rrAdvToggle, #rrAdvMetrics, .rr-stat, #rrAdvRisk { display: flex; min-width: 0; align-items: center; }
+.rr-adv-head { padding: 0 13px; min-height: 39px; gap: 12px; }
+#rrAdvToggle { flex: 1; align-self: stretch; text-align: left; gap: 12px; font-size: 12px; color: var(--ink-sub); }
+#rrAdvToggle:disabled { opacity: 1; cursor: default; }
+#rrAdvToggle:disabled .rr-caret, #rrAdvRound:empty, #rrAdvMetrics:empty { display: none; }
+#rrAdvToggle[aria-expanded=true] .rr-caret { transform: rotate(180deg); }
+#rrAdvRound { font-weight: 650; color: var(--halo); }
+#rrAdvEmpty, #rrAdvFull { font-size: 12px; color: var(--ink-dim); }
+#rrAdvFull { flex: none; line-height: 28px; padding: 0 4px; }
+#rrAdvFull:hover, #rrAdvToggle:enabled:hover .rr-title { color: var(--accent); }
+#rrAdvMetrics { flex: 1; flex-wrap: wrap; gap: 4px 16px; padding: 6px 0; }
+.rr-stat { gap: 5px; white-space: nowrap; }
+.rr-stat small { font-size: 11.5px; color: var(--ink-dim); }
+.rr-stat b { font-size: 12px; }
+.rr-stat .is-ok { color: var(--ok); }
+.rr-stat .is-danger, #rrAdvRisk.rr-alert { color: var(--danger); }
+.rr-stat .is-halo { color: var(--halo); }
+.rr-stat .is-amber { color: var(--amber); }
+.rr-adv-ready { border-left: 1px solid var(--line-hi); padding-left: 12px; }
+#rrAdvBody { padding: 0 12px 9px; }
+#rrAdvList { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+#rrAdvList .adv-card { gap: 3px; padding: 6px 9px; }
+#rrAdvList .adv-rank-pill { padding: 1px 5px; font-size: 11px; white-space: nowrap; }
+#rrAdvList .adv-conf { font-size: 11.5px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#rrAdvList .adv-title { font-size: 12px; line-height: 1.55; }
+#rrAdvList .adv-reason { display: none; }
+#rrAdvRisk { gap: 7px; color: var(--amber); font-size: 11.5px; line-height: 1.5; }
+#rrAdvList:not([hidden]) + #rrAdvRisk { margin-top: 6px; }
+#rrAdvRisk span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#rrAdvRisk b { font-size: 11px; }
+@media (max-width: 1180px) {
+  #rrAdvMetrics { gap: 4px 10px; }
+  .rr-adv-head, #rrAdvToggle { gap: 8px; }
+  .rr-stat:nth-child(4):not(.rr-adv-ready) { display: none; }
+}
+@media (max-width: 1030px) {
+  .rr-stat:nth-child(3):not(.rr-adv-ready) { display: none; }
+  .rr-adv-head { padding: 0 8px; }
+  #rrAdvBody { padding-inline: 8px; }
+}
+@media (max-width: 650px) {
+  #rrAdvEmpty { font-size: 11px; }
+  #rrAdvRound, .rr-adv-ready, #rrAdvToggle .rr-title i { display: none; }
+  #rrAdvMetrics { gap: 4px 6px; }
+  .rr-stat { gap: 3px; }
+  #rrAdvList { grid-template-columns: 1fr; gap: 3px; }
+  #rrAdvList .adv-card { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px; padding: 3px 6px; }
+  #rrAdvList .adv-card-top { min-width: 0; }
+  #rrAdvList .adv-title { font-size: 11.5px; }
+}
+@media (max-height: 720px) {
+  #rrAdvRisk { display: none; }
+  .rr-adv-head { min-height: 33px; }
+  #rrAdvBody { padding-bottom: 5px; }
+  #rrAdvList .adv-card { padding: 4px 7px; }
+}
+
+.rr-bar, #rrToggle, .rr-title, .rr-flow, .rr-chip, .rr-caption, .rr-history { display: flex; align-items: center; min-width: 0; }
+.rr-bar { gap: 10px; padding: 0 12px; min-height: 42px; }
+#rrToggle { flex: 1; gap: 12px; align-self: stretch; color: var(--ink-sub); font-size: 12px; text-align: left; }
+.rr-title { color: var(--ink); font-size: 13px; font-weight: 700; gap: 7px; flex: none; }
+.rr-title i { color: var(--accent); }
+.rr-round { color: var(--ink-dim); white-space: nowrap; flex: none; }
+.rr-flow { gap: 8px; flex: 1; overflow: hidden; }
+.rr-flow small { font-size: 11px; color: var(--ink-dim); flex: none; }
+.rr-chip { gap: 6px; font-size: 12px; }
+.rr-chip > span, .rr-why, .rr-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.rr-chip b { font-weight: 600; color: var(--ink-dim); flex: none; }
+.rr-chip strong { flex: none; }
+.rr-picked, .rr-picked b { color: var(--ok); }
+.rr-was, .rr-was b { color: var(--amber); }
+.rr-next { border-left: 1px solid var(--line-hi); padding-left: 10px; margin-left: 4px; color: var(--ink-dim); }
+.rr-was { flex: none; }
+.rr-flow i { flex: none; color: var(--ink-sub); font-style: normal; }
+.rr-caret { margin-left: auto; color: var(--ink-dim); font-size: 17px; line-height: 1; }
+#rrToggle[aria-expanded=true] .rr-caret { transform: rotate(180deg); }
+#rrShortcut { font-size: 11px; color: var(--ink-sub); border: 1px solid var(--line-hi); white-space: nowrap; background: var(--well); border-radius: 6px; padding: 4px 8px; }
+#rrShortcut:hover, #rrToggle:hover .rr-title { color: var(--accent); }
+#rrDetails { border-top: 1px solid var(--line); padding: 9px 13px; }
+.rr-caption { gap: 10px; justify-content: space-between; color: var(--ink-sub); font-size: 12px; margin-bottom: 8px; }
+.rr-caption b { font-weight: 600; }
+#rrCount { flex: none; color: var(--ink-dim); }
+.rr-scroll { overflow: auto; max-height: clamp(82px, calc(24vh - 63px), 207px); border: 1px solid var(--line); border-radius: 7px; background: var(--well); }
+.rr-table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; font-size: 12px; color: var(--ink-sub); text-align: left; }
+.rr-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); color: var(--ink-dim); font-weight: 500; font-size: 11px; }
+.rr-table td, .rr-table th { padding: 6px 10px; line-height: 1.4; }
+.rr-table tr:not(:last-child) td { border-bottom: 1px solid var(--line); }
+.rr-table th:first-child { width: 55px; }
+.rr-table th:nth-child(3) { width: 100px; }
+.rr-table th:last-child { width: 32%; }
+.rr-n { color: var(--ink-dim); }
+.rr-prob { position: relative; }
+.rr-prob i { position: absolute; height: 2px; left: 0; bottom: 0; background: currentColor; opacity: .6; }
+.rr-selected { background: var(--ok-soft); color: var(--ok); font-weight: 650; }
+.rr-selected .rr-n { color: var(--ok); }
+.rr-blocked, .rr-excluded { color: var(--ink-dim); }
+.rr-deferred { color: var(--amber); }
+.rr-history { overflow-x: auto; scrollbar-width: thin; gap: 8px; white-space: nowrap; font-size: 11.5px; color: var(--ink-sub); margin-top: 7px; }
+.rr-history b { position: sticky; left: 0; background: var(--surface); padding-right: 5px; color: var(--ink-dim); }
+.rr-history span + span::before { content: "→"; margin-right: 8px; color: var(--ink-dim); }
+.rr-history span:last-child { color: var(--ok); }
+.rr-note { margin-top: 5px; font-size: 11px; color: var(--ink-dim); }
+@media (max-width: 1200px) {
+  .rr-next { display: none; }
+}
+@media (max-width: 1000px) {
+  .rr-round, .rr-flow small { display: none; }
+  .rr-title { font-size: 12px; }
+  #rrToggle, .rr-bar { gap: 7px; }
+  .rr-bar { padding: 0 8px; }
+}
+@media (max-width: 620px) {
+  .rr-title i, .rr-note { display: none; }
+  .rr-bar { min-height: 36px; }
+  .rr-chip { gap: 4px; font-size: 11px; }
+  .rr-flow { gap: 4px; }
+  .rr-was span, .rr-was b { display: none; }
+  .rr-picked b { display: none; }
+  #rrDetails { padding: 6px; }
+  .rr-scroll { max-height: clamp(78px, 12vh, 125px); }
+  .rr-table { font-size: 11px; }
+  .rr-table th:first-child { width: 35px; }
+  .rr-table th:nth-child(3) { width: 60px; }
+  .rr-table td, .rr-table th { padding: 4px; }
+  .rr-name, .rr-why { white-space: normal; overflow-wrap: anywhere; }
+  .rr-caption { font-size: 11px; }
+  #reviewConsole:has(#rrToggle[aria-expanded=true]) #rrAdvRisk { display: none; }
+}
+@media (max-height: 792px) {
+  .rr-note { display: none; }
+  #rrDetails { padding-block: 5px; }
+  .rr-history { margin-top: 5px; }
+  .rr-table td, .rr-table th { padding-block: 3px; }
+  .rr-caption { margin-bottom: 4px; }
+  .rr-bar { min-height: 34px; }
+}
+@media (max-height: 660px), (max-width: 620px) and (max-height: 880px) {
+  .rr-history { display: none; }
+  #rrDetails { padding: 4px 7px; }
+}
+@media (max-width: 390px) {
+  #rrKinds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

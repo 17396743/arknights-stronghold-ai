@@ -44,6 +44,8 @@ def test_version_and_instructions():
     doc = {"models": {"unified_metav3": {"name": "MetaV3", "adapter": "alphaark"}}}
     text = bundle.guide(VERSION, doc)
     assert "1 个模型包、2 个可选配置" in text and "无需联网" in text and "离线自检.bat" in text
+    for term in ("雷电 9 / 14", "缪尔赛思买后即卖", "准备前复核", "决策顺序", "关闭自动连打"):
+        assert term in text
 
 
 def test_refuse_untrusted_inputs_before_model_loading(tmp_path):

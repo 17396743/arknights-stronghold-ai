@@ -35,8 +35,11 @@ def partial(demo, monkeypatch):
 
 
 @pytest.mark.parametrize("ending", ["economy", "budget"])
-def test_one_held_cell_does_not_discard_unrelated_model_move(demo, monkeypatch, ending):
+@pytest.mark.parametrize("review", [False, True])
+def test_one_held_cell_does_not_discard_unrelated_model_move(demo, monkeypatch, ending, review):
     t, seat, dep = partial(demo, monkeypatch)
+    t.owner._write_manual_control({**t.owner.read_manual_control(), "ready_review_enabled": review,
+                                   "ready_review_pct": 60})
     if ending == "budget":
         import time
         from agent.coop_support import CoopPrepBudget, coop_turn_prep_limit_sec
@@ -45,9 +48,10 @@ def test_one_held_cell_does_not_discard_unrelated_model_move(demo, monkeypatch, 
     t.brain.fielded.add(old)
     t._rejected_equips.add((0, old))
     step(t)
-    assert not t.ended
+    assert t.ended is (not review)
     assert t.brain.fielded == {new} and t._rejected_equips == {(0, new)}
-    step(t)
+    if review:
+        step(t)
     t.brain.layout.assert_called_once()
     dep.visual_blocks.assert_called_once()
     dep.place.assert_called_once_with(None, "霜叶", (4, 2), "right", source=(4, 3))

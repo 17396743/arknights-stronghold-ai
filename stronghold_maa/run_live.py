@@ -4,7 +4,7 @@ StrongholdMAA V7 (2.8.01) 一键直连实机启动器（run_live.py）
 ===============================================================================
 无需手动折腾 MFAAvalonia，直接使用 MaaFramework 原生 Python API 直连游戏：
   - 自动探测本机正在运行的《明日方舟》PC 官服桌面端（Win32 FramePool + Seize）
-    以及 MuMu 12、雷电 9（增强截图 + 分段触控）和通用 ADB 模拟器；
+    以及 MuMu 12、雷电 9 / 14（增强截图 + 分段触控）和通用 ADB 模拟器；
   - 支持本地 V7 / V8 逐格选位 ONNX 模型，兼容 V6 阵型模型
   - 独立 ONNX 默认按模型决策，使用 --decision-mode assisted 可启用规则辅助
   - 两种模式均保留交易确认、触控校验和人工接管。转型接力固定使用规则辅助。
@@ -35,7 +35,7 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from agent import generic_adb, ldplayer9
+from agent import generic_adb, ldplayer9, ldplayer14
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
@@ -130,7 +130,7 @@ def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any
         adb_devices = list(Toolkit.find_adb_devices() or [])
     except Exception:
         pass
-    return windows, adb_devices
+    return windows, ldplayer14.supplement(adb_devices)
 
 
 def _is_mumu_adb_target(target_obj: Any) -> bool:
@@ -267,7 +267,7 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
             print(f"❌ {error}", flush=True)
             return "", None, 2
         if len(matches) != 1:
-            print("❌ 检测到多个雷电 9 实例，请在设备连接中点选实例，或通过 --adb-address 指定以下序列号之一。")
+            print("❌ 检测到多个雷电实例，请在设备连接中点选实例，或通过 --adb-address 指定以下序列号之一。")
             for device in matches:
                 print(f"  {device.address} · {device.name}", flush=True)
             return "", None, 2
@@ -343,7 +343,7 @@ def _register_local_resource(core: StrongholdAgentController):
     @res.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):
         def analyze(self, context, argv):
-            hit, detail = core.check_manual_control(argv.image)
+            hit, detail = core.check_manual_control(argv.image, context)
             if not hit:
                 return None
             return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
@@ -410,10 +410,16 @@ def _register_local_resource(core: StrongholdAgentController):
     class MatchFlowAction(CustomAction):
         def run(self, context, argv):
             ctrl = context.tasker.controller
-            ok = run_custom_action_safely(
-                "Stronghold_MatchFlow",
-                lambda: core.execute_match_flow(context, ctrl, argv.custom_action_param, box=tuple(argv.box)),
-            )
+
+            def execute_flow():
+                outcome = core.execute_match_flow(context, ctrl, argv.custom_action_param, box=tuple(argv.box))
+                if core.match_loop_id and outcome.get("reason") in ("report_kept", "next_match_disabled"):
+                    # 只在本局记账完成（或已复核返回大厅）后切断循环。暂停、空帧仍由框架重试。
+                    if not context.override_next(argv.node_name, []):
+                        core.loop_stop_requested = True
+                        context.tasker.post_stop()  # 回调中不能同步等待自己退出
+
+            ok = run_custom_action_safely("Stronghold_MatchFlow", execute_flow)
             return CustomAction.RunResult(success=ok)
 
     @res.custom_recognition("Stronghold_CheckRestPhase")
@@ -657,6 +663,8 @@ def run_task(
         raise ValueError("此便携版本仅支持 AlphaArk 模式")
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
+    if mode == "auto":
+        core.match_loop_id = os.environ.get("STRONGHOLD_MATCH_LOOP", "")
     core._perception_mode = eff_perception_mode
     core.set_play_mode(eff_play_mode)
     if brain_mode in ("astra", "nana"):
@@ -833,12 +841,21 @@ def run_task(
         at_opening = not auto_next and _at_opening_screen(tasker)
         if not auto_next:
             print("[单局] " + ("从开局界面启动" if at_opening else "接管当前对局") + "，结算后保留报告", flush=True)
+        # 工作台可在结算前改回连打，保留所有已校验的连打节点，是否点击由实时设置决定。
         override = _build_auto_override(
-            auto_next,
+            bool(core.match_loop_id) or auto_next,
             common_param,
             at_opening=at_opening,
             play_mode=eff_play_mode,
         )
+        if core.match_loop_id:
+            core.single_opening = at_opening
+            if eff_play_mode == PLAY_MODE_SOLO:
+                core._solo_report_enabled = not auto_next
+                override["Stronghold_SettlementReport"] = {
+                    "enabled": not auto_next, "next": ["Stronghold_AutoPlay"],
+                    "custom_action_param": {"step": "settlement", "report_only": True},
+                }
 
     packet_bridge = None
     if use_hybrid_packet_auto:
@@ -891,7 +908,7 @@ def run_task(
             core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
         job.wait()
-        if not job.succeeded:
+        if not job.succeeded and not getattr(core, "loop_stop_requested", False):
             print("❌ 实机任务未正常完成，请查看框架日志。", flush=True)
             return 6
         print("\n✅ 任务执行结束！")
@@ -1104,9 +1121,9 @@ def main() -> int:
         help="抓包数据源 URI（如 auto / replay://path.jsonl / pcap://path.pcapng / udp://127.0.0.1:19850 / ws://... / passive://...）",
     )
     parser.add_argument("--device", choices=["auto", "win32", "adb", "ldplayer9", "adb-generic", "adb-native"], default="auto", help="设备类型")
-    parser.add_argument("--adb-address", default="", help="雷电 9 的 emulator-序列号，或原生 / 通用 ADB 的本机端口、地址、序列号")
+    parser.add_argument("--adb-address", default="", help="雷电 9 / 14 的 emulator-序列号，或原生 / 通用 ADB 的本机端口、地址、序列号")
     parser.add_argument("--ld-touch", choices=ldplayer9.TOUCH_MODES, default="auto",
-                        help="雷电 9 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
+                        help="雷电 9 / 14 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
@@ -1182,7 +1199,7 @@ def main() -> int:
         except ValueError as exc:
             parser.error(str(exc))
         if args.device == "ldplayer9" and not args.adb_address.startswith("emulator-"):
-            parser.error("雷电 9 请使用扫描列表中的 emulator-序列号，端口连接请改用 --device adb-generic")
+            parser.error("雷电通道请使用扫描列表中的 emulator-序列号，端口连接请改用 --device adb-generic")
 
     raw_avoid = (args.avoid_covenants or "").strip()
     if raw_avoid.lower() in ("", "none", "off", "false"):

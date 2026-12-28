@@ -1120,7 +1120,6 @@ def _r3_purchase(game, *, kind="operator", name="折桠", slot=3, money=5, price
     v.purchase_card_vacated = Mock(side_effect=lambda before, after, c: after is bought)
     v.has_detail_panel = Mock(side_effect=lambda frame: frame is selected)
     v.is_no_funds_toast = Mock(return_value=False)
-    v.is_bench_full_toast = Mock(return_value=False)
     v.read_money = Mock(side_effect=lambda ctx, frame, **kw: money - price if frame is bought else money)
     v.detect_occupied_bench_slots.side_effect = lambda frame, **kw: [9] if frame is bought else []
     ctrl._scan_equip_slots_safe = Mock(side_effect=lambda frame, **kw: [4] if frame is bought else [])
@@ -1128,6 +1127,34 @@ def _r3_purchase(game, *, kind="operator", name="折桠", slot=3, money=5, price
     purchase = _ShopPurchase(ctrl, object(), actor, lambda: fake.post_screencap().wait().get(),
                              st, card, normal, price, set(), [])
     return purchase, normal, selected, bought
+
+
+@pytest.mark.parametrize("before,after,expected", [
+    (range(10), range(10), True),
+    (range(9), range(9), False),
+    (range(10), range(9), False),
+    (range(9), range(10), False),
+    ([*range(9), 10], [*range(9), 10], False),
+])
+def test_purchase_full_requires_same_ten_bench_slots_on_both_sides(game, before, after, expected):
+    ctrl, _, fake = game
+    purchase, normal, _, _ = _r3_purchase(game)
+    purchase.before_slots = frozenset(before)
+    ctrl.vision.detect_occupied_bench_slots.side_effect = lambda *_a, **_kw: list(after)
+    ctrl.vision.purchase_card_unbuyable = Mock(return_value=False)
+    purchase._select_and_confirm = Mock()
+    purchase.capture = lambda: normal
+    # 本测试只检查未扣款回执。即使前后两次快照不同，也不能据此腾位。
+    purchase.actor._sleep = Mock()
+    if set(before) != set(after):
+        from agent.main import _AutoInputStopped
+        with pytest.raises(_AutoInputStopped, match="取消记账"):
+            purchase.run()
+    else:
+        receipt = purchase.run()
+        assert not receipt.confirmed and receipt.debit is False
+        assert receipt.full is expected
+    assert not fake.swipes
 
 
 @pytest.mark.parametrize("next_step", [False, True])
@@ -1778,7 +1805,7 @@ def test_single_match_recognizes_solo_button_by_ocr():
     tasker = Mock()
     tasker.controller.post_screencap.return_value.wait.return_value.get.return_value = np.zeros((720, 1280, 3))
     tasker.resource.get_node_data.return_value = {
-        "recognition": {"type": "OCR", "param": {"expected": ["^独立模拟$"], "roi": [1080, 631, 186, 75]}}
+        "recognition": {"type": "OCR", "param": {"expected": ["^独立模拟$"], "roi": [1096, 631, 170, 75]}}
     }
     tasker.post_recognition.return_value.wait.return_value.get.return_value.nodes = [Mock()]
     assert run_live._at_opening_screen(tasker)
@@ -1807,6 +1834,25 @@ def test_auto_next_ignores_old_quick_box_and_clears_stale_round_once(game, step)
     assert ctrl._last_turn_round == 0 and not ctrl.match_map_id and not ctrl.match_banned_core
     assert not ctrl.live_bench_slots and brain._last_synced_round == 1
     assert ctrl._matches_finished == 0
+
+
+def test_ld14_solo_lobby_excludes_arrow_in_both_ocr_passes(game):
+    ctrl, _, fake = game
+    path = Path(__file__).resolve().parents[1] / "resource/base/pipeline/stronghold.json"
+    node = json.loads(path.read_text(encoding="utf-8-sig"))["Stronghold_FlowEnterSoloSim"]
+    assert node["expected"] == "^独立模拟$"
+    assert node["roi"] == [1096, 631, 170, 75]
+    seen = []
+
+    def ocr(image, rect):
+        seen.append(list(rect.to_roi()))
+        text = "←独立模拟" if rect.x <= 1080 else "独立模拟"
+        return [OcrBox(text, 1104, 650, 136, 36)]
+
+    ctrl.vision._custom_ocr_fn = ocr
+    result = ctrl.execute_match_flow(None, fake, {**CFG, "step": "enter_solo", "auto_next": True})
+    assert result["clicked"] and fake.clicks == [(1172, 668)]
+    assert node["roi"] in seen
 
 
 def test_solo_button_ocr_accepts_only_adjacent_exact_fragments(game):
@@ -2173,6 +2219,54 @@ def test_bench_ghost_slot_pruned_when_detail_panel_does_not_open(game):
     assert 0 not in ctrl.live_bench_meta
     assert 0 not in ctrl._last_detected_bench_occ
     assert dragged_slots == [9]
+
+
+def test_pv_notice_checked_only_after_daily_popups():
+    pipe = json.loads((Path(__file__).resolve().parents[1] / "resource/base/pipeline/stronghold.json").read_text("utf-8-sig"))
+    name = "Stronghold_FlowClaimedPvNotice"
+    assert name not in pipe["Stronghold_AutoPlay"]["next"]
+    for step in ("DataSync", "DailySupply", "DailyCheckIn", "ArkNotice"):
+        assert pipe["Stronghold_Flow" + step]["next"] == [name, "Stronghold_AutoPlay"]
+    assert pipe[name]["next"] == ["Stronghold_AutoPlay"]
+    assert pipe[name]["expected"] == "全平台PV播放量"
+    assert pipe[name]["custom_action_param"]["step"] == "claimed_pv_notice"
+
+
+@pytest.mark.parametrize("width", [1280, 1920])
+@pytest.mark.parametrize("fault", ["", "paused", "missing_x", "other_page", "unclaimed", "same_column", "weak", "ocr_failure"])
+def test_pv_notice_requires_fresh_page_both_claims_and_close_icon(game, width, fault):
+    import cv2
+
+    ctrl, _, fake = game
+    img = np.full((720, 1280, 3), 220, dtype=np.uint8)
+    if fault != "missing_x":
+        cv2.circle(img, (1230, 66), 28, (89, 89, 89), -1)
+        for y in (56, 76):
+            cv2.line(img, (1220, y), (1240, 132 - y), (192, 192, 192), 4)
+    fake.image = cv2.resize(img, (width, width * 9 // 16))
+    scale = width / 1280
+
+    def ocr(image, rect):
+        def box(text, x, y, score=1.0):
+            return OcrBox(text, round(x * scale), round(y * scale), round(80 * scale), round(25 * scale), score)
+
+        if fault == "ocr_failure":
+            raise ValueError("no OCR")
+        if rect.y < 540 * scale:
+            return [box("活动公告" if fault == "other_page" else "全平台PV播放量达到特定值即可解锁对应奖励", 85, 544)]
+        return [
+            box("已领取", 613, 585),
+            box("领取" if fault == "unclaimed" else "已领取", 620 if fault == "same_column" else 934,
+                585, 0.81 if fault == "weak" else 1.0),
+        ]
+
+    ctrl.vision._custom_ocr_fn = ocr
+    if fault == "paused":
+        ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": True})
+    cfg = {"step": "claimed_pv_notice"}
+    result = ctrl.execute_match_flow(None, fake, cfg, box=(611, 585, 83, 33))
+    assert result["clicked"] == (not fault)
+    assert fake.clicks == ([] if fault else [(round(1230 * scale), round(66 * scale))])
 
 
 def test_data_sync_popup_clicks_checkmark_not_ocr_text_box(game):

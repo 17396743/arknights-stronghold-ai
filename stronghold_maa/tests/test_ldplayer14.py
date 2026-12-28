@@ -1,0 +1,210 @@
+"""雷电 14 本机实例补全、冲突处理与工作台路由。全程不连接真实设备。"""
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from maa.controller import MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Shot
+from maa.toolkit import AdbDevice, Toolkit
+
+import run_live
+from agent import generic_adb, ldplayer9, ldplayer14
+from web_ui import StrongholdWebController
+
+LIST2 = "0,自定义,中文名,333,444,1,59140,61532,1920,1080,280\n"
+LISTEN = " TCP    0.0.0.0:5555   0.0.0.0:0   LISTENING   61532\n"
+
+
+@pytest.fixture
+def local(monkeypatch, tmp_path):
+    root = tmp_path / "雷电 14"
+    root.mkdir()
+    (root / "ldopengl64.dll").touch()
+    mock = SimpleNamespace(root=root, rows=LIST2, ports=LISTEN, devices="emulator-5554\tdevice\n")
+    monkeypatch.setattr(ldplayer14, "_install_dir", lambda: root)
+    monkeypatch.setattr(ldplayer14, "_output", lambda exe, *args: {
+        ("ldconsole.exe", "list2"): mock.rows,
+        ("netstat.exe", "-ano", "-p", "TCP"): mock.ports,
+    }[(exe.name, *args)])
+
+    def adb(binary, *args):
+        assert Path(binary) == root / "adb.exe"
+        assert args == ("devices",)  # 不允许主动连接、重启 ADB 或发送任何输入
+        return mock.devices
+
+    monkeypatch.setattr(generic_adb, "_adb_command", adb)
+    monkeypatch.setattr(Toolkit, "find_adb_devices", lambda: [])
+    monkeypatch.setattr(Toolkit, "find_desktop_windows", lambda: [])
+    monkeypatch.delenv("STRONGHOLD_TEST_NO_DEVICES", raising=False)
+    return mock
+
+
+def test_offline_guard_before_registry_or_subprocess(monkeypatch):
+    monkeypatch.setenv("STRONGHOLD_TEST_NO_DEVICES", "1")
+    probe = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ldplayer14, "_install_dir", probe)
+    existing = [object()]
+    assert ldplayer14.supplement(existing) is existing
+    assert run_live._discover_targets(init_toolkit=False) == ([], [])
+    probe.assert_not_called()
+
+
+@pytest.mark.parametrize("encoding", ["gb18030", "utf-8-sig"])
+def test_cli_decodes_title_and_uses_vm_pid(monkeypatch, encoding):
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: SimpleNamespace(
+        returncode=0, stdout=LIST2.encode(encoding)))
+    output = ldplayer14._output(Path("ldconsole.exe"), "list2")
+    assert ldplayer14._instances(output) == {0: (61532, "自定义,中文名")}
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError(), subprocess.TimeoutExpired("list2", 4)])
+def test_broken_cli_is_nonfatal(monkeypatch, exc):
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=exc))
+    assert ldplayer14._output(Path("ldconsole.exe"), "list2") == ""
+
+
+def test_empty_toolkit_auto_and_explicit_web_path(local, monkeypatch, tmp_path):
+    wins, devices = run_live._discover_targets(init_toolkit=False)
+    assert not wins and len(devices) == 1
+    target = devices[0]
+    assert target.config["extras"]["ld"] == {
+        "index": 0, "enable": True, "pid": 61532, "path": str(local.root)}
+    assert target.adb_path == local.root / "adb.exe"
+    assert target.screencap_methods & Shot.EmulatorExtras
+    assert target.input_methods & Input.MinitouchAndAdbKey and target.input_methods & Input.Maatouch
+    assert ldplayer9.scan(devices) == (devices, "")
+    connect = Mock(return_value=object())
+    monkeypatch.setattr(ldplayer9, "connect", connect)
+    for channel, address, touch in [("auto", "", "auto"), ("ldplayer9", "emulator-5554", "maatouch")]:
+        assert run_live._connect_target(channel, wins, devices, address, touch) == (
+            "ldplayer9", connect.return_value, 0)
+        connect.assert_called_with(target, touch)
+    web = StrongholdWebController(root_dir=tmp_path)
+    assert web.discover_devices(ldplayer9=True)["adb"] == [
+        {"kind": "adb", "name": "雷电 14 #0 · 自定义,中文名", "detail": "emulator-5554", "ldVersion": 14}]
+
+
+def test_multiple_instances_filter_and_require_explicit_choice(local, monkeypatch):
+    local.rows += "2,小号,111,222,1,6999,7000,1280,720,200\n"
+    local.ports += " TCP 127.0.0.1:5559 0.0.0.0:0 LISTENING 7000\n"
+    local.devices += "emulator-5558 device\n"
+    devices = ldplayer14.supplement([])
+    assert [d.address for d in devices] == ["emulator-5554", "emulator-5558"]
+    connect = Mock()
+    monkeypatch.setattr(ldplayer9, "connect", connect)
+    assert run_live._connect_target("ldplayer9", [], devices) == ("", None, 2)
+    connect.assert_not_called()
+    assert ldplayer9.scan(devices, "emulator-5558") == ([devices[1]], "")
+    assert devices[1].config["extras"]["ld"]["pid"] == 7000
+    local.devices = "emulator-5554 device\n"
+    assert not ldplayer9.scan(devices, "emulator-5558")[0]
+
+
+@pytest.mark.parametrize("rows", [
+    "", "0,broken", LIST2.replace(",1,59140", ",0,59140"),
+    LIST2.replace("61532", "-1"), LIST2.replace("0,自定义", "-1,自定义"),
+    LIST2 + LIST2.replace("61532", "8888"),
+])
+def test_skip_stopped_invalid_or_conflicting_instance(local, rows):
+    local.rows = rows
+    assert not ldplayer14.supplement([])
+
+
+@pytest.mark.parametrize("ports", [
+    "", LISTEN.replace("61532", "59140"), LISTEN.replace("5555", "5556"),
+    LISTEN.replace("0.0.0.0:5555", "192.168.1.10:5555"),
+    LISTEN + LISTEN.replace("61532", "1234"), LISTEN.replace("LISTENING", "ESTABLISHED"),
+])
+def test_port_number_alone_is_not_instance_identity(local, ports):
+    local.ports = ports
+    assert not ldplayer14.supplement([])
+
+
+@pytest.mark.parametrize("status", ["", "emulator-5554 offline", "emulator-5554 unauthorized",
+                                    "127.0.0.1:5555 device", "emulator-5556 device"])
+def test_never_guess_a_different_adb_device(local, status):
+    local.devices = status
+    assert not ldplayer14.supplement([])
+
+
+def test_upgrade_plain_device_once_preserving_other_emulators(local):
+    plain = SimpleNamespace(address="emulator-5554", config={})
+    other = SimpleNamespace(address="127.0.0.1:16384", config={"extras": {"mumu": {"enable": True}}})
+    devices = ldplayer14.supplement([other, plain, plain])
+    assert len(devices) == 2 and devices[0] is other and ldplayer9.version(devices[1]) == 14
+    assert ldplayer14.supplement(devices) == devices
+    other.address = plain.address
+    assert ldplayer14.supplement([other]) == [other]
+
+
+def test_missing_native_library_keeps_lossless_adb_and_fine_touch(local):
+    (local.root / "ldopengl64.dll").unlink()
+    device, = ldplayer14.supplement([])
+    assert not device.screencap_methods & Shot.EmulatorExtras
+    assert device.screencap_methods & Shot.Encode
+    assert device.input_methods & Input.MinitouchAndAdbKey
+
+
+def test_no_registration_or_failed_toolkit_is_nonfatal(local, monkeypatch):
+    existing = [object()]
+    with monkeypatch.context() as missing:
+        missing.setattr(ldplayer14, "_install_dir", lambda: None)
+        assert ldplayer14.supplement(existing) == existing
+    monkeypatch.setattr(Toolkit, "find_adb_devices", Mock(side_effect=RuntimeError))
+    _, devices = run_live._discover_targets(init_toolkit=False)
+    assert [d.address for d in devices] == ["emulator-5554"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 注册表")
+@pytest.mark.parametrize("admin", [True, False])
+def test_registry_fallback_does_not_trust_user_command_when_elevated(tmp_path, monkeypatch, admin):
+    import ctypes
+    import winreg
+    from contextlib import nullcontext
+
+    root = tmp_path / "Custom 14"
+    root.mkdir()
+    for name in ("ldconsole.exe", "dnplayer.exe", "adb.exe"):
+        (root / name).touch()
+
+    def fake_open(hive, path, reserved, access):
+        assert path == r"SOFTWARE\leidian\LDPlayer14"
+        if hive == winreg.HKEY_LOCAL_MACHINE:
+            raise FileNotFoundError
+        assert not admin and hive == winreg.HKEY_CURRENT_USER
+        return nullcontext(42)
+
+    monkeypatch.setattr(ctypes.windll.shell32, "IsUserAnAdmin", lambda: admin)
+    monkeypatch.setattr(winreg, "OpenKey", fake_open)
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (str(root), winreg.REG_SZ))
+    assert ldplayer14._install_dir() == (None if admin else root)
+
+
+@pytest.mark.parametrize("use_registry", [False, True])
+def test_toolkit_native_admin_scan_keeps_capabilities_and_labels_v14(local, monkeypatch, use_registry):
+    root = local.root if use_registry else Path("F:/leidian/LDPlayer14")
+    ld = {"enable": True, "index": 0, "path": root.as_posix(), "pid": 61532}
+    native = AdbDevice("雷电模拟器-LDPlayer", root / "adb.exe", "emulator-5554",
+                       Shot.EmulatorExtras, 2**64 - 9, {"extras": {"ld": ld}, "keep": 7})
+    monkeypatch.setattr(Toolkit, "find_adb_devices", lambda: [native])
+    if not use_registry:
+        monkeypatch.setattr(ldplayer14, "_install_dir", lambda: None)
+    _, devices = run_live._discover_targets(init_toolkit=False)
+    device, = devices
+    assert ldplayer9.version(device) == 14 and device.name == "雷电 14 #0 · 雷电模拟器"
+    assert device.config == {**native.config, "ldplayer_version": 14}
+    assert device.input_methods == native.input_methods and device.screencap_methods == native.screencap_methods
+    assert device.adb_path == native.adb_path
+    assert ldplayer14.supplement(devices) == devices
+    assert "ldplayer_version" not in native.config
+
+
+def test_native_v9_keeps_existing_name_and_channel(local):
+    ld = {"enable": True, "index": 1, "path": "F:/leidian/LDPlayer9", "pid": 7890}
+    old = AdbDevice("雷电 9", Path(ld["path"]) / "adb.exe", "emulator-5556",
+                    Shot.EmulatorExtras, 2**64 - 9, {"extras": {"ld": ld}})
+    nine, fourteen = ldplayer14.supplement([old])
+    assert nine is old and ldplayer9.version(nine) == 9
+    assert ldplayer9.version(fourteen) == 14

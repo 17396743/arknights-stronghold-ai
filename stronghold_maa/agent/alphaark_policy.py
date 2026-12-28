@@ -15,7 +15,7 @@ import time
 import unicodedata
 from typing import Any, Sequence
 
-from .alphaark_ready import ranked_probabilities
+from .alphaark_ready import REVIEW_ACTIONS, ranked_probabilities
 from .model_catalog import shared_data
 from .model_registry import (
     ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID,
@@ -492,6 +492,11 @@ def _extract_reward_coin(text_norm: str) -> int | None:
     return None
 
 
+def _bench_is_full(q, st) -> bool:
+    """购买和撤回都要占用整备格。画面明确满员时，不能把漏识的格子视为空位。"""
+    return len(q["bench"]) + len(q["unknown_bench"]) >= 10 or bool(getattr(st, "hand_full", False))
+
+
 class AlphaArkBrain(OnnxStrongholdBrain):
     """Inherit the public OCR ledger and control interface only."""
 
@@ -921,6 +926,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self._placed: tuple = ()
         self.last_seat: Seat | None = None
         self.advice_limits = None
+        self._decision_history = []
         self.last_layout: dict = {}
         if getattr(self, "_strategy_skill_blocked_round", None) != rnd:
             self._strategy_skill_blocked_round = None
@@ -951,7 +957,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.sync_live_state(st, map_id=owner.match_map_id)
         seat = self.observe(owner, st, locked)
         # Manual locks describe the supplied observations. This is advice only.
-        choice = self.decide(seat, st, auto_equip=owner.read_manual_control()["auto_equip"])
+        choice = self.decide(seat, st, auto_equip=owner.read_manual_control()["auto_equip"], preview=True)
         return dict(action=self.last_decision["rank"], desc=choice.label, engine=self.active_engine_name,
                     confidence=0, logit=round(self.last_decision["logit"], 4), is_v7=False,
                     native_action=choice.kind)
@@ -3014,7 +3020,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     return f"「{card.name}」在用户避开名单中"
                 if "bench" in locked:
                     return "整备区已锁定"
-                if kind == "buy" and (len(q["bench"]) + len(q["unknown_bench"]) >= 10 or bool(getattr(st, "hand_full", False))):
+                if kind == "buy" and _bench_is_full(q, st):
                     return "整备区已满（含召唤物占位），无法购买干员"
             if card.kind == "equipment":
                 if "equip_bag" in locked:
@@ -3055,14 +3061,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     return "禁止卖出场上最后一名已确认干员"
                 return Choice(kind, f"卖出{loc}「{p['name']}」", row)
             if kind == "bench" and on_board:
-                if len(q["bench"]) + len(q["unknown_bench"]) >= 10:
+                if _bench_is_full(q, st):
                     return "整备区没有空位"
                 return Choice(kind, f"撤回{loc}「{p['name']}」", row)
             if kind == "field" and not on_board:
                 if st.remaining_deploy == 0 or len(q["board"]) + len(seat.unknown_board) >= q["cap"]:
                     return "部署人数已满"
                 if check_only:
-                    return None  # Eligible without planning or changing layout memory.
+                    return Choice(kind, f"上场{loc}「{p['name']}」", row, slot=p["slot"])
                 plan = self.layout(seat, row["uid"])["plan"][0]
                 return Choice(kind, f"上场{loc}「{p['name']}」→ {plan['cell']} {plan['dir']}",
                               row, slot=p["slot"], placement=plan)
@@ -3147,27 +3153,63 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return limits[1:]
         return (), (), ()
 
-    def eligible_probabilities(self, ranked, seat, st, *, locked=(), blocked=(),
-                               auto_equip=True, rejected_equips=(), reasons=None):
-        """Return T=1 probabilities keyed by original rank, without running layout."""
+    def _inspect_ranking(self, ranked, seat, st, locked, blocked, auto_equip, rejected_equips):
+        """Read-only eligibility checks. Do not plan deployments or call the model again."""
+        checked = [choice for _, choice in self._ranked_candidates(
+            ranked, seat, st, locked, blocked, auto_equip, rejected_equips, check_only=True)]
         full = ranked_probabilities(ranked)
         if full is None:
-            return None
-        allowed = []
-        for i, choice in self._ranked_candidates(
-                ranked, seat, st, locked, blocked, auto_equip, rejected_equips, check_only=True):
-            if isinstance(choice, str):
-                if reasons is not None:
-                    reasons.append(f"{ranked[i]['kind']} {choice}")
-            else:
-                allowed.append(i)
-        # Re-center at the best *available* score. Dividing raw probabilities
-        # by their remaining mass can underflow when a held item dominates.
+            return checked, None
+        allowed = [i for i, choice in enumerate(checked) if not isinstance(choice, str)]
+        # Re-center after hard vetoes. User preferences affect replacements only,
+        # never the model's ranking, the eligibility denominator or normal actions.
         probs = full if len(allowed) == len(ranked) else ranked_probabilities([ranked[i] for i in allowed])
-        return dict(zip(allowed, probs or ()))
+        return checked, dict(zip(allowed, probs or ()))
+
+    def eligible_probabilities(self, ranked, seat, st, *, locked=(), blocked=(),
+                               auto_equip=True, rejected_equips=()):
+        return self._inspect_ranking(ranked, seat, st, locked, blocked, auto_equip, rejected_equips)[1]
+
+    def _decision_order(self, seat, ranked, checked, probs, first, selected, choice,
+                        threshold, allowed, status, preview):
+        """Describe the executor's own rank call; the advisor can see a different board."""
+        order = []
+        probs = probs or {}
+        for i, candidate in enumerate(checked):
+            raw = ranked[i]
+            kind = raw.get("kind", "")
+            reason = ""
+            if i == selected:
+                outcome, label = "selected", choice.label
+            elif isinstance(candidate, str):
+                outcome, reason = "blocked", candidate
+                # A rejected equipment slot may appear for a dozen different targets.
+                # Include their names without looking up an unconfirmed or missing UID.
+                pieces = [seat.pieces[raw[k]].get("name", "") for k in ("item", "uid", "source", "target")
+                          if isinstance(raw.get(k), int) and raw[k] in seat.pieces]
+                label = " → ".join(pieces)
+            else:
+                label = candidate.label
+                outcome = "available"
+                if status == "substituted" and i == first:
+                    outcome, reason = "deferred", "准备占比低于门槛"
+                elif status in ("substituted", "no_allowed") and i > first and kind not in allowed:
+                    outcome, reason = "excluded", "未勾选为替代动作"
+            order.append(dict(rank=i + 1, kind=kind, label=label, probability=probs.get(i),
+                              outcome=outcome, reason=reason))
+        step = int(seat.state.get("steps", 0)) + 1
+        history = getattr(self, "_decision_history", [])
+        if not preview:
+            item = dict(step=step, rank=selected + 1, kind=choice.kind, label=choice.label)
+            # Retries and re-observations can repeat the exact same choice.
+            if not history or history[-1] != item:
+                self._decision_history = history = [*history[-11:], item]
+        return dict(step=step, model_rank=first + 1, selected_rank=selected + 1,
+                    threshold=threshold, status=status, rows=order,
+                    history=[] if preview else list(history))
 
     def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=(),
-               ready_review_pct=0):
+               ready_review_pct=0, ready_review_actions=None, preview=False):
         rank_state = seat.state
         if self.variant == STABLE_ID and STABLE_NO_LINK:
             rank_state = {**seat.state, "no_link": True}
@@ -3180,51 +3222,59 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                                frozenset(rejected_equips))
                               if locked or blocked or rejected_equips else None)
         reasons = list(seat.notes)
-        selected = deferred_end = None
-        review = ""
-        probabilities = None
-        for i, choice in self._ranked_candidates(
-                result["ranked"], seat, st, locked, blocked, auto_equip, rejected_equips):
-            row = result["ranked"][i]
+        ranked = result["ranked"]
+        # Use the normal executor until the first legal selection. A sale or buy
+        # ranked ahead of End is not governed by the replacement checklist.
+        for first, choice in self._ranked_candidates(
+                ranked, seat, st, locked, blocked, auto_equip, rejected_equips):
             if isinstance(choice, str):
-                reasons.append(f"{row['kind']} {choice}")
+                reasons.append(f"{ranked[first]['kind']} {choice}")
                 continue
-            if (choice.kind == "end" and result["phase"] == "econ" and ready_review_pct
-                    and not getattr(st, "is_ready", False) and not getattr(st, "is_battle", False)):
-                # Defer only End. Every other candidate follows the exact same
-                # validation and ordering as the ordinary decision path above.
-                if deferred_end is not None:
-                    continue
-                probabilities = self.eligible_probabilities(
-                    result["ranked"], seat, st, locked=locked, blocked=blocked,
-                    auto_equip=auto_equip, rejected_equips=rejected_equips, reasons=reasons)
-                if probabilities and i in probabilities:
-                    review = f"结束采购 {probabilities[i]:.2%}（门槛 {ready_review_pct}%）"
-                    excluded = len(result["ranked"]) - len(probabilities)
+            checked, probabilities = self._inspect_ranking(
+                ranked, seat, st, locked, blocked, auto_equip, rejected_equips)
+            i = first
+            threshold = ready_review_pct if (not preview and result["phase"] == "econ"
+                and not getattr(st, "is_ready", False) and not getattr(st, "is_battle", False)) else 0
+            actions = REVIEW_ACTIONS if ready_review_actions is None else ready_review_actions
+            allowed = {kind for kind in REVIEW_ACTIONS if kind in actions}
+            status = "preview" if preview else "normal" if threshold else "off"
+            if choice.kind == "end" and threshold:
+                status = "unavailable"
+                if probabilities and first in probabilities:
+                    p = probabilities[first]
+                    review = f"结束采购 {p:.2%}（门槛 {threshold}%）"
+                    excluded = len(ranked) - len(probabilities)
                     if excluded:
                         review += f"，已排除 {excluded} 个不可执行候选"
-                    if probabilities[i] < ready_review_pct / 100:
-                        deferred_end = (i, choice)
-                        continue
-                    review += "，没有其他可执行动作，正常准备" if len(probabilities) == 1 else "，达到门槛"
-            selected = (i, choice)
-            break
-
-        if deferred_end is not None:
-            if selected is None:
-                selected = deferred_end
-                review += "，没有其他可执行动作，正常准备"
-            else:
-                rank, alternative = selected
-                review += f"，改选第 {rank + 1} 名（{probabilities[rank]:.2%}）{alternative.label}，执行后重新决策"
-        if selected is not None:
-            i, choice = selected
-            row = result["ranked"][i]
-            if review:
-                choice.ready_review = review
-                reasons.append("[准备复核] " + review)
+                        reasons.extend(f"{ranked[j]['kind']} {c}" for j, c in enumerate(checked)
+                                       if isinstance(c, str))
+                    if len(probabilities) == 1:
+                        status = "only_end"
+                        review += "，没有其他可执行动作，正常准备"
+                    elif p >= threshold / 100:
+                        status = "met"
+                        review += "，达到门槛"
+                    else:
+                        status = "no_allowed"
+                        for j in probabilities:
+                            if j <= first or ranked[j]["kind"] not in allowed:
+                                continue
+                            # Plan placement only for an actually selected field action.
+                            alternative = self._candidate(ranked[j], seat, st, set(locked), blocked,
+                                                          auto_equip, rejected_equips)
+                            if not isinstance(alternative, str):
+                                i, choice, status = j, alternative, "substituted"
+                                review += f"，改选第 {i + 1} 名（{probabilities[i]:.2%}）{choice.label}，执行后重新决策"
+                                break
+                        if status == "no_allowed":
+                            review += "，没有已勾选且可执行的替代动作，正常准备"
+                    choice.ready_review = review
+                    reasons.append("[准备复核] " + review)
+            row = ranked[i]
+            order = self._decision_order(seat, ranked, checked, probabilities, first, i, choice,
+                                         threshold, allowed, status, preview)
             self.last_decision = dict(
-                round=seat.state["round"], action=choice.kind, label=choice.label,
+                round=seat.state["round"], action=choice.kind, label=choice.label, order=order,
                 reason="AlphaArk 原版候选排序" + (" / " + " / ".join(dict.fromkeys(reasons)) if reasons else ""),
                 rank=i + 1, logit=float(row["logit"]), value=float(result["value"]),
                 phase=result["phase"], tokens=result["tokens"], engine=ID,

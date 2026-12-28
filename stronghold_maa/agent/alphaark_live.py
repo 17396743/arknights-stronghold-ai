@@ -1316,7 +1316,9 @@ class AlphaArkTurn:
             threshold = 0 if preview else live_ready_threshold(control)
             choice = brain.decide(seat, st, locked=decision_locks, blocked=decision_blocked,
                                   auto_equip=control["auto_equip"], rejected_equips=effective_rejected,
-                                  ready_review_pct=threshold)
+                                  ready_review_pct=threshold,
+                                  ready_review_actions=control.get("ready_review_actions"),
+                                  preview=preview)
         except AlphaArkOfferFull:
             if not full_offer or not o._is_force_continue():
                 raise
@@ -1461,6 +1463,9 @@ class AlphaArkTurn:
         self._resolved.clear()
         if not receipt.confirmed:
             blocked.add(ACT_BUY_START + slot)
+            if receipt.unbuyable:
+                # 当前卡位已屏蔽。由下一次推理选择其它候选，不因拒购卖牌。
+                return Step()
             if receipt.full:
                 if st.in_promo_pick:
                     raise AlphaArkError("晋升界面提示满员，未自动卖人")
@@ -1471,11 +1476,15 @@ class AlphaArkTurn:
         purchase.commit(receipt, self.brain)
         self._unreadable.clear()
         self.actions.append(choice.label)
+        cash = purchase.sell_muelsyse(receipt, self.brain, self.actions)
         if st.in_promo_pick:
             o._alpha_offer_sale_round = None
             self._promo_store("_alpha_promo_unverified").clear()
             self._promo_store("_alpha_promo_reviewed").clear()
             self._last_offer = self._shop_sig(st)
+        if cash is not None:
+            self._snapshot("AlphaArk · " + self.actions[-1])
+            return Step(money=cash)
         self._snapshot("AlphaArk 成交 · " + choice.label)
         return Step(bought_operator=purchase.operator, money=st.money-price if receipt.debit else None)
 
@@ -1704,9 +1713,15 @@ class AlphaArkTurn:
         checks = valid_frames = 0
         stale_count = None
         checked_neighbour = False
+        # A rejected frame breaks the pair. Give a board sale that starts a
+        # fresh pair at the limit its read-only grace, but never extend a
+        # continuously flickering board or retry the input.
+        resumed_sale = False
         while checks < 6 or (
-            checks < 8 and valid_frames <= 1
-            and (previous is not None or last_fail_reason.startswith("rem_deploy_mismatch"))
+            checks < 8 and (
+                (valid_frames <= 1 and (previous is not None or last_fail_reason.startswith("rem_deploy_mismatch")))
+                or (resumed_sale and last_fail_reason == "awaiting_second_stable_frame")
+            )
         ):
             checks += 1
             a._sleep(180)
@@ -1872,11 +1887,16 @@ class AlphaArkTurn:
                 need_below_verify = below_overlap
                 break
             if ok:
+                if checks == 6:
+                    resumed_sale = sale and src is not None and previous is None
                 valid_frames += 1
                 last_fail_reason = "awaiting_second_stable_frame"
             previous = obs_key if ok else None
         else:
-            _safe_print(f"  [离场核验未通过] 「{p['name']}」src={src} sale={sale} reason={last_fail_reason}")
+            _safe_print(
+                f"  [离场核验未通过] 「{p['name']}」src={src} sale={sale} reason={last_fail_reason}"
+                f" checks={checks} valid_frames={valid_frames}"
+            )
             raise AlphaArkError(f"「{p['name']}」离场结果无法确认，请手动核对，未重放操作")
         if need_below_verify and src is not None:
             pt_src = o.geo.board_cell_point(*src, a.w, a.h, shop_expanded=True)

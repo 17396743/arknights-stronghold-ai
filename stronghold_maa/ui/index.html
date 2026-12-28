@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/ui/console.css" />
   <link rel="stylesheet" href="/ui/exusiai.css" />
   <link rel="stylesheet" href="/ui/workbench.css" />
+  <link rel="stylesheet" href="/ui/ready-review.css" />
   <link rel="stylesheet" href="/ui/model_library.css" />
   <link rel="stylesheet" href="/ui/program_updates.css" />
 </head>
@@ -201,15 +202,20 @@
                 </div>
               </div>
             </details>
+            <label class="repeat-row" for="chkAutoSellMuelsyse" style="margin-block:10px 2px" title="仅卖出刚买入或免费领取的缪尔赛思。抓包确认郁金香是她的补位时也卖出。保留已有干员和合成的精锐。">
+              <span><i data-icon="shop"></i>缪尔赛思买后即卖</span>
+              <small id="muelsyseHint">含免费领取</small>
+              <input type="checkbox" role="switch" id="chkAutoSellMuelsyse" checked aria-label="缪尔赛思买后即卖" aria-describedby="muelsyseHint" onchange="updateManualSetting({auto_sell_muelsyse: this.checked})" />
+            </label>
           </div>
         </div>
         <div class="rail-section rail-bottom">
           <label class="repeat-row" for="chkAutoNext">
             <span><i data-icon="refresh"></i>自动连打</span>
             <small id="repeatHint" title="自动选策优先沿用上局实选。手选、锁定与联机自定义顺位优先。">优先沿用上局策略</small>
-            <input type="checkbox" role="switch" id="chkAutoNext" name="auto_next" data-field="auto_next" checked aria-label="自动连打" aria-describedby="repeatHint" onchange="syncControls()" />
+            <input type="checkbox" role="switch" id="chkAutoNext" name="auto_next" data-field="auto_next" checked aria-label="自动连打" aria-describedby="repeatHint" onchange="onAutoNextChange()" />
           </label>
-          <label class="repeat-row badge-farm-row" for="chkFarmBadges" title="开启时同时打开自动连打和识图选策。每局复查角标，彩标换下一项，金标和无标继续刷。">
+          <label class="repeat-row badge-farm-row" for="chkFarmBadges" title="开启时同时打开自动连打和识图选策，彩标跳过，金标继续。对局中可单独关闭，下一次选策生效。">
             <span><i data-icon="medal"></i>自动刷角标</span>
             <small id="badgeFarmHint">彩标跳过，金标继续</small>
             <input type="checkbox" role="switch" id="chkFarmBadges" name="farm_badges" data-field="farm_badges" aria-label="自动刷角标" aria-describedby="badgeFarmHint" onchange="onFarmBadgesChange()" />
@@ -239,6 +245,46 @@
           <div id="statusMetrics"></div>
         </section>
         <div id="previewSlot"></div>
+        <section id="reviewConsole" class="card rr-live" aria-label="实时战斗建议与决策顺序">
+          <div id="liveBattleAdvisor">
+            <div class="rr-adv-head">
+              <button id="rrAdvToggle" type="button" aria-expanded="true" title="收起或展开战斗建议">
+                <span class="rr-title"><i data-icon="radar"></i>战斗建议</span>
+                <span id="rrAdvRound"></span>
+                <span id="rrAdvMetrics"></span>
+                <span id="rrAdvEmpty">进入对局后显示预测和建议</span>
+                <span class="rr-caret" aria-hidden="true">⌄</span>
+              </button>
+              <button id="rrAdvFull" type="button" title="查看战斗预测、威胁与完整建议">详情 ›</button>
+            </div>
+            <div id="rrAdvBody" hidden>
+              <div id="rrAdvList" class="advisor-actions-grid" aria-label="当前排名前三的建议"></div>
+              <div id="rrAdvRisk" hidden></div>
+            </div>
+          </div>
+          <div id="decisionOrder" aria-label="实时决策顺序" hidden>
+            <div class="rr-bar">
+            <button id="rrToggle" type="button" aria-expanded="false" title="展开模型排序、筛选原因与回合记录">
+              <span class="rr-title"><i data-icon="sliders"></i>决策顺序</span>
+              <span id="rrRound" class="rr-round"></span>
+              <span id="rrFlow" class="rr-flow" aria-live="polite"></span>
+              <span class="rr-caret" aria-hidden="true">⌄</span>
+            </button>
+            <button id="rrShortcut" type="button" title="设置准备门槛与可放行动作">模型原序</button>
+          </div>
+          <div id="rrDetails" hidden>
+            <div class="rr-caption"><b id="rrOutcome"></b><span id="rrCount"></span></div>
+            <div class="rr-scroll" tabindex="0" role="region" aria-label="按模型原始排名排列的动作">
+              <table class="rr-table">
+                <thead><tr><th>排名</th><th>模型动作</th><th>可用占比</th><th>选择依据</th></tr></thead>
+                <tbody id="rrRows"></tbody>
+              </table>
+            </div>
+            <div id="rrHistory" class="rr-history"></div>
+            <div class="rr-note">排名保留被拦截的动作，占比只计算可执行候选。实际结果以日志回执为准。</div>
+          </div>
+          </div>
+        </section>
         <section id="consoleApp" class="card" aria-label="实时日志"></section>
         <div class="monitor-tools">
           <span id="manualBadge" class="dock-badge-txt" role="status">待命中</span>
@@ -690,7 +736,7 @@
             <option value="auto">自动（MuMu 优先增强）</option>
             <option value="adb">仅模拟器（MuMu 优先增强）</option>
             <option value="adb-native">原生 ADB（兼容模式）</option>
-            <option value="ldplayer9">雷电 9（增强截图）</option>
+            <option value="ldplayer9">雷电 9 / 14（增强截图）</option>
             <option value="adb-generic">通用 ADB（安卓模拟器）</option>
             <option value="win32">仅 PC 官服 Win32 窗口</option>
           </select>
@@ -702,7 +748,7 @@
           <div id="adbHelp">请在模拟器中开启本地 ADB 调试。多开时点选下方实例，或填写端口号。</div>
         </div>
         <div id="ldTouchField" class="field" hidden>
-          <label for="selLdTouch">雷电 9 触控方式</label>
+          <label for="selLdTouch">雷电触控方式</label>
           <select id="selLdTouch">
             <option value="auto">自动（优先 Minitouch）</option>
             <option value="minitouch">Minitouch</option>
@@ -725,24 +771,40 @@
       </div>
     </details>
 
-    <details class="rail-fold" open>
+    <details class="rail-fold" id="readyReviewPanel" open>
       <summary>
         <span>准备前复核</span>
-        <span class="fold-meta">AlphaArk / MetaV3<span class="fold-caret" aria-hidden="true">▾</span></span>
+        <span class="fold-meta"><span id="rrPreference">模型原序</span><span class="fold-caret" aria-hidden="true">▾</span></span>
       </summary>
-      <div class="rail-fold-body">
-        <div class="field settings-scale-row">
-          <label for="selReadyReviewPct">准备门槛</label>
-          <select id="selReadyReviewPct" class="sel-inline" onchange="updateManualSetting({ready_review_pct: Number(this.value)})">
-            <option value="0">关 · 沿用模型排序</option>
-            <option value="30">30%</option>
-            <option value="40">40%</option>
-            <option value="50">50%</option>
-            <option value="60" selected>60% · 默认</option>
-            <option value="70">70%</option>
-          </select>
-        </div>
-        <div class="context-note is-passive">只用可执行动作计算占比。模型要结束采购时，若占比低于门槛，就按排名执行下一个可用动作，包括买卖、刷新和撤回。每步重算，不限次数。达到门槛或没有其他可用动作时正常准备，联机到时自动开战。</div>
+      <div class="rail-fold-body rr-settings">
+        <label class="remember"><input type="checkbox" id="chkReadyReview" disabled />启用准备门槛</label>
+        <p class="rr-help" id="rrHelp">默认关闭，托管执行模型排在最前的可用动作。</p>
+        <fieldset id="rrOptions" disabled hidden>
+          <div class="rr-limit">
+            <label for="rrPct">准备占比低于</label>
+            <input type="range" id="rrSlider" aria-label="准备占比门槛" min="1" max="100" step="1" />
+            <span><input type="number" id="rrPct" min="1" max="100" step="1" inputmode="numeric" />%</span>
+          </div>
+          <div class="rr-actions-title">
+            <strong>可放行的动作</strong>
+            <button type="button" id="rrAll">全选</button>
+            <button type="button" id="rrSafe">不卖不撤</button>
+            <button type="button" id="rrNone">清空</button>
+          </div>
+          <div id="rrKinds" role="group" aria-label="低于门槛时可替代准备的动作">
+            <label><input type="checkbox" value="buy" />购买</label>
+            <label><input type="checkbox" value="refresh" />刷新</label>
+            <label><input type="checkbox" value="level" />升本</label>
+            <label><input type="checkbox" value="freeze" />冻结</label>
+            <label><input type="checkbox" value="field" />上场</label>
+            <label><input type="checkbox" value="equip" />穿装</label>
+            <label><input type="checkbox" value="link" />摆位关联</label>
+            <label><input type="checkbox" value="bench" />撤回</label>
+            <label><input type="checkbox" value="sell" />卖牌</label>
+          </div>
+          <p id="rrScope" class="rr-help"></p>
+        </fieldset>
+        <p id="rrSaveStatus" role="status" hidden></p>
       </div>
     </details>
 
@@ -1123,6 +1185,7 @@
   <script src="/ui/calibration.js"></script>
   <script src="/ui/advisor.js"></script>
   <script src="/ui/workbench.js"></script>
-  <script src="/ui/console.js"></script>
+  <script src="/ui/ready-review.js"></script>
+<script src="/ui/console.js"></script>
 </body>
 </html>

@@ -169,19 +169,124 @@ def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, li
 def test_ready_review_threshold_survives_reload(workbench):
     page, controller = workbench
     assert page.click("#openSettings")
-    page.wait_for("byId('settingsDialog').open && byId('selReadyReviewPct').value === '60'")
-    assert controller.get_manual_control()["ready_review_pct"] == 60
-    for pct in (0, 40, 50, 60):
-        assert page.click("[data-for=selReadyReviewPct] .cselect-trigger")
-        assert page.click(f"[data-for=selReadyReviewPct] [data-value='{pct}']")
+    page.wait_for("byId('settingsDialog').open && !byId('chkReadyReview').disabled")
+    assert page.eval_js("!byId('chkReadyReview').checked && byId('rrOptions').hidden")
+    assert controller.get_manual_control()["ready_review_enabled"] is False
+
+    def saved(enabled, percent, kinds):
         deadline = time.monotonic() + 5
-        while controller.get_manual_control()["ready_review_pct"] != pct and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            mc = controller.get_manual_control()
+            if (mc["ready_review_enabled"], mc["ready_review_pct"], set(mc["ready_review_actions"])) == (
+                    enabled, percent, set(kinds)):
+                return
             page.pump_events(50)
-        assert controller.get_manual_control()["ready_review_pct"] == pct
-        assert page.open(page.eval_js("location.href"))
-        page.wait_for(f"connected && metadataReady && byId('selReadyReviewPct').value === '{pct}'")
-        assert page.click("#openSettings")
-        page.wait_for("byId('settingsDialog').open")
+        pytest.fail(f"准备复核设置未保存 {mc}")
+
+    safe = {"buy", "refresh", "level", "freeze", "field", "equip", "link"}
+    assert page.click("#chkReadyReview")
+    assert page.click("#rrSafe")
+    assert page.set_value("#rrPct", 73)
+    saved(True, 73, safe)
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && byId('chkReadyReview').checked")
+    assert page.click("#openSettings")
+    assert page.eval_js("byId('rrPct').value === '73' && byId('rrSlider').value === '73'")
+    assert page.eval_js("!document.querySelector('#rrKinds input[value=sell]').checked")
+    assert page.click("#chkReadyReview")
+    saved(False, 73, safe)
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && !byId('chkReadyReview').disabled")
+    assert page.click("#openSettings")
+    assert page.eval_js("!byId('chkReadyReview').checked && byId('rrOptions').hidden")
+    assert page.click("#chkReadyReview")
+    saved(True, 73, safe)
+    assert page.set_value("#rrSlider", 44)
+    assert page.click("#rrNone")
+    saved(True, 44, set())
+    assert page.click("#rrKinds input[value=equip]")
+    saved(True, 44, {"equip"})
+    assert page.click("#rrAll")
+    saved(True, 44, safe | {"sell", "bench"})
+
+
+def test_main_log_shows_battle_advice_without_opening_the_dock(workbench, monkeypatch):
+    page, controller = workbench
+    original = controller.get_status
+    assert page.eval_js("byId('reviewConsole').offsetHeight === 0")
+    memory = dict(ocr={"round": 14}, ts=3, battle_prediction=dict(
+        round_num=14, win_prob=.73, projected_clear_prob=.77, expected_hp_loss=4.3,
+        projected_hp_after=13, combat_power_score=81, key_threats=[dict(message="对空不足")]),
+        hand_advice={"round_num": 14, "ready_rank": 4, "ready_probability": .17, "advices": [
+            dict(rank=1, kind="link", confidence=.38, title="华法琳 → 迷迭香"),
+            dict(rank=2, kind="equip", confidence=.25, title="给卡达穿装"),
+            dict(rank=3, kind="buy", confidence=.20, title="购买 <img>"),
+        ]})
+
+    def status(*args, **kwargs):
+        return dict(original(*args, **kwargs), status="running", ai_memory=memory)
+
+    monkeypatch.setattr(controller, "get_status", status)
+    page.wait_for("byId('rrAdvList').childElementCount === 3 && !byId('rrAdvBody').hidden")
+    assert page.eval_js("!byId('utilityDock').open && byId('decisionOrder').hidden")
+    assert page.eval_js("byId('reviewConsole').nextElementSibling === byId('consoleApp')")
+    assert page.eval_js("byId('rrAdvList').innerText.includes('华法琳') && !byId('rrAdvList').querySelector('img')")
+    assert "73%" in page.eval_js("byId('rrAdvMetrics').innerText")
+    assert "17.00%" in page.eval_js("byId('rrAdvMetrics').innerText")
+    assert "对空不足" in page.eval_js("byId('rrAdvRisk').textContent")
+    assert page.click("#rrAdvToggle")
+    assert page.eval_js("byId('rrAdvBody').hidden")
+    assert page.click("#rrAdvToggle")
+    assert page.click("#rrAdvFull")
+    page.wait_for("byId('utilityDock').open && !byId('dpaneAdvisor').hidden")
+    assert page.eval_js("byId('rrAdvList').textContent === byId('advisorList').textContent")
+    memory.update(ocr={"round": 15}, ts=4)
+    page.wait_for("byId('rrAdvBody').hidden && !byId('rrAdvList').childElementCount")
+    assert not page.eval_js("byId('rrAdvMetrics').textContent")
+    assert page.eval_js("byId('reviewConsole').offsetHeight === 0")
+
+
+def test_live_decision_order_is_from_executor(workbench, monkeypatch):
+    page, controller = workbench
+    original = controller.get_status
+    order = dict(step=8, model_rank=1, selected_rank=3, threshold=60, status="substituted",
+                 rows=[
+                     dict(rank=1, kind="end", label="结束采购", probability=.49,
+                          outcome="deferred", reason="低于准备门槛"),
+                     dict(rank=2, kind="sell", label="卖牌", probability=.29,
+                          outcome="excluded", reason="未勾选放行"),
+                     dict(rank=3, kind="equip", label="穿装 → 能天使", probability=.22, outcome="selected"),
+                     dict(rank=4, kind="buy", label="购买 <img>", probability=None,
+                          outcome="blocked", reason="槽位已锁定"),
+                 ], history=[dict(step=7, rank=1, kind="buy", label="购买"),
+                             dict(step=8, rank=3, kind="equip", label="穿装 → 能天使")])
+    memory = dict(ocr={"round": 14}, decision={"round": 14, "order": order})
+    assert page.eval_js("byId('decisionOrder').hidden")
+
+    def running(*args, **kwargs):
+        return dict(original(*args, **kwargs), status="running", ai_memory=memory)
+
+    monkeypatch.setattr(controller, "get_status", running)
+    page.wait_for("!byId('decisionOrder').hidden && byId('rrRound').textContent.includes('R14')")
+    assert page.eval_js("byId('rrFlow').textContent.includes('49.00%') && byId('rrDetails').hidden")
+    assert page.eval_js("byId('decisionOrder').offsetHeight > 0 && byId('liveBattleAdvisor').offsetHeight === 0")
+    assert page.click("#rrToggle")
+    assert page.eval_js("byId('rrRows').rows.length === 4 && !byId('rrRows').querySelector('img')")
+    assert "49.00% < 60%" in page.eval_js("byId('rrOutcome').textContent")
+    assert "改选" in page.eval_js("byId('rrRows').rows[2].textContent")
+    assert "未勾选" in page.eval_js("byId('rrRows').rows[1].textContent")
+    assert "槽位已锁定" in page.eval_js("byId('rrRows').rows[3].textContent")
+    assert "穿装 #3" in page.eval_js("byId('rrHistory').textContent")
+    order["step"] = 9
+    page.wait_for("byId('rrRound').textContent.includes('第 9 步')")
+    assert page.click("#rrShortcut")
+    page.wait_for("byId('settingsDialog').open && byId('readyReviewPanel').open")
+    memory["ocr"]["round"] = 15
+    page.wait_for("byId('decisionOrder').hidden")
+    memory["decision"]["round"] = 15
+    page.wait_for("!byId('decisionOrder').hidden && byId('rrRound').textContent.includes('R15')")
+    monkeypatch.setattr(controller, "get_status", original)
+    page.wait_for("byId('decisionOrder').hidden")
 
 
 def test_alphaark_battle_sim_setting_survives_reload(workbench):
@@ -619,12 +724,14 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
         assert all(not p.get("adb_address") for p in received)
 
 
-def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(workbench, monkeypatch):
+@pytest.mark.parametrize("version", [9, 14])
+def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(workbench, monkeypatch, version):
     page, ctrl = workbench
     received = []
     devices = [
         {"name": "雷电 9 #0", "detail": "emulator-5554"},
-        {"name": "雷电 9 #1", "detail": "emulator-5556"},
+        {"name": f"雷电 {version} #1", "detail": "emulator-5556",
+         **({"ldVersion": 14} if version == 14 else {})},
     ]
 
     def fake_discover(*, ldplayer9=False, generic=False):
@@ -655,6 +762,7 @@ def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(w
 
     assert page.click("#openSettings")
     assert page.click("#deviceList .adb-instance:nth-child(2)")
+    assert page.eval_js("byId('deviceSummaryTxt').textContent") == f"雷电 {version} · emulator-5556"
     assert page.click("[data-for=selLdTouch] .cselect-trigger")
     assert page.click("[data-for=selLdTouch] [data-value=maatouch]")
     assert page.click("#settingsDialog [aria-label='关闭设置']")

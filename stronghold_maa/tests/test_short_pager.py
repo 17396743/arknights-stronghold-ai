@@ -6,6 +6,7 @@ import pytest
 from agent import classic_shop
 from agent.geometry import PixelRect
 from agent.packet_fast import PacketEvent, PacketMatchState
+from test_live_guards import game  # shared offline device fixture
 
 
 def _send(s, msg, cards, bag, *, kind="round_sync", **extra):
@@ -67,3 +68,93 @@ def test_pager_needs_disabled_buttons_and_empty_slots(n):
         assert count() == (n if val == 120 else 0)
     image[220:235, cards[5-n].x:cards[5-n].x+116] = 0
     assert count() == 0
+
+
+@pytest.mark.parametrize("slot,slots", [(5, {5}), (5, {4, 5}), (4, {4, 5})])
+@pytest.mark.parametrize("fault", [
+    "", "other_name", "panel_missing", "inexact", "weak", "not_operator", "changed_zero_slots",
+    "ordinary_shop", "money", "other_price", "other_uncertain", "other_missing", "swapped",
+    "extra", "already_bought", "layout", "ready", "round", "different_page", "takeover",
+])
+def test_short_pager_confirm_checks_target_and_untouched_columns(game, slot, slots, fault):
+    from copy import deepcopy
+    from unittest.mock import Mock
+    from agent.main import _AutoInputStopped, _CardChangedBeforeTouch
+    from agent.vision import DetailPanelReading, ShopSlotReading
+    from test_live_guards import _r3_purchase
+
+    ctrl, _, fake = game
+    purchase, normal, selected, _ = _r3_purchase(game, name="灰喉", slot=slot, promo=True, price=0)
+    state = purchase.state
+    rect = ctrl.geo.shop_card_rect(slot, 1280, 720, 1.0, theme="terminal")
+    purchase.card.norm_rect = rect.to_norm_rect(1280, 720)
+    purchase.card.tap_point = (rect.center.x, rect.center.y)
+    state.short_free_slots = frozenset(slots)
+    other = next(iter(slots - {slot}), None)
+    if other is not None:
+        state.shop_cards[other] = ShopSlotReading(other, "奥斯塔", "operator", price=0)
+    view = deepcopy(state)
+    del view.shop_cards[slot]  # The confirmation button covers only the selected title.
+    if fault == "changed_zero_slots":
+        view.short_free_slots -= {slot}
+    elif fault == "ordinary_shop":
+        view.in_promo_pick = False
+    elif fault == "money":
+        view.money -= 1
+    elif fault in ("other_price", "other_uncertain", "other_missing", "swapped", "already_bought"):
+        col = other if other is not None else slot
+        if fault == "other_missing":
+            if other is not None:
+                del view.shop_cards[other]
+            else:
+                view.short_free_slots = frozenset({4})
+        else:
+            c = view.shop_cards.setdefault(col, deepcopy(state.shop_cards[col]))
+            if fault == "other_price":
+                c.price = 1
+            elif fault == "other_uncertain":
+                c.uncertain = True
+            elif fault == "swapped":
+                c.name = "慕斯"
+            else:
+                c.bought = True
+    elif fault == "extra":
+        view.shop_cards[3] = ShopSlotReading(3, "卡达", "operator", price=0)
+    elif fault == "layout":
+        view.shop_layout_conflict = "免费选牌位置与卡框不符"
+    elif fault == "ready":
+        view.is_ready = True
+    elif fault == "round":
+        view.round_num += 1
+    elif fault == "different_page":
+        view.free_equipment_slots = frozenset(range(6))
+
+    def detail(*args, **kwargs):
+        if fault == "takeover":
+            ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": True})
+        return DetailPanelReading(
+            "慕斯" if fault == "other_name" else "灰喉",
+            "equipment" if fault == "not_operator" else "operator",
+            0.8 if fault == "weak" else 1.0,
+            panel_opened=fault != "panel_missing", exact_title=fault != "inexact",
+        )
+
+    v = ctrl.vision
+    v.read_detail_panel = Mock(side_effect=detail)
+    v._has_free_pick_prices = Mock(side_effect=AssertionError("不得要求三张免费卡"))
+    v.read_state = Mock(return_value=state)
+    purchase._verify_ocr_reward(normal, confirming=False)
+    assert "confirming_short_slot" not in v.read_state.call_args.kwargs
+    v.read_detail_panel.assert_not_called()
+    v.read_state.return_value = view
+    blocked = _AutoInputStopped if fault in ("ready", "round") else _CardChangedBeforeTouch
+    with pytest.raises(blocked):
+        purchase._verify_ocr_reward(selected, confirming=False)
+    if fault:
+        with pytest.raises(_AutoInputStopped):
+            purchase._verify_ocr_reward(selected, confirming=True)
+    else:
+        purchase._verify_ocr_reward(selected, confirming=True)
+        v.read_detail_panel.assert_called_once()
+    assert v.read_state.call_args.kwargs["confirming_short_slot"] == slot
+    assert not fake.clicks

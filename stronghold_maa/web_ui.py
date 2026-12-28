@@ -417,7 +417,7 @@ from agent.onnx_brain import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
-from agent.alphaark_ready import DEFAULT_READY_REVIEW_PCT, normalize_ready_review_pct
+from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch, ready_review_settings
 from agent.alphaark_sim_rerank import LEVEL_LABELS, normalize_battle_sim_level
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
@@ -736,12 +736,13 @@ class StrongholdWebController:
             "pause_before_ready": False,
             "force_continue": DEFAULT_FORCE_CONTINUE,
             "auto_equip": True,
+            "auto_sell_muelsyse": True,
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
             "click_inspect_uncertain": True,
             "battle_sim_rerank": True,
             "battle_sim_level": "auto",
-            "ready_review_pct": DEFAULT_READY_REVIEW_PCT,
+            **ready_review_settings(),
             "board_verify_mode": "full",
             "equip_priority_ops": [],
             "pending_commands": [],
@@ -762,12 +763,15 @@ class StrongholdWebController:
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
+                    state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
+                    if isinstance(raw.get("match_loop"), dict):
+                        state["match_loop"] = raw["match_loop"]
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
-                    state["ready_review_pct"] = normalize_ready_review_pct(raw.get("ready_review_pct"))
+                    state.update(ready_review_settings(raw))
                     bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
                     state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
                     pri = raw.get("equip_priority_ops")
@@ -789,6 +793,63 @@ class StrongholdWebController:
         write_control(self.control_file, state)
         self._last_control_preferences = control_preferences(state)
 
+    def update_match_loop(self, patch: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        """只允许正在托管的这一局改连打设置，迟到的旧窗口请求不能改下一次任务。"""
+        if not isinstance(patch, dict) or set(patch) not in (
+                {"loop_id", "auto_next"}, {"loop_id", "farm_badges"}):
+            return False, "一次只能调整一个连打开关", {}
+        key = "auto_next" if "auto_next" in patch else "farm_badges"
+        enabled = patch[key]
+        if type(enabled) is not bool:
+            return False, "连打开关需要布尔值", {}
+        with self._lock:
+            cfg = self._current_cfg
+            loop_id = cfg.get("loop_id")
+            if (not loop_id or patch["loop_id"] != loop_id or cfg.get("mode") != "auto"
+                    or self._status != "running" or self._proc is None or self._proc.poll() is not None):
+                return False, "托管任务已变化，请刷新后重试", {}
+            if key == "farm_badges" and enabled and cfg.get("lock_strategy"):
+                return False, "本次已锁定手选策略，无法开启自动刷角标", {}
+            flags = {"auto_next": cfg["auto_next"], "farm_badges": cfg["farm_badges"]}
+            flags[key] = enabled
+            if key == "auto_next" and not enabled:
+                flags["farm_badges"] = False
+            if key == "farm_badges" and enabled:
+                flags["auto_next"] = True
+            try:
+                with control_lock(self.control_file):
+                    mc = self.get_manual_control()
+                    if mc.get("control_unavailable") or mc.get("match_loop", {}).get("id") != loop_id:
+                        return False, "暂时无法核实当前托管设置，请重试", {}
+                    if key == "farm_badges" and enabled:
+                        mc["auto_pick_strategy"] = True
+                    mc["match_loop"] = {"id": loop_id, **flags}
+                    self._write_manual_control(mc)
+            except OSError:
+                return False, "连打设置写入失败，请重试", {}
+            cfg.update(flags)
+            if key == "auto_next":
+                msg = "已开启自动连打" if enabled else "已关闭连打和刷角标，本局结算后停止"
+            elif enabled:
+                msg = "已开启自动刷角标、连打和自动选策"
+            else:
+                msg = "已关闭刷角标，下次按普通规则选策，继续连打" if flags["auto_next"] else "已关闭刷角标"
+            try:
+                save_launch_choices(self.launch_file, {"autoNext": flags["auto_next"], "farmBadges": flags["farm_badges"]})
+            except (OSError, ValueError):
+                msg += "（当前任务已生效，下次启动偏好未保存）"
+            self.append_log("info", f"[托管设置] {msg}")
+            return True, msg, dict(cfg)
+
+    def save_workbench_choices(self, patch: dict[str, Any]) -> None:
+        with self._lock:
+            # 其他表单项的延迟保存不能将连打改回旧值。
+            if (self._status in ("running", "stopping") and self._current_cfg.get("loop_id")
+                    and isinstance(patch, dict) and ("farmBadges" in patch or "autoNext" in patch)):
+                patch = {**patch, "autoNext": self._current_cfg["auto_next"],
+                         "farmBadges": self._current_cfg["farm_badges"]}
+            save_launch_choices(self.launch_file, patch)
+
     def update_manual_control(self, patch: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
@@ -804,10 +865,17 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if "auto_sell_muelsyse" in patch:
+                if type(patch["auto_sell_muelsyse"]) is not bool:
+                    return False, "缪尔赛思买后即卖开关需要布尔值", self.get_manual_control()
+                st["auto_sell_muelsyse"] = patch["auto_sell_muelsyse"]
             if "battle_sim_level" in patch:
                 st["battle_sim_level"] = normalize_battle_sim_level(patch["battle_sim_level"])
-            if "ready_review_pct" in patch:
-                st["ready_review_pct"] = normalize_ready_review_pct(patch["ready_review_pct"])
+            if REVIEW_KEYS.intersection(patch):
+                try:
+                    st.update(apply_ready_review_patch(st, patch))
+                except ValueError as exc:
+                    return False, str(exc), self.get_manual_control()
             if "board_verify_mode" in patch:
                 bv_raw = str(patch.get("board_verify_mode") or "").strip().lower()
                 st["board_verify_mode"] = "high_risk" if bv_raw == "high_risk" else "full"
@@ -832,6 +900,9 @@ class StrongholdWebController:
             self.append_log("info", f"🛡️ 每回合摆完暂停等我纠正：{'已开启' if st['pause_before_ready'] else '已关闭'}")
         elif "force_continue" in patch:
             self.append_log("warn" if st["force_continue"] else "info", f"⚡ 关闭安全遮罩 · 遇障强制继续：{'已开启（跳过安全暂停并自动恢复）' if st['force_continue'] else '已关闭（恢复安全暂停护栏）'}")
+        elif "auto_sell_muelsyse" in patch:
+            self.append_log("info", "缪尔赛思买后即卖已开启，含免费领取和已确认的补位"
+                            if st["auto_sell_muelsyse"] else "缪尔赛思买后即卖已关闭，按原策略决策")
         elif "auto_equip" in patch:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
         elif "auto_pick_reward" in patch:
@@ -844,9 +915,11 @@ class StrongholdWebController:
             level = LEVEL_LABELS[st["battle_sim_level"]]
             status = f"已开启（{level}档）" if st["battle_sim_rerank"] else "已关闭"
             self.append_log("info", "摆位深度思考" + status)
-        elif "ready_review_pct" in patch:
-            pct = st["ready_review_pct"]
-            self.append_log("info", f"准备前复核门槛已设为 {pct}%" if pct else "准备前复核已关闭，沿用模型排序")
+        elif REVIEW_KEYS.intersection(patch):
+            if st["ready_review_enabled"]:
+                self.append_log("info", f"准备门槛 {st['ready_review_pct']}%，可放行 {len(st['ready_review_actions'])} 类动作")
+            else:
+                self.append_log("info", "准备门槛关闭，沿用模型排序")
         elif "board_verify_mode" in patch:
             self.append_log(
                 "info",
@@ -1045,7 +1118,7 @@ class StrongholdWebController:
         if ld_touch not in ld.TOUCH_MODES:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"无效的雷电触控方式：{ld_touch}"}
         if device == "ldplayer9" and adb_address and not adb_address.startswith("emulator-"):
-            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "雷电 9 实例地址必须以 emulator- 开头"}
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "雷电实例地址必须以 emulator- 开头"}
 
         sig = (device, adb_address, ld_touch)
         with self._tap_lock:
@@ -2281,6 +2354,7 @@ class StrongholdWebController:
                     "kind": "adb",
                     "name": getattr(d, "name", "") or "安卓模拟器",
                     "detail": getattr(d, "address", "") or "ADB",
+                    **({"ldVersion": 14} if ldplayer9 and ld.version(d) == 14 else {}),
                 }
                 for d in adbs
             ]
@@ -2883,13 +2957,13 @@ class StrongholdWebController:
             ld_touch = str(payload.get("ld_touch") or "auto")
             if device == "ldplayer9":
                 if not adb_address.startswith("emulator-"):
-                    return False, "请先扫描并选择雷电 9 实例。"
+                    return False, "请先扫描并选择雷电实例。"
                 if ld_touch not in ld.TOUCH_MODES:
-                    return False, "无效的雷电 9 触控方式。"
+                    return False, "无效的雷电触控方式。"
             elif ld_touch != "auto":
-                return False, "只有雷电 9 通道支持指定雷电触控方式。"
+                return False, "只有雷电通道支持指定雷电触控方式。"
             elif adb_address and device not in ("adb-generic", "adb-native"):
-                return False, "指定模拟器实例时请选择「原生 ADB」「通用 ADB」或「雷电 9」。"
+                return False, "指定模拟器实例时请选择「原生 ADB」「通用 ADB」或「雷电 9 / 14」。"
             raw_brain = str(payload.get("brain") or "").strip()
             brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
             raw_focus = str(payload.get("focus_faction") or "").strip()
@@ -3046,12 +3120,23 @@ class StrongholdWebController:
             env = os.environ.copy()
             env["PYTHONUTF8"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
+            # 只有工作台起的实时自动托管读取本次开关。离线回放和命令行保留自身参数。
+            replay = (perception_mode == "packet_fast" and packet_engine == "native"
+                      and not packet_source.lower().startswith("live://"))
+            loop_id = str(time.time_ns()) if mode == "auto" and not replay else ""
+            if loop_id:
+                env["STRONGHOLD_MATCH_LOOP"] = loop_id
+            else:
+                env.pop("STRONGHOLD_MATCH_LOOP", None)
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             # 子进程开始读指令前完成初始化，避免覆盖启动后立刻送达的暂停。
             try:
                 with control_lock(self.control_file):
                     mc_reset = self.get_manual_control()
                     mc_reset.update(paused=False, pending_commands=[])
+                    mc_reset.pop("match_loop", None)
+                    if loop_id:
+                        mc_reset["match_loop"] = {"id": loop_id, "auto_next": auto_next, "farm_badges": farm_badges}
                     if mode == "auto":
                         mc_reset["pause_before_ready"] = False
                     self._write_manual_control(mc_reset)
@@ -3085,6 +3170,7 @@ class StrongholdWebController:
                 "prefer_hotkeys": prefer_hotkeys,
                 "auto_next": auto_next,
                 "farm_badges": farm_badges,
+                **({"loop_id": loop_id} if loop_id else {}),
                 "reset_memory": reset_memory,
                 "ui_scale": ui_scale,
                 "packet_engine": packet_engine,
@@ -5662,11 +5748,20 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
                         return
                     try:
-                        save_launch_choices(ctrl.launch_file, self._read_json())
+                        ctrl.save_workbench_choices(self._read_json())
                     except OSError:
                         self._send_json({"ok": False, "error": "工作台设置保存失败"}, HTTPStatus.INTERNAL_SERVER_ERROR)
                         return
                     self._send_json({"ok": True})
+                    return
+                if path == "/api/match-loop":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    ok, msg, cfg = ctrl.update_match_loop(self._read_json())
+                    self._send_json({"ok": ok, "message": msg, "config": cfg},
+                                    HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/manual/settings":
                     ok_orig, orig_err = self._check_local_origin()
