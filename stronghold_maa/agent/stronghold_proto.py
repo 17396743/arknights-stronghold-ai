@@ -24,7 +24,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import json
 import os
@@ -1075,6 +1075,7 @@ class _DirectFlowState:
     pending: dict[int, bytes] = field(default_factory=dict)
     pending_bytes: int = 0
     last_ts_ms: int = 0
+    gap_started_ms: int | None = None
 
 
 class StrongholdFlowTracker:
@@ -1092,6 +1093,7 @@ class StrongholdFlowTracker:
         self._flows: dict[str, _DirectFlowState] = {}
         self._active_battle: set[str] = set()
         self._active_room: set[str] = set()
+        self.roster_resyncs = 0
         self.gaps: int = 0
         self.resets: int = 0
 
@@ -1107,6 +1109,7 @@ class StrongholdFlowTracker:
         self._flows.clear()
         self._active_battle.clear()
         self._active_room.clear()
+        self.roster_resyncs = 0
         self.gaps = 0
         self.resets = 0
 
@@ -1127,7 +1130,10 @@ class StrongholdFlowTracker:
     def matches(self, seg: TcpSegment) -> bool:
         return self.classify_segment(seg) is not None
 
-    def push(self, seg: TcpSegment, events: list[FlowEvent] | None = None) -> list[ProtoFrame]:
+    def push(
+        self, seg: TcpSegment, events: list[FlowEvent] | None = None, *,
+        roster_boundary: Callable[[bytes, str, int], bool] | None = None,
+    ) -> list[ProtoFrame]:
         classified = self.classify_segment(seg)
         if classified is None:
             return []
@@ -1157,6 +1163,7 @@ class StrongholdFlowTracker:
             flow.buf.clear()
             flow.pending.clear()
             flow.pending_bytes = 0
+            flow.gap_started_ms = None
             active_set.add(canonical)
             if events is not None:
                 events.append(FlowEvent(ts_ms=ts_ms, flow=canonical, dir=direction, kind="syn", role=role))
@@ -1177,7 +1184,22 @@ class StrongholdFlowTracker:
                         flow.pending_bytes -= len(prev)
                     flow.pending[seq32] = bytes(seg.payload)
                     flow.pending_bytes += len(seg.payload)
-                if len(flow.pending) > MAX_PENDING_SEGMENTS or flow.pending_bytes > MAX_PENDING_BYTES:
+                # A missing chunk of a large opening snapshot previously held every
+                # later roster until the 96-segment limit. Keep ordinary reordering,
+                # then only resume at a validated server snapshot on this flow.
+                if flow.gap_started_ms is None:
+                    flow.gap_started_ms = ts_ms
+                checkpoint = None
+                if (roster_boundary is not None and role == "battle" and direction == "s2c"
+                        and ts_ms - flow.gap_started_ms >= 1500 and prev is None):
+                    checkpoint = self._roster_checkpoint(flow, seq32, roster_boundary)
+                if checkpoint is not None:
+                    self.gaps += 1
+                    self.roster_resyncs += 1
+                    flow.buf.clear()
+                    flow.expect = checkpoint
+                    self._drain(flow, out)
+                elif len(flow.pending) > MAX_PENDING_SEGMENTS or flow.pending_bytes > MAX_PENDING_BYTES:
                     self.gaps += 1
                     first = min(flow.pending.keys(), key=lambda s: (s - flow.expect) & 0xFFFFFFFF)
                     flow.buf.clear()
@@ -1202,6 +1224,37 @@ class StrongholdFlowTracker:
                 events.append(FlowEvent(ts_ms=ts_ms, flow=canonical, dir=direction, kind="fin", role=role))
         return out
 
+    @staticmethod
+    def _roster_checkpoint(
+        flow: _DirectFlowState, seq: int, validate: Callable[[bytes, str, int], bool],
+    ) -> int | None:
+        """Check only TCP boundaries, never scan arbitrary offsets in a damaged payload."""
+        if validate(flow.pending[seq], flow.canonical_flow, flow.last_ts_ms):
+            return seq
+
+        # A co-op 302 often spans two TCP segments. Validate the same contiguous
+        # bytes that _drain will deliver, including out-of-order continuations.
+        for start, first in flow.pending.items():
+            if len(first) < 8:
+                continue
+            size, msg = struct.unpack_from("!II", first)
+            total = 8 + size
+            if msg != 302 or not 12 <= size <= MAX_FRAME_LEN or total <= len(first):
+                continue
+            if ((seq - start) & 0xFFFFFFFF) >= total:
+                continue
+            parts = [first]
+            used = len(first)
+            while used < total:
+                part = flow.pending.get((start + used) & 0xFFFFFFFF)
+                if not part:
+                    break
+                parts.append(part[:total - used])
+                used += len(part)
+            if used >= total and validate(b"".join(parts), flow.canonical_flow, flow.last_ts_ms):
+                return start
+        return None
+
     def _append(self, flow: _DirectFlowState, data: bytes, out: list[ProtoFrame]) -> None:
         flow.buf.extend(data)
         flow.expect = ((flow.expect or 0) + len(data)) & 0xFFFFFFFF
@@ -1214,6 +1267,7 @@ class StrongholdFlowTracker:
             if nxt is None:
                 break
             self._append(flow, nxt, out)
+        flow.gap_started_ms = flow.last_ts_ms if flow.pending else None
 
     def _slice(self, flow: _DirectFlowState, out: list[ProtoFrame]) -> None:
         while len(flow.buf) >= 8:
@@ -3764,6 +3818,7 @@ class StrongholdBinaryDecoder:
         self._route_non_loopback_proxy = bool(route_non_loopback_proxy)
         self._context_cache_path: Path | None = Path(context_cache_path) if context_cache_path is not None else None
         self._active_battle_flow_key: str = ""
+        self._roster_buy: tuple[str, int, int] | None = None
         self._hydrated_flow_key: str = ""
         self._diy_map_cache: dict[str, str] = {}
         # Only the local seat may change the model vocabulary. Keep the chess key
@@ -3881,6 +3936,7 @@ class StrongholdBinaryDecoder:
         self._entity_names.clear()
         self._last_c2s_action = ""
         self._last_local_shop_ack = 0
+        self._roster_buy = None
         self._wave_enemy_key = None
         self._wave_enemies = []
         self._wave_extra_enemies = []
@@ -4347,11 +4403,60 @@ class StrongholdBinaryDecoder:
             out.append(("round_sync", sync_payload, ts_sec))
         return True
 
+    def _is_local_roster_boundary(self, chunk: bytes, flow: str, ts_ms: int) -> bool:
+        """Only a complete, current local snapshot can end a gap before initial sync."""
+        if self.roster is not None or self.phase == "spectator" or len(chunk) < 8:
+            return False
+        size, msg = struct.unpack_from("!II", chunk)
+        if msg not in (302, 306, 354) or not 12 <= size <= min(MAX_FRAME_LEN, len(chunk) - 8):
+            return False
+        data = chunk[8:8 + size]
+        if msg == 302:
+            phase = parse_game_phase(data)
+            if phase is None or phase.code != 3 or phase.round < (self.round_num or 1):
+                return False
+            if not 1 <= data[0] <= 4 or (self._seat_confirmed and data[0] != self.my_seat):
+                return False
+            tables = parse_team_bond_tables(data, self.catalog.bond_identifiers)
+            shelves = [t.shelf for t in tables if t.seat == data[0] and t.shelf is not None]
+            if len(shelves) != 1:
+                return False
+            shelf = shelves[0]
+            head = read_seg_head(data, shelf, verified=True)
+            if head is None or head.seat != data[0] or head.round != phase.round or not head.hp:
+                return False
+        else:
+            start = 7 if msg == 354 else 0
+            shelf = start + 12
+            if (len(data) <= shelf or not 1 <= data[start] <= 4 or data[start + 1] != 0
+                    or not 1 <= data[start + 2] <= 120 or not (self.round_num or 1) <= data[start + 3] <= 30
+                    or not 1 <= data[start + 4] <= 6
+                    or (msg == 354 and _u32(data, 0) <= self._last_local_shop_ack)):
+                return False
+            if self._seat_confirmed:
+                if data[start] != self.my_seat or self.view_seat not in (None, self.my_seat):
+                    return False
+            else:
+                # 306 may be a teammate's state. Only a matching successful local
+                # purchase on this connection can recover an unconfirmed seat.
+                buy = self._roster_buy
+                if (msg != 354 or buy is None or self.view_seat is not None
+                        or self.my_seat not in (None, data[start]) or flow != buy[0]
+                        or not 0 <= ts_ms - buy[1] <= 2000 or _u32(data, 0) != buy[2]
+                        or data[4:7] != b"\x00\x00\x01"):
+                    return False
+        return (parse_shop(data, shelf) is not None
+                and parse_player_contents(data, shelf, self.catalog.char_ids, self.catalog.item_ids) is not None)
+
     def feed_tcp_segment(self, seg: TcpSegment) -> list[tuple[str, dict[str, Any], float]]:
         """喂入单条 TCP 分段，经重组/剥壳与帧解码后返回标准 `(kind, payload, ts)` 事件列表。"""
         frames: list[ProtoFrame]
         if self.flow_tracker.matches(seg):
-            frames = self.flow_tracker.push(seg)
+            if seg.flags & 0x07:  # SYN / FIN / RST
+                self._roster_buy = None
+            frames = self.flow_tracker.push(
+                seg, roster_boundary=self._is_local_roster_boundary if self.roster is None else None,
+            )
         elif (is_loopback_ip(seg.src) and is_loopback_ip(seg.dst)) or self._route_non_loopback_proxy:
             frames = self.proxy_router.push(seg)
         else:
@@ -4386,6 +4491,19 @@ class StrongholdBinaryDecoder:
         out: list[tuple[str, dict[str, Any], float]] = []
         msg = frame.msg
         direction = frame.dir
+
+        if frame.role == "battle" and self.roster is None:
+            # Ephemeral correlation only. Never persist a pending request across
+            # games or use a client action itself as evidence of ownership.
+            if direction == "c2s" and (msg in _C2S_ACTION_LABELS or msg in (303, 307, 311, 331, 355)):
+                self._roster_buy = None
+                if (msg == 317 and frame.flow and self.phase != "spectator" and self.view_seat is None
+                        and len(frame.data) == 6 and frame.data[4] < 6 and frame.data[5] < 2):
+                    seq = _u32(frame.data, 0)
+                    if seq:
+                        self._roster_buy = (frame.flow, frame.ts_ms, seq)
+            elif direction == "s2c" and msg in (300, 302, 306, 310, 311, 354):
+                self._roster_buy = None
 
         # 淘汰后仍会收到被观战者的商店、装备、决策回执。只让开局和回合帧重新核实归属。
         if self.phase == "spectator" and not (direction == "s2c" and msg in (802, 300, 302)):
@@ -4435,6 +4553,10 @@ class StrongholdBinaryDecoder:
         # In co-op the local seat is often identified by 302/306 after 300,
         # sometimes by a 302 embedded in the same 300. Never borrow seat 1.
         for kind, payload, _ in out:
+            # Client commands, result summaries and team status never establish
+            # ownership. Do not let the replay defaults imply a usable roster.
+            if self.roster is None and frame.role == "battle":
+                payload.setdefault("roster_known", False)
             if (payload.get("source_msg") == 300
                     or (self.my_seat is not None and not payload.get("is_spectating")
                         and payload.get("seat", self.my_seat) == self.my_seat

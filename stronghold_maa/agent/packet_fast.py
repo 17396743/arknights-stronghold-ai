@@ -1191,6 +1191,8 @@ class PacketFastController:
         self.last_live_state: LiveScreenState | None = None
         self._calibration_ledger = BattleCalibrationLedger.from_env()
         self._announced_status: set[str] = set()
+        self._roster_epoch = self.state.match_epoch
+        self._last_roster_resyncs = 0
         self._synced_mode_key: tuple[int, int, str] | None = None
         self._saved_coop_sample_keys: set[tuple[int, int | None, str]] = set()
         self._coop_locate_miss: tuple[tuple[int, int | None, str, int], float, bool] | None = None
@@ -2007,22 +2009,62 @@ class PacketFastController:
                 rd = self.state.round_num
                 rd_txt = f"R{rd}" if rd is not None else "待同步"
                 on_status(f"[抓包同步] 已捕获卫戍协议实时报文（{kinds} | 回合={rd_txt}）")
-        if on_status is not None:
-            if not self.state.roster_known and "missing_roster_hint" not in announced:
+        if on_status is None or self.state.is_spectating:
+            return
+        if self._roster_epoch != self.state.match_epoch:
+            self._roster_epoch = self.state.match_epoch
+            announced.difference_update({"missing_roster_hint", "missing_map_hint", "one_way", "missing_snapshot"})
+        if not self.state.roster_known:
+            if "missing_roster_hint" not in announced:
                 announced.add("missing_roster_hint")
+                if all(ev.kind == "ban_sync" for ev in events):
+                    on_status("[初始化提示] 已收到选禁信息，正在等待开局干员名册。")
+                else:
+                    on_status("[初始化提示] 暂未收到干员名册，等待本机完整的回合、商店或操作回执。")
+            counts = self._roster_diagnostics()
+            tx, rx = counts.get("tx", 0), counts.get("rx", 0)
+            if (tx >= 3 and rx == 0 and "one_way" not in announced
+                    and any((ev.payload or {}).get("source_msg") in (307, 311, 327) for ev in events)):
+                announced.add("one_way")
                 on_status(
-                    "[初始化提示] 暂未收到干员名册，正在等待同步。买卖、刷新或切换回合时会自动更新。"
+                    f"[抓包单向] 对局数据发出 {tx} 段、收到 0 段。只有本机请求，无法确认干员名册。"
+                    "等待服务器回包；持续单向可换有线网络或改用 Npcap。"
                 )
-            elif (
-                self.state.roster_known
-                and self.state.round_num is not None
-                and not self.state.map_id
-                and "missing_map_hint" not in announced
+            elif rx and "missing_snapshot" not in announced and any(
+                (ev.payload or {}).get("source_msg") in (306, 311, 327, 328, 354) for ev in events
             ):
-                announced.add("missing_map_hint")
+                announced.add("missing_snapshot")
                 on_status(
-                    "[初始化提示] 干员与商店已同步，地图仍待同步，可能错过了开局地图帧（s2c:300）。"
+                    f"[名册待同步] 对局数据发出 {tx} 段、收到 {rx} 段，解码异常 {counts.get('decode_errors', 0)} 次，"
+                    "尚未取得本机名册。"
                 )
+            return
+        complete = any(
+            p.get("roster_known") is True and p.get("source_msg") in (None, 302, 306, 354)
+            and isinstance(p.get("units"), list) and isinstance(p.get("shop_cards"), list)
+            and (p.get("source_msg") is None or isinstance(p.get("bench"), list))
+            for p in (ev.payload or {} for ev in events)
+        )
+        if complete:
+            resyncs = self._roster_diagnostics().get("resyncs", 0)
+            if "missing_roster_hint" in announced or resyncs > self._last_roster_resyncs:
+                via = "跳过缺失报文，" if resyncs > self._last_roster_resyncs else ""
+                on_status(f"[名册同步] {via}已从本机完整回执同步干员和商店。")
+                announced.difference_update({"missing_roster_hint", "one_way", "missing_snapshot"})
+            self._last_roster_resyncs = resyncs
+        if complete and not self.state.map_id and "missing_map_hint" not in announced:
+            announced.add("missing_map_hint")
+            on_status("[初始化提示] 干员与商店已同步，地图仍待同步，可能错过了开局地图帧（s2c:300）。")
+
+    def _roster_diagnostics(self) -> dict[str, int]:
+        info = getattr(self.source, "roster_diagnostics", None)
+        if not callable(info):
+            return {}
+        try:
+            counts = info()
+            return counts if isinstance(counts, dict) else {}
+        except Exception:
+            return {}
 
     # ── 生命周期 ①：check / dry（单次校验或离线回放演练 · 零触控） ──────────────────
 
@@ -7778,10 +7820,16 @@ class BackgroundPacketBridge:
             self.pf._emit_first_packet_if_needed(self.on_status, self.pf._announced_status, events)
             if not self._projection_suspended:
                 in_rest = bool(self.pf.state.is_rest_phase or self.pf.state.in_promo_pick)
-                has_ocr_board = bool(getattr(self.owner, "board_unit_records", None))
+                # A completely empty board is normal before the first deployment
+                # or just after a recall. Client-only packets must not erase OCR's hand.
+                has_ocr_ledger = any(getattr(self.owner, field, None) for field in (
+                    "board_unit_records", "occupied_board_cells", "live_bench_slots", "live_bench_meta",
+                    "live_bench_summon_slots", "_last_detected_bench_occ", "_inspected_equip_cache",
+                    "_last_detected_equip_occ",
+                ))
                 new_match_pending = self.pf.state.match_epoch != self.pf._projected_match_epoch
                 only_status = (self._ocr_position is not None or
-                               (not self.pf.state.roster_known and has_ocr_board and not new_match_pending))
+                               (not self.pf.state.roster_known and has_ocr_ledger and not new_match_pending))
                 self.pf.project_to_controller(
                     phase="联机观战" if self.pf.state.is_spectating else ("抓包实时同步" if in_rest else "抓包战斗态同步"),
                     save_snapshot=True,

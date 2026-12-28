@@ -10,6 +10,7 @@ from .alphaark_policy import (
     NEEDS_FREE_SLOT_ON_USE, AlphaArkBrain, AlphaArkOfferFull, AlphaArkPriceMismatch, Choice, Seat, equip_capacity,
 )
 from .alphaark_ready import live_ready_threshold
+from .drag_shop import OcrDragShop
 from .alphaark_runtime import AlphaArkError
 from .board_swap import select_next_board_reposition_move
 from .main import (
@@ -157,6 +158,7 @@ class AlphaArkTurn:
         self._last_current_promo = False
         if not now.shop_expanded or v.has_detail_panel(img):
             if wait_expand:
+                self._wait_blocker = self._removal_obstruction(img, now)
                 return None
             raise AlphaArkError("回合、镜头或详情遮挡发生变化，停止触控")
         return img
@@ -1473,6 +1475,85 @@ class AlphaArkTurn:
         if placed != cell:
             raise AlphaArkError(f"「{name}」实际落点 {placed} 与计划 {cell} 不同，已记录实落位置")
 
+    def _removal_obstruction(self, img, now) -> str:
+        """A missing receipt may just be a closed drawer after the sell overlay."""
+        o, v = self.owner, self.owner.vision
+        if (not isinstance(getattr(self.actor, "drag_view", None), OcrDragShop)
+                or o._state_round_token(now) is None or not now.is_rest_phase
+                or now.is_battle or now.is_ready or now.in_promo_pick):
+            return "frame_none"
+        with v.same_frame_ocr(self.context, img):
+            if (v._has_free_pick_prices(img)
+                    or v.has_facing_prompt(self.context, img, include_sell=True)
+                    or v.read_equip_replace_cancel(self.context, img) is not None):
+                return "frame_none"
+            if v.has_detail_panel(img):
+                return "detail_panel"
+            if not now.shop_expanded and v.shop_toggle_expanded(self.context, img) is False:
+                return "shop_closed"
+        return "frame_none"
+
+    def _review_recall_delta(self, piece, dest, diff, expected_board, expected_hand, img):
+        """One flickering cell after a recall. Check it, the source and the actual new slot."""
+        o, a = self.owner, self.actor
+        src = tuple(piece["cell"])
+        token = o._state_round_token(self.st)
+        rem = self.st.remaining_deploy
+        if (not self.local_review or token is None or rem is None
+                or {"board", "bench"} & (set(self.locked) | o._override_locked_fields)
+                or o._pending_board_merges or o.live_bench_summon_slots or o.summon_board_cells
+                or not o.read_manual_control().get("click_inspect_uncertain", True)
+                or o.board_unit_records.get(src) != piece["name"]
+                or set(o.board_unit_records) != o.occupied_board_cells
+                or self.brain.env.deploy_cap - rem != len(o.board_unit_records)
+                or expected_board - {diff} != o.occupied_board_cells - {src, diff}
+                or dest in dict(o.live_bench_slots)):
+            return False
+        old = o.board_unit_meta.get(diff, {})
+        name = o.board_unit_records.get(diff)
+        if name and (old.get("uncertain", True) or old.get("elite") is None):
+            return False
+
+        def same_count(frame):
+            now = o.vision.read_state(self.context, frame, read_shop=True, controls_only=True, k=self.k)
+            return (self.same_rest(now) and not now.in_promo_pick and now.shop_expanded
+                    and o._state_round_token(now) == token and now.remaining_deploy == rem + 1
+                    and not o.vision.has_detail_panel(frame))
+
+        def inspect(frame, pos, label):
+            self.check()
+            o._check_auto_input("click_inspect_uncertain")
+            return o.inspect_point_via_detail(
+                self.context, self.controller, a, self._point(pos), expected_kind="operator",
+                before_image=frame, shop_expanded=True, label=f"撤回局部复核{label}",
+                avoid_cells=o.occupied_board_cells | expected_board,
+            )
+
+        def matches(rd, expected, elite, equips):
+            return (self._trusted_title(rd, False) and rd.name == expected
+                    and bool(rd.elite) == bool(elite) and sorted(rd.equips) == sorted(equips))
+
+        if not same_count(img):
+            return False
+        rd = inspect(img, {"slot": dest}, f"整备#{dest}")
+        if not matches(rd, piece["name"], piece["elite"], [e["name"] for e in piece["items"]]):
+            return False
+        for cell in (src, diff):
+            rd = inspect(self.current(), {"cell": cell}, str(cell))
+            if cell == diff and name:
+                if not matches(rd, name, old["elite"], old.get("equips") or []):
+                    return False
+            elif rd is None or rd.panel_opened is not False or rd.name:
+                return False
+        final = self.current()
+        if (not same_count(final) or self._hand(final) != expected_hand
+                or set(self._deployment()._grid_frame(final).scores) - {diff} != expected_board - {diff}):
+            return False
+        self.check()
+        _safe_print(f"  [撤回局部复核] 已核实「{piece['name']}」从{src}回到整备#{dest}，"
+                    f"部署名额增加 1，另核实差异格{diff}，无需全盘查名")
+        return True
+
     def _remove(self, p, *, sale):
         """Verify the exact source, send one drag, require two consistent postconditions."""
         o, a = self.owner, self.actor
@@ -1542,6 +1623,9 @@ class AlphaArkTurn:
         below_verify_reason = "below_overlap"
         sale_triggered_promo = False
         last_fail_reason = "no_valid_frame"
+        repaired_views: set[str] = set()
+        recall_pair = None
+        reviewed_recall = False
         self._last_current_promo = False
         # If only the second stable frame or a delayed deployment counter
         # is missing at the normal limit, allow at most two more read-only frames.
@@ -1554,6 +1638,7 @@ class AlphaArkTurn:
         ):
             checks += 1
             a._sleep(180)
+            self._wait_blocker = "frame_none"
             img = (
                 self.current(wait_expand=True, allow_promo=sale)
                 if "current" not in self.__dict__
@@ -1561,7 +1646,20 @@ class AlphaArkTurn:
             )
             if img is None:
                 previous = None
-                last_fail_reason = "frame_none"
+                # Two identical, unblocked readings in the same turn. Repair
+                # the view once, never repeat the transaction or accept it yet.
+                blocker = self._wait_blocker
+                if (checks <= 4 and blocker == last_fail_reason and blocker not in repaired_views
+                        and blocker in ("shop_closed", "detail_panel")):
+                    self.check()
+                    repaired_views.add(blocker)
+                    if blocker == "detail_panel":
+                        a.dismiss_detail()
+                        _safe_print("  [离场局部复核] 已关闭残留详情，重读离场结果")
+                    else:
+                        a.ensure_shop_open(False)
+                        _safe_print("  [离场局部复核] 已重新展开商店，重读离场结果")
+                last_fail_reason = blocker
                 continue
             last_img = img
             if sale and getattr(self, "_last_current_promo", False):
@@ -1622,6 +1720,18 @@ class AlphaArkTurn:
                 if not (gone_cleanly or below_overlap):
                     extra_cells = sorted(visible - occupied)
                     missing_cells = sorted((occupied - allow_vanish) - visible)
+                    if (not sale and not reviewed_recall and src not in visible and not src_visually_untracked
+                            and len(extra_cells) + len(missing_cells) == 1
+                            and hand < after and len(after - hand) == 1):
+                        delta = (extra_cells or missing_cells)[0]
+                        target = next(iter(after - hand))
+                        key = (delta, frozenset(visible), frozenset(after))
+                        if recall_pair == (checks - 1, key):
+                            reviewed_recall = True
+                            if self._review_recall_delta(p, target, delta, visible, after, img):
+                                dest = target
+                                break
+                        recall_pair = (checks, key)
                     if extra_cells:
                         last_fail_reason = f"visible_extra={extra_cells}"
                     elif missing_cells:
