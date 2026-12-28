@@ -8,6 +8,24 @@ from contextlib import contextmanager
 from .actions import AutoInputStopped
 
 
+def pc_closure_camera(actor) -> bool:
+    """可露希尔 90% 原生 PC 输入下，零余额或售空会使展开态按钮变灰。"""
+    return getattr(actor, "k", None) == .9 and (
+        getattr(actor, "win32_seize", False) is True or getattr(actor, "is_win32_background", False) is True
+    )
+
+
+def closure_drawer_observation(vision, context, image, fast: bool | None, trace) -> bool | None:
+    """灰色按钮不能证明商店已收起。若存在相反的展开证据，丢弃这帧。"""
+    if fast is True and vision.has_lit_refresh(image, .9) is True:
+        return None if vision._closure_collapsed_badge(image) else True
+    trace.ocr_calls += 1
+    label = vision.shop_toggle_expanded(context, image)
+    if label is False and fast:
+        return None
+    return label
+
+
 def wait_for_drawer(
     sample: Callable[[], bool | None],
     wait: Callable[[], None],

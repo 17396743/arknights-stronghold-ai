@@ -227,3 +227,93 @@ def test_empty_board_does_not_override_new_control_or_a_missing_turn(game, case)
     ctrl._recover_packet_turn(object(), device, cfg, bridge, packet)
     ctrl._execute_rest_turn_ocr_body.assert_not_called()
     assert not device.clicks and not device.swipes
+
+
+def _level_tile(vision, *, width=960, missing=None):
+    img = closure(vision.geo, .9, height=540, opened=False)
+    tile = img[432:480, 800:850]
+    if missing != "left":
+        cv2.fillConvexPoly(tile, np.array([[3, 19], [11, 24], [3, 29]]), (32, 36, 205))
+    if missing != "right":
+        cv2.fillConvexPoly(tile, np.array([[47, 19], [39, 24], [47, 29]]), (32, 36, 205))
+    if missing != "level":
+        cv2.putText(tile, "6", (17, 31), cv2.FONT_HERSHEY_SIMPLEX, .62, (212, 229, 42), 2)
+    if missing == "ready":
+        img[:100, 800:] = 24
+    if missing == "dark":
+        tile[tile[:, :, 0] == 24] = 160
+    if missing == "open":
+        draw_controls(vision.geo, img, .9)
+    return cv2.resize(img, (width, width * 9 // 16))
+
+
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+@pytest.mark.parametrize("missing", [None, "left", "right", "level", "dark", "ready", "open", "detail"])
+def test_closure_faded_toggle_requires_complete_badge(vision, width, missing):
+    from agent.vision import OcrBox
+    im = _level_tile(vision, width=width, missing=missing)
+    vision._custom_ocr_fn = lambda *_: [OcrBox("中", 1, 1, 1, 1, .94)]
+    if missing == "detail":
+        vision.has_detail_panel = lambda *_: True
+    assert vision.shop_toggle_expanded(1, im) is (False if missing is None else None)
+
+
+@pytest.mark.parametrize("words,expected", [
+    ([("收起口", .838)], True), ([("展开口", .94)], False),
+    ([("收起口", .79)], None), ([("起口", .96)], None),
+    ([("收起口", .89), ("展开", .95)], None),
+    ([("展开", .91), ("收起", .70)], None),
+    ([("收起商店", .92)], None), ([("收起口口", .99)], None),
+])
+def test_closure_toggle_only_accepts_exact_text_or_one_arrow(vision, words, expected):
+    from agent.vision import OcrBox
+    im = closure(vision.geo, .9, height=540)
+    vision._custom_ocr_fn = lambda *_: [OcrBox(t, 1, 1, 1, 1, p) for t, p in words]
+    assert vision.shop_toggle_expanded(1, im) is expected
+
+
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+@pytest.mark.parametrize("missing", [None, 3, 4, 5])
+def test_closure_zero_price_rings_follow_ui90_without_mixing_slots(vision, width, missing):
+    img = closure(vision.geo, .9, height=540)
+    for i in (3, 4, 5):
+        rect = vision.geo.shop_card_rect(i, 960, 540, .9, theme="closure")
+        center = round(rect.x + rect.w * .72), round(rect.y + rect.h * .05)
+        color = (245, 242, 24) if i != missing else (235, 235, 235)
+        cv2.ellipse(img, center, (3, 5), 0, 0, 360, color, 1)
+    img = cv2.resize(img, (width, width * 9 // 16))
+    assert vision._closure_free_slots(img, .9) == {3, 4, 5} - {missing}
+    assert vision._has_free_pick_prices(img) is (missing is None)
+
+
+@pytest.mark.parametrize("labels", [("拖拽至此售出",), ("售", "出"), ("拖拽", "展开"), ("收起", "售出")])
+def test_visible_sell_zone_overrides_faded_level_tile(vision, labels):
+    from agent.vision import OcrBox
+    vision._custom_ocr_fn = lambda *_: [OcrBox(t, 1, 1, 1, 1, .92) for t in labels]
+    assert vision.shop_toggle_expanded(1, _level_tile(vision)) is None
+
+
+@pytest.mark.parametrize("frame_w,frame_h,x,y", [(1600, 1200, 0, 150), (2000, 900, 320, 0)])
+@pytest.mark.parametrize("has_banner", [True, False])
+def test_theme_and_level_badge_follow_active_viewport(vision, frame_w, frame_h, x, y, has_banner):
+    from agent.vision import OcrBox
+    area = _level_tile(vision, width=1600)
+    img = np.zeros((frame_h, frame_w, 3), dtype=np.uint8)
+    if not has_banner:
+        area[:80, 450:1150] = 24
+        img[:75, :] = (200, 120, 60)  # 视口外同色装饰不能当成游戏顶栏
+    img[y:y + 900, x:x + 1600] = area
+    vision.geo.set_active_viewport(frame_w, frame_h, x, y, 1600, 900)
+    vision._custom_ocr_fn = lambda *_: [OcrBox("中", 1, 1, 1, 1, .95)]
+    assert (vision.detect_shop_theme(img, default="") == "closure") is has_banner
+    assert vision.has_ready_button_fast(img, .9) is has_banner
+    assert vision.shop_toggle_expanded(1, img) is (False if has_banner else None)
+
+
+@pytest.mark.parametrize("stale_label", ["收起", "收起口"])
+def test_open_caption_and_closed_level_tile_must_not_toggle(vision, stale_label):
+    from agent.vision import OcrBox
+    image = _level_tile(vision)
+    vision._custom_ocr_fn = lambda *_: [OcrBox(stale_label, 1, 1, 1, 1, .96)]
+    assert vision._closure_collapsed_badge(image)
+    assert vision.shop_toggle_expanded(1, image) is None

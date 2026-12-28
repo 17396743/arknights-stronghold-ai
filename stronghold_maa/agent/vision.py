@@ -1400,7 +1400,9 @@ class StrongholdVision:
 
         def cyan_zero(rect: PixelRect) -> bool:
             # 可露希尔的 0 金在卡片右上角。检查青色环和暗心，排除白色标价、纯色图案。
-            x, y = round(rect.x + rect.w * 0.75), round(rect.y + rect.h * 0.06)
+            # 月落的 PC 90% 实机样本中，旧中心落在零字右下侧的笔画上。
+            rx, ry = (0.72, 0.05) if k == 0.9 else (0.75, 0.06)
+            x, y = round(rect.x + rect.w * rx), round(rect.y + rect.h * ry)
             dx, dy = round(rect.w * 0.09), round(rect.h * 0.06)
             if min(dx, dy) < 4 or x - dx < 0 or y - dy < 0 or x + dx > w or y + dy > h:
                 return False
@@ -4797,20 +4799,70 @@ class StrongholdVision:
         return (closure_pink >= 0.22 and not self._closure_battle_banner(img)
                 and self.detect_shop_theme(img, default="") == "closure")
 
+    def _closure_collapsed_badge(self, image: np.ndarray) -> bool:
+        """可露希尔 90% 收起态的 LEVEL 牌。缺字时同时核对双箭头、数字和底板。"""
+        h, w = image.shape[:2]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        scale = self.geo.base_scale(vw, vh)
+        right, bottom = vx + vw, vy + vh
+        x0, x1 = right - round(320 * scale), right - round(220 * scale)
+        y0, y1 = bottom - round(216 * scale), bottom - round(120 * scale)
+        if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h and x1 - x0 >= 24 and y1 - y0 >= 24):
+            return False
+        tile = cv2.resize(image[y0:y1, x0:x1, :3], (50, 48))
+        b, g, r = cv2.split(tile.astype(np.int16))
+        arrows = (r > g + 45) & (r > b + 20)
+        if min(arrows[20:28, 3:11].mean(), arrows[20:28, 40:48].mean()) < .14:
+            return False
+        cyan = (b > r + 45) & (g > r + 55) & (g > 115)
+        dark = tile[6:37, 2:48].max(axis=2) < 90
+        return bool(.075 <= cyan[14:34, 12:37].mean() <= .65 and dark.mean() >= .58
+                    and self.detect_shop_theme(image, default="") == "closure"
+                    and self.has_ready_button_fast(image, .9))
+
     def shop_toggle_expanded(self, context: Any, image: np.ndarray) -> bool | None:
-        """Only a clear toggle label or the classic closed-drawer badge is positive evidence."""
+        """仅凭明确开合文字或未遮挡的收起态等级框判断，冲突时等待新帧。"""
         if context is None or image is None or not image.size:
             return None
         h, w = image.shape[:2]
         words = self._run_ocr(context, image, self.geo.roi_collapse_label(w, h))
-        labels = {re.sub(r"[^\u4e00-\u9fff]", "", b.text) for b in words if b.score >= 0.82}
-        if (not any("收起" in b.text or "展开" in b.text for b in words)
-                and classic_shop.collapsed_badge(image, self.geo)
-                and not self.has_detail_panel(image) and not self.is_shop_expanded_fast(image)):
-            return False
-        if ("收起" in labels) == ("展开" in labels):
+        # 售出浮层可遮住按钮文字，但还可能透出等级牌。不能拿它确认收起。
+        caption = "".join("".join(b.text.split()) for b in words)
+        if "售出" in caption or "拖拽" in caption:
             return None
-        return "收起" in labels
+        # 三角按钮偶尔被 OCR 识别为紧跟在文字后的单个「口」。
+        labels = {re.sub(r"[^\u4e00-\u9fff]", "", b.text) for b in words if b.score >= .82}
+        hints = {token for token in ("收起", "展开") if any(token in b.text for b in words)}
+        if hints:
+            if len(hints) == 1:
+                token = next(iter(hints))
+                if token in labels or token + "口" in labels:
+                    # 开合动画可能同时留下上一帧的「收起」字样和已收起的等级牌。
+                    if token == "收起" and self._closure_collapsed_badge(image):
+                        return None
+                    return token == "收起"
+            return None
+        if ((classic_shop.collapsed_badge(image, self.geo) and not self.is_shop_expanded_fast(image))
+                or (self._closure_collapsed_badge(image) and not self.is_shop_expanded_fast(image, .9))):
+            if not self.has_detail_panel(image):
+                return False
+        return None
+
+    def has_lit_refresh(self, img: np.ndarray, k: float) -> bool:
+        """检查刷新按钮本身，避免仅凭整备区边缘推断商店展开。"""
+        h, w = img.shape[:2]
+        s = self.geo.base_scale(w, h) * max(0.75, float(k))
+        rp = self.geo.refresh_btn(w, h, k)
+        ref_yellow = self._hsv_box_ratio(
+            img,
+            round(rp.x - 92.0 * s),
+            round(rp.y - 18.0 * s),
+            round(rp.x + 46.0 * s),
+            round(rp.y + 22.0 * s),
+            (14, 100, 120),
+            (35, 255, 255),
+        )
+        return ref_yellow >= 0.30
 
     def is_shop_expanded_fast(self, image: np.ndarray, k: float = 1.0) -> bool:
         """
@@ -4831,17 +4883,7 @@ class StrongholdVision:
             return False
         k = panel_k or k
         s = self.geo.base_scale(w, h) * max(0.75, float(k))
-        rp = self.geo.refresh_btn(w, h, k)
-        ref_yellow = self._hsv_box_ratio(
-            img,
-            round(rp.x - 92.0 * s),
-            round(rp.y - 18.0 * s),
-            round(rp.x + 46.0 * s),
-            round(rp.y + 22.0 * s),
-            (14, 100, 120),
-            (35, 255, 255),
-        )
-        if ref_yellow >= 0.30:
+        if self.has_lit_refresh(img, k):
             return True
         fp = self.geo.freeze_btn(w, h, k)
         frz_blue = self._hsv_box_ratio(
@@ -4971,11 +5013,13 @@ class StrongholdVision:
             return "terminal"
         if self._closure_battle_banner(img):
             return "closure"
-        s = self.geo.base_scale(w, h)
-        x1 = max(0, int(round(w * 0.5 - 330.0 * s)))
-        x2 = min(w, int(round(w * 0.5 + 330.0 * s)))
-        y1 = 0
-        y2 = min(h, max(1, int(round(85.0 * s))))
+        # 和战斗顶栏、准备按钮使用同一游戏视口，避免在上下黑边或窗口装饰上取色。
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        s = self.geo.base_scale(vw, vh)
+        x1 = vx + max(0, round(vw * 0.5 - 330.0 * s))
+        x2 = vx + min(vw, round(vw * 0.5 + 330.0 * s))
+        y1 = vy
+        y2 = vy + min(vh, max(1, round(85.0 * s)))
         step = max(1, int(3.0 * s))
         roi = img[y1:y2:step, x1:x2:step]
         if roi.size == 0:

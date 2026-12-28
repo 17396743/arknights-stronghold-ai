@@ -30,7 +30,7 @@ import time
 from typing import Any, Callable
 
 from .actions import AutoInputStopped, InputChannelError, NativeMaaActions
-from .drag_shop import wait_for_drawer
+from .drag_shop import closure_drawer_observation, pc_closure_camera, wait_for_drawer
 from . import classic_shop
 from .board_swap import select_next_board_reposition_move
 from .coop_support import CoopPrepBudget
@@ -3567,8 +3567,8 @@ class PacketFastController:
             isinstance(self.actor, NativeMaaActions) and not self.actor.dry_run
         )
 
-    def _probe_live_frame_ui(self) -> tuple[bool | None, bool | None]:
-        """单次零 OCR 毫秒级截屏采样，同时返回 `(商店抽屉是否展开, 左侧详情面板是否打开)`。"""
+    def _probe_live_frame_ui(self, *, verify_drawer: bool = False) -> tuple[bool | None, bool | None]:
+        """单帧采样，必要时核对右下角开合文字，返回 `(商店抽屉是否展开, 左侧详情面板是否打开)`。"""
         self._drawer_covered = False
         self._last_probe_cancel_btn = None
         self._shop_input_blocked = False
@@ -3591,7 +3591,8 @@ class PacketFastController:
             k_val = float(getattr(actor, "k", 1.0) or 1.0)
             shop_exp: bool | None = None
             if hasattr(vis, "is_shop_expanded_fast"):
-                shop_exp = bool(vis.is_shop_expanded_fast(img, k=k_val))
+                sample = vis.is_shop_expanded_fast(img, k=k_val)
+                shop_exp = None if sample is None else bool(sample)
             detail_open: bool | None = None
             if hasattr(vis, "has_detail_panel"):
                 detail_open = bool(vis.has_detail_panel(img))
@@ -3601,6 +3602,12 @@ class PacketFastController:
                     or not vis.has_ready_button_fast(img, k_val)
                     or (not self.state.in_promo_pick and vis._has_free_pick_prices(img))
                 )
+            if (verify_drawer and self._receipt_context is not None
+                    and not self._shop_input_blocked and not self.state.in_promo_pick
+                    and self.state.theme == "closure"):
+                shop_exp = closure_drawer_observation(vis, self._receipt_context, img, shop_exp, self.trace)
+                if shop_exp is None:
+                    return None, detail_open
             # 售出时回收区会替代右下角商店。已见过经典面板才要求同轮再现边框，
             # 避免把整备区卡框误判为商店展开。其他主题和免费选卡不依赖此标记。
             detected = None
@@ -3671,8 +3678,11 @@ class PacketFastController:
             pass
 
     def _probe_live_shop_expanded(self) -> bool | None:
-        """通过实机控制器做一次零 OCR 毫秒级像素采样，判断商店抽屉当前是否真的展开。"""
-        shop_exp, _detail_open = self._probe_live_frame_ui()
+        """用于切换商店或拖动的镜头采样，详情检查无需重复查字。"""
+        if pc_closure_camera(self.actor):
+            shop_exp, _detail_open = self._probe_live_frame_ui(verify_drawer=True)
+        else:
+            shop_exp, _detail_open = self._probe_live_frame_ui()
         return None if self._shop_input_blocked else shop_exp
 
     def _wait_for_live_drawer(self, expanded: bool, stop_event: threading.Event | None) -> bool:
@@ -3690,10 +3700,13 @@ class PacketFastController:
         return wait_for_drawer(sample, wait, expanded=expanded)
 
     def _drawer_for_input(self, stop_event, *, still_current=None) -> bool | None:
-        """只在卖出遮挡或收起后意外展开时复查。普通拖动不增加等待。"""
+        """双向变化要复核，PC 可露希尔 90% 还须排除连续拖动前的假收起。"""
         previous = self._probe_live_shop_expanded()
         covered = self._drawer_covered
-        if not covered and not (previous and not self.state.shop_expanded and self._requires_live_camera()):
+        verify_closed = (previous is False and pc_closure_camera(getattr(self, "actor", None))
+                         and self.state.theme == "closure" and not self.state.in_promo_pick)
+        if not covered and (previous is None or not self._requires_live_camera()
+                            or (previous == self.state.shop_expanded and not verify_closed)):
             return previous
         # 遮挡消退后要求两帧一致。无明确遮挡却两帧冲突时，丢弃旧决策。
         for _ in range(5 if covered else 1):
@@ -4056,7 +4069,7 @@ class PacketFastController:
 
     def _sync_live_shop_expanded(self, st: LiveScreenState) -> None:
         """零 OCR 同步实际商店展开态，防止卖出/穿装/换位拖拽后仍沿用过期的 shop_expanded 坐标。"""
-        expanded = self._probe_live_shop_expanded()
+        expanded = self._drawer_for_input(None)
         if expanded is not None:
             st.shop_expanded = bool(expanded)
             self.state.shop_expanded = bool(expanded)
@@ -4256,13 +4269,17 @@ class PacketFastController:
         if self.actor is None or getattr(self.actor, "dry_run", False) or not current():
             return late_ack
         try:
-            if self._probe_live_frame_ui() == (False, False):
+            drawer = self._probe_live_shop_expanded()
+            if drawer is None:
+                current()  # 核对取帧期间迟到的回执
+                return late_ack
+            if not drawer:
                 opened = open_move_drawer(
                     receipt, owner=self.owner, actor=self.actor, context=self._receipt_context,
                     trace=self.trace, before_click=current,
                 )
                 # Confirm the zoom and refresh the viewport before looking up either endpoint.
-                if not opened or self._probe_live_frame_ui() != (True, False):
+                if not opened or self._probe_live_shop_expanded() is not True:
                     if late_ack or not current():
                         return late_ack
                     if on_status:

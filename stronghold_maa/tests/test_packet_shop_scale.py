@@ -160,10 +160,12 @@ def test_changed_or_unknown_offer_never_opens_or_buys(offer, reason):
     ("《展开", 0.89, False), ("收起×", 0.93, True), ("展开", 0.42, None), ("展开收起", 1.0, None),
 ])
 def test_shop_label_requires_an_unambiguous_word(shop, text, score, expected):
-    from agent.vision import StrongholdVision
+    from agent.vision import OcrBox, StrongholdVision
     pf, image = shop
-    fake = Obj(geo=pf.owner.geo, _run_ocr=lambda *a: [Obj(text=text, score=score)])
-    assert StrongholdVision.shop_toggle_expanded(fake, Obj(), image) is expected
+    # 只替换 OCR 输出，让真实识别器同时执行收起态等级牌冲突检查。
+    vision = StrongholdVision(pf.owner.geo, resolve_data_dir(),
+                              ocr_fn=lambda *_: [OcrBox(text, 0, 0, 50, 24, score)])
+    assert vision.shop_toggle_expanded(Obj(), image) is expected
 
 
 def test_after_opening_real_shop_waits_for_two_stable_samples(shop, monkeypatch):

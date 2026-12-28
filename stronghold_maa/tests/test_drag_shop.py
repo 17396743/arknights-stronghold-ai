@@ -187,6 +187,8 @@ def test_packet_boss_wait_only_for_next_same_view_input(sim, monkeypatch, round_
     pf, st = sim.pf, sim.st
     pf.state.round_num = st.round_num = round_num
     pf.state.mode_id, sim.c.expanded = mode, shop
+    # 本用例只测首领动画，同一视角无需触发商店状态切换的额外采样。
+    pf.state.shop_expanded = st.shop_expanded = shop
     now = [100.]
     monkeypatch.setattr("agent.packet_fast.time.monotonic", lambda: now[0])
     pf._record_boss_animation(PendingReceipt(pf.state, kind))
@@ -260,6 +262,63 @@ def test_implicit_reopen_after_sell_needs_a_stable_frame(sim, second):
     assert not sim.c.clicks
     assert pf.state.shop_expanded is (second is True)
     assert pf._probe_live_shop_expanded.call_count == (1 if second == "takeover" else 2)
+
+
+@pytest.mark.parametrize("shop", [False, True], ids=["drag", "open"])
+@pytest.mark.parametrize("second", [True, None], ids=["rebounded", "unreadable"])
+def test_one_false_closed_frame_cannot_authorize_drag_or_reopen(sim, shop, second):
+    pf, st, c = sim.pf, sim.st, sim.c
+    pf.state.shop_expanded = st.shop_expanded = c.expanded = True
+    # 真实镜头一直展开，收起的结果仅在取样时误报一帧。
+    pf._probe_live_shop_expanded = Mock(side_effect=[False, second, True, True])
+    allowed = pf._prepare_live_action_view(st, shop=shop)
+    if allowed and not shop:
+        sim.a.equip_to_board_cell(0, 3, 1, shop_expanded=st.shop_expanded)
+    assert not allowed
+    assert not c.clicks and not c.swipes
+    assert pf._probe_live_shop_expanded.call_count == 2
+    assert st.shop_expanded and pf.state.shop_expanded
+
+
+@pytest.mark.parametrize("second", [False, "takeover", "stop", "new_round", "bench_update"])
+def test_implicit_close_reconfirms_camera_and_decision_before_drag(sim, second):
+    pf, st = sim.pf, sim.st
+    pf.state.shop_expanded = st.shop_expanded = True
+    sim.c.expanded = False
+    pf._probe_live_shop_expanded = Mock(return_value=False)
+    waits = []
+
+    def wait(delay):
+        waits.append(delay)
+        if second == "takeover":
+            sim.control["paused"] = True
+        elif second == "new_round":
+            pf.state.round_num += 1
+        elif second == "bench_update":
+            sim.packets.append(PacketEvent(seq=1, ts=1., kind="bench_sync",
+                                           payload={"bench": [dict(slot=2, name="伊桑")]}))
+        return second == "stop"
+
+    event = Obj(is_set=lambda: False, wait=wait)
+    assert pf._prepare_live_action_view(st, stop_event=event) is (second is False)
+    assert waits == [pytest.approx(.08)]
+    assert not sim.c.clicks and not sim.c.swipes
+    assert pf._probe_live_shop_expanded.call_count == (1 if second in ("stop", "takeover") else 2)
+    if second is False:
+        assert not pf.state.shop_expanded and not st.shop_expanded
+        # 同一姿态连续拖动不重复等待。
+        assert pf._prepare_live_action_view(st, stop_event=event)
+        assert len(waits) == 1 and pf._probe_live_shop_expanded.call_count == 3
+    else:
+        assert pf.state.shop_expanded and st.shop_expanded
+
+
+def test_packet_frame_probe_preserves_unknown_as_unknown(sim):
+    sim.vis.is_shop_expanded_fast.side_effect = None
+    sim.vis.is_shop_expanded_fast.return_value = None
+    assert sim.pf._probe_live_shop_expanded() is None
+    assert not sim.pf._prepare_live_action_view(sim.st)
+    assert not sim.c.clicks and not sim.c.swipes
 
 
 def test_packet_close_once_until_next_shop_gesture(sim):
@@ -452,3 +511,60 @@ def test_promotion_sale_returns_to_expanded_camera_without_repeating_gesture(sim
             a.sell_bench_unit(1, shop_expanded=True)
         assert len(sim.c.clicks) == 1
     assert len(sim.c.swipes) == 1 and not sim.c.swipes[0][-1]
+
+
+@pytest.mark.parametrize("second,ok", [(False, True), (None, False), (True, False)])
+@pytest.mark.parametrize("channel", ["seize", "anchored_touch", "window_pos"])
+def test_closure_pc90_closed_needs_two_matching_drawer_observations(sim, second, ok, channel):
+    sim.a.win32_input_mode = channel
+    sim.a.k = .9
+    sim.pf.state.theme = "closure"
+    sim.pf.state.shop_expanded = sim.st.shop_expanded = sim.c.expanded = False
+    sim.vis.shop_toggle_expanded.side_effect = [False, second]
+    assert sim.pf._prepare_live_action_view(sim.st, shop=False) is ok
+    assert sim.vis.shop_toggle_expanded.call_count == 2
+    assert not sim.c.clicks and not sim.c.swipes
+
+
+@pytest.mark.parametrize("text", [None, False, True])
+def test_closure_pc90_gray_controls_do_not_establish_a_closed_drawer(sim, text):
+    sim.a.win32_seize = True
+    sim.a.k = .9
+    sim.pf.state.theme = "closure"
+    sim.c.expanded = sim.st.shop_expanded = sim.pf.state.shop_expanded = True
+    sim.vis.is_shop_expanded_fast.side_effect = lambda *_a, **_k: False
+    sim.vis.shop_toggle_expanded.side_effect = [text, None] if text is not True else [True, False, False]
+    assert sim.pf._prepare_live_action_view(sim.st, shop=False) is (text is True)
+    assert len(sim.c.clicks) == int(text is True)
+    assert not sim.c.swipes
+
+
+@pytest.mark.parametrize("win32,k,theme", [(False, .9, "closure"), (True, 1., "closure"),
+                                           (True, .9, "terminal"), (True, .9, "ursus")])
+def test_other_devices_and_scales_keep_stable_fast_path(sim, win32, k, theme):
+    sim.a.win32_seize = win32
+    sim.a.k = k
+    sim.pf.state.theme = theme
+    sim.c.expanded = sim.st.shop_expanded = sim.pf.state.shop_expanded = False
+    assert sim.pf._prepare_live_action_view(sim.st, shop=False)
+    # 详情遮罩取一帧，商店取一帧，未新增等待。
+    assert sim.vis.is_shop_expanded_fast.call_count == 2
+    sim.vis.shop_toggle_expanded.assert_not_called()
+
+
+@pytest.mark.parametrize("text,expected", [(True, True), (False, False), (None, None)])
+def test_closure_pc90_receipt_camera_matches_drag_camera(sim, text, expected):
+    from agent.packet_ocr_review import _checked_review_frame
+    sim.a.win32_seize = True
+    sim.a.k = .9
+    sim.vis.detect_shop_theme.return_value = "closure"
+    sim.vis.read_money.return_value = 4
+    sim.vis.is_shop_expanded.return_value = False
+    sim.c.expanded = False
+    sim.vis.shop_toggle_expanded.side_effect = [text]
+    result = _checked_review_frame(owner=sim.owner, actor=sim.a, context=object(), round_num=12,
+                                   money=4, trace=sim.pf.trace, expected_expanded=None,
+                                   require_expanded=True, allow_open=True)
+    assert (None if result is None else result[1]) is expected
+    assert sim.vis.shop_toggle_expanded.call_count == 1
+    assert not sim.c.clicks and not sim.c.swipes

@@ -433,7 +433,7 @@ class NativeMaaActions:
         self.ensure_shop_open(shop_expanded)
         pt = PixelPoint(*tap_point) if tap_point is not None else self.geo.shop_card_tap(slot, self.w, self.h, self.k)
         job = self.click(pt, f"选中卡位{slot}:{card_name}")
-        if self.win32_seize and getattr(job, "succeeded", None) is not True:
+        if (self.win32_seize or self.is_win32_background) and getattr(job, "succeeded", None) is not True:
             return None
         return pt
 
