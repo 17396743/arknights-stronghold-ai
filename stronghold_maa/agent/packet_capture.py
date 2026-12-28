@@ -3042,6 +3042,8 @@ class PassiveSocketSnifferSource(PacketSource):
         self._elevated_ready_mono = 0.0
         self._tail_reader: Any = None
         self._proto_decoder: Any = None
+        self._roster_flow: tuple[Any, ...] | None = None
+        self._roster_tx = self._roster_rx = self._decode_errors = 0
         self._resolved_backend = ""
         self._resolved_if = ""
         self._proxy_proc = "Arknights.exe"
@@ -3629,6 +3631,33 @@ class PassiveSocketSnifferSource(PacketSource):
         # 快速检查是否立即 UAC 取消或报错退出
         self._refresh_capturer_health()
 
+    def roster_diagnostics(self) -> dict[str, int]:
+        """Payload segments on the active direct battle connection. Never expose addresses or data."""
+        tracker = getattr(self._proto_decoder, "flow_tracker", None)
+        return {
+            "tx": self._roster_tx, "rx": self._roster_rx, "decode_errors": self._decode_errors,
+            "resyncs": getattr(tracker, "roster_resyncs", 0),
+        }
+
+    def _count_battle_segment(self, seg: Any) -> None:
+        tracker = getattr(self._proto_decoder, "flow_tracker", None)
+        if tracker is None or not hasattr(tracker, "classify_segment"):
+            return
+        role = tracker.classify_segment(seg)
+        if not role or role[0] != "battle":
+            return
+        tx = role[1] == "c2s"
+        key = ((seg.src, seg.sport, seg.dst, seg.dport) if tx
+               else (seg.dst, seg.dport, seg.src, seg.sport))
+        if key != self._roster_flow or seg.flags & 2:
+            self._roster_flow = key
+            self._roster_tx = self._roster_rx = self._decode_errors = 0
+        if seg.payload:
+            if tx:
+                self._roster_tx += 1
+            else:
+                self._roster_rx += 1
+
     def _drain_pcap_once(self) -> list[PacketEvent]:
         if self._tail_reader is None or self._proto_decoder is None:
             return []
@@ -3650,9 +3679,11 @@ class PassiveSocketSnifferSource(PacketSource):
         for seg in segments:
             self._packets_seen += 1
             raw_len = len(getattr(seg, "payload", b"") or b"")
+            self._count_battle_segment(seg)
             try:
                 decoded = self._proto_decoder.feed_tcp_segment(seg)
             except Exception:
+                self._decode_errors += 1
                 continue
             for kind, payload, ev_ts in decoded or ():
                 norm_payload = self.mapper.normalize_payload(kind, payload)
@@ -3759,6 +3790,8 @@ class PassiveSocketSnifferSource(PacketSource):
                 pass
         self._tail_reader = None
         self._proto_decoder = None
+        self._roster_flow = None
+        self._roster_tx = self._roster_rx = self._decode_errors = 0
         self._opened = False
         self._mark_stopped()
 

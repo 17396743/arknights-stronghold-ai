@@ -97,7 +97,7 @@
 #define INVALID_PROCESSTRACE_HANDLE ((TRACEHANDLE)(~(ULONG_PTR)0))
 #endif
 
-#define AK_CAP_VERSION "0.4.1"
+#define AK_CAP_VERSION "0.4.2"
 
 /* Microsoft-Windows-NDIS-PacketCapture: {2ED6006E-4729-4609-B423-3EE7BCD678EF} */
 static const GUID GUID_NDIS_PKTCAP = {
@@ -1868,6 +1868,8 @@ typedef struct {
 
 typedef struct {
     uint64_t ethernet, wifi, unsupported_wifi, ipv4, ipv6, tcp, matched, duplicate, written;
+    uint64_t wifi_aligned, wifi_msdu, wifi_clear_rx, wifi_eth;
+    uint64_t tx_payload, rx_payload, truncated;
 } etw_stats_t;
 
 typedef struct {
@@ -1935,19 +1937,55 @@ static const uint8_t *extract_ip_payload(const uint8_t *frame, uint32_t len, uin
     return NULL;
 }
 
-static const uint8_t *extract_wifi_ip(const uint8_t *frame, uint32_t len, uint32_t *out_l3_len) {
-    /* Data/QoS Data only. Do not interpret encrypted, fragmented or aggregated MSDUs as SNAP. */
+/* NDIS may deliver an already decapsulated, clear MSDU, an aligned QoS
+ * header or a complete A-MSDU. Only accept LLC at a defined boundary. */
+static const uint8_t *wifi_snap_ip(const uint8_t *data, uint32_t len, uint32_t *l3_len) {
+    if (len < 8 || memcmp(data, "\xaa\xaa\x03\x00\x00", 5) ||
+        (data[5] != 0 && data[5] != 0xf8)) return NULL;
+    return extract_ip_payload(data, len, 6, l3_len);
+}
+
+static bool wifi_data_header(const uint8_t *frame, uint32_t len, uint32_t *off, bool *aggregate) {
+    /* Data/QoS Data. Never join 802.11 fragments or accept null-data frames. */
     if (len < 24 || (frame[0] & 0x4fU) != 0x08U ||
-        (frame[1] & 0x44U) || (frame[22] & 0x0fU)) return NULL;
-    uint32_t off = (frame[1] & 3U) == 3U ? 30U : 24U; /* Address 4 */
+        (frame[1] & 0x04U) || (frame[22] & 0x0fU)) return false;
+    *off = (frame[1] & 3U) == 3U ? 30U : 24U;
+    *aggregate = false;
     if (frame[0] & 0x80U) {
-        if (len < off + 2 || (frame[off] & 0x80U)) return NULL;
-        off += 2; /* QoS control */
-        if (frame[1] & 0x80U) off += 4; /* HT control */
+        if (len < *off + 2) return false;
+        *aggregate = (frame[*off] & 0x80U) != 0;
+        *off += 2;
+        if (frame[1] & 0x80U) *off += 4;
     }
-    if (len < off + 8 || memcmp(frame + off, "\xaa\xaa\x03\x00\x00", 5) ||
-        (frame[off+5] != 0 && frame[off+5] != 0xf8)) return NULL;
-    return extract_ip_payload(frame, len, off + 6, out_l3_len);
+    return *off <= len;
+}
+
+/* A receive indication can retain the over-the-air flag on a clear LLC
+ * payload supplied by Windows. Require the entire IPv4/TCP envelope at the
+ * exact MSDU boundary. Do not skip security headers or scan inside data. */
+static bool wifi_clear_tcp(const uint8_t *ip, uint32_t len) {
+    if (!ip || len < 40 || ip[0] >> 4 != 4 || ip[9] != 6 ||
+        (rd_u16be(ip + 6) & 0x3fffU)) return false;
+    uint32_t total = rd_u16be(ip + 2), ihl = (ip[0] & 15U) * 4U;
+    if (ihl < 20 || total < ihl + 20 || total > len || len - total > 4) return false;
+    uint32_t thl = (ip[ihl + 12] >> 4) * 4U;
+    return thl >= 20 && thl <= total - ihl;
+}
+
+/* Validate the entire aggregate before emitting any subframe. The length
+ * excludes DA, SA, length and inter-subframe alignment. */
+static bool wifi_msdu_list_valid(const uint8_t *data, uint32_t len) {
+    uint32_t off = 0;
+    while (len - off >= 14) {
+        uint32_t size = rd_u16be(data + off + 12);
+        off += 14;
+        if (!size || size > 2304 || size > len - off) return false;
+        off += size;
+        if (off == len) return true;
+        off = (off + 3U) & ~3U;
+        if (off >= len) return false;
+    }
+    return false;
 }
 
 static const uint8_t *extract_l3_ip(const uint8_t *frame, uint32_t len, uint64_t kw, uint32_t *out_l3_len) {
@@ -1955,10 +1993,6 @@ static const uint8_t *extract_l3_ip(const uint8_t *frame, uint32_t len, uint64_t
     /* Ethernet802.3 (bit 0) -> Ethernet + optional 802.1Q/QinQ VLAN + optional PPPoE (0x8864) */
     if ((kw & 0x1ULL) != 0) {
         return extract_ip_payload(frame, len, 12, out_l3_len);
-    }
-
-    if ((kw & 0x10000ULL) != 0) {
-        return extract_wifi_ip(frame, len, out_l3_len);
     }
 
     /* Unknown media: try Ethernet first. Tunnel and WirelessWAN carry raw IP. */
@@ -1994,13 +2028,8 @@ static bool etw_media_duplicate(etw_cap_ctx_t *ctx, uint64_t ts, bool wifi, cons
     return false;
 }
 
-static void etw_handle_full_packet(etw_cap_ctx_t *ctx, uint64_t ts_us, uint64_t kw, const uint8_t *frame, uint32_t len) {
-    uint32_t l3_len = 0;
+static void etw_handle_ip(etw_cap_ctx_t *ctx, uint64_t ts_us, uint64_t kw, const uint8_t *ip, uint32_t l3_len) {
     bool wifi = (kw & 0x10001ULL) == 0x10000ULL;
-    if (wifi) ctx->stats.wifi++;
-    if (kw & 1ULL) ctx->stats.ethernet++;
-    const uint8_t *ip = extract_l3_ip(frame, len, kw, &l3_len);
-    if (wifi && !ip) ctx->stats.unsupported_wifi++;
     if (!ip || l3_len < 20) return;
     if ((ip[0] >> 4) == 6) { ctx->stats.ipv6++; return; }
     if ((ip[0] >> 4) != 4) return;
@@ -2027,7 +2056,80 @@ static void etw_handle_full_packet(etw_cap_ctx_t *ctx, uint64_t ts_us, uint64_t 
 
     uint32_t caplen = l3_len;
     if (caplen > AK_SNAPLEN) caplen = AK_SNAPLEN;
-    if (pcap_writer_write(ctx->writer, 0U, ts_us, caplen, l3_len, ip, false)) ctx->stats.written++;
+    if (!pcap_writer_write(ctx->writer, 0U, ts_us, caplen, l3_len, ip, false)) return;
+    ctx->stats.written++;
+    /* Count only payload-bearing TCP segments on the configured ports.
+     * Keep ACK-only traffic out of the one-way capture diagnosis. */
+    if (total > caplen) ctx->stats.truncated++;
+    uint32_t thl = (tcp[12] >> 4) * 4U;
+    if (thl >= 20 && caplen > ihl + thl && ctx->ports.enabled) {
+        bool source = (ctx->ports.bits[sport >> 3] & (1U << (sport & 7))) != 0;
+        bool dest = (ctx->ports.bits[dport >> 3] & (1U << (dport & 7))) != 0;
+        if (source && !dest) ctx->stats.rx_payload++;
+        if (dest && !source) ctx->stats.tx_payload++;
+    }
+}
+
+static void etw_handle_wifi(etw_cap_ctx_t *ctx, uint64_t ts_us, uint64_t kw,
+                            const uint8_t *frame, uint32_t len) {
+    bool aggregate = false;
+    uint32_t off = 0, l3_len = 0;
+    const uint8_t *ip = NULL;
+    ctx->stats.wifi++;
+    if (!wifi_data_header(frame, len, &off, &aggregate)) {
+        /* Some miniports attach the WLAN keyword to an Ethernet MSDU. */
+        if (len >= 14 && (frame[0] & 0x4fU) != 0x08U) {
+            ip = extract_ip_payload(frame, len, 12, &l3_len);
+            if (wifi_clear_tcp(ip, l3_len)) {
+                ctx->stats.wifi_eth++;
+                etw_handle_ip(ctx, ts_us, kw, ip, l3_len);
+                return;
+            }
+        }
+    } else if (aggregate) {
+        if (!(frame[1] & 0x40U) && wifi_msdu_list_valid(frame + off, len - off)) {
+            const uint8_t *base = frame + off;
+            uint32_t remaining = len - off;
+            bool found = false;
+            for (uint32_t at = 0; at < remaining;) {
+                uint32_t size = rd_u16be(base + at + 12);
+                ip = wifi_snap_ip(base + at + 14, size, &l3_len);
+                if (ip) {
+                    found = true;
+                    ctx->stats.wifi_msdu++;
+                    etw_handle_ip(ctx, ts_us, kw, ip, l3_len);
+                }
+                at = (at + 14 + size + 3U) & ~3U;
+            }
+            if (found) return;
+        }
+    } else {
+        ip = wifi_snap_ip(frame + off, len - off, &l3_len);
+        if (!ip && (off & 3U) == 2 && len - off >= 2 && !frame[off] && !frame[off+1]) {
+            ip = wifi_snap_ip(frame + off + 2, len - off - 2, &l3_len);
+            if (ip) ctx->stats.wifi_aligned++;
+        }
+        if (ip && (frame[1] & 0x40U)) {
+            if ((frame[1] & 3U) == 2 && wifi_clear_tcp(ip, l3_len)) ctx->stats.wifi_clear_rx++;
+            else ip = NULL;
+        }
+        if (ip) {
+            etw_handle_ip(ctx, ts_us, kw, ip, l3_len);
+            return;
+        }
+    }
+    ctx->stats.unsupported_wifi++;
+}
+
+static void etw_handle_full_packet(etw_cap_ctx_t *ctx, uint64_t ts_us, uint64_t kw, const uint8_t *frame, uint32_t len) {
+    if ((kw & 0x10001ULL) == 0x10000ULL) {
+        etw_handle_wifi(ctx, ts_us, kw, frame, len);
+        return;
+    }
+    if (kw & 1ULL) ctx->stats.ethernet++;
+    uint32_t len_ip = 0;
+    const uint8_t *ip = extract_l3_ip(frame, len, kw, &len_ip);
+    if (ip) etw_handle_ip(ctx, ts_us, kw, ip, len_ip);
 }
 
 static etw_reasm_slot_t *etw_find_slot(
@@ -2240,8 +2342,11 @@ static void etw_report_stats(cap_runtime_t *rt) {
     LeaveCriticalSection(&g_etw.lock);
     snprintf(rt->etw_stats, sizeof(rt->etw_stats),
         "events=%llu ethernet=%llu wifi=%llu wifiNonIPOrUnsupported=%llu ipv4=%llu ipv6=%llu "
-        "tcp4=%llu portMatched=%llu crossMediaDuplicates=%llu written=%llu",
-        events, s.ethernet, s.wifi, s.unsupported_wifi, s.ipv4, s.ipv6, s.tcp, s.matched, s.duplicate, s.written);
+        "tcp4=%llu portMatched=%llu crossMediaDuplicates=%llu written=%llu "
+        "txPayload=%llu rxPayload=%llu truncated=%llu "
+        "wifiAligned=%llu wifiSubframes=%llu wifiClearRx=%llu wifiEthernet=%llu",
+        events, s.ethernet, s.wifi, s.unsupported_wifi, s.ipv4, s.ipv6, s.tcp, s.matched, s.duplicate, s.written,
+        s.tx_payload, s.rx_payload, s.truncated, s.wifi_aligned, s.wifi_msdu, s.wifi_clear_rx, s.wifi_eth);
     rt_write_log(rt, "ETW stats: %s", rt->etw_stats);
 }
 
