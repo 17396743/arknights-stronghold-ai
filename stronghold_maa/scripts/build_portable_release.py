@@ -117,6 +117,8 @@ MAA_ROOT_FILES: tuple[str, ...] = (
     "web_ui.py",
     "model_library.py",
     "run_live.py",
+    "mcp_server.py",
+    "slim_workbench.py",
     "interface.json",
     "requirements.txt",
 )
@@ -280,6 +282,13 @@ def _replace_once(text: str, old: str, new: str, label: str) -> str:
     if cnt != 1:
         raise RuntimeError(f"脱敏/改写断言失败 [{label}]：预期命中 1 次，实际命中 {cnt} 次")
     return text.replace(old, new, 1)
+
+
+def _replace_or_verify(text: str, old: str, new: str, label: str) -> str:
+    """The public checkout may already contain a sanitized block."""
+    if old not in text and text.count(new) == 1:
+        return text
+    return _replace_once(text, old, new, label)
 
 
 def _replace_at_least(text: str, old: str, new: str, min_count: int, label: str) -> str:
@@ -691,13 +700,13 @@ def _enable_portable_high_risk_verification(stage_root: Path) -> None:
     """便携版只调整棋盘回核范围。遇障强制继续沿用控制台与执行器的共同默认值。"""
     p_web = stage_root / "stronghold_maa" / "web_ui.py"
     txt_web = p_web.read_text(encoding="utf-8")
-    txt_web = _replace_once(
+    txt_web = _replace_or_verify(
         txt_web,
         '"board_verify_mode": "full",',
         '"board_verify_mode": "high_risk",',
         "便携版 web_ui 默认开启仅高危格回核(默认值)",
     )
-    txt_web = _replace_once(
+    txt_web = _replace_or_verify(
         txt_web,
         'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
         'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
@@ -707,13 +716,13 @@ def _enable_portable_high_risk_verification(stage_root: Path) -> None:
 
     p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
     txt_main = p_main.read_text(encoding="utf-8")
-    txt_main = _replace_once(
+    txt_main = _replace_or_verify(
         txt_main,
         '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
         '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
         "便携版 main 默认开启仅高危格回核(默认值)",
     )
-    txt_main = _replace_once(
+    txt_main = _replace_or_verify(
         txt_main,
         'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
         'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
@@ -1269,13 +1278,11 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     # 4. stronghold_maa/agent/onnx_brain.py 与 alphaark_policy.py
     p = stage_root / "stronghold_maa" / "agent" / "onnx_brain.py"
     txt = p.read_text(encoding="utf-8")
-    txt = _replace_once(
-        txt,
-        "推理 5090 训练好的",
-        "推理离线训练好的",
-        "onnx_brain.py 清除 5090 备注",
-    )
-    p.write_text(txt, encoding="utf-8", newline="\n")
+    if "推理 5090 训练好的" in txt:
+        txt = _replace_once(txt, "推理 5090 训练好的", "推理离线训练好的", "onnx_brain.py 清除 5090 备注")
+        p.write_text(txt, encoding="utf-8", newline="\n")
+    elif "推理离线训练好的" not in txt or "5090" in txt:
+        raise RuntimeError("onnx_brain.py 未识别的训练环境描述")
 
     p_aa = stage_root / "stronghold_maa" / "agent" / "alphaark_policy.py"
     txt_aa = p_aa.read_text(encoding="utf-8")
@@ -1291,13 +1298,13 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     # 5. stronghold_maa/agent/vision.py（清理社区参考注释以达到最高匿名度）
     p = stage_root / "stronghold_maa" / "agent" / "vision.py"
     txt = p.read_text(encoding="utf-8")
-    txt = _replace_once(
+    txt = _replace_or_verify(
         txt,
         "（融合 MaaAutoReverse & StrongholdAssistant 实机总结；",
         "（融合社区实机识别总结；",
         "vision.py L206 注释脱敏",
     )
-    txt = _replace_once(
+    txt = _replace_or_verify(
         txt,
         "（严禁运行时读取 StrongholdAssistant/ 目录）。",
         "（严禁运行时读取外部目录）。",
@@ -1317,18 +1324,16 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         )
 
     # Source checkouts include the public URL. Portable builds keep the anonymous free-use notice.
-    txt = _replace_once(
-        txt,
-        '项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases',
-        ('PR16 本地验收版，请用随附的 .sha256 文件核对压缩包。'
-         if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file()
-         else '请对照项目发布页核验下载包的 SHA-256。'),
-        "web_ui.py 便携版保留免费提示并去除账号",
-    )
+    release_hint = "请对照项目发布页核验下载包的 SHA-256。"
+    public_url = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
+    txt = _replace_or_verify(txt, public_url, release_hint, "web_ui.py 便携版保留免费提示并去除账号")
+    if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file():
+        txt = _replace_once(txt, release_hint, "PR16 本地验收版，请用随附的 .sha256 文件核对压缩包。",
+                            "web_ui.py 本地验收提示")
 
     # 6a. 清空旧联机模型目录常量（兼容已清空或非空两种源码态）
     coop_cat_re = re.compile(
-        r"COOP_MODEL_DISPLAY_CATALOG:\s*dict\[str,\s*dict\[str,\s*Any\]\]\s*=\s*\{.*?\n\}\n",
+        r"COOP_MODEL_DISPLAY_CATALOG:\s*dict\[str,\s*dict\[str,\s*Any\]\]\s*=\s*\{(?:\n.*?\n)?\}\n",
         re.S,
     )
     if not coop_cat_re.search(txt):
@@ -1372,28 +1377,38 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         r"    def sync_model_from_5090\(self\) -> tuple\[bool, str\]:.*?return True, \"已开始从训练机同步 ONNX 模型\"\n",
         re.S,
     )
-    if not sync_re.search(txt):
-        raise RuntimeError("web_ui.py 未找到 sync_model_from_5090 方法块")
-    txt = sync_re.sub(
+    # Public source can already be sanitized. Accept that state only when
+    # both the disabled method and the non-operational handler are present.
+    disabled_method = (
         '    def sync_model_disabled(self) -> tuple[bool, str]:\n'
-        '        return False, "便携离线版未启用远端模型同步"\n',
-        txt,
-        count=1,
+        '        return False, "便携离线版未启用远端模型同步"\n'
     )
-    txt = _replace_once(
-        txt,
-        '''                if path == "/api/sync-model":
-                    ok, msg = ctrl.sync_model_from_5090()
-                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
-                    return''',
-        '''                if path == "/api/sync-model":
-                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)
-                    return''',
-        "web_ui.py 禁用 /api/sync-model 路由",
+    disabled_route = (
+        '                if path == "/api/sync-model":\n'
+        '                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)\n'
+        '                    return'
     )
+    if sync_re.search(txt):
+        txt = sync_re.sub(lambda _: disabled_method, txt, count=1)
+        txt = _replace_once(
+            txt,
+            '                if path == "/api/sync-model":\n'
+            '                    valid, message = self._check_local_origin()\n'
+            '                    if not valid:\n'
+            '                        self._send_json({"error": message}, HTTPStatus.FORBIDDEN)\n'
+            '                        return\n'
+            '                    ok, msg = ctrl.sync_model_from_5090()\n'
+            '                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)\n'
+            '                    return',
+            disabled_route,
+            "web_ui.py 禁用 /api/sync-model 路由",
+        )
+    if (txt.count(disabled_method) != 1 or txt.count(disabled_route) != 1
+            or txt.count('if path == "/api/sync-model":') != 1 or "sync_model_from_5090" in txt):
+        raise RuntimeError("web_ui.py 未安全禁用远端模型同步")
 
     # 6d. main() 增加端口冲突自动回退并输出真实端口 URL
-    txt = _replace_once(
+    txt = _replace_or_verify(
         txt,
         '''    ctrl = StrongholdWebController()  # 只在启动任务时按前端选项清空记忆
     server = create_server(args.host, args.port, controller=ctrl)

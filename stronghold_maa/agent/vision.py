@@ -816,6 +816,7 @@ class StrongholdVision:
             reverse=True,
         )
         self._equip_tiers: dict[str, int] = {}
+        self._equip_roles: dict[tuple[str, bool], str] = {}
         self._consume_on_equip: set[tuple[str, bool]] = set()
         eq_file = data_dir / "equipment.json"
         if eq_file.is_file():
@@ -827,6 +828,7 @@ class StrongholdVision:
                     normal = (item.get("normal") or {}).get("effectDescription") or ""
                     elite = (item.get("elite") or {}).get("effectDescription") or normal
                     for is_elite, description in ((False, normal), (True, elite)):
+                        self._equip_roles[ename, is_elite] = self._classify_equip_role(description)
                         if description.strip().startswith("装备时销毁"):
                             self._consume_on_equip.add((ename, is_elite))
         self._op_tiers: dict[str, int] = {}
@@ -3770,65 +3772,67 @@ class StrongholdVision:
         return True, banned_core, banned_add
 
     def read_briefing_groups_screen(self, context: Any, image: np.ndarray) -> dict[str, Any]:
-        """
-        识别单人开局「1/3 简报 / 盟约组二选一」页面：
-          - 顶部区域命中「1/3」或「选择本局盟约 / 盟约简报 / 选择盟约」且排除局内休整与 2/3 选策；
-          - 按画面中线将中部区域的 OCR 文本框分为左组（group 0）与右组（group 1），分别提取核心盟约集合；
-          - 返回 is_briefing、groups（2 个集合）、group_points、confirm_point。
-        """
+        """Read the two solo panels, their selected emblems and the current confirm button."""
+        from .model_router import CORE_BOND_ID_TO_NAME
+
         img = _normalize_bgr_uint8(image)
         if img is None:
             return {"is_briefing": False}
-        h, w = img.shape[:2]
-        header_boxes = self._run_ocr(context, img, PixelRect(0, 0, w, max(1, int(h * 0.24))))
-        header_text = "".join(b.text.replace(" ", "") for b in header_boxes)
-        if (
-            any(tok in header_text for tok in ("2/3", "3/3", "选择策略", "策略选择", "自选编队", "休整", "联防"))
-            or re.search(r"回合\s*(?:\d+|\?)", header_text)
-        ):
-            return {"is_briefing": False}
-        is_brief = (
-            ("1/3" in header_text and any(k in header_text for k in ("盟约", "简报", "选择", "本局")))
-            or any(k in header_text for k in ("选择本局盟约", "盟约组", "保留盟约"))
-        )
-        if not is_brief:
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+        sx, sy = vw / 1280, vh / 720
+
+        def region(x, y, w, h):
+            return PixelRect(vx + round(x * sx), vy + round(y * sy), max(1, round(w * sx)), max(1, round(h * sy)))
+
+        header = self._run_ocr(context, img, region(0, 0, 1280, 125))
+        text = "".join(b.text.replace(" ", "") for b in header if b.score >= 0.6)
+        if (any(t in text for t in ("2/3", "3/3", "选择策略", "策略选择", "自选编队", "休整", "联防", "联机"))
+                or re.search(r"回合\s*(?:\d+|\?)", text)
+                or not (("1/3" in text and any(t in text for t in ("盟约", "简报", "选择", "本局")))
+                        or any(t in text for t in ("确认本局信息", "选择本局盟约", "盟约组", "保留盟约")))):
             return {"is_briefing": False}
 
-        mid_boxes = self._run_ocr(
-            context, img, PixelRect(0, int(h * 0.16), w, max(1, int(h * 0.68)))
-        )
-        mid_x = w * 0.5
-        left_names: set[str] = set()
-        right_names: set[str] = set()
-        for box in mid_boxes:
+        # ArkHarness MATCH_INFO / BRIEFING use 1280x720. The rightmost panel is the boss.
+        groups = (set(), set())
+        enabled = set()
+        for box in self._run_ocr(context, img, region(15, 240, 875, 235)):
+            if box.score < 0.65 or box.x >= vx + 890 * sx:
+                continue
             cleaned = _clean_covenant_text(box.text)
             hits = {c for c in self.core_covenants if c in box.text or c in cleaned}
             if not hits:
                 continue
-            if box.cx < mid_x:
-                left_names.update(hits)
-            else:
-                right_names.update(hits)
+            groups[int(box.cx >= vx + 445 * sx)].update(hits)
+            x, y = int(box.cx), int(box.y)
+            patch = img[max(vy, y - round(92 * sy)):y - round(24 * sy),
+                        max(vx, x - round(29 * sx)):x + round(29 * sx)]
+            if patch.size and len(hits) == 1:
+                mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (72, 130, 90), (105, 255, 255))
+                if cv2.countNonZero(mask) >= 125 * sx * sy:
+                    enabled.update(hits)
 
-        if not left_names or not right_names:
-            return {"is_briefing": False}
-
-        foot_boxes = self._run_ocr(
-            context, img, PixelRect(int(w * 0.55), int(h * 0.78), int(w * 0.45), max(1, int(h * 0.22)))
-        )
+        all_cores = set(CORE_BOND_ID_TO_NAME.values())
+        # Beginner modes omit exactly these two. Two arbitrary missing names are not a ban.
+        valid_rosters = (all_cores, all_cores - {"阿戈尔", "卡西米尔"})
+        left, right = groups
+        complete = (len(left) == len(right) and left.isdisjoint(right) and left | right in valid_rosters)
+        selected = next((i for i, group in enumerate(groups) if group and group == enabled), None)
         confirm_pt = None
-        for box in foot_boxes:
-            txt = box.text.replace(" ", "")
-            if any(k in txt for k in ("确认", "下一步", "选择", "出发", "开始")):
+        for box in self._run_ocr(context, img, region(930, 560, 350, 160)):
+            if (box.score >= 0.65 and vx + 930 * sx <= box.cx < vx + vw and vy + 560 * sy <= box.cy < vy + vh
+                    and any(t in box.text.replace(" ", "") for t in ("准备就绪", "确认", "下一步", "出发", "开始模拟"))):
                 confirm_pt = (int(box.cx), int(box.cy))
                 break
         if confirm_pt is None:
-            confirm_pt = (int(w * 0.87), int(h * 0.90))
-
+            point = self.opening_ready_point(context, img)
+            if point is not None:
+                confirm_pt = (point.x, point.y)
         return {
-            "is_briefing": True,
-            "groups": (left_names, right_names),
-            "group_points": ((int(w * 0.28), int(h * 0.48)), (int(w * 0.72), int(h * 0.48))),
+            "is_briefing": bool(left and right),
+            "complete": complete,
+            "groups": groups,
+            "highlighted_idx": selected,
+            "group_points": tuple((vx + round(x * sx), vy + round(353 * sy)) for x in (233, 667)),
             "confirm_point": confirm_pt,
         }
 

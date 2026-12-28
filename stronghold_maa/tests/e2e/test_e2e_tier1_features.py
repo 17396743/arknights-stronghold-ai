@@ -220,12 +220,14 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
             ("alphaark", "available"),
             ("alphaark_stable", "stable_available"),
             ("alphaark_bloodwolf", "bloodwolf_available"),
+            ("metav3_split_d2", "metav3_split_d2_available"),
             ("unified_metav3", "unified_metav3_available"),
             ("unified_metav3_carry", "unified_metav3_carry_available"),
             ("alphaark_carry_v2", "alphaark_carry_v2_available"),
             ("alphaark_carry_v23", "alphaark_carry_v23_available"),
             ("alphaark_carry_v4_amiya", "alphaark_carry_v4_amiya_available"),
             ("alphaark_carry_v4_bonus", "alphaark_carry_v4_bonus_available"),
+            ("alphaark_cond_v031", "alphaark_cond_v031_available"),
             ("alphaark_rain_hs5", "alphaark_rain_hs5_available"),
         )
         if aa_meta.get(flag_key)
@@ -253,11 +255,11 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
 
 
 def test_t1_f2_01_ui_brain_selector_deduplicated(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T1-F2-01: 真实浏览器渲染首页，#selBrain 仅含 onnx、astra、nana，不含冗余 teacher。"""
+    """T1-F2-01: 真实浏览器渲染首页，#selBrain 包含 onnx、astra、nana 和 mcp，不含冗余 teacher。"""
     assert qt_browser.open(live_server["base_url"] + "/")
-    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length === 3")
+    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length === 4")
     vals = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
-    assert vals == ["onnx", "astra", "nana"], f"#selBrain 存在冗余或缺失选项: {vals}"
+    assert vals == ["onnx", "astra", "nana", "mcp"], f"#selBrain 存在冗余或缺失选项: {vals}"
     assert "rule" not in vals and "teacher" not in vals
 
 

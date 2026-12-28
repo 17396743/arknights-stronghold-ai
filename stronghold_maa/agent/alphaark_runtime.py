@@ -470,6 +470,9 @@ class AlphaArkRuntime:
         self._inbox = queue.Queue()
         self._reader: threading.Thread | None = None
 
+    def _command(self) -> list[str]:
+        return [str(self._root / "alphaark_cpu.exe")]
+
     def _start(self):
         installed = self._checker(force=True)
         expected_version = installed if isinstance(installed, dict) else self._expected_version
@@ -477,7 +480,7 @@ class AlphaArkRuntime:
             "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
         env.update(self._extra_env)
         self._proc = subprocess.Popen(
-            [str(self._root / "alphaark_cpu.exe")], cwd=self._root, env=env,
+            self._command(), cwd=self._root, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )

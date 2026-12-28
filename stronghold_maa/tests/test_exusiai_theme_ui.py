@@ -106,12 +106,12 @@ class TestExusiaiThemeUi(unittest.TestCase):
         self.assertNotIn("transition: all", all_ui, "ui/* 中严禁出现 transition: all")
         self.assertNotIn("aria-controls=", all_ui, "ui/* 中严禁出现 aria-controls=")
 
-        # #selBrain 选项必须严格保持 ["onnx", "astra", "nana"]
+        # #selBrain 选项必须严格保持 ["onnx", "astra", "nana", "mcp"]
         html = (UI_DIR / "index.html").read_text(encoding="utf-8")
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel)
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
 
         # 精确单次命中锚点与必含/禁含契约
         self.assertIn("卫戍协议强化学习实机助手", html)

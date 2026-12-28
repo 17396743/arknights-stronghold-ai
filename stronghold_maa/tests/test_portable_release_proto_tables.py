@@ -200,6 +200,7 @@ def test_on_demand_desktop_does_not_require_or_copy_decision_models(tmp_path, wi
     app = stage / "stronghold_maa"
     assert (app / "desktop_app.py").is_file() and (app / "model_library.py").is_file()
     assert (app / "models.on-demand").is_file()
+    assert (app / "mcp_server.py").is_file() and (app / "slim_workbench.py").is_file()
     assert (app / "resource/base/model/ocr/det.onnx").is_file()
     assert not (app / "models").exists() and not (app / "model_library").exists()
     assert not (app / "alphaark.only").exists()

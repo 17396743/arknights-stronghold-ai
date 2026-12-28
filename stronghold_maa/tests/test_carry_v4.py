@@ -18,7 +18,7 @@ CASES = [(AMIYA, "band_amiya", "band_takecare"), (BONUS, "band_bonus", "band_fun
 
 @pytest.mark.parametrize("key,first,second", CASES)
 def test_profile_and_own_preferences(key, first, second):
-    assert set(CARRY_V4_PREFERRED) == set(rt.CARRY_V4_MANIFESTS) == {AMIYA, BONUS}
+    assert set(CARRY_V4_PREFERRED) == set(rt.CARRY_V4_MANIFESTS) == {AMIYA, BONUS, "metav3_split_d2"}
     assert RUNNERS[key] == rt.CARRY_V2_ENGINE_SHA256
     assert rt.carry_v4_runtimes[AMIYA] is not rt.carry_v4_runtimes[BONUS]
     assert package_profiles(key, "alphaark") == [{"id": key, "label": "选用"}]

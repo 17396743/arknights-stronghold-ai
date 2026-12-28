@@ -39,7 +39,7 @@ from agent import generic_adb, ldplayer9, ldplayer14
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
-    register_screen_self_check, run_custom_action_safely,
+    register_briefing, register_screen_self_check, run_custom_action_safely,
 )
 from agent.coop_support import (
     PLAY_MODE_COOP,
@@ -441,23 +441,7 @@ def _register_local_resource(core: StrongholdAgentController):
             )
             return CustomAction.RunResult(success=ok)
 
-    @res.custom_recognition("Stronghold_DetectBriefingScreen")
-    class DetectBriefingScreenReco(CustomRecognition):
-        def analyze(self, context, argv):
-            hit, detail = core.detect_briefing_screen(context, argv.image)
-            if not hit:
-                return None
-            return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
-
-    @res.custom_action("Stronghold_PickBriefing")
-    class PickBriefingAction(CustomAction):
-        def run(self, context, argv):
-            ctrl = context.tasker.controller
-            ok = run_custom_action_safely(
-                "Stronghold_PickBriefing",
-                lambda: core.execute_pick_briefing(context, ctrl, argv.custom_action_param),
-            )
-            return CustomAction.RunResult(success=ok)
+    register_briefing(res, core)
 
     @res.custom_recognition("Stronghold_DetectBanScreen")
     class DetectBanScreenReco(CustomRecognition):
@@ -532,7 +516,8 @@ def _register_local_resource(core: StrongholdAgentController):
 
 
 _OPENING_NODES = ("Stronghold_FlowSelectSoloTab", "Stronghold_FlowEnterSoloSim", "Stronghold_FlowStartSimulation",
-                  "Stronghold_FlowStartSimulationOcr", "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad")
+                  "Stronghold_FlowStartSimulationOcr", "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad",
+                  "Stronghold_PickBriefing")
 
 
 def _at_opening_screen(tasker: Any) -> bool:
@@ -657,6 +642,7 @@ def _auto_flow_override(
                 "custom_action_param": {"step": "settlement", "auto_next": False},
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
+        nodes["Stronghold_PickBriefing"] = {"enabled": False}
         if auto_next:
             nodes["Stronghold_FlowCoopSearch"] = {
                 "enabled": True,
@@ -764,6 +750,10 @@ def run_task(
     from agent.alphaark_community import community_native_status
     siracusa_ok = bool(community_native_status("siracusa_v23").get("available"))
     if model_path == AUTO_ROUTE_ID:
+        from agent.model_registry import UNIVERSAL_ALPHAARK_IDS
+
+        if eff_fallback_model not in UNIVERSAL_ALPHAARK_IDS:
+            raise ValueError("智能自动路由只支持通用原生模型作为备选")
         if eff_play_mode == PLAY_MODE_COOP:
             raise ValueError("智能自动路由仅支持单人模式")
         core.configure_model_router(
@@ -805,7 +795,10 @@ def run_task(
     if model_path == AUTO_ROUTE_ID:
         preview_model_path = eff_fallback_model
     elif model_path == SOLO20_MODEL_ID:
-        preview_model_path = "alphaark"
+        if brain_mode != "onnx" or eff_play_mode == PLAY_MODE_COOP or not eff_target_bond:
+            raise ValueError("Solo20 仅支持单人模式，请先选择已安装的主盟约")
+        strategy_id = core._opening_strategy({"model_path": model_path, "strategy_id": strategy_id})
+        lock_strategy = True
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
             "models/best.onnx",
@@ -820,8 +813,8 @@ def run_task(
             print(f"模型库检查未通过，未连接设备。{exc}", flush=True)
             return 4
     brain = core._get_brain(
-        ("nana" if brain_mode == "mcp" else brain_mode),
-        ("nana:auto" if brain_mode == "mcp" else preview_model_path),
+        brain_mode,
+        preview_model_path,
         focus_faction=focus_faction,
         decision_mode=selected_mode,
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
@@ -883,7 +876,8 @@ def run_task(
     for idx, w in enumerate(windows):
         print(f"  [Win32 #{idx}] 标题={getattr(w, 'window_name', '')} | 类名={getattr(w, 'class_name', '')}")
     target_kind, ctrl, error = _connect_target(
-        prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=eff_win32_input,
+        prefer_device, windows, adb_devices, adb_address, ld_touch,
+        **({"win32_input": eff_win32_input} if eff_win32_input != "seize" else {}),
     )
     if error:
         return error
@@ -1051,6 +1045,9 @@ def run_task(
         tasker.post_stop().wait()
         return 0
     finally:
+        if getattr(core, "_mcp_bridge", None) is not None:
+            core._mcp_bridge.close()
+            core._mcp_bridge = None
         if use_node:
             core.close_packet_bridge()
         if packet_bridge is not None:
@@ -1106,7 +1103,8 @@ def _run_packet_fast_task(
             windows, adb_devices = _discover_targets()
             print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个", flush=True)
             target_kind, ctrl, error = _connect_target(
-                prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=win32_input,
+                prefer_device, windows, adb_devices, adb_address, ld_touch,
+                **({"win32_input": win32_input} if win32_input != "seize" else {}),
             )
             if error or ctrl is None:
                 return error or 3
@@ -1223,6 +1221,9 @@ def _run_packet_fast_task(
         print("\n🛑 收到手动停止信号，正在安全关闭抓包通道...", flush=True)
         return 0
     finally:
+        if getattr(core, "_mcp_bridge", None) is not None:
+            core._mcp_bridge.close()
+            core._mcp_bridge = None
         try:
             source.close()
         except Exception:

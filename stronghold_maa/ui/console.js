@@ -418,8 +418,6 @@ function launchRestore(p) {
   choose("selRuleFocus", p.ruleFocus);
   choose("selScale", p.scale);
   choose("selMap", p.mapId);
-  if (typeof p.targetBond === "string") choose("selTargetBond", p.targetBond);
-  if (typeof p.routeFallbackModel === "string") choose("selRouteFallbackModel", p.routeFallbackModel);
   if (Array.isArray(p.avoid)) {
     avoidSet = new Set(p.avoid.filter(name => coreCovenants.includes(name)));
     renderAvoidChips(coreCovenants);
@@ -588,6 +586,12 @@ async function loadMeta() {
   availableModels = data.models || [];
   coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
   if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
+  const solo20Summary = byId("solo20InstallSummary");
+  if (solo20Summary) {
+    const ready = solo20Meta.runtime_ready ? "运行库就绪" : "待导入运行库";
+    const layout = (data.models || []).some(m => m.id === ALPHAARK_MODEL_ID) ? "" : " · 待安装 AlphaArk 原版";
+    solo20Summary.textContent = "已装 " + solo20Meta.installed_count + "/7 · " + ready + layout;
+  }
   document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
   coopModels = data.coop_models || availableModels;
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
@@ -654,6 +658,17 @@ async function loadMeta() {
   initialModelSelectionApplied = true;
   setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
   if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
+  if (!launchLoaded && data.launch_preferences) {
+    for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
+      const el = byId(id), value = data.launch_preferences[key];
+      if (el && value && Array.from(el.options).some(opt => opt.value === value)) {
+        el.value = value;
+        syncCustomSelect(el);
+      }
+    }
+    syncOpeningRouteUI({ keepBond: true });
+    renderSelectedModelInfo();
+  }
   renderCoopModels();
 
   if (data.presets_state) {

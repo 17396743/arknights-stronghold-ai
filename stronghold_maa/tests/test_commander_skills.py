@@ -200,3 +200,44 @@ def test_manual_control_has_auto_commander_skill_toggle():
     root = Path(web_ui.__file__).resolve().parent
     html = (root / "ui" / "index.html").read_text("utf-8")
     assert 'id="chkAutoCommanderSkill"' in html
+
+
+def test_live_skill_and_route_survive_step_cleanup_until_new_match(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import numpy as np
+    from agent.main import StrongholdAgentController
+    from agent.alphaark_live import AlphaArkTurn
+
+    owner = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    owner.configure_model_router(configured_model="auto_route", siracusa_available=True)
+    router = owner._model_router
+    router.resolve_from_briefing([{"炎", "乌萨斯"}, {"叙拉古", "维多利亚"}])
+    assert router.resolved_model == "siracusa_v23"
+    owner.match_strategy_id = "band_fund"
+    brain = SimpleNamespace(env=SimpleNamespace(strategy_id="band_gain"), plan_board_deployment=lambda: [])
+    turn = AlphaArkTurn(owner, brain, None, None, 1.0, [])
+    turn.actor = Mock()
+    st = SimpleNamespace(round_num=2, is_question_round=False, money=5, level=2, shop_cards={})
+    turn.st = st
+    img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    seat = SimpleNamespace(state={"board": [1, 2, 3]})
+    monkeypatch.setattr(owner.vision, "detect_active_strategy_ready", lambda *a, **kw: True)
+    monkeypatch.setattr(turn, "_snapshot", Mock())
+    for n in range(3):
+        assert turn._try_click_no_target_skill(seat, st, img=img) is (n == 0)
+        owner._clear_same_exc_reconcile()
+        assert router.resolved_model == "siracusa_v23"
+    assert turn.actor.click_active_strategy.call_count == 1
+    tracker = owner._no_target_skill_tracker
+    assert tracker.total_uses == 1
+    # The same stale packet is not a new charge.
+    owner.info_source = "packet"
+    owner._packet_bridge = SimpleNamespace(state=SimpleNamespace(strategy_command_round=2, strategy_command_left=1))
+    assert not turn._try_click_no_target_skill(seat, st, img=img)
+    owner._packet_bridge = None
+    st.round_num += 1
+    assert turn._try_click_no_target_skill(seat, st, img=img)
+    assert tracker.total_uses == 2
+    owner.reset_match_state()
+    assert tracker.total_uses == 0
+    assert not router.resolved_model

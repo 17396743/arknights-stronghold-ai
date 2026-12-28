@@ -161,7 +161,7 @@ def test_t3_02_f2_x_f4_dedup_brain_modes_with_2801_strategies(live_server: dict[
     )
     brains = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
     strats = qt_browser.eval_js("[...document.querySelectorAll('#selStrategy option')].map(o => o.value)")
-    assert brains == ["onnx", "astra", "nana"]
+    assert brains == ["onnx", "astra", "nana", "mcp"]
     assert "band_kjerag2" in strats and "band_clementia" in strats
 
     assert qt_browser.click("#modeGrid .mode-opt[data-mode='dry']")

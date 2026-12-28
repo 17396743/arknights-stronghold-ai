@@ -189,49 +189,18 @@ def _to_rgb_720(bgr_or_rgb: np.ndarray, *, is_bgr: bool = True) -> np.ndarray:
 def _build_label_name_lookup(root_dir: Path) -> dict[str, tuple[str, str]]:
     """从本机 chess.json / items.json 构建 charId/itemId -> (中文名, 'operator'|'equipment') 映射。"""
     lookup: dict[str, tuple[str, str]] = {}
-    data_candidates = [
-        root_dir / "models" / "alphaark" / "data",
-        root_dir.parent / "stronghold_rl_ai" / "data",
-    ]
-    for data_dir in data_candidates:
-        chess_path = data_dir / "chess.json"
-        if chess_path.is_file():
-            try:
-                raw = json.loads(chess_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    for cid, rec in raw.items():
-                        if not isinstance(rec, dict) or rec.get("isGolden"):
-                            continue
-                        name = str(rec.get("name") or "").strip()
-                        if not name:
-                            continue
-                        char_id = str(rec.get("charId") or "").strip()
-                        if char_id and char_id not in lookup:
-                            lookup[char_id] = (name, "operator")
-                        if cid not in lookup:
-                            lookup[cid] = (name, "operator")
-            except (OSError, ValueError):
-                pass
-        items_path = data_dir / "items.json"
-        if items_path.is_file():
-            try:
-                raw = json.loads(items_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    for iid, rec in raw.items():
-                        if not isinstance(rec, dict) or rec.get("isGolden"):
-                            continue
-                        name = str(rec.get("name") or "").strip()
-                        if not name:
-                            continue
-                        if iid not in lookup:
-                            lookup[iid] = (name, "equipment")
-                        icon_id = str(rec.get("iconId") or rec.get("baseId") or "").strip()
-                        if icon_id and icon_id not in lookup:
-                            lookup[icon_id] = (name, "equipment")
-            except (OSError, ValueError):
-                pass
-        if lookup:
-            break
+    from .guide_rag import GameCatalogLookup
+
+    catalog = GameCatalogLookup(root_dir)
+    for kind, records in (("operator", catalog.chess), ("equipment", catalog.items)):
+        for key, rec in records.items():
+            if not isinstance(rec, dict) or rec.get("isGolden"):
+                continue
+            name = str(rec.get("name") or "").strip()
+            if name:
+                for label in (key, rec.get("charId"), rec.get("iconId"), rec.get("baseId")):
+                    if label:
+                        lookup.setdefault(str(label), (name, kind))
     return lookup
 
 

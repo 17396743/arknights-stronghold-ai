@@ -818,7 +818,7 @@ def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(w
     assert page.set_value("#selLdTouch", "minitouch")
     assert page.eval_js("selectedDevice().ld_touch") == "minitouch"
     assert page.set_value("#selDevice", "auto")
-    assert page.eval_js("selectedDevice()") == {"device": "auto"}
+    assert page.eval_js("selectedDevice()") == {"device": "auto", "win32_input": "seize"}
 
 
 def test_ldplayer9_late_scan_cannot_replace_new_device_selection(workbench, monkeypatch):

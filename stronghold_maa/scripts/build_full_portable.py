@@ -166,9 +166,12 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
     if community:
         models.update({key: {"name": NATIVE_PROFILES[key].display_name, "adapter": "alphaark"}
                        for key in COMMUNITY_NATIVE_PACK_MAP.values()})
-    count = sum(len(package_profiles(k, m["adapter"])) for k, m in models.items())
+    ids = [profile["id"] for key, m in models.items() for profile in package_profiles(key, m["adapter"])]
+    count = len(ids)
+    coop_count = sum(NATIVE_PROFILES[key].universal if key in NATIVE_PROFILES else True for key in ids)
+    official = len(doc["models"])
     entries = "\n".join(f"  · {item['name']}" for item in models.values())
-    detail = ("\n其中 9 个正式包、3 个社区包。单人 13 个配置，联机 11 个。条件版两种玩法通用。"
+    detail = (f"\n其中 {official} 个正式包、{len(models) - official} 个社区包。单人 {count} 个配置，联机 {coop_count} 个。条件版两种玩法通用。"
               "\n叙拉古 V23（铃兰）与维多利亚 V1（变形者集群）仅供单人规程 20。维多利亚以模拟评测为主，请留意实机表现。"
               "\n社区页还会列出非决策类及需独立引擎的项目。启动时自动检查公开模型清单，离线可直接使用已装模型。"
               if community else "")

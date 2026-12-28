@@ -1,19 +1,13 @@
-"""Solo20 七盟约专属 ONNX 权重发现、导入校验与纯 CPU 经济推理适配层。
+"""Solo20 权重发现、导入校验与 CPU 经济推理。
 
-设计原则：
-  - 零外部 GPL 二进制依赖：不强绑 arkguardrl_core，直接由我方状态字典编码出
-    Solo20 网络期望的张量签名（ti[:, :17], tf, ct, cy, ca, cb, ci, cd, ptr, core）
-    并调用本机 onnxruntime（CPUExecutionProvider）推理；
-  - 权重合规隔离：Solo20 权重（CC BY-NC 4.0）不内置进源码仓库，支持用户通过前端模型库
-    单文件或目录导入至 models/solo20/，导入时校验 ONNX 元数据 custom_metadata_map['core']；
-  - 摆位继续无缝复用我方现有 AlphaArk / 深度战斗推演摆位引擎。
+实机张量由用户本机导入的 ArkGuardRL-Core 在独立子进程内构造。
+权重和原生运行库均不随源码分发，摆位与交易复核沿用现有 AlphaArk 路径。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
-import shutil
 from typing import Any
 
 import numpy as np
@@ -102,26 +96,52 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def inspect_solo20_onnx(path: Path) -> dict[str, Any]:
-    """校验 ONNX 文件是否为合法的 Solo20 七盟约权重并返回元数据。"""
+def _check_signature(session, path: Path) -> str:
+    required = {
+        "ti": ("int64", [None, 17]), "tf": ("float", [None, 32]),
+        "cd": ("float", [None, 92]), "ptr": ("int64", [None, 2]),
+        "core": ("int64", []),
+        **{k: ("int64", [None]) for k in ("ct", "cy", "ca", "cb", "ci")},
+    }
+
+    def check(rows, expected):
+        if {r.name for r in rows} != set(expected):
+            raise ValueError(f"{path.name} 不符合 Solo20 输入输出名称")
+        for row in rows:
+            dtype, shape = expected[row.name]
+            if (row.type != f"tensor({dtype})" or len(row.shape) != len(shape)
+                    or any(want is not None and want != got for want, got in zip(shape, row.shape))):
+                raise ValueError(f"{path.name} 的 {row.name} 类型或维度不符合 Solo20 规格")
+
+    check(session.get_inputs(), required)
+    check(session.get_outputs(), {"logits": ("float", [None]), "value": ("float", [])})
+    key = (session.get_modelmeta().custom_metadata_map or {}).get("core")
+    canonical = next((bid for bid, spec in SOLO20_SPECS.items() if spec.filename == path.name), "")
+    core = normalize_bond_key(key) if key else canonical
+    if core not in SOLO20_SPECS or (canonical and canonical != core):
+        raise ValueError(f"{path.name} 主盟约标识无效或不匹配（core={key!r}）")
+    return core
+
+
+def _load_checkpoint(path: Path):
     import onnxruntime as ort
 
-    p = Path(path).resolve()
-    if not p.is_file() or p.suffix.lower() != ".onnx":
-        raise ValueError(f"无效的 Solo20 ONNX 文件：{p}")
+    if not path.is_file() or path.suffix.lower() != ".onnx":
+        raise ValueError(f"无效的 Solo20 ONNX 文件：{path}")
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
-    sess = ort.InferenceSession(str(p), opts, providers=["CPUExecutionProvider"])
-    meta = dict(sess.get_modelmeta().custom_metadata_map or {})
-    core = normalize_bond_key(meta.get("core", ""))
-    if core not in SOLO20_SPECS:
-        # 若文件元数据缺省 core，仅当文件名精确匹配 7 份标准名时允许按文件名识别
-        matched = next((bid for bid, spec in SOLO20_SPECS.items() if spec.filename == p.name), "")
-        if not matched:
-            raise ValueError(f"ONNX 元数据缺少合法 Solo20 主盟约标识（core={meta.get('core')!r}）")
-        core = matched
+    try:
+        session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+    except Exception as exc:
+        raise ValueError(f"无法加载 Solo20 权重 {path.name}：{exc}") from exc
+    return session, _check_signature(session, path)
+
+
+def inspect_solo20_onnx(path: Path) -> dict[str, Any]:
+    """同时核验权重类型、张量契约、文件名与模型内的盟约标识。"""
+    p = Path(path).resolve()
+    sess, core = _load_checkpoint(p)
     spec = SOLO20_SPECS[core]
-    in_names = [x.name for x in sess.get_inputs()]
     return {
         "bond_id": core,
         "bond_name": spec.bond_name,
@@ -129,7 +149,7 @@ def inspect_solo20_onnx(path: Path) -> dict[str, Any]:
         "source_path": str(p),
         "commanders": list(spec.commanders),
         "squad_picks": list(spec.squad_picks),
-        "inputs": in_names,
+        "inputs": [x.name for x in sess.get_inputs()],
         "sha256": _file_sha256(p),
     }
 
@@ -158,20 +178,17 @@ def discover_solo20_weights(root_dir: Path) -> dict[str, dict[str, Any]]:
 
 def import_solo20_onnx(src_path: Path, root_dir: Path) -> dict[str, Any]:
     """将用户提供的 Solo20 ONNX 校验后原子导入至 models/solo20/<标准文件名>。"""
-    info = inspect_solo20_onnx(src_path)
-    dst_dir = solo20_dir(root_dir)
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    dst = dst_dir / info["filename"]
-    tmp = dst.with_suffix(".onnx.tmp")
-    shutil.copy2(Path(src_path), tmp)
-    tmp.replace(dst)
-    info["path"] = str(dst)
-    info["size_bytes"] = dst.stat().st_size
-    return info
+    from .solo20_assets import import_solo20_assets
+
+    if not Path(src_path).is_file() or Path(src_path).suffix.lower() != ".onnx":
+        raise ValueError("请指定 Solo20 ONNX 文件")
+    return import_solo20_assets(src_path, root_dir)[0]
 
 
 def solo20_summary(root_dir: Path) -> dict[str, Any]:
     """返回供前端 /api/meta 与模型库展示的 Solo20 汇总信息。"""
+    from .solo20_assets import runtime_ready
+
     installed = discover_solo20_weights(root_dir)
     bonds = []
     for bond_id, spec in SOLO20_SPECS.items():
@@ -187,6 +204,7 @@ def solo20_summary(root_dir: Path) -> dict[str, Any]:
         })
     return {
         "available": len(installed) > 0,
+        "runtime_ready": runtime_ready(root_dir),
         "installed_count": len(installed),
         "total_count": len(SOLO20_SPECS),
         "installed_bonds": list(installed.keys()),
@@ -247,22 +265,10 @@ class Solo20PolicyRuntime:
     """运行单份 Solo20 ONNX 权重的纯 CPU 推理器。"""
 
     def __init__(self, checkpoint_path: Path, *, bond_id: str | None = None) -> None:
-        import onnxruntime as ort
-
         self.checkpoint = Path(checkpoint_path).resolve()
-        if not self.checkpoint.is_file():
-            raise FileNotFoundError(f"缺少 Solo20 权重文件：{self.checkpoint}")
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 1
-        self.session = ort.InferenceSession(str(self.checkpoint), opts, providers=["CPUExecutionProvider"])
-        meta_core = normalize_bond_key((self.session.get_modelmeta().custom_metadata_map or {}).get("core", ""))
-        resolved = normalize_bond_key(bond_id or meta_core)
-        if not resolved:
-            resolved = next((bid for bid, sp in SOLO20_SPECS.items() if sp.filename == self.checkpoint.name), "")
-        if resolved not in SOLO20_SPECS:
-            raise ValueError(f"{self.checkpoint.name} 无法识别为合法 Solo20 主盟约模型")
-        if meta_core and resolved != meta_core:
-            raise ValueError(f"{self.checkpoint.name} 元数据主盟约 {meta_core} 与请求 {resolved} 不符")
+        self.session, resolved = _load_checkpoint(self.checkpoint)
+        if bond_id and normalize_bond_key(bond_id) != resolved:
+            raise ValueError(f"{self.checkpoint.name} 主盟约 {resolved} 与请求 {bond_id} 不符")
         self.bond_id = resolved
         self.spec = SOLO20_SPECS[resolved]
         self.core_index = SOLO20_CORE_ORDER.index(resolved) + 1
@@ -300,9 +306,11 @@ class Solo20PolicyRuntime:
             name: np.asarray(feed_src[name], dtype=dtype)
             for name, dtype in self.input_types.items()
         }
-        logits_raw, value_raw = self.session.run(None, ort_feed)
+        logits_raw, value_raw = self.session.run(["logits", "value"], ort_feed)
         logits = np.asarray(logits_raw, dtype=np.float64).reshape(-1)
         value = float(np.asarray(value_raw, dtype=np.float64).reshape(-1)[0])
+        if logits.size == 0 or logits.size != len(inputs["ct"]):
+            raise RuntimeError("Solo20 输出与候选动作数量不符")
         if not (np.isfinite(logits).all() and np.isfinite(value)):
             raise RuntimeError("Solo20 模型推理输出包含非有限数值（NaN/Inf）")
         shifted = logits - logits.max()

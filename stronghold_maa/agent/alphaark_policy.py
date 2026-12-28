@@ -3274,7 +3274,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         allowed = {(c, r) for c, r, _ in q["tiles"]}
         self.last_layout_rerank = None
         unit_cache: dict[int, Any] = {}
-        if incoming is None and self.variant in (ID, RAIN_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS) and self.enable_battle_sim_rerank:
+        if (incoming is None and self.enable_battle_sim_rerank
+                and self.variant in (ID, RAIN_ID, "solo20", *NATIVE_CARRY_IDS, *UNIFIED_IDS)):
             try:
                 meta = self._rerank_layout_candidates(
                     seat, reply, mp, started=started, unit_cache=unit_cache, deferred_cells=deferred_cells
@@ -3601,9 +3602,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                                          threshold, allowed, status, preview)
             self.last_decision = dict(
                 round=seat.state["round"], action=choice.kind, label=choice.label, order=order,
-                reason="AlphaArk 原版候选排序" + (" / " + " / ".join(dict.fromkeys(reasons)) if reasons else ""),
+                reason=(("AlphaArk 原版" if self.variant == ID else self.active_engine_name) + "候选排序"
+                        + (" / " + " / ".join(dict.fromkeys(reasons)) if reasons else "")),
                 rank=i + 1, logit=float(row["logit"]), value=float(result["value"]),
-                phase=result["phase"], tokens=result["tokens"], engine=ID,
+                phase=result["phase"], tokens=result["tokens"], engine=self.variant,
             )
             return choice
         if (seat.state["promo"] and st.hand_full and result["ranked"]

@@ -4815,11 +4815,11 @@ class PacketFastController:
         try:
             seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
             mc_now = self._read_manual_control_safe()
-            board_sig = (
-                self._alphaark_board_signature(seat),
+            preferences = (
                 bool(mc_now.get("battle_sim_rerank", True)),
                 normalize_battle_sim_preference(mc_now.get("battle_sim_preference")),
             )
+            board_sig = (self._alphaark_board_signature(seat), *preferences)
             turn = (self.state.match_epoch, int(seat.state.get("round") or st.round_num or 0))
             seen = self._alphaark_layout_seen
             if self._alphaark_layout_turn != turn:
@@ -5024,7 +5024,7 @@ class PacketFastController:
             st = self.project_to_controller(phase="抓包终局换位同步", save_snapshot=True, refresh_advisor=True)
 
         # 记录本次换位/转向完成后的棋盘（含未能完成的部分），同一回合相同棋盘不要重规划。
-        self._alphaark_layout_seen.add(self._alphaark_board_signature(seat, pos, cur_dir))
+        seen.add((self._alphaark_board_signature(seat, pos, cur_dir), *preferences))
         return st, True, False
 
     def _reposition_onnx_board_packet_fast(
@@ -6427,6 +6427,23 @@ class PacketFastController:
             and not state.is_spectating and not state.decision_active and not state.in_promo_pick
         )
 
+    def _mcp_packet_action(self, st, blocked, stop_event):
+        # A human/agent response can arrive many seconds after the snapshot.
+        state = self.state
+        original = (state.match_epoch, state.round_num, state.my_seat, state.last_seq)
+
+        def check_current() -> None:
+            for event in self.source.poll_events(timeout=0.0):
+                if event.seq > state.last_seq:
+                    self._consume_events([event])
+            if (self._retry_interrupted(stop_event) or self._check_source_unreadable() is not None
+                    or original != (state.match_epoch, state.round_num, state.my_seat, state.last_seq)
+                    or state.is_spectating or state.is_ready or state.is_battle or state.decision_active
+                    or not (state.is_rest_phase or state.in_promo_pick)):
+                raise RuntimeError("抓包局面已变化，取消旧 MCP 决策")
+
+        return self.owner._choose_action_via_mcp(self.brain, st, blocked, check_current=check_current)
+
     def execute_rest_turn_packet_fast(
         self,
         cfg: dict[str, Any] | None = None,
@@ -6816,7 +6833,6 @@ class PacketFastController:
                         not dry_run
                         and live_ready_threshold(mc)
                         and layout_result is None
-                        and mc.get("defer_placement_after_econ", True) is False
                     ):
                         # An end decision covers the board the model saw. Once
                         # pieces have moved, rank the confirmed board before Ready.
@@ -6875,7 +6891,20 @@ class PacketFastController:
                         last_failed_sig = sig
                         continue
             elif hasattr(self.brain, "predict_live_action"):
-                act, _val = self.brain.predict_live_action(blocked)
+                if getattr(self.brain, "brain_mode", "") == "mcp":
+                    if not self._read_manual_control_safe().get("auto_equip", True):
+                        blocked.update((ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP))
+                    try:
+                        act, _val = self._mcp_packet_action(st, blocked, stop_event)
+                    except Exception as exc:
+                        if on_status:
+                            on_status(f"[MCP] {exc}")
+                        if isinstance(exc, TimeoutError) and not dry_run:
+                            self.owner._pause_control(manual=True)
+                        observe_aborted = True
+                        break
+                else:
+                    act, _val = self.brain.predict_live_action(blocked)
                 if int(act) in held:
                     observe_aborted = True
                     break
@@ -7060,6 +7089,8 @@ class PacketFastController:
                     else:
                         break
 
+        if getattr(self.brain, "brain_mode", "") == "mcp" and not ready_only and not model_finished:
+            observe_aborted = True
         # Rejected actions and the step budget cannot end a cooperative turn.
         if (self.state.is_coop_mode and not ready_only and not model_finished and not dry_run
                 and not self.trace.degraded_reason and self._force_continue_enabled()):
@@ -8067,6 +8098,12 @@ class BackgroundPacketBridge:
             self.pf._boss_refresh_guard = None
             if self.pf.trace.degraded_reason in ("ack_timeout_paused", _UNSUPPORTED_VERSION_REASON_CODE):
                 self.pf.trace.degraded_reason = ""
+
+    def set_match_brain(self, brain: Any) -> None:
+        """Switch both packet paths together while projection is idle."""
+        with self._lock:
+            self.brain = brain
+            self.pf.brain = brain
 
     def _poll_once_locked(self) -> None:
         events = self.source.poll_events(timeout=0.0)

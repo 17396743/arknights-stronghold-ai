@@ -68,9 +68,18 @@ def test_solo20_runtime_rank_and_import_flow(tmp_path: Path, monkeypatch):
 
         def get_inputs(self):
             return [
-                SimpleNamespace(name="ti", type="tensor(int64)"),
-                SimpleNamespace(name="tf", type="tensor(float)"),
-                SimpleNamespace(name="core", type="tensor(int64)"),
+                SimpleNamespace(name="ti", type="tensor(int64)", shape=["n", 17]),
+                SimpleNamespace(name="tf", type="tensor(float)", shape=["n", 32]),
+                SimpleNamespace(name="core", type="tensor(int64)", shape=[]),
+                SimpleNamespace(name="cd", type="tensor(float)", shape=["k", 92]),
+                SimpleNamespace(name="ptr", type="tensor(int64)", shape=["k", 2]),
+                *(SimpleNamespace(name=k, type="tensor(int64)", shape=["k"]) for k in ("ct","cy","ca","cb","ci")),
+            ]
+
+        def get_outputs(self):
+            return [
+                SimpleNamespace(name="logits", type="tensor(float)", shape=["k"]),
+                SimpleNamespace(name="value", type="tensor(float)", shape=[]),
             ]
 
         def run(self, _outs, feed):
@@ -92,7 +101,10 @@ def test_solo20_runtime_rank_and_import_flow(tmp_path: Path, monkeypatch):
     res = rt.rank_inputs(
         {
             "ti": np.zeros((4, 20), dtype=np.int64),
-            "tf": np.zeros((4, 34), dtype=np.float32),
+            "tf": np.zeros((4, 32), dtype=np.float32),
+            "ptr": np.zeros((3, 2), dtype=np.int64),
+            "cd": np.zeros((3, 92), dtype=np.float32),
+            **{k: np.zeros(3, dtype=np.int64) for k in ("ct", "cy", "ca", "cb", "ci")},
         },
         doll_income=3,
         doll_due=5,

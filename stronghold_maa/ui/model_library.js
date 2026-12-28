@@ -513,6 +513,43 @@ const refreshModelLibrary = (() => {
     } catch (err) { busy(false); say(err.message, true); }
   }
 
+  const solo20File = byId("solo20File");
+  const solo20Import = byId("solo20Import");
+  const solo20Feedback = byId("solo20Feedback");
+  if (solo20File && solo20Import) {
+    solo20File.onchange = () => {
+      solo20Import.disabled = !solo20File.files.length;
+      solo20Feedback.textContent = "";
+    };
+    solo20Import.onclick = async () => {
+      const file = solo20File.files[0];
+      if (!file) return;
+      const ext = file.name.split(".").pop().toLowerCase();
+      if (!["zip", "onnx"].includes(ext)) {
+        solo20Feedback.textContent = "请选择 ZIP 或 ONNX 文件。";
+        return;
+      }
+      solo20Import.disabled = solo20File.disabled = true;
+      solo20Feedback.textContent = "正在本机校验文件和推理接口…";
+      try {
+        const response = await fetch("/api/solo20/import", {
+          method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Solo20-Format": ext },
+          body: file,
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw Error(result.error || "导入失败");
+        solo20File.value = "";
+        await loadMeta();
+        solo20Feedback.textContent = "已导入 " + result.imported.map(row => row.bond_name).join("、");
+      } catch (err) {
+        solo20Feedback.textContent = err.message;
+      } finally {
+        solo20File.disabled = false;
+        solo20Import.disabled = !solo20File.files.length;
+      }
+    };
+  }
+
   openImport.onclick = () => setImportOpen(importer.hidden);
   byId("libraryCancel").onclick = () => setImportOpen(false);
   files.onchange = previewFiles;

@@ -377,7 +377,7 @@ class _WindowsJobGuard:
             pass
 
 _ROOT = Path(__file__).resolve().parent
-_RELEASE_HINT = "请对照项目发布页核验下载包的 SHA-256。"
+_RELEASE_HINT = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
 _WORKSPACE = _ROOT.parent
 _RL_DIR = _WORKSPACE / "stronghold_rl_ai"
 for _p in (str(_ROOT), str(_RL_DIR)):
@@ -415,7 +415,8 @@ from agent.model_router import (  # noqa: E402
     VIRTUAL_ROUTE_IDS,
     normalize_bond_key,
 )
-from agent.solo20_adapter import import_solo20_onnx, solo20_summary  # noqa: E402
+from agent.solo20_assets import import_solo20_assets  # noqa: E402
+from agent.solo20_adapter import SOLO20_SPECS, solo20_summary  # noqa: E402
 from agent.mcp_bridge import McpDecisionBridge  # noqa: E402
 from agent.vision_ai import install_vision_ai_pack, vision_ai_status  # noqa: E402
 from agent.slim_workbench import (  # noqa: E402
@@ -804,7 +805,7 @@ class StrongholdWebController:
         return {
             "ok": True,
             "prompt": bridge.connection_prompt(),
-            "status": bridge.status_snapshot(),
+            "status": self.get_mcp_status(),
         }
 
     def import_mcp_guides(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
@@ -1607,6 +1608,7 @@ class StrongholdWebController:
                 {"id": "onnx", "label": "ONNX 强化学习大模型"},
                 {"id": "astra", "label": ASTRA_LABEL},
                 {"id": "nana", "label": NANA_LABEL},
+                {"id": "mcp", "label": "外部大模型 MCP 接管"},
             ],
         }
 
@@ -2509,13 +2511,17 @@ class StrongholdWebController:
         for key in native_keys:
             status = self._native_status(key)
             if status.get("available"):
-                items.append((NATIVE_PROFILES[key].order, self._native_entry(key, status)))
+                entry = self._native_entry(key, status)
+                entry["route_fallback"] = key in UNIVERSAL_ALPHAARK_IDS
+                items.append((NATIVE_PROFILES[key].order, entry))
         if (not only_aa) and mode != PLAY_MODE_COOP:
             sir_avail = bool(self._community_native_status(SIRACUSA_V23_ID).get("available"))
             has_fallback = any(entry["id"] in UNIVERSAL_ALPHAARK_IDS for _, entry in items)
             if sir_avail and has_fallback:
-                items.append((-1, {
+                # Keep the existing default model on fresh installations.
+                items.append((6, {
                     "id": AUTO_ROUTE_ID,
+                    "virtual": True,
                     "name": AUTO_ROUTE_ID,
                     "display_name": "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）",
                     "desc": "单人开局读取 1/3 简报：叙拉古可用自动走 Siracusa V23 + 铃兰，叙拉古双禁无缝切换备选通用模型与指挥官。",
@@ -2524,13 +2530,18 @@ class StrongholdWebController:
                     "supports_solo": True,
                     "supports_coop": False,
                     "engine": "auto_route",
-                    "obs_dim": 1,
+                    "kind": "auto_route",
+                    "obs_dim": 0,
+                    "num_actions": 0,
                 }))
             s20 = solo20_summary(self.root_dir)
-            if s20["available"]:
+            if s20["available"] and s20["runtime_ready"] and any(
+                entry["id"] == ALPHAARK_MODEL_ID for _, entry in items
+            ):
                 bond_names = " / ".join(b["bond_name"] for b in s20["bonds"] if b["installed"])
-                items.append((5, {
+                items.append((6, {
                     "id": SOLO20_MODEL_ID,
+                    "virtual": True,
                     "name": SOLO20_MODEL_ID,
                     "display_name": f"Solo20 · 盟约专属 ONNX（已装 {s20['installed_count']}/7）",
                     "desc": f"按主盟约切换专属 ONNX 权重（已装：{bond_names}），自选编队建议带赤刃明霄陈与莫菲丝。",
@@ -2539,7 +2550,9 @@ class StrongholdWebController:
                     "supports_solo": True,
                     "supports_coop": False,
                     "engine": "solo20",
-                    "obs_dim": 1,
+                    "kind": "solo20",
+                    "obs_dim": 0,
+                    "num_actions": 0,
                 }))
         if (not only_aa) and models_dir.is_dir():
             try:
@@ -2690,7 +2703,7 @@ class StrongholdWebController:
             "launch_preferences": load_launch_choices(self.launch_file),
             "core_bonds": [{"id": bid, "name": bname} for bid, bname in CORE_BONDS],
             "solo20": solo20_summary(self.root_dir),
-            "auto_route_available": bool(community_st.get(SIRACUSA_V23_ID, {}).get("available")),
+            "auto_route_available": any(m["id"] == AUTO_ROUTE_ID for m in models),
             "model": default_model,
             "models": models,
             "coop_models": coop_models,
@@ -3229,6 +3242,8 @@ class StrongholdWebController:
             strategy_fallbacks = parse_strategy_fallbacks(payload.get("strategy_fallbacks"))
             is_virtual_route = model_sel in VIRTUAL_ROUTE_IDS
             if is_virtual_route:
+                if brain != "onnx" or focus_faction:
+                    return False, "路由模型不能搭配阵营脚本。"
                 if play_mode == PLAY_MODE_COOP:
                     return False, "智能自动路由与 Solo20 仅支持单人模式。"
                 if model_sel == SOLO20_MODEL_ID:
@@ -3236,11 +3251,23 @@ class StrongholdWebController:
                     req_bond = normalize_bond_key(payload.get("target_bond"))
                     if not s20["available"]:
                         return False, "尚未导入任何 Solo20 权重，请先在模型库导入 solo20-*.onnx。"
-                    if req_bond and req_bond not in s20["installed_bonds"]:
+                    if not s20["runtime_ready"]:
+                        return False, "请从模型库导入 ArkHarness v0.7.0 原版便携包以安装 Solo20 编码运行库。"
+                    if not self._native_status(ALPHAARK_MODEL_ID).get("available"):
+                        return False, "Solo20 的摆位需要安装 AlphaArk 原版。"
+                    if not req_bond or req_bond not in s20["installed_bonds"]:
                         return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
             target_bond = normalize_bond_key(payload.get("target_bond"))
             route_fallback_model = str(payload.get("route_fallback_model") or "").strip()
-            if route_fallback_model and route_fallback_model not in NATIVE_IDS:
+            if model_sel == AUTO_ROUTE_ID:
+                if not self._community_native_status(SIRACUSA_V23_ID).get("available"):
+                    return False, "智能自动路由需要先安装叙拉古 V23。"
+                candidates = [key for key in UNIVERSAL_ALPHAARK_IDS if self._native_status(key).get("available")]
+                if not route_fallback_model and candidates:
+                    route_fallback_model = "metav3_split_d2" if "metav3_split_d2" in candidates else candidates[0]
+                if route_fallback_model not in candidates:
+                    return False, "请选择已安装的通用原生模型作为备选。"
+            else:
                 route_fallback_model = ""
             is_alphaark_req = (
                 not is_virtual_route and (
@@ -3319,6 +3346,13 @@ class StrongholdWebController:
             lock_strategy = bool(payload.get("lock_strategy", False)) and bool(
                 strategy_id and strategy_id.lower() not in ("auto", "default")
             )
+            if model_sel == SOLO20_MODEL_ID:
+                commanders = SOLO20_SPECS[target_bond].commanders
+                if strategy_id.lower() in ("", "auto", "default"):
+                    strategy_id = commanders[0]
+                if strategy_id not in commanders:
+                    return False, "所选指挥官与 Solo20 盟约权重不兼容。"
+                lock_strategy = True
             if farm_badges and lock_strategy:
                 return False, "自动刷角标需要在刷满后切换策略，请先解除手选锁定"
             map_id = str(payload.get("map_id") or "").strip()
@@ -3610,8 +3644,177 @@ class StrongholdWebController:
                 self._log_reader = None
         return True, "实机任务已停止"
 
-    def sync_model_disabled(self) -> tuple[bool, str]:
-        return False, "便携离线版未启用远端模型同步"
+    def sync_model_from_5090(self) -> tuple[bool, str]:
+        source = os.environ.get("STRONGHOLD_MODEL_SOURCE", "").strip()
+        if not source:
+            try:
+                source = (self.root_dir / "config" / "model_source.local.txt").read_text(encoding="utf-8-sig").strip()
+            except FileNotFoundError:
+                return False, "同步前请设置 STRONGHOLD_MODEL_SOURCE 或填写 config/model_source.local.txt。"
+            except (OSError, UnicodeError):
+                return False, "无法读取本机模型同步配置，请检查文件权限和编码。"
+        source = source.rstrip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:[A-Za-z]:)?/[^\\\r\n]+", source):
+            return False, "模型同步地址格式错误，请使用 SSH 别名和远端 runs 绝对路径。"
+
+        with self._lock:
+            if self._attached_controller is not None or (self._proc is not None and self._proc.poll() is None):
+                return False, "请先停止游戏任务再同步模型"
+            if self._syncing or (self._sync_proc is not None and self._sync_proc.poll() is None):
+                return False, "正在同步模型，请稍候..."
+            self._syncing = True
+
+        def _worker() -> None:
+            models_dir = self.model_path.parent
+            tmp_dst = models_dir / f".sync_{os.getpid()}.tmp"
+            try:
+                models_dir.mkdir(parents=True, exist_ok=True)
+                # Wave 17 全能自主择阵 + Wave 16 (2.8.01 精修) 优先，回退 Wave 14/15 V7 与 V6 通用兜底
+                sync_plan: list[tuple[str, str, tuple[str, ...]]] = [
+                    (
+                        "全阵营自主择阵(2.8.01)",
+                        "generalist_v7_2801.onnx",
+                        (
+                            "v8_v311_solo20_free_gen_u1000/checkpoints/upd_0800.onnx",
+                            "v8_v311_pivot_generalist_w22/ppo_stage2/checkpoints/best.onnx",
+                            "v7_2801_generalist/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "全阵营通用兜底",
+                        "best.onnx",
+                        (
+                            "v6_4_stable_ppo/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "卡西米尔(2.8.01)",
+                        "kazimierz_v7_grid.onnx",
+                        (
+                            "v7_2801_kazimierz/checkpoints/best.onnx",
+                            "v7_big_kazimierz_nowaste/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "谢拉格(2.8.01)",
+                        "kjerag_v7_grid.onnx",
+                        (
+                            "v7_2801_kjerag/checkpoints/best.onnx",
+                            "v7_big_kjerag_nowaste/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "炎(2.8.01)",
+                        "yan_v7_grid.onnx",
+                        (
+                            "v7_2801_yan/checkpoints/best.onnx",
+                            "v7_big_yan_grid/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "伊比利亚(2.8.01)",
+                        "iberia_v7_grid.onnx",
+                        (
+                            "v7_2801_iberia/checkpoints/best.onnx",
+                            "v7_big_iberia_grid/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "阿戈尔(2.8.01)",
+                        "aegir_v7_grid.onnx",
+                        (
+                            "v7_2801_aegir/checkpoints/best.onnx",
+                            "v7_big_aegir_grid/checkpoints/best.onnx",
+                        ),
+                    ),
+                    (
+                        "乌萨斯(V7无废金)",
+                        "ursus_v7_grid.onnx",
+                        ("v7_big_ursus_nowaste/checkpoints/best.onnx",),
+                    ),
+                    (
+                        "萨尔贡(V7无废金)",
+                        "sargon_v7_grid.onnx",
+                        ("v7_big_sargon_nowaste/checkpoints/best.onnx",),
+                    ),
+                    (
+                        "莱塔尼亚(V7无废金)",
+                        "leithanien_v7_grid.onnx",
+                        ("v7_big_leithanien_nowaste/checkpoints/best.onnx",),
+                    ),
+                    (
+                        "维多利亚(V7)",
+                        "victoria_v7_grid.onnx",
+                        ("v7_big_victoria_grid/checkpoints/best.onnx",),
+                    ),
+                    (
+                        "叙拉古(V7)",
+                        "siracusa_v7_grid.onnx",
+                        ("v7_big_siracusa_grid/checkpoints/best.onnx",),
+                    ),
+                ]
+                synced_count = 0
+                for label, local_name, remotes in sync_plan:
+                    dst_file = self.model_path if local_name == "best.onnx" else (models_dir / local_name)
+                    for relative in remotes:
+                        self.append_log("info", f"📡 正在同步 [{label}] ...")
+                        # scp 的输出可能包含远端地址、本地用户目录和密钥文件名。
+                        p = subprocess.Popen(
+                            ["scp", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "--", f"{source}/{relative}", str(tmp_dst)],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        self._job_guard.bind(p)
+                        with self._lock:
+                            self._sync_proc = p
+                        try:
+                            p.wait(timeout=90.0)
+                            reason = f"scp 退出码 {p.returncode}" if p.returncode else "文件为空或不存在"
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+                            p.wait()
+                            reason = "scp 传输超时（90s）"
+                        if p.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size > 0:
+                            info = self.inspect_model(tmp_dst)
+                            if info.get("obs_dim") == 0 or info.get("num_actions") == 0:
+                                self.append_log("warn", f"未替换 {label}：模型文件校验失败")
+                                tmp_dst.unlink(missing_ok=True)
+                                continue
+                            os.replace(str(tmp_dst), str(dst_file))
+                            with self._lock:
+                                self._model_inspect_cache.clear()
+                            self.append_log(
+                                "ok",
+                                f"✅ 成功同步 [{label}] -> {dst_file.name}：{info['arch_label']} | {info['size_mb']} MB",
+                            )
+                            synced_count += 1
+                            break
+                        if tmp_dst.is_file():
+                            tmp_dst.unlink(missing_ok=True)
+                        self.append_log("warn", f"未拉取到 {label}：{reason}")
+                if synced_count == 0:
+                    self.append_log("error", "❌ 未能拉取到模型，请检查同步配置、SSH 连接和训练进度。")
+            except Exception as exc:
+                self.append_log("error", f"❌ 同步模型过程发生异常：{type(exc).__name__}")
+            finally:
+                if tmp_dst.is_file():
+                    try:
+                        tmp_dst.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                with self._lock:
+                    self._sync_proc = None
+                    self._syncing = False
+
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except RuntimeError:
+            with self._lock:
+                self._syncing = False
+            return False, "无法启动同步任务"
+        return True, "已开始从训练机同步 ONNX 模型"
 
     _ALLOWED_OVERRIDE_KEYS: frozenset[str] = frozenset({
         "ocr", "match", "shadow", "board", "bench", "bench_slots", "equip_bag", "equip_slots", "shop",
@@ -4822,11 +5025,12 @@ class StrongholdWebController:
         ctrl._preset_path = self.presets_file
         # 待机重算读取当前下拉框。实机任务仍使用启动时的配置，不能被界面临时切换。
         cfg = self._current_cfg
+        running = self._attached_controller is not None or (self._proc is not None and self._proc.poll() is None)
         if (isinstance(selection, dict)
-                and (selection.get("brain") in ("onnx", *RULE_BRAIN_MODES)
+                and (selection.get("brain") in ("onnx", "mcp", *RULE_BRAIN_MODES)
                      or str(selection.get("brain") or "").strip().lower() == ALPHAARK_MODEL_ID
                      or self._is_alphaark_model_intent(selection.get("model_path")))
-                and self._attached_controller is None and (self._proc is None or self._proc.poll() is not None)):
+                and not running):
             cfg = selection
         raw_cfg_brain = str(cfg.get("brain") or "").strip()
         cfg_mp = str(cfg.get("model_path") or "").strip()
@@ -4850,6 +5054,37 @@ class StrongholdWebController:
                 snap_pm if isinstance(snap_pm, str) and snap_pm.strip() else (ctrl_pm if isinstance(ctrl_pm, str) else None)
             )
         eff_diff = "mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None
+        if raw_cfg_brain == "mcp" or cfg_mp in VIRTUAL_ROUTE_IDS:
+            if eff_play_mode == PLAY_MODE_COOP or (self.root_dir / "alphaark.only").is_file():
+                raise ValueError("当前模式不支持此单人决策引擎")
+            if raw_cfg_brain == "mcp":
+                return ctrl._get_brain("mcp", "mcp:agent")
+            if raw_cfg_brain != "onnx":
+                raise ValueError("盟约模型需要通用 AI 引擎")
+            if cfg_mp == SOLO20_MODEL_ID:
+                bond = normalize_bond_key(cfg.get("target_bond"))
+                if bond not in SOLO20_SPECS:
+                    raise ValueError("请先选择 Solo20 的主盟约")
+                router = getattr(ctrl, "_model_router", None)
+                if not router or router.configured_model != cfg_mp or router.target_bond != bond:
+                    if ctrl is self._attached_controller:
+                        raise ValueError("当前对局的 Solo20 主盟约与启动配置不一致")
+                    ctrl.configure_model_router(configured_model=cfg_mp, target_bond=bond)
+                return ctrl._get_brain("onnx", SOLO20_MODEL_ID)
+            fallback = cfg.get("route_fallback_model") or METAV3_SPLIT_D2_ID
+            if fallback not in UNIVERSAL_ALPHAARK_IDS:
+                raise ValueError("自动路由备选必须是通用原生模型")
+            # An idle preview must never reuse the previous game's chosen model.
+            target = fallback
+            if running:
+                if ctrl is self._attached_controller:
+                    return ctrl._get_brain("onnx", AUTO_ROUTE_ID)
+                route = snap_match.get("model_route")
+                if isinstance(route, dict) and route.get("configured_model") == AUTO_ROUTE_ID:
+                    current = route.get("active_route_model")
+                    if current in (SIRACUSA_V23_ID, fallback):
+                        target = current
+            return ctrl._get_brain("onnx", target)
         if raw_cfg_brain.lower() == ALPHAARK_MODEL_ID or self._is_alphaark_model_intent(cfg_mp):
             err_msg = self._validate_alphaark_request(
                 raw_brain=raw_cfg_brain,
@@ -5787,6 +6022,55 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+        def _solo20_upload(self) -> None:
+            from tempfile import TemporaryDirectory
+
+            valid, message = self._check_local_origin()
+            content_type = self.headers.get_content_type()
+            upload = content_type == "application/octet-stream"
+            if (not valid or self.headers.get("Transfer-Encoding")
+                    or len(self.headers.get_all("Content-Length", [])) != 1
+                    or (upload and self.headers.get("Origin") != "http://" + (self.headers.get("Host") or ""))
+                    or content_type not in {"application/json", "application/octet-stream"}):
+                self._send_json({"ok": False, "error": message or "请从本机模型库导入"}, HTTPStatus.FORBIDDEN)
+                return
+            if ctrl.library.protected("local_"):
+                self._send_json({"ok": False, "error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
+                return
+            if not upload_lock.acquire(blocking=False):
+                self._send_json({"ok": False, "error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
+                return
+            try:
+                if upload:
+                    ext = self.headers.get("X-Solo20-Format", "")
+                    if ext not in {"zip", "onnx"}:
+                        raise ValueError("仅支持 ArkHarness ZIP 和 Solo20 ONNX")
+                    left = self._parse_content_length((320 if ext == "zip" else 64) * 1024 * 1024)
+                    self.connection.settimeout(30)
+                    with TemporaryDirectory() as folder:
+                        file = Path(folder) / f"upload.{ext}"
+                        with file.open("wb") as out:
+                            while left:
+                                chunk = self.rfile.read(min(left, 1024 * 1024))
+                                if not chunk:
+                                    raise ValueError("文件传输不完整")
+                                out.write(chunk)
+                                left -= len(chunk)
+                        imported = import_solo20_assets(file, ctrl.root_dir)
+                else:
+                    # Keep the existing local path API for native callers and directories.
+                    body, err = self._read_json_strict()
+                    raw = str((body or {}).get("path") or "").strip().strip('"')
+                    if err or not raw:
+                        raise ValueError(err or "请输入 ArkHarness 便携包或 Solo20 文件的本地路径")
+                    imported = import_solo20_assets(Path(raw), ctrl.root_dir)
+                ctrl.append_log("ok", f"已导入 {len(imported)} 份 Solo20 权重")
+                self._send_json({"ok": True, "imported": imported, "solo20": solo20_summary(ctrl.root_dir)})
+            except (ValueError, OSError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            finally:
+                upload_lock.release()
+
         def _model_upload(self, *, preview: bool) -> None:
             valid, message = self._check_local_origin()
             origin = self.headers.get("Origin") or ""
@@ -5851,28 +6135,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_json(res, code)
                     return
                 if path == "/api/solo20/import":
-                    valid, message = self._check_local_origin()
-                    if not valid or self.headers.get_content_type() != "application/json":
-                        self._send_json({"ok": False, "error": message or "需要 JSON 请求"}, HTTPStatus.FORBIDDEN)
-                        return
-                    body, err = self._read_json_strict()
-                    if err or not isinstance(body, dict):
-                        self._send_json({"ok": False, "error": err or "请求体无效"}, HTTPStatus.BAD_REQUEST)
-                        return
-                    src = Path(str(body.get("path") or "").strip())
-                    try:
-                        if src.is_dir():
-                            imported = [import_solo20_onnx(p, ctrl.root_dir) for p in sorted(src.glob("*.onnx"))]
-                            if not imported:
-                                raise ValueError("目录内未找到合法的 Solo20 .onnx 文件")
-                            ctrl.append_log("ok", f"📦 已批量导入 {len(imported)} 份 Solo20 权重")
-                            self._send_json({"ok": True, "imported": imported, "solo20": solo20_summary(ctrl.root_dir)})
-                        else:
-                            info = import_solo20_onnx(src, ctrl.root_dir)
-                            ctrl.append_log("ok", f"📦 已导入 Solo20 权重：{info['bond_name']}（{info['filename']}）")
-                            self._send_json({"ok": True, "imported": [info], "solo20": solo20_summary(ctrl.root_dir)})
-                    except (ValueError, OSError) as exc:
-                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    self._solo20_upload()
                     return
                 if path == "/api/model-library":
                     valid, message = self._check_local_origin()
@@ -5905,7 +6168,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_json({"ok": ok, "message": msg})
                     return
                 if path == "/api/sync-model":
-                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)
+                    valid, message = self._check_local_origin()
+                    if not valid:
+                        self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
+                        return
+                    ok, msg = ctrl.sync_model_from_5090()
+                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/clear-logs":
                     ctrl.clear_logs()

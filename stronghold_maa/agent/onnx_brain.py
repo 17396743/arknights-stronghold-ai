@@ -27,6 +27,7 @@ import numpy as np
 
 from .coop_support import BLOODWOLF_SUPPORTED_SET
 from .model_registry import NATIVE_IDS
+from .model_router import VIRTUAL_ROUTE_IDS
 from .onnx_adapter import load_policy
 from .decision import (
     ASSISTED, DECISION_LABELS, MODEL, DecisionUnavailable, decision_mode as resolve_decision_mode, infer_legal,
@@ -229,7 +230,7 @@ def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
 
 def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
     """Only ordinary ONNX models have a selectable decision mode."""
-    if brain != "onnx" or model_path in NATIVE_IDS:
+    if brain != "onnx" or model_path in NATIVE_IDS or model_path in VIRTUAL_ROUTE_IDS:
         return ASSISTED
     return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)
 
@@ -1117,6 +1118,8 @@ class OnnxStrongholdBrain:
 
     @property
     def active_engine_name(self) -> str:
+        if self.brain_mode == "mcp":
+            return "MCP 外部决策"
         if self.pivot_mode is not None:
             pool_lbl = "4人叠层" if self.pivot_mode == "coop" else "单人V7"
             if self._pivot_locked_faction:

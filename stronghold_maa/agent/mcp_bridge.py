@@ -12,6 +12,7 @@ from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import sys
@@ -90,6 +91,8 @@ def validate_submitted_action(
         return False, "动作负载必须为 JSON 对象"
     if "actionId" in action and action["actionId"] is not None:
         aid = action["actionId"]
+        if type(aid) not in (int, str):
+            return False, "actionId 的类型无效"
         for item in legal_actions:
             if item.get("id") == aid:
                 return True, dict(item)
@@ -97,34 +100,16 @@ def validate_submitted_action(
 
     name = str(action.get("name") or "").strip()
     if name == "ready":
+        # Older clients omit endsTurn. A new decision always carries the live mask.
+        if any("endsTurn" in row for row in legal_actions) and not any(
+            row.get("endsTurn") for row in legal_actions
+        ):
+            return False, "当前步骤不允许开打"
         return True, {"name": "ready"}
-    if name == "move":
-        to = action.get("to")
-        if not isinstance(to, dict):
-            return False, "move 指令缺少目标坐标 to"
-        area = to.get("area")
-        if area == "hand":
-            idx = to.get("idx")
-            if type(idx) is int and 0 <= idx < 10:
-                return True, action
-            return False, "整备区 idx 须为 0 到 9 的整数"
-        if area == "board":
-            row, col = to.get("row"), to.get("col")
-            direction = str(action.get("dir") or "RIGHT").upper()
-            if type(row) is int and type(col) is int and direction in ("LEFT", "RIGHT", "UP", "DOWN"):
-                return True, {**action, "dir": direction}
-            return False, "棋盘坐标 (row, col) 或朝向 dir 非法"
-        return False, f"不支持的移动区域：{area!r}"
-    if name == "equip":
-        if action.get("itemUid") is None or action.get("targetUid") is None:
-            return False, "equip 指令须提供 itemUid 与 targetUid"
-        return True, action
-    if name == "destroy":
-        if action.get("uid") is None:
-            return False, "destroy 指令须提供 uid"
-        return True, action
     for item in legal_actions:
-        if item.get("command") == action or (name and item.get("name") == name):
+        if item.get("command") == action:
+            return True, dict(item)
+        if name and name not in {"move", "equip", "destroy"} and item.get("name") == name:
             return True, dict(item)
     return False, f"未识别或当前不可用的动作：{action!r}"
 
@@ -164,7 +149,7 @@ class McpDecisionBridge:
         """懒启动本地 127.0.0.1 HTTP 桥接并写入 session 文件，返回完整私密基础 URL。"""
         with self._cond:
             if self._server is not None and not self._closed:
-                self._write_session_file()
+                # A running child may own the shared file while the UI copies its prompt.
                 return f"{self._base_url}{self._prefix}"
             self._closed = False
             bridge = self
@@ -210,10 +195,10 @@ class McpDecisionBridge:
 
     def _write_session_file(self) -> None:
         self.session_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.session_file.with_suffix(".json.tmp")
+        tmp = self.session_file.with_suffix(f".{uuid4().hex}.tmp")
         doc = {
             "url": f"{self._base_url}{self._prefix}",
-            "pid": int(threading.get_ident()),
+            "pid": os.getpid(),
             "updated_at": round(time.time(), 3),
         }
         tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
@@ -226,6 +211,7 @@ class McpDecisionBridge:
     def mark_session_active(self) -> str:
         url = self.ensure_started()
         with self._cond:
+            self._write_session_file()
             self._running = True
             self._ended = False
             self._failure = ""
@@ -265,7 +251,9 @@ class McpDecisionBridge:
                 pass
         try:
             if self.session_file.is_file():
-                self.session_file.unlink()
+                doc = json.loads(self.session_file.read_text(encoding="utf-8"))
+                if doc.get("url") == f"{self._base_url}{self._prefix}":
+                    self.session_file.unlink()
         except OSError:
             pass
 
@@ -300,6 +288,7 @@ class McpDecisionBridge:
         *,
         evaluator: Callable[[list[list[int]]], dict[str, Any]] | None = None,
         timeout_sec: float = DEFAULT_DECISION_TIMEOUT_SEC,
+        check_active: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """由实机决策循环调用：挂起等待外部 Agent 提交一条合法动作。"""
         self.ensure_started()
@@ -320,6 +309,13 @@ class McpDecisionBridge:
             self._cond.notify_all()
 
             while True:
+                if check_active is not None:
+                    try:
+                        check_active()
+                    except Exception:
+                        self._pending = self._answer = self._evaluator = None
+                        self._cond.notify_all()
+                        raise
                 if self._answer is not None:
                     ans = dict(self._answer)
                     self._pending = None
@@ -378,6 +374,8 @@ class McpDecisionBridge:
             with self._cond:
                 if self._pending is None or self._pending["decisionId"] != dec_id:
                     return HTTPStatus.CONFLICT, {"ok": False, "error": "decisionId 已失效或当前无待决策局面，请重新调用 next_decision"}
+                if self._answer is not None:
+                    return HTTPStatus.CONFLICT, {"ok": False, "error": "本次决策已提交"}
                 ok, validated = validate_submitted_action(action, self._pending["legalActions"])
                 if not ok:
                     return HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(validated)}
@@ -388,7 +386,10 @@ class McpDecisionBridge:
         if action_path == "/evaluate_lineup":
             dec_id = str(body.get("decisionId") or "").strip()
             plans = body.get("plans") or []
-            if not isinstance(plans, list) or len(plans) > 3:
+            if not isinstance(plans, list) or len(plans) > 3 or any(
+                not isinstance(plan, list) or len(plan) > 32 or any(type(i) is not int for i in plan)
+                for plan in plans
+            ):
                 return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "plans 须为最多 3 组动作编号列表"}
             with self._cond:
                 if self._pending is None or self._pending["decisionId"] != dec_id:
@@ -476,7 +477,7 @@ class McpDecisionBridge:
             "3. 需要查干员/盟约/敌人/装备详情时调用 inspect_operator / inspect_bond / inspect_enemy / inspect_item；\n"
             "   需要查思路时调用 search_guides / bond_lineups / guide_context；\n"
             "   需要对比最多 3 组买卖方案的实战战力时调用 evaluate_lineup(decisionId, plans=[[...]])。\n"
-            "4. 每次仅提交一个合法动作并附带当前 decisionId：商店/奖励/选卡用 choose_action(decisionId, actionId)，\n"
-            "   站位/穿装/销毁/开打用 move / equip / destroy / ready。\n"
+            "4. 每次从 legalActions 选择一个动作并调用 choose_action(decisionId, actionId)。\n"
+            "   允许结束时可用 ready。仅当列表明确提供对应 command 时才可提交 move / equip / destroy。\n"
             "5. 提交成功后使用 next_decision(wait=20, after=刚提交的decisionId) 等待下一步，不要直接操作模拟器或窗口。"
         )

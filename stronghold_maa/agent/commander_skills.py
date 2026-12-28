@@ -311,24 +311,23 @@ def evaluate_no_target_command(
         return NoTargetSkillDecision(False, bid, label, 0, "缺少指令规则配置")
     label = str(spec.get("name") or label)
 
-    # 1) 次数与冷却校验（抓包权威剩余次数优先，否则按官方 availType 规则校验）
-    if packet_left is not None:
-        if packet_left <= 0:
-            return NoTargetSkillDecision(False, bid, label, 0, "抓包显示本回合剩余次数为 0")
-    else:
-        avail_type = str(spec.get("availType") or "ROUND_RESET")
-        avail_limit = int(spec.get("availCount") or 0)
-        if avail_type == "ROUND_RESET":
-            if avail_limit > 0 and tracker.round_uses >= avail_limit:
-                return NoTargetSkillDecision(False, bid, label, 0, f"本回合次数已用尽 ({tracker.round_uses}/{avail_limit})")
-        elif avail_type == "COOLDOWN":
-            if tracker.last_used_round == round_num:
-                return NoTargetSkillDecision(False, bid, label, 0, "冷却中（本回合已施放）")
-        elif avail_type == "ALL_LIMIT":
-            if avail_limit > 0 and tracker.total_uses >= avail_limit:
-                return NoTargetSkillDecision(False, bid, label, 0, f"全局次数已用尽 ({tracker.total_uses}/{avail_limit})")
-        elif avail_type != "DEFAULT" or avail_limit != 0:
-            return NoTargetSkillDecision(False, bid, label, 0, f"暂不支持的冷却类型 {avail_type}")
+    # 点击后的旧包可能仍显示有次数。包和本地冷却均允许时才可再点。
+    if packet_left is not None and packet_left <= 0:
+        return NoTargetSkillDecision(False, bid, label, 0, "抓包显示本回合剩余次数为 0")
+    avail_type = str(spec.get("availType") or "ROUND_RESET")
+    avail_limit = int(spec.get("availCount") or 0)
+    if avail_type == "ROUND_RESET":
+        if avail_limit > 0 and tracker.round_uses >= avail_limit:
+            return NoTargetSkillDecision(False, bid, label, 0, f"本回合次数已用尽 ({tracker.round_uses}/{avail_limit})")
+    elif avail_type == "COOLDOWN":
+        if tracker.last_used_round == round_num:
+            return NoTargetSkillDecision(False, bid, label, 0, "冷却中（本回合已施放）")
+    elif avail_type == "ALL_LIMIT":
+        if avail_limit > 0 and tracker.total_uses >= avail_limit:
+            return NoTargetSkillDecision(False, bid, label, 0, f"全局次数已用尽 ({tracker.total_uses}/{avail_limit})")
+    elif avail_type != "DEFAULT" or avail_limit != 0:
+        return NoTargetSkillDecision(False, bid, label, 0, f"暂不支持的冷却类型 {avail_type}")
+    if packet_left is None:
         if hud_ready is not True:
             return NoTargetSkillDecision(False, bid, label, 0, "右上角主动技图标未高亮就绪")
 

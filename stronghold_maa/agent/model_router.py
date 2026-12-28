@@ -217,7 +217,7 @@ class MatchModelRouter:
         self.route_reason = ""
         self.briefing_resolved = False
 
-    def resolve_from_briefing(
+    def preview_briefing(
         self,
         groups: tuple[Iterable[str], Iterable[str]] | list[Iterable[str]],
         *,
@@ -225,7 +225,7 @@ class MatchModelRouter:
         avoid_bonds: Iterable[str] = (),
         require_target_bond: bool = False,
     ) -> BriefingDecision:
-        dec = choose_briefing_group(
+        return choose_briefing_group(
             groups,
             target_bond=self.target_bond,
             auto_route=self.is_auto_route,
@@ -236,15 +236,20 @@ class MatchModelRouter:
             avoid_bonds=avoid_bonds,
             require_target_bond=require_target_bond,
         )
+
+    def commit_briefing(self, dec: BriefingDecision) -> None:
+        if dec.blocked:
+            raise ValueError(dec.block_message)
         self.briefing_resolved = True
+        self.resolved_model = dec.routed_model
+        self.resolved_strategy = dec.routed_strategy
+        self.resolved_bond = dec.selected_bond
+        self.route_reason = dec.reason
+
+    def resolve_from_briefing(self, groups, **kwargs) -> BriefingDecision:
+        dec = self.preview_briefing(groups, **kwargs)
         if not dec.blocked:
-            if dec.routed_model:
-                self.resolved_model = dec.routed_model
-            if dec.routed_strategy:
-                self.resolved_strategy = dec.routed_strategy
-            if dec.selected_bond:
-                self.resolved_bond = dec.selected_bond
-            self.route_reason = dec.reason
+            self.commit_briefing(dec)
         return dec
 
     def effective_model(self) -> str:

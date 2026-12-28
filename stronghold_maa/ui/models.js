@@ -229,7 +229,7 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
     }
   }
   const selBrain = byId("selBrain");
-  if (selBrain && cfgZone === "solo" && isRuleEngine(cfgBrain)) {
+  if (selBrain && cfgZone === "solo" && (isRuleEngine(cfgBrain) || isMcpEngine(cfgBrain))) {
     selBrain.value = cfgBrain;
     syncCustomSelect(selBrain);
     const selFocus = byId("selRuleFocus");
@@ -569,7 +569,8 @@ function renderCoopFallbackChips(modelId) {
 function supportsDecisionMode() {
   const selBrain = byId("selBrain");
   const brain = selBrain ? selBrain.value : "onnx";
-  if (isRuleEngine(brain)) return false;
+  if (isRuleEngine(brain) || isMcpEngine(brain)) return false;
+  if ([AUTO_ROUTE_ID, SOLO20_MODEL_ID].includes(byId("selModel")?.value)) return false;
   if (isAlphaArkSelected() || document.body.classList.contains("alphaark-only")) return false;
   return true;
 }
@@ -695,7 +696,10 @@ function renderStrategyOptions(prefNames) {
   const enabled = (brainZone === "coop" && !manualLockStrategy) ? new Set(activeCoopFallbacks(curModelId)) : null;
   const defaults = new Set(defaultFallbacksForModelId(curModelId));
   const canSelect = sid => !enabled || enabled.has(sid) || !defaults.has(sid);
-  const visibleStrategies = allStrategies.filter(s => s && s.id && canSelect(s.id));
+  const soloSpec = curModelId === SOLO20_MODEL_ID && byId("selBrain")?.value === "onnx"
+    ? (solo20Meta.bonds || []).find(item => item.bond_id === byId("selTargetBond")?.value) : null;
+  const visibleStrategies = allStrategies.filter(s => s && s.id && canSelect(s.id)
+    && (!soloSpec || soloSpec.commanders.includes(s.id)));
   const autoLabel = enabled ? "按备选顺位选策" : "自动识图选策";
   populateGroupedStrategySelect(selStrat, visibleStrategies, {
     placeholder: autoLabel,
@@ -948,6 +952,7 @@ function onModelChange() {
 
 function onTargetBondChange() {
   syncOpeningRouteUI({ keepBond: true });
+  renderSelectedModelInfo();
   setTimeout(saveLaunchChoices, 0);
 }
 
@@ -981,7 +986,7 @@ function syncOpeningRouteUI(opts = {}) {
   if (selFb && isAuto) {
     const prevFb = selFb.value;
     const candidates = (availableModels || []).filter(m =>
-      m && m.id && m.id !== AUTO_ROUTE_ID && m.id !== SOLO20_MODEL_ID && m.id !== SIRACUSA_V23_ID && m.supports_coop !== false
+      m && m.id && m.route_fallback === true
     );
     if (candidates.length) {
       selFb.innerHTML = "";
@@ -992,6 +997,7 @@ function syncOpeningRouteUI(opts = {}) {
         selFb.appendChild(opt);
       });
       if (prevFb && candidates.some(m => m.id === prevFb)) selFb.value = prevFb;
+      else if (candidates.some(m => m.id === "metav3_split_d2")) selFb.value = "metav3_split_d2";
       syncCustomSelect(selFb);
     }
   }
@@ -1143,6 +1149,16 @@ function renderSelectedModelInfo() {
       <div>阵营策略：<b>${escHtml(modeLabel)}</b></div>
       <div>推荐策略：<b>${escHtml(rulePref.slice(0, 5).join(" / "))}</b></div>
       <div class="model-info-status is-ok">● ${escHtml(hint)}</div>`;
+    return;
+  }
+
+  if (selVal === AUTO_ROUTE_ID || selVal === SOLO20_MODEL_ID) {
+    renderCoopInlineCard(null);
+    renderAlphaArkInlineCard();
+    renderStrategyOptions([]);
+    const selected = (availableModels || []).find(m => m.id === selVal);
+    box.innerHTML = '<div><b>' + escHtml(selected?.display_name || selVal) + '</b></div>'
+      + '<div class="model-info-status is-ok">' + escHtml(selected?.desc || "") + '</div>';
     return;
   }
 
@@ -1322,13 +1338,10 @@ function selectedBrainConfig() {
   const brain = byId("selBrain").value;
   const playMode = brainZone === "coop" ? "coop" : "solo";
   if (isMcpEngine(brain)) {
-    renderCoopInlineCard(null);
-    renderAlphaArkInlineCard();
-    renderStrategyOptions([]);
-    box.innerHTML = `<div>当前大脑：<b>外部大模型 MCP 接管</b><span class="info-pill is-accent">stdio JSON-RPC 2.0</span></div>
-      <div>接入方式：支持 <b>Claude Code / Codex / Antigravity</b> 通过本机私密桥接长轮询决策</div>
-      <div class="model-info-status is-ok">● 内置干员/盟约/敌怪/装备图鉴、本地 BM25 攻略检索与实战模拟器方案推演（evaluate_lineup）。</div>`;
-    return;
+    return {
+      brain, play_mode: "solo", zone: "solo", coop: false,
+      model_path: "mcp:agent", focus_faction: "", decision_mode: "assisted",
+    };
   }
   if (isRuleEngine(brain)) {
     const focus = byId("selRuleFocus").value;
@@ -1366,6 +1379,7 @@ function selectedBrainConfig() {
       lock_strategy: lockStrategy,
       ...(targetBond ? { target_bond: targetBond } : {}),
       ...(routeFallbackModel ? { route_fallback_model: routeFallbackModel } : {}),
+      decision_mode: "assisted",
     };
   }
   if (isAlphaArkModelId(modelPath)) {

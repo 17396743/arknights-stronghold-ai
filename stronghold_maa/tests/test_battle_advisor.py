@@ -170,7 +170,10 @@ def test_coop_extra_enemy_keeps_known_base_counts_and_separates_cache(tmp_path: 
     assert len(est.wave_outcomes) == 1
     assert est.wave_match == "base_counts"
     assert est.sim_basis == "round_forecast_ensemble"
-    assert est.expected_leaks == 8
+    # The extra enemy is not part of the base template. Count it exactly once.
+    base = predict(rows[:-1])
+    assert base.wave_match == "enemy_counts" and base.expected_leaks == 8
+    assert est.expected_leaks == base.expected_leaks + 1
     assert est.seed_count == 1 and est.win_prob_ci_low is None
     assert any("追加敌人" in note for note in est.assumptions)
     # 总计数完全相同，但基础波次的构成不同，不能沿用前一次估算。
@@ -666,13 +669,25 @@ def test_exusiai_mood_transitions_and_no_ascii_tilde() -> None:
         assert "\x7e" not in text, f"{rel} 发现禁用裸 ASCII 波浪号"
 
 
+@pytest.mark.parametrize("use_wave_table,baseline,boosted", [
+    (False, (70.50, 0.60), (85.50, 0.30)),
+    (True, (85.00, 0.30), (100.00, 0.00)),
+])
 def test_predict_battle_cache_invalidates_on_unit_and_reserve_buffs_while_keeping_warm_hits(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, use_wave_table, baseline, boosted,
 ) -> None:
     from dataclasses import replace
     import agent.battle_advisor as ba_mod
-    from env import EquipInst, UnitInst
+    import combat_sim
+    from env import EquipInst, GameCatalog, UnitInst
 
+    # Isolate the optional AlphaArk waves.json data from both the machine's
+    # installed models and previous tests that populated the catalog singleton.
+    monkeypatch.setattr(GameCatalog, "_CACHE", {})
+    monkeypatch.setattr(GameCatalog, "_MODE_CACHE", {})
+    counts = {("N", 6.0, 5.0): 10, ("E", 18.0, 10.0): 1,
+              ("NF", 6.0, 5.0): 9, ("EF", 10.0, 10.0): 2}
+    monkeypatch.setattr(combat_sim, "_load_wave_template_counts", lambda _: {3: counts} if use_wave_table else {})
     brain = OnnxStrongholdBrain(brain_mode="rule")
     brain.set_map("m10")
     exu_spec = UnitInst(brain.env.catalog.operators["能天使"], elite=True).to_combat_spec()
@@ -692,8 +707,8 @@ def test_predict_battle_cache_invalidates_on_unit_and_reserve_buffs_while_keepin
 
     advisor = BattleAdvisor()
     base_pred = advisor.predict_battle(brain.env, placed, round_num=3, hp=25)
-    assert base_pred.combat_power_score == pytest.approx(70.50, abs=1e-2)
-    assert base_pred.expected_hp_loss == pytest.approx(0.60, abs=1e-2)
+    assert base_pred.combat_power_score == pytest.approx(baseline[0], abs=1e-2)
+    assert base_pred.expected_hp_loss == pytest.approx(baseline[1], abs=1e-2)
     calls_after_first = sim_calls
     assert calls_after_first > 0
 
@@ -718,8 +733,8 @@ def test_predict_battle_cache_invalidates_on_unit_and_reserve_buffs_while_keepin
     assert sim_calls > calls_after_first
     cold_aspd = BattleAdvisor().predict_battle(brain.env, placed_aspd, round_num=3, hp=25)
     assert warm_aspd == cold_aspd
-    assert warm_aspd.combat_power_score == pytest.approx(85.50, abs=1e-2)
-    assert warm_aspd.expected_hp_loss == pytest.approx(0.30, abs=1e-2)
+    assert warm_aspd.combat_power_score == pytest.approx(boosted[0], abs=1e-2)
+    assert warm_aspd.expected_hp_loss == pytest.approx(boosted[1], abs=1e-2)
 
     # 修改防御、技能与装备乘区字段均应触发缓存更新并与冷算一致
     for mutated_unit in (

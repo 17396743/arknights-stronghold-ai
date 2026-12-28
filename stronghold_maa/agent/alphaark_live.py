@@ -129,10 +129,10 @@ class AlphaArkTurn:
     def _active_strategy_id(self) -> str:
         o, brain = self.owner, self.brain
         for raw in (
-            getattr(getattr(brain, "env", None), "strategy_id", ""),
             getattr(o, "match_strategy_id", ""),
             getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_command_strategy_id", ""),
             getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_id", ""),
+            getattr(getattr(brain, "env", None), "strategy_id", ""),
         ):
             val = str(raw or "").strip()
             if val:
@@ -201,7 +201,7 @@ class AlphaArkTurn:
         if not dec.should_use:
             return False
 
-        self.check()
+        o._check_auto_input("auto_commander_skill")
         tracker.record_attempt(round_token)
         self.actor.click_active_strategy(label=f"{dec.band_name}主动指令")
         tracker.record_success(round_token, round_num)
@@ -212,7 +212,7 @@ class AlphaArkTurn:
             o._shop_inspect_status.clear()
         label = f"主动指令·{dec.band_name}"
         self.actions.append(label)
-        _safe_print(f"  [主动指令] {dec.band_name} 已施放（花费 {dec.cost} 金 · {dec.reason}）")
+        _safe_print(f"  [主动指令] {dec.band_name} 已点击（预计花费 {dec.cost} 金 · {dec.reason}）")
         self._snapshot(f"主动指令 · {dec.band_name}")
         return True
 
@@ -1533,11 +1533,12 @@ class AlphaArkTurn:
             raise AlphaArkError("有身份未确认的棋盘格，请核对后就绪")
         if not seat.state["board"]:
             raise AlphaArkError("没有确认已上场的干员，已阻止空场就绪")
-        defer_placement = bool(self.owner.read_manual_control().get("defer_placement_after_econ", True))
+        # Deferring placement changes when layout runs, not whether the
+        # operator's enabled ready review checks the confirmed final board.
         if not self._layout_review_pending:
             self._layout_moved = False
             self._try_reposition(seat)
-            if review and self._layout_moved and not defer_placement:
+            if review and self._layout_moved:
                 # The next normal OCR step observes the new squares and asks
                 # the economy model again. A second end needs no new layout.
                 self._layout_review_pending = True

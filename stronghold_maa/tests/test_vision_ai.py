@@ -29,14 +29,12 @@ from agent.vision_ai import (  # noqa: E402
 import web_ui  # noqa: E402
 
 
-LOCAL_SHOP_PACK = Path(
-    r"e:\一堆代码\欧耶耶\何忆卫\stronghold_rl_ai\runs\community_models\arkharness_shop_recognition_onnx"
-)
+LOCAL_SHOP_PACK = ROOT / "models" / "vision_ai"
 
 
 def test_real_shop_faces_onnx_cpu_inference() -> None:
     """使用本机已验证的 994 KB shop_faces.onnx 做真实 CPU 推理与背景拒识测试。"""
-    model_path = LOCAL_SHOP_PACK / "model" / "classify" / "shop_faces.onnx"
+    model_path = LOCAL_SHOP_PACK / "shop_faces.onnx"
     labels_path = LOCAL_SHOP_PACK / "labels.json"
     if not (model_path.is_file() and labels_path.is_file()):
         pytest.skip("本机未找到 arkharness_shop_recognition_onnx 缓存")

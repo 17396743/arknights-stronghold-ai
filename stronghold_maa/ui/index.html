@@ -496,6 +496,18 @@
               </div>
             </div>
           </div>
+          <details class="library-import" id="solo20ImportPanel">
+            <summary>Solo20 盟约专属模型 · <span id="solo20InstallSummary">检查本地文件</span></summary>
+            <p>首次使用请安装 AlphaArk 原版用于摆位，再选择
+              <a href="https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">ArkHarness v0.7.0</a>
+              的 Windows x64 便携 ZIP。工作台只提取已校验的运行库、数据和七份权重。</p>
+            <label for="solo20File">也可选择一份 Solo20 ONNX 更新对应的盟约。文件仅在本机处理。</label>
+            <input type="file" id="solo20File" accept=".zip,.onnx" />
+            <div class="library-bar">
+              <span id="solo20Feedback" role="status" aria-live="polite"></span>
+              <button type="button" class="btn btn-sm btn-primary" id="solo20Import" disabled>校验并导入</button>
+            </div>
+          </details>
           <div class="library-tools" id="libraryTools" hidden>
             <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
             <div id="libraryFilters" role="group" aria-label="筛选模型">
