@@ -133,8 +133,9 @@ def test_model_library_background_updates_before_open(tmp_path, live_server_fact
     assert (ctrl.library.models / "demo.onnx").read_bytes() == b"demo1"
 
 
+@pytest.mark.parametrize("hold_first_fetch", [False, True], ids=["immediate", "already-due"])
 def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, live_server_factory,
-                                                                  qt_browser, monkeypatch):
+                                                                  qt_browser, monkeypatch, hold_first_fetch):
     from agent import model_feeds
     from model_feed_fixture import community, official
 
@@ -146,11 +147,25 @@ def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, li
     monkeypatch.setattr(model_feeds, "INTERVAL", 1)
     ctrl.model_feeds.automatic = True
     calls = {"official": 0, "community": 0}
+    first_poll = threading.Event()
+    if hold_first_fetch:
+        # 首次轮询看到任务进行中，750ms 后再取状态时 500ms 的重试期已过。
+        snapshot = ctrl.model_feeds.snapshot
+
+        def observe():
+            result = snapshot()
+            if result["checking"]:
+                first_poll.set()
+            return result
+
+        monkeypatch.setattr(ctrl.model_feeds, "snapshot", observe)
 
     def fetch(source):
         calls[source] += 1
         if source == "community":
             if calls[source] == 1:
+                if hold_first_fetch:
+                    assert first_poll.wait(5)
                 raise OSError("offline")
             return community()
         count = min(3, calls[source])
@@ -162,6 +177,7 @@ def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, li
                   "byId('libraryCloudStatus').textContent.includes('社区 1 条新动态') && "
                   "!byId('librarySync').disabled", timeout_sec=14)
     assert min(calls.values()) >= 3
+    assert not hold_first_fetch or first_poll.is_set()
     assert not page.eval_js("byId('utilityDock').open")
     assert not ctrl._proc and not ctrl.model_feeds.snapshot()["errors"] and not page.console_errors
 

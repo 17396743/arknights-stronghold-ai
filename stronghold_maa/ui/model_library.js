@@ -312,7 +312,8 @@ const refreshModelLibrary = (() => {
         actionMessage = state.message;
         actionFailed = state.failed;
       }
-      if (!checking && next_ms > 0) schedule(next_ms + 100);
+      // 页面恢复或轮询晚到时，0 表示已经到期，仍需安排下一次检查。
+      if (!checking && Number.isFinite(next_ms) && next_ms >= 0) schedule(next_ms + 100);
       models = state.models || [];
       sequence = state.sequence || 0;
       openImport.hidden = state.allow_import === false;
