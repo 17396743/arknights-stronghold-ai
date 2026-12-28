@@ -1,16 +1,26 @@
 """On-demand catalog sync, shared components, offline imports and rollback."""
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 import re
 import tempfile
+import time
 
 from . import model_catalog as catalog
-from .model_catalog import parse_catalog, require
+from .model_catalog import ModelError, require
+from .model_community import (
+    assemble_community_native_pack,
+    inspect_community_packs,
+    install_community_pack,
+    verify_community_native_pack,
+    verify_community_pack,
+)
+from .model_feeds import COMMUNITY_URL, ModelFeeds, apply_catalog, parse_community
 from .model_packages import read_package, stage_onnx
 from .model_registry import package_profiles
 from .model_store import ModelStore, _matches, _plain, _validated
+
+_PACK_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}")
 
 
 def _parts(doc, item, cached):
@@ -34,20 +44,9 @@ class ModelLibrary(ModelStore):
             require(path.is_file() and path.stat().st_size <= catalog.MAX_CATALOG,
                     "缺少有效的 catalog.json")
             raw = path.read_bytes()
-        doc = parse_catalog(raw)
-        old = self.catalog(db)
-        if source is not None:
-            require(hashlib.sha256(raw).hexdigest() in {catalog.BOOTSTRAP_SHA256, catalog.R2_SHA256} or doc == old,
-                    "离线目录未经本机确认，请先在线检查更新或使用内置版本")
-        if old:
-            require(doc["sequence"] > old["sequence"] or doc == old, "目录版本回退或序号冲突")
-            for key, previous in old["models"].items():
-                item = doc["models"].get(key)
-                if item and previous["version"] == item["version"]:
-                    require(catalog.same_version_data(previous, item), "同一版本的内容发生变化，已保留原目录")
         with db:
-            db.execute("INSERT OR REPLACE INTO catalog VALUES(1,?)", (raw,))
-        return doc
+            db.execute("BEGIN IMMEDIATE")
+            return apply_catalog(self, db, raw, offline=source is not None)
 
     def sync(self, source=None):
         with self.writing() as db:
@@ -88,13 +87,14 @@ class ModelLibrary(ModelStore):
                 })
             return {"sequence": doc["sequence"], "models": result}
 
-    def install(self, key: str, source: Path | None = None, report=_silent):
+    def install(self, key: str, source: Path | None = None, report=_silent, *, expected_version=""):
         require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key), "模型 ID 无效")
         self.check_supported(key)
         with self.writing() as db:
             doc = self._sync(db, source) if source else self.catalog(db) or self._sync(db)
             require(key in doc["models"], "目录中没有此模型")
             item = doc["models"][key]
+            require(not expected_version or item["version"] == expected_version, "模型版本已更新，请重新确认后再安装")
             active = self.check_target(db, key, item)
             if self.exists(key, item) and (not active or active["version"] == item["version"]):
                 self.adopt(db, key, item)
@@ -154,3 +154,82 @@ class ModelLibrary(ModelStore):
             folder = Path(tmp)
             key, item, _ = read_package(path, folder, expected)
             return self._import(db, folder, key, item)
+
+    def _community_raw(self, db, *, allow_fetch: bool) -> bytes:
+        """读取已缓存的社区清单；允许联网时若缓存缺失或损坏则抓包修复。"""
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_feeds'"
+        ).fetchone():
+            row = db.execute("SELECT body FROM model_feeds WHERE source='community'").fetchone()
+            if row and isinstance(row[0], bytes):
+                try:
+                    parse_community(row[0])
+                    return row[0]
+                except ModelError:
+                    pass
+        require(allow_fetch, "本机尚未缓存有效的社区清单，请先检查更新")
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp:
+            path = Path(tmp) / "community.json"
+            catalog.download(COMMUNITY_URL, path, catalog.MAX_CATALOG, lambda n: None)
+            raw = path.read_bytes()
+        stamp, _ = parse_community(raw)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS model_feeds (source TEXT PRIMARY KEY, "
+                "checked INTEGER, body BLOB, seen TEXT)"
+            )
+            prev = db.execute("SELECT body, seen FROM model_feeds WHERE source='community'").fetchone()
+            seen_json = "{}"
+            if prev and isinstance(prev[0], bytes):
+                try:
+                    old_stamp, _ = parse_community(prev[0])
+                except ModelError:
+                    old_stamp = ""
+                require(stamp >= old_stamp, "社区清单时间回退，已保留原清单")
+                if isinstance(prev[1], str):
+                    seen_json = prev[1]
+            db.execute(
+                "INSERT OR REPLACE INTO model_feeds VALUES(?,?,?,?)",
+                ("community", int(time.time()), raw, seen_json),
+            )
+        return raw
+
+    def community_status_overlay(self, db, raw: bytes) -> dict[str, dict]:
+        """委托社区校验引擎计算本机复用与安装状态（脱敏字段）。"""
+        return inspect_community_packs(self, db, raw)
+
+    def community_list(self) -> list[dict]:
+        """返回已叠加本机复用/安装状态的脱敏社区模型列表。"""
+        if self.protected("local_") or not self.db.exists():
+            return []
+        return ModelFeeds(self).snapshot()["community"]
+
+    def community_install(self, pack_id: str, report=_silent) -> str:
+        """零重复复用或在线安装指定的社区权重包，原生模型自动执行双源拼装与握手。"""
+        require(not self.protected("local_"), "此精简版只支持原版 AlphaArk")
+        require(isinstance(pack_id, str) and bool(_PACK_ID_RE.fullmatch(pack_id)), "社区模型包 ID 无效")
+        with self.writing() as db:
+            raw = self._community_raw(db, allow_fetch=True)
+            return install_community_pack(
+                self,
+                db,
+                raw,
+                pack_id,
+                report=report,
+                native_installer=assemble_community_native_pack,
+            )
+
+    def community_verify(self, pack_id: str) -> str:
+        """对已安装的社区权重包执行实时完整性复验。"""
+        require(not self.protected("local_"), "此精简版只支持原版 AlphaArk")
+        require(isinstance(pack_id, str) and bool(_PACK_ID_RE.fullmatch(pack_id)), "社区模型包 ID 无效")
+        with self.writing() as db:
+            raw = self._community_raw(db, allow_fetch=False)
+            return verify_community_pack(
+                self,
+                db,
+                raw,
+                pack_id,
+                native_verifier=verify_community_native_pack,
+            )

@@ -8,11 +8,11 @@
 
 ### 模型与开局设置
 
-0.8.37 测试版新增两套独立的 V4 模型。打开「模型库」，搜索「阿米娅」或「复奏」，选择 S62 IT64 或 S54 IT24。切换策略时所选权重保持不变。原有 MetaV3 保留上限版和 V6.1 兜底版。默认桌面启动使用兼容渲染，程序目录另有花屏兼容和硬件加速启动脚本。旧版 8.3.6.0 用户请从程序更新列表手选 0.8.37。
+0.8.38 测试版适用于游戏 2.8.01。上一版请打开「程序更新 → 检查更新」，选择 V0.8.38。停止托管、备份预设后，在新目录安装或完整解压，先运行「离线自检」。
 
-[V0.8.37 安装版 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.37-2.8.01/StrongholdAI-V0.8.37-OnDemand-Setup-win64.exe) · [便携版 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.37-2.8.01/StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.37-2.8.01)
+[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.38-2.8.01/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.38-2.8.01/StrongholdAI-V0.8.38-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.38-2.8.01)
 
-使用新的空目录，先运行「离线自检」。在「模型库」点击「检查更新」，安装后选用。程序版本可从右上角的「程序更新」选择。老版本没有这些入口时，请先下载按需版。需要预装模型或实验性 Node.js 抓包后端时可保留 [V8.3.5.4 完整版](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)。从源码运行请单独准备 OCR 资源，参阅[模型管理指南](MODEL_LIBRARY.md)。
+完整版 ZIP 已装好全部 9 个正式包和 3 个可以直接用于决策的社区包。打开「模型库 → 本机」选用。按需安装版在「模型库」手动下载权重。AlphaArk 条件版支持单人和联机。叙拉古 V23（铃兰）及维多利亚 V1（变形者集群）限单人规程 20。阿米娅、复奏 V4 以及 MetaV3 的上限版和兜底版可分别选择。详见[模型管理指南](MODEL_LIBRARY.md)。
 
 - 在「对局设置」中分别选择单人或联机模型。工作台会记住两种模式的模型、识别方式、设备和连打选项。重启不会自动执行上次的任务。
 - 选择「AlphaArk · 四策略兜底 V2.3 IT64（999 层）」即可启用 `alphaark_carry_v23`。经济和摆位均使用 IT64，联机默认顺位以复奏、阿米娅、私募基金（小贾斯汀）、重点监护（华法琳）开头。手动选择与自定义备选顺位仍然有效。
@@ -37,6 +37,8 @@
 转型接力本身包含规则阶段，固定使用规则辅助。Astra、奈奈和 AlphaArk 使用各自的引擎。可在原始模式下编辑阵容和避开名单，这些偏好在切到支持它们的辅助模式时才参与决策。
 
 ### 决策模型
+
+0.8.38 作战台自动检查 GitHub 模型目录，默认每 30 分钟一次。打开「模型库 → 可更新」查看正式包升级，或在「社区」查看收录动态。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查。已安装模型可离线使用，其他模型按需手动安装。
 
 作战台的「模型库」提供 AlphaArk 和 MetaV3，安装 MetaV3 后可选择上限或兜底配置。兼容的本地 ONNX 及同名朝向、采购网络请通过「本地导入」登记，再选用对应玩法。详见[模型管理指南](MODEL_LIBRARY.md)。
 
@@ -144,13 +146,13 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 ### 生成 Windows 发行文件
 
-V0.8.37 按需版的构建步骤见[按需版构建指南](MODEL_LIBRARY.md#构建按需版)。以下步骤供另行构建自带决策模型的完整版时使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
+0.8.38 发布包使用[按需版构建指南](MODEL_LIBRARY.md#构建按需版)及同页的完整便携包步骤。以下命令供另外构建带实验性 Node.js 后端的历史版本使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
 
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V0.8.37-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.37-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/legacy/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/legacy/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

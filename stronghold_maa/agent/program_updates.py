@@ -247,6 +247,7 @@ class ProgramUpdates:
             entries = [dict(r, direction=_direction(r["version"])) for r in self.releases]
             return dict(self.job, current=APP_VERSION, game=GAME, releases=entries,
                         demand=(self.root / "models.on-demand").is_file(),
+                        preinstalled=(self.root / "models.preinstalled").is_file(),
                         windows=os.name == "nt")
 
     def _check(self):

@@ -84,6 +84,23 @@ def test_beta_numbering_follows_legacy_8x_releases(monkeypatch, tmp_path):
     assert "有新版本" in finish(service, "check")["message"]
 
 
+def test_0838_offers_on_demand_installer_and_full_portable(tmp_path, monkeypatch):
+    service = updates.ProgramUpdates(tmp_path)
+    (tmp_path / "models.on-demand").touch()
+    assert not service.snapshot()["preinstalled"]
+    (tmp_path / "models.preinstalled").touch()
+    assert service.snapshot()["preinstalled"]
+    v = "0.8.38"
+    entries = index(release("0.8.37"), release(v, asset(v, b"zip", "FullExperience-Portable-win64.zip"),
+                                             asset(v, b"setup", "OnDemand-Setup-win64.exe")))
+    monkeypatch.setattr(updates, "APP_VERSION", "0.8.37")
+    monkeypatch.setattr(updates, "fetch_releases", lambda: entries)
+    result = finish(service, "check")["releases"][0]
+    assert result["version"] == v and result["direction"] == 1
+    assert [(p["edition"], p["kind"]) for p in result["packages"]] == [
+        ("demand", "setup"), ("full", "portable")]
+
+
 def test_semantic_order_and_compatible_formats():
     row = release("8.3.10", asset("8.3.10"), asset("8.3.10", b"zip", "FullExperience-Portable-win64.zip"),
                   asset("8.3.10", b"demand", "OnDemand-Setup-win64.exe"),

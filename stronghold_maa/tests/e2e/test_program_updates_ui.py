@@ -104,3 +104,13 @@ def test_choose_old_version_confirm_download_cancel_and_unpack(workbench, tmp_pa
     page.wait_for("byId('programUpdates').open && !byId('checkProgramUpdates').disabled")
     assert page.eval_js("byId('updatePackage').value") == sha
     assert not opened
+
+
+def test_preinstalled_edition_in_program_updates(workbench):
+    page, ctrl = workbench
+    (ctrl.program_updates.root / "models.on-demand").touch()
+    (ctrl.program_updates.root / "models.preinstalled").touch()
+    assert page.click("#openProgramUpdates")
+    page.wait_for("byId('updateCurrent').textContent.includes('完整便携版')")
+    assert not page.eval_js("byId('updateCurrent').textContent.includes('按需版')")
+    assert not ctrl.program_updates.releases and not ctrl._proc

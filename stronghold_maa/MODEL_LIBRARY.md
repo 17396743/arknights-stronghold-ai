@@ -9,16 +9,24 @@
 [当前公开目录](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v0.8.37-2.8.01-r3)提供 9 个模型包和 10 个配置，涵盖 AlphaArk 和 MetaV3。旧目录中已下架的三款 Tiny3 不再出现在列表中。升级保留原文件和登记记录，旧预设请重新选用其他模型。
 
 1. 打开模型选择框右侧的 **模型库**，也可以从 **局内详情 → 模型库** 进入。
-2. 点击 **检查更新** 获取目录。启动程序、打开模型库、扫描本机模型均不会自动下载。
+2. 0.8.38 作战台启动时自动检查 GitHub，窗口可见时每 30 分钟检查一次。点 **检查更新** 可立即刷新。已发布的 0.8.37 原包仍需手动检查正式目录。
 3. 按名称、引擎或 ID 搜索。点击 **安装** 后，程序复用已校验的组件，下载剩余文件。遇到网络中断可以重试，已缓存的完整组件会保留。
 4. 点击 **选用**。V4 阿米娅特化 S62 IT64（alphaark_carry_v4_amiya）和复奏特化 S54 IT24（alphaark_carry_v4_bonus）可独立安装并同时保留。单人和联机沿用各自的选择记录。MetaV3 一次安装提供上限版、兜底版两个入口。
 5. **校验** 检查本机模型和配套文件。安装过多个版本后，可切换至保留在本机的版本。运行中请先停止实机任务。
+
+### 识别模型更新
+
+- **可更新** 显示已安装的正式包与云端版本，例如 `1 → 2`。**模型包** 中的 **新上架** 表示正式目录新增了模型。只有点 **安装** 或 **更新** 才会下载权重。自动检查不会切换当前模型。
+- **社区** 单独展示[社区权重清单](https://github.com/bluenight258/arknights-stronghold-models/blob/main/community/weights_manifest.json)。新收录或版本、权重文件有变化时，模型库入口会亮红点。点击 **社区动态标为已读** 可清除这批提醒，正式包的可用更新仍保留。仅修改说明或重新生成时间不会重复提醒。
+- 社区条目可查看适配要求和复制项目地址。标有 **已有同源权重** 的条目可以定位到本机登记的模型。标有「已就绪」的决策模型可直接选用。视觉识别模型和未适配运行器的权重不能直接用于作战决策。
+- 自动检查仅读取公开的 `v4/catalog.json` 和 `community/weights_manifest.json`，不上传模型文件、配置或设备信息。某个来源失败时保留其上次有效清单，5 分钟后重试。两个来源分别校验。窗口隐藏期间暂停定时请求，恢复显示时补查到期的目录。
+- 完全离线使用时，可以在启动前设置环境变量 `STRONGHOLD_OFFLINE=1` 关闭自动检查。点击 **检查更新** 仍会主动联网。模型库的本地导入、校验和选用不需要连接 GitHub。
 
 如果原来已有同版本文件，点 **核验并登记** 可保留原件并建立本机记录。文件有差异、缺失，或模型目录中混入额外文件时拒绝替换。请先备份并把该模型完整移至其他目录，或直接在一份新的源码目录试用。原有手工安装的受支持原生模型仍可使用。通用 ONNX 请通过「本地导入」登记。
 
 ## 选择程序版本
 
-**程序更新** 从[主仓库的 GitHub Releases](https://github.com/bluenight258/arknights-stronghold-ai/releases)读取程序版本。**模型库** 单独管理决策模型。启动程序、打开这两个窗口都不会自动联网更新。
+**程序更新** 从[主仓库的 GitHub Releases](https://github.com/bluenight258/arknights-stronghold-ai/releases)读取程序版本。程序版本仍需手动检查。**模型库** 独立检查模型目录，不会自动安装程序或模型。
 
 1. 点作战台右上角 **程序更新**。小窗口也可以从 **设备与偏好 → 程序更新** 进入。点 **检查更新**，选定程序版本，查看适用游戏版本、发布日期和更新说明，再选择安装包或便携 ZIP。
 2. 确认下载。可在下载期间取消。文件放在用户主目录下的 `Downloads/StrongholdAI/<发布标签>/`，按 GitHub 发布记录核对大小及 SHA-256，不覆盖已有同名文件。
@@ -131,7 +139,7 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 
 ```powershell
 python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.38-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 第二步可选，使用 NSIS 3 生成当前用户的安装程序。按需版独立命名，安装目录、开始菜单和卸载记录与同版本的完整版分开。安装程序只列出随包交付的文件，用户后来下载的模型和数据库不会加入卸载文件表。原有 `--full-experience` 构建继续提供内置模型版。
@@ -140,14 +148,14 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 ## 程序发布约定
 
-程序版本由 `stronghold_maa/VERSION` 统一提供，本次起采用 0.8.xx 三段测试版号，Windows 文件元数据自动补第四段零。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 仍需从列表手动选择 0.8.37。为新按需版准备 GitHub Release 时，标签格式为 `v<程序版本>-<游戏版本>`。例如，程序版本为 `0.8.37`、游戏版本为 `2.8.01` 时，标签为 `v0.8.37-2.8.01`。按需版的文件名如下。
+程序版本由 stronghold_maa/VERSION 提供。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 需要手动选择程序版本。0.8.38 的发布标签为 v0.8.38-2.8.01。正式 Release 使用下列两个名称及同名 .sha256 文件，工作台可以识别这两种包。
 
-- `StrongholdAI-V0.8.37-OnDemand-Setup-win64.exe`
-- `StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip`
+- StrongholdAI-V0.8.38-OnDemand-Setup-win64.exe
+- StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip
 
 以上为命名示例，实际文件以正式发布页为准。发布新程序版本时请使用新的版本号和标签，保留历史文件。发布者应核对构建产物、校验文件与 GitHub 记录的 SHA-256。内置更新器只接受主仓库中带有效摘要的已知程序文件，不运行发布说明里的链接。模型更新仍在独立仓库发布。
 
-## 离线模型安装器
+## 旧版离线模型安装器（仅限 8.3.6.0 和 0.8.37）
 
 解压 `StrongholdAI-V0.8.37-Offline-Models-R3-win64.zip` 到单独的新目录。退出作战台，运行其中的 Models-R3-Setup，选择能直接看到 `runtime`、`stronghold_maa` 和启动脚本的程序目录。
 
@@ -155,7 +163,22 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 - 选择 0.8.37 按需版时，直接向该目录安装选中的模型。若同名文件被手动修改，安装器会停止，保留已有内容。各模型包独立校验和登记。中途发生错误后，先前已完成的包仍可使用。
 - 安装完成后进入 0.8.37 目录运行「离线自检」和「启动桌面端控制台」，从模型库选择想用的配置。默认使用兼容渲染，也可用「启动桌面端控制台(硬件加速).bat」切换。
 
-## 给维护者
+## 0.8.38 完整便携包
+
+完整版预装 R3 的 9 个正式包，另有 AlphaArk 条件版、叙拉古 V23 和维多利亚 V1 共 3 个社区包。社区中的原版 AlphaArk 复用正式库文件。单人可选 13 个配置，联机可选 11 个。叙拉古和维多利亚限单人规程 20，维多利亚以模拟评测为主。社区列表也收录识别模型和需独立引擎的权重，请根据可用状态选择。
+
+1. 按前文生成干净的按需 ZIP 与同名校验文件。将 R3 的 catalog.json 和 13 个组件放入 release-r3。准备正式模型仓库的 LICENSE 和 NOTICE.md。
+2. 从[社区清单快照](https://github.com/bluenight258/arknights-stronghold-models/tree/6c11ee00f9a1c5801adcb371b9b2334bb12b1bce/community)保存原始 weights_manifest.json 和 runners_manifest.json 到 community-inputs。从[运行器发布页](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/community-runners-v1)下载两个运行器和两份对应源码 ZIP 到同一目录。
+3. 按清单中的下载地址和相对路径把 jiyideshenke_alphaark_cond_v031、jayzili_siracusa_v23、jayzili_victoria_v1 的文件放到 community-inputs 下各自同名子目录。保留所有许可和署名，权重仅供非商业使用。
+4. 脚本校验清单和文件，创建新的登记库，验证运行器和已安装配置。运行器源码归档中仅将构建工具的本机默认路径和代理改为通用设置。上游原始摘要见包内「模型许可/社区/upstream-runners.json」。
+
+```powershell
+python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.38-OnDemand-Portable-win64.zip --assets release-r3 --notices D:\ModelRepo --community community-inputs --out dist/full
+```
+
+请先在新目录完整解压，断网运行「离线自检.bat」。从「模型库 → 社区」分别选择单人和联机配置。发布时仅上传完整版 ZIP、按需安装 EXE 及相应校验文件，保留旧版。
+
+## 构建 R3 模型目录
 
 保留模型库根目录原有的 R2 目录供 8.3.6.0 使用。0.8.37 从 v4/catalog.json 获取 R3，避免旧客户端遇到无法识别的原生模型。构建 R3 时，将已校验的 R2 离线文件和两份获准发布的推理导出放在独立输入目录，运行下方命令。脚本只读取指定的经济网络、配置和摆位权重，并核对各自的 SHA-256。新发布只上传两个新增组件和 R3 目录、校验清单，共用组件依然由 R2 提供。验证发布文件后再更新模型仓库 v4 目录。
 

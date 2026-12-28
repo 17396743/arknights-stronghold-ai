@@ -67,8 +67,14 @@
     const warnings = [];
     if (direction < 0) warnings.push("所选版本较旧，请使用新目录并保留当前版本。");
     if (r.game !== status.game) warnings.push("适用游戏版本不同，请确认兼容性。");
-    if (p.edition !== "demand") warnings.push("含内置模型，可能包含已下架的模型，也可能没有独立模型库和程序更新入口。");
-    if (direction === 0 && status.demand && p.edition !== "demand") warnings.push("这是同版本号的其他发行包。");
+    if (p.edition !== "demand") {
+      if (p.edition === "full" && p.kind === "portable" && direction >= 0) {
+        warnings.push("已包含模型。请完整解压到新目录，保留原有预设和模型库。");
+      } else {
+        warnings.push("含内置模型，可能包含已下架的模型，也可能没有独立模型库和程序更新入口。");
+      }
+    }
+    if (direction === 0 && status.demand && !status.preinstalled && p.edition !== "demand") warnings.push("这是同版本号的其他发行包。");
     el("updateCompatibility").textContent = warnings.join("") || "按需版。升级前请保留模型库和预设，使用新目录安装。";
     el("updateCompatibility").classList.toggle("standard", !warnings.length);
     controls();
@@ -91,7 +97,8 @@
     const prevTag = version.value, prevSha = file.value;
     const rebuild = !version.options.length || JSON.stringify(status.releases) !== JSON.stringify(data.releases);
     status = data;
-    el("updateCurrent").textContent = "当前 V" + data.current + (data.demand ? " · 按需版" : "");
+    const edition = data.preinstalled ? " · 完整便携版" : data.demand ? " · 按需版" : "";
+    el("updateCurrent").textContent = "当前 V" + data.current + edition;
     el("updateChoices").hidden = !data.releases.length;
     if (rebuild && data.releases.length) {
       version.replaceChildren();
