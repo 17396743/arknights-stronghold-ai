@@ -10066,6 +10066,125 @@ class StrongholdAgentController:
             self._save_ai_memory_snapshot(phase="识别Ban表", min_interval=0.0)
         return hit, b_core, b_add
 
+    def configure_model_router(
+        self,
+        *,
+        configured_model: str,
+        fallback_model: str = "metav3_split_d2",
+        fallback_strategy: str = "band_bonus",
+        target_bond: str = "",
+        siracusa_available: bool = False,
+    ) -> None:
+        from .model_router import MatchModelRouter
+
+        self._model_router = MatchModelRouter(
+            configured_model=configured_model,
+            fallback_model=fallback_model,
+            fallback_strategy=fallback_strategy,
+            target_bond=target_bond,
+            siracusa_available=siracusa_available,
+        )
+
+    def detect_briefing_screen(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
+        """检测单人开局「1/3 盟约简报」二选一页面。"""
+        if self._resolve_play_mode() == PLAY_MODE_COOP:
+            return False, {}
+        mc = self.read_manual_control()
+        if mc["paused"] or not mc["auto_pick_strategy"]:
+            return False, {}
+        reading = self.vision.read_briefing_groups_screen(context, image)
+        if not reading.get("is_briefing"):
+            return False, {}
+        g0, g1 = reading["groups"]
+        return True, {
+            "group0": sorted(g0),
+            "group1": sorted(g1),
+            "has_confirm": reading.get("confirm_point") is not None,
+        }
+
+    @_guarded_action
+    def execute_pick_briefing(
+        self,
+        context: Any,
+        controller: Any,
+        raw_param: Any,
+        *,
+        fallback_box: Any = None,
+    ) -> dict[str, Any]:
+        """在 1/3 简报页按目标主盟约或智能自动路由选择盟约组并点击确认。"""
+        from .model_router import (
+            AUTO_ROUTE_ID,
+            CORE_BOND_ID_TO_NAME,
+            SOLO20_MODEL_ID,
+            MatchModelRouter,
+            normalize_bond_key,
+        )
+
+        cfg = self._parse_param(raw_param)
+        dry_run = bool(cfg.get("dry_run", False))
+        img = self._grab_frame(controller)
+        reading = self.vision.read_briefing_groups_screen(context, img)
+        if not reading.get("is_briefing"):
+            return {"ok": False, "reason": "not_briefing"}
+
+        router = getattr(self, "_model_router", None)
+        if router is None:
+            router = MatchModelRouter(
+                configured_model=str(cfg.get("model_path") or ""),
+                fallback_model=str(cfg.get("route_fallback_model") or "alphaark"),
+                fallback_strategy=str(cfg.get("strategy_id") or "band_bonus") or "band_bonus",
+                target_bond=str(cfg.get("target_bond") or ""),
+                siracusa_available=bool(cfg.get("siracusa_available", False)),
+            )
+            self._model_router = router
+
+        require_bond = bool(
+            str(cfg.get("model_path") or "").strip() == SOLO20_MODEL_ID
+            and normalize_bond_key(cfg.get("target_bond") or router.target_bond)
+        )
+        dec = router.resolve_from_briefing(
+            reading["groups"],
+            highlighted_idx=0,
+            avoid_bonds=cfg.get("avoid_covenants") or (),
+            require_target_bond=require_bond,
+        )
+        if dec.blocked:
+            _safe_print(f"⏸️ [1/3 简报阻断] {dec.block_message}")
+            self._pause_for_manual_control(dec.block_message)
+            return {"ok": False, "blocked": True, "reason": dec.block_message}
+
+        # 同步最终禁用核心盟约表，供 2/3 选策与局内推理直接读取
+        disabled_cn = {CORE_BOND_ID_TO_NAME[b] for b in dec.disabled_bonds if b in CORE_BOND_ID_TO_NAME}
+        if disabled_cn:
+            self.match_banned_core = set(disabled_cn)
+            for br in self._brains.values():
+                br.set_banned_covenants(self.match_banned_core, self.match_banned_add)
+        if dec.routed_model:
+            self._match_alphaark_handoff_model = dec.routed_model
+            self._match_alphaark_handoff_reason = dec.reason
+        if dec.routed_strategy:
+            self._next_opening_strategy = dec.routed_strategy
+
+        _safe_print(f"📋 [1/3 简报选组] {dec.reason}（禁用核心={sorted(disabled_cn)}）")
+        if not dry_run and controller is not None:
+            self._check_auto_input("auto_pick_strategy")
+            gx, gy = reading["group_points"][dec.group_idx]
+            cx, cy = reading["confirm_point"]
+            controller.post_click(int(gx), int(gy)).wait()
+            time.sleep(0.35)
+            controller.post_click(int(cx), int(cy)).wait()
+            time.sleep(0.45)
+
+        self._save_ai_memory_snapshot(phase="1/3简报已选", min_interval=0.0)
+        return {
+            "ok": True,
+            "group_idx": dec.group_idx,
+            "routed_model": dec.routed_model,
+            "routed_strategy": dec.routed_strategy,
+            "selected_bond": dec.selected_bond,
+            "reason": dec.reason,
+        }
+
     def detect_strategy_screen(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
         """检测是否正处于「2/3选择策略」开局页面（受 auto_pick_strategy 独立开关与暂停锁控制，命中后交由头像识图+AI/规则自动选策）。"""
         is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
@@ -11529,6 +11648,8 @@ class StrongholdAgentController:
         self._alpha_same_exc_heals = 0
         if getattr(self, "_no_target_skill_tracker", None) is not None:
             self._no_target_skill_tracker.reset()
+        if getattr(self, "_model_router", None) is not None:
+            self._model_router.reset_for_next_match()
         self._board_empty_fail_rounds.clear()
         self.unit_equipped_items.clear()
         self._swaps_done_by_round.clear()
@@ -13329,6 +13450,8 @@ class StrongholdAgentController:
         self._alpha_same_exc_heals = 0
         if getattr(self, "_no_target_skill_tracker", None) is not None:
             self._no_target_skill_tracker.reset()
+        if getattr(self, "_model_router", None) is not None:
+            self._model_router.reset_for_next_match()
 
     def _coop_prep_for_ocr(self, cfg, round_num, entered_mono):
         """优先使用本人休整帧。纯 OCR 在同一局的首次有效休整画面上固定起点。"""

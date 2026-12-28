@@ -23,6 +23,7 @@
       "Stronghold_FlowEnterSoloSim",
       "Stronghold_FlowStartSimulation",
       "Stronghold_FlowStartSimulationOcr",
+      "Stronghold_PickBriefing",
       "Stronghold_PickStrategy",
       "Stronghold_AutoStrategyConfirm",
       "Stronghold_FlowConfirmInfo",
@@ -55,6 +56,22 @@
     "custom_recognition": "Stronghold_DetectRewardScreen",
     "action": "Custom",
     "custom_action": "Stronghold_PickReward",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false
+    },
+    "post_delay": 900,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_PickBriefing": {
+    "doc": "检测到单人开局『1/3 盟约简报』界面时，按目标主盟约或智能自动路由选择保留盟约组并点击确认",
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_DetectBriefingScreen",
+    "action": "Custom",
+    "custom_action": "Stronghold_PickBriefing",
     "custom_action_param": {
       "brain": "onnx",
       "model_path": "models/best.onnx",

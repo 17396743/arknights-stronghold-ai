@@ -3759,6 +3759,69 @@ class StrongholdVision:
             banned_add = found_add
         return True, banned_core, banned_add
 
+    def read_briefing_groups_screen(self, context: Any, image: np.ndarray) -> dict[str, Any]:
+        """
+        识别单人开局「1/3 简报 / 盟约组二选一」页面：
+          - 顶部区域命中「1/3」或「选择本局盟约 / 盟约简报 / 选择盟约」且排除局内休整与 2/3 选策；
+          - 按画面中线将中部区域的 OCR 文本框分为左组（group 0）与右组（group 1），分别提取核心盟约集合；
+          - 返回 is_briefing、groups（2 个集合）、group_points、confirm_point。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return {"is_briefing": False}
+        h, w = img.shape[:2]
+        header_boxes = self._run_ocr(context, img, PixelRect(0, 0, w, max(1, int(h * 0.24))))
+        header_text = "".join(b.text.replace(" ", "") for b in header_boxes)
+        if (
+            any(tok in header_text for tok in ("2/3", "3/3", "选择策略", "策略选择", "自选编队", "休整", "联防"))
+            or re.search(r"回合\s*(?:\d+|\?)", header_text)
+        ):
+            return {"is_briefing": False}
+        is_brief = (
+            ("1/3" in header_text and any(k in header_text for k in ("盟约", "简报", "选择", "本局")))
+            or any(k in header_text for k in ("选择本局盟约", "盟约组", "保留盟约"))
+        )
+        if not is_brief:
+            return {"is_briefing": False}
+
+        mid_boxes = self._run_ocr(
+            context, img, PixelRect(0, int(h * 0.16), w, max(1, int(h * 0.68)))
+        )
+        mid_x = w * 0.5
+        left_names: set[str] = set()
+        right_names: set[str] = set()
+        for box in mid_boxes:
+            cleaned = _clean_covenant_text(box.text)
+            hits = {c for c in self.core_covenants if c in box.text or c in cleaned}
+            if not hits:
+                continue
+            if box.cx < mid_x:
+                left_names.update(hits)
+            else:
+                right_names.update(hits)
+
+        if not left_names or not right_names:
+            return {"is_briefing": False}
+
+        foot_boxes = self._run_ocr(
+            context, img, PixelRect(int(w * 0.55), int(h * 0.78), int(w * 0.45), max(1, int(h * 0.22)))
+        )
+        confirm_pt = None
+        for box in foot_boxes:
+            txt = box.text.replace(" ", "")
+            if any(k in txt for k in ("确认", "下一步", "选择", "出发", "开始")):
+                confirm_pt = (int(box.cx), int(box.cy))
+                break
+        if confirm_pt is None:
+            confirm_pt = (int(w * 0.87), int(h * 0.90))
+
+        return {
+            "is_briefing": True,
+            "groups": (left_names, right_names),
+            "group_points": ((int(w * 0.28), int(h * 0.48)), (int(w * 0.72), int(h * 0.48))),
+            "confirm_point": confirm_pt,
+        }
+
     @contextmanager
     def same_frame_ocr(self, context: Any, image: np.ndarray):
         """仅合并同一截图、同一识别上下文和同一矩形的查询。下一次截屏前必须退出。"""

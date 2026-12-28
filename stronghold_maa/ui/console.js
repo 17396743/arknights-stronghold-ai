@@ -391,6 +391,8 @@ function launchSnapshot() {
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
+    targetBond: byId("selTargetBond")?.value || "",
+    routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
     autoNext: byId("chkAutoNext").checked, farmBadges: Boolean(byId("chkFarmBadges")?.checked),
@@ -416,6 +418,8 @@ function launchRestore(p) {
   choose("selRuleFocus", p.ruleFocus);
   choose("selScale", p.scale);
   choose("selMap", p.mapId);
+  if (typeof p.targetBond === "string") choose("selTargetBond", p.targetBond);
+  if (typeof p.routeFallbackModel === "string") choose("selRouteFallbackModel", p.routeFallbackModel);
   if (Array.isArray(p.avoid)) {
     avoidSet = new Set(p.avoid.filter(name => coreCovenants.includes(name)));
     renderAvoidChips(coreCovenants);
@@ -475,7 +479,7 @@ function watchLaunchChoices() {
   if (launchLoaded) return;
   launchLoaded = true;
   const fields = new Set(["selBrain", "selModel", "selRuleFocus", "selDecisionMode", "selStrategy",
-    "selMap", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
+    "selMap", "selTargetBond", "selRouteFallbackModel", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
     "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "selCoopExtraFallback"]);
   document.addEventListener("change", e => {
     if (lastTaskStatus === "running" && ["chkAutoNext", "chkFarmBadges"].includes(e.target.id)) return;
@@ -582,6 +586,8 @@ async function loadMeta() {
   }
 
   availableModels = data.models || [];
+  coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
+  if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
   document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
   coopModels = data.coop_models || availableModels;
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
@@ -647,6 +653,7 @@ async function loadMeta() {
   }
   initialModelSelectionApplied = true;
   setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
   renderCoopModels();
 
   if (data.presets_state) {

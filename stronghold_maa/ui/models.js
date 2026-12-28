@@ -936,8 +936,117 @@ function onModelChange() {
     if (brainZone === "coop") lastCoopModelId = selModel.value;
     else lastSoloModelId = selModel.value;
   }
+  syncOpeningRouteUI();
   saveCoopUiPrefs();
   renderSelectedModelInfo();
+}
+
+function onTargetBondChange() {
+  syncOpeningRouteUI({ keepBond: true });
+  setTimeout(saveLaunchChoices, 0);
+}
+
+function onRouteFallbackChange() {
+  setTimeout(saveLaunchChoices, 0);
+}
+
+function syncOpeningRouteUI(opts = {}) {
+  const row = byId("openingRouteRow");
+  const fieldBond = byId("fieldTargetBond");
+  const selBond = byId("selTargetBond");
+  const fieldFb = byId("fieldRouteFallback");
+  const selFb = byId("selRouteFallbackModel");
+  const hint = byId("routeHintBanner");
+  const brain = byId("selBrain")?.value || "onnx";
+  const modelId = byId("selModel")?.value || "";
+  const isSoloOnnx = brainZone === "solo" && brain === "onnx";
+  if (row) row.hidden = !isSoloOnnx;
+  if (!isSoloOnnx) {
+    if (hint) hint.hidden = true;
+    return;
+  }
+
+  const isAuto = modelId === AUTO_ROUTE_ID;
+  const isSolo20 = modelId === SOLO20_MODEL_ID;
+  const isSiracusa = modelId === SIRACUSA_V23_ID;
+
+  if (fieldFb) fieldFb.hidden = !isAuto;
+  if (fieldBond) fieldBond.hidden = isAuto;
+
+  if (selFb && isAuto) {
+    const prevFb = selFb.value;
+    const candidates = (availableModels || []).filter(m =>
+      m && m.id && m.id !== AUTO_ROUTE_ID && m.id !== SOLO20_MODEL_ID && m.id !== SIRACUSA_V23_ID && m.supports_coop !== false
+    );
+    if (candidates.length) {
+      selFb.innerHTML = "";
+      candidates.forEach(m => {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.display_name || m.id;
+        selFb.appendChild(opt);
+      });
+      if (prevFb && candidates.some(m => m.id === prevFb)) selFb.value = prevFb;
+      syncCustomSelect(selFb);
+    }
+  }
+
+  if (selBond) {
+    const prev = opts.keepBond ? selBond.value : (selBond.value || "");
+    selBond.innerHTML = "";
+    if (isSolo20) {
+      const installed = (solo20Meta.bonds || []).filter(b => b.installed);
+      if (!installed.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "尚未导入 Solo20 权重";
+        selBond.appendChild(opt);
+      } else {
+        installed.forEach(b => {
+          const opt = document.createElement("option");
+          opt.value = b.bond_id;
+          opt.textContent = `${b.bond_name}（Solo20）`;
+          selBond.appendChild(opt);
+        });
+        selBond.value = installed.some(b => b.bond_id === prev) ? prev : installed[0].bond_id;
+      }
+    } else if (isSiracusa) {
+      const opt = document.createElement("option");
+      opt.value = "siracusaShip";
+      opt.textContent = "叙拉古（V23 固定保留）";
+      selBond.appendChild(opt);
+      selBond.value = "siracusaShip";
+    } else {
+      const autoOpt = document.createElement("option");
+      autoOpt.value = "";
+      autoOpt.textContent = "自动（模型决定）";
+      selBond.appendChild(autoOpt);
+      (coreBondCatalog || []).forEach(b => {
+        const opt = document.createElement("option");
+        opt.value = b.id;
+        opt.textContent = b.name;
+        selBond.appendChild(opt);
+      });
+      if (prev && Array.from(selBond.options).some(o => o.value === prev)) selBond.value = prev;
+    }
+    syncCustomSelect(selBond);
+  }
+
+  if (hint) {
+    if (isAuto) {
+      hint.textContent = "自动路由：1/3 简报优先保留「叙拉古」并启用 Siracusa V23 + 铃兰；叙拉古双禁时无缝切至备选模型与指挥官。";
+      hint.hidden = false;
+    } else if (isSolo20) {
+      const curBond = selBond?.value || "";
+      const info = (solo20Meta.bonds || []).find(b => b.bond_id === curBond);
+      hint.textContent = info
+        ? `Solo20 · ${info.bond_name}：开局自动保留该主盟约，自选编队建议携带 ${info.squad_picks.join(" / ")}。`
+        : "Solo20：请在模型库导入至少一份 solo20-*.onnx 权重后再启动。";
+      hint.hidden = false;
+    } else {
+      hint.hidden = true;
+    }
+  }
 }
 
 function renderCoopInlineCard(activeModel) {
@@ -1203,6 +1312,9 @@ function selectedBrainConfig() {
     };
   }
   const modelPath = byId("selModel").value;
+  const targetBond = brainZone === "solo" ? String(byId("selTargetBond")?.value || "").trim() : "";
+  const routeFallbackModel = (brainZone === "solo" && modelPath === AUTO_ROUTE_ID)
+    ? String(byId("selRouteFallbackModel")?.value || "").trim() : "";
   const explicit = String(byId("selStrategy")?.value || "").trim();
   const lockStrategy = isStrategyLockActive();
   let fallbacks = playMode === "coop" ? activeCoopFallbacks(modelPath) : [];
@@ -1213,6 +1325,19 @@ function selectedBrainConfig() {
       fallbacks = [explicit, ...fallbacks.filter(sid => sid !== explicit)];
     }
   }
+  if (modelPath === AUTO_ROUTE_ID || modelPath === SOLO20_MODEL_ID) {
+    return {
+      brain,
+      play_mode: "solo",
+      zone: "solo",
+      coop: false,
+      model_path: modelPath,
+      focus_faction: "",
+      lock_strategy: lockStrategy,
+      ...(targetBond ? { target_bond: targetBond } : {}),
+      ...(routeFallbackModel ? { route_fallback_model: routeFallbackModel } : {}),
+    };
+  }
   if (isAlphaArkModelId(modelPath)) {
     return {
       brain,
@@ -1222,6 +1347,7 @@ function selectedBrainConfig() {
       model_path: modelPath,
       focus_faction: "",
       lock_strategy: lockStrategy,
+      ...(targetBond ? { target_bond: targetBond } : {}),
       ...(fallbacks.length ? { strategy_fallbacks: fallbacks } : {}),
     };
   }
@@ -1234,6 +1360,7 @@ function selectedBrainConfig() {
     focus_faction: "",
     decision_mode: selectedDecisionMode(),
     lock_strategy: lockStrategy,
+    ...(targetBond ? { target_bond: targetBond } : {}),
     ...(fallbacks.length ? { strategy_fallbacks: fallbacks } : {}),
   };
 }

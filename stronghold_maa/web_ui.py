@@ -408,6 +408,14 @@ from agent.model_registry import (  # noqa: E402
     SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
     ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
+from agent.model_router import (  # noqa: E402
+    AUTO_ROUTE_ID,
+    CORE_BONDS,
+    SOLO20_MODEL_ID,
+    VIRTUAL_ROUTE_IDS,
+    normalize_bond_key,
+)
+from agent.solo20_adapter import import_solo20_onnx, solo20_summary  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -2342,6 +2350,37 @@ class StrongholdWebController:
             status = self._native_status(key)
             if status.get("available"):
                 items.append((NATIVE_PROFILES[key].order, self._native_entry(key, status)))
+        if (not only_aa) and mode != PLAY_MODE_COOP:
+            sir_avail = bool(self._community_native_status(SIRACUSA_V23_ID).get("available"))
+            has_fallback = any(entry["id"] in UNIVERSAL_ALPHAARK_IDS for _, entry in items)
+            if sir_avail and has_fallback:
+                items.append((-1, {
+                    "id": AUTO_ROUTE_ID,
+                    "name": AUTO_ROUTE_ID,
+                    "display_name": "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）",
+                    "desc": "单人开局读取 1/3 简报：叙拉古可用自动走 Siracusa V23 + 铃兰，叙拉古双禁无缝切换备选通用模型与指挥官。",
+                    "exists": True,
+                    "category": "solo",
+                    "supports_solo": True,
+                    "supports_coop": False,
+                    "engine": "auto_route",
+                    "obs_dim": 1,
+                }))
+            s20 = solo20_summary(self.root_dir)
+            if s20["available"]:
+                bond_names = " / ".join(b["bond_name"] for b in s20["bonds"] if b["installed"])
+                items.append((5, {
+                    "id": SOLO20_MODEL_ID,
+                    "name": SOLO20_MODEL_ID,
+                    "display_name": f"Solo20 · 盟约专属 ONNX（已装 {s20['installed_count']}/7）",
+                    "desc": f"按主盟约切换专属 ONNX 权重（已装：{bond_names}），自选编队建议带赤刃明霄陈与莫菲丝。",
+                    "exists": True,
+                    "category": "solo",
+                    "supports_solo": True,
+                    "supports_coop": False,
+                    "engine": "solo20",
+                    "obs_dim": 1,
+                }))
         if (not only_aa) and models_dir.is_dir():
             try:
                 registered = self.library.onnx_entries()
@@ -2489,6 +2528,9 @@ class StrongholdWebController:
         return {
             **self._meta_cache,
             "launch_preferences": load_launch_choices(self.launch_file),
+            "core_bonds": [{"id": bid, "name": bname} for bid, bname in CORE_BONDS],
+            "solo20": solo20_summary(self.root_dir),
+            "auto_route_available": bool(community_st.get(SIRACUSA_V23_ID, {}).get("available")),
             "model": default_model,
             "models": models,
             "coop_models": coop_models,
@@ -3025,9 +3067,26 @@ class StrongholdWebController:
                 game_mode=payload.get("game_mode"),
             )
             strategy_fallbacks = parse_strategy_fallbacks(payload.get("strategy_fallbacks"))
+            is_virtual_route = model_sel in VIRTUAL_ROUTE_IDS
+            if is_virtual_route:
+                if play_mode == PLAY_MODE_COOP:
+                    return False, "智能自动路由与 Solo20 仅支持单人模式。"
+                if model_sel == SOLO20_MODEL_ID:
+                    s20 = solo20_summary(self.root_dir)
+                    req_bond = normalize_bond_key(payload.get("target_bond"))
+                    if not s20["available"]:
+                        return False, "尚未导入任何 Solo20 权重，请先在模型库导入 solo20-*.onnx。"
+                    if req_bond and req_bond not in s20["installed_bonds"]:
+                        return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
+            target_bond = normalize_bond_key(payload.get("target_bond"))
+            route_fallback_model = str(payload.get("route_fallback_model") or "").strip()
+            if route_fallback_model and route_fallback_model not in NATIVE_IDS:
+                route_fallback_model = ""
             is_alphaark_req = (
-                raw_brain.lower() == ALPHAARK_MODEL_ID
-                or self._is_alphaark_model_intent(model_sel)
+                not is_virtual_route and (
+                    raw_brain.lower() == ALPHAARK_MODEL_ID
+                    or self._is_alphaark_model_intent(model_sel)
+                )
             )
             if is_alphaark_req:
                 zone = str(payload.get("zone") or payload.get("brain_zone") or "").strip().lower()
@@ -3050,7 +3109,7 @@ class StrongholdWebController:
                 selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
             except ValueError as exc:
                 return False, str(exc)
-            if brain == "onnx" and not is_alphaark_req:
+            if brain == "onnx" and not is_alphaark_req and not is_virtual_route:
                 if not model_sel:
                     avail = [
                         m
@@ -3078,7 +3137,7 @@ class StrongholdWebController:
                         return False, str(exc)
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
-            selectable = brain == "onnx" and model_sel not in NATIVE_IDS
+            selectable = brain == "onnx" and model_sel not in NATIVE_IDS and not is_virtual_route
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             farm_badges = mode == "auto" and payload.get("farm_badges") is True
@@ -3140,6 +3199,10 @@ class StrongholdWebController:
                 cmd.extend(["--ld-touch", ld_touch])
             if device in ("auto", "win32") and win32_input != "seize":
                 cmd.extend(["--win32-input", win32_input])
+            if target_bond:
+                cmd.extend(["--target-bond", target_bond])
+            if route_fallback_model and model_sel == AUTO_ROUTE_ID:
+                cmd.extend(["--route-fallback-model", route_fallback_model])
             if focus_faction:
                 cmd.extend(["--focus-faction", focus_faction])
             if not prefer_hotkeys:
@@ -3215,6 +3278,8 @@ class StrongholdWebController:
                 "brain": brain,
                 **({"decision_mode": selected_mode} if selectable else {}),
                 "model_path": model_sel,
+                **({"target_bond": target_bond} if target_bond else {}),
+                **({"route_fallback_model": route_fallback_model} if route_fallback_model else {}),
                 "focus_faction": focus_faction,
                 "prefer_hotkeys": prefer_hotkeys,
                 "auto_next": auto_next,
@@ -5587,6 +5652,30 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         return
                     ok, msg = ctrl.request_program_update(body)
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
+                    return
+                if path == "/api/solo20/import":
+                    valid, message = self._check_local_origin()
+                    if not valid or self.headers.get_content_type() != "application/json":
+                        self._send_json({"ok": False, "error": message or "需要 JSON 请求"}, HTTPStatus.FORBIDDEN)
+                        return
+                    body, err = self._read_json_strict()
+                    if err or not isinstance(body, dict):
+                        self._send_json({"ok": False, "error": err or "请求体无效"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    src = Path(str(body.get("path") or "").strip())
+                    try:
+                        if src.is_dir():
+                            imported = [import_solo20_onnx(p, ctrl.root_dir) for p in sorted(src.glob("*.onnx"))]
+                            if not imported:
+                                raise ValueError("目录内未找到合法的 Solo20 .onnx 文件")
+                            ctrl.append_log("ok", f"📦 已批量导入 {len(imported)} 份 Solo20 权重")
+                            self._send_json({"ok": True, "imported": imported, "solo20": solo20_summary(ctrl.root_dir)})
+                        else:
+                            info = import_solo20_onnx(src, ctrl.root_dir)
+                            ctrl.append_log("ok", f"📦 已导入 Solo20 权重：{info['bond_name']}（{info['filename']}）")
+                            self._send_json({"ok": True, "imported": [info], "solo20": solo20_summary(ctrl.root_dir)})
+                    except (ValueError, OSError) as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
                 if path == "/api/model-library":
                     valid, message = self._check_local_origin()

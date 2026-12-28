@@ -21,7 +21,7 @@ _CHOICES = {
     "scale": ("0.9", "1.0"),
 }
 _SWITCHES = {"hotkeys", "resetMemory", "autoNext", "farmBadges", "manualLockStrategy"}
-_NAMES = {"lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus"}
+_NAMES = {"lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus", "targetBond", "routeFallbackModel"}
 _VALID_NAME = re.compile(r"[\w.\-·（）() ]{0,120}")
 
 

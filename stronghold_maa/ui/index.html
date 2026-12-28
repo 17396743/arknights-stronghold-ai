@@ -183,6 +183,22 @@
                 </select>
               </div>
             </div>
+            <div class="row-2 rail-row-2" id="openingRouteRow">
+              <div class="field" id="fieldTargetBond">
+                <label for="selTargetBond">目标主盟约</label>
+                <select id="selTargetBond" onchange="onTargetBondChange()" title="单人 1/3 简报阶段自动保留含此主盟约的盟约组；Solo20 模式按此主盟约切换对应权重。">
+                  <option value="">自动（模型决定）</option>
+                </select>
+              </div>
+              <div class="field" id="fieldRouteFallback" hidden>
+                <label for="selRouteFallbackModel">被禁备选模型</label>
+                <select id="selRouteFallbackModel" onchange="onRouteFallbackChange()" title="当智能自动路由遇到叙拉古双禁时无缝切换的通用单人模型。">
+                  <option value="metav3_split_d2">MetaV3-Split D2</option>
+                  <option value="alphaark">AlphaArk 原版</option>
+                </select>
+              </div>
+            </div>
+            <div id="routeHintBanner" class="field-hint" hidden></div>
             <label id="lockStrategyWrap" style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px">
               <input type="checkbox" id="chkLockStrategy" onchange="onLockStrategyChange()" />
               <span id="lockStrategyLabel">锁定手选策略，不可用时暂停</span>

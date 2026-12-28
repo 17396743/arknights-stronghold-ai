@@ -441,6 +441,24 @@ def _register_local_resource(core: StrongholdAgentController):
             )
             return CustomAction.RunResult(success=ok)
 
+    @res.custom_recognition("Stronghold_DetectBriefingScreen")
+    class DetectBriefingScreenReco(CustomRecognition):
+        def analyze(self, context, argv):
+            hit, detail = core.detect_briefing_screen(context, argv.image)
+            if not hit:
+                return None
+            return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
+
+    @res.custom_action("Stronghold_PickBriefing")
+    class PickBriefingAction(CustomAction):
+        def run(self, context, argv):
+            ctrl = context.tasker.controller
+            ok = run_custom_action_safely(
+                "Stronghold_PickBriefing",
+                lambda: core.execute_pick_briefing(context, ctrl, argv.custom_action_param),
+            )
+            return CustomAction.RunResult(success=ok)
+
     @res.custom_recognition("Stronghold_DetectBanScreen")
     class DetectBanScreenReco(CustomRecognition):
         def analyze(self, context, argv):
@@ -598,6 +616,9 @@ def _build_auto_override(
         "Stronghold_PickReward": {
             "custom_action_param": {**common_param, "dry_run": False}
         },
+        "Stronghold_PickBriefing": {
+            "custom_action_param": {**common_param, "dry_run": False}
+        },
         "Stronghold_PickStrategy": {
             "custom_action_param": {**common_param, "dry_run": False}
         },
@@ -691,10 +712,16 @@ def run_task(
     perception_mode: str = "ocr",
     packet_source: str = "",
     win32_input: str = "seize",
+    target_bond: str = "",
+    route_fallback_model: str = "",
     on_tasker_created: Any = None,
 ) -> int:
+    from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, normalize_bond_key
+
     global _CLEANUP_EXIT_REGISTERED
     eff_win32_input = normalize_win32_input(win32_input)
+    eff_target_bond = normalize_bond_key(target_bond)
+    eff_fallback_model = str(route_fallback_model or "").strip() or "metav3_split_d2"
     eff_perception_mode = str(perception_mode or "ocr").strip().lower()
     if eff_perception_mode not in ("ocr", "packet_fast"):
         raise ValueError(f"不支持的感知模式：{perception_mode}")
@@ -734,6 +761,26 @@ def run_task(
         core.match_loop_id = os.environ.get("STRONGHOLD_MATCH_LOOP", "")
     core._perception_mode = eff_perception_mode
     core.set_play_mode(eff_play_mode)
+    from agent.alphaark_community import community_native_status
+    siracusa_ok = bool(community_native_status("siracusa_v23").get("available"))
+    if model_path == AUTO_ROUTE_ID:
+        if eff_play_mode == PLAY_MODE_COOP:
+            raise ValueError("智能自动路由仅支持单人模式")
+        core.configure_model_router(
+            configured_model=AUTO_ROUTE_ID,
+            fallback_model=eff_fallback_model,
+            fallback_strategy=(strategy_id or "band_bonus"),
+            target_bond="siracusaShip",
+            siracusa_available=siracusa_ok,
+        )
+    elif eff_target_bond or model_path == SOLO20_MODEL_ID:
+        core.configure_model_router(
+            configured_model=model_path,
+            fallback_model=eff_fallback_model,
+            fallback_strategy=(strategy_id or "band_bonus"),
+            target_bond=eff_target_bond,
+            siracusa_available=siracusa_ok,
+        )
     if brain_mode in ("astra", "nana"):
         prefix = f"{brain_mode}:"
         focus_faction = core._infer_model_focus_faction(
@@ -753,6 +800,10 @@ def run_task(
             lock_strategy=bool(lock_strategy and strategy_id),
         )
     preview_model_path = model_path
+    if model_path == AUTO_ROUTE_ID:
+        preview_model_path = eff_fallback_model
+    elif model_path == SOLO20_MODEL_ID:
+        preview_model_path = "alphaark"
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
             "models/best.onnx",
@@ -853,6 +904,9 @@ def run_task(
         "focus_faction": focus_faction,
         "prefer_hotkeys": eff_prefer_hotkeys,
         "win32_input": eff_win32_input,
+        "target_bond": eff_target_bond,
+        "route_fallback_model": eff_fallback_model,
+        "siracusa_available": siracusa_ok,
         "ui_scale": ui_scale,
         "play_mode": eff_play_mode,
         "strategy_id": strategy_id,
@@ -1204,6 +1258,10 @@ def main() -> int:
                         help="雷电 9 / 14 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
     parser.add_argument("--win32-input", choices=WIN32_INPUT_MODES, default="seize",
                         help="PC 官服 Win32 输入方式：seize=前台独占（推荐）/ anchored_touch=后台触控不抢鼠标 / window_pos=后台实验")
+    parser.add_argument("--target-bond", default="",
+                        help="单人 1/3 简报目标保留主盟约（如 siracusaShip / 叙拉古 / yanShip / 炎）")
+    parser.add_argument("--route-fallback-model", default="",
+                        help="智能自动路由在叙拉古被禁时切换的备选模型（如 metav3_split_d2 / alphaark）")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
@@ -1307,6 +1365,8 @@ def main() -> int:
         adb_address=args.adb_address,
         ld_touch=args.ld_touch,
         win32_input=args.win32_input,
+        target_bond=args.target_bond,
+        route_fallback_model=args.route_fallback_model,
         prefer_hotkeys=not args.no_hotkeys,
         ui_scale=args.ui_scale,
         strategy_id=args.strategy,

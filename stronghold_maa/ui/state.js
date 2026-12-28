@@ -13,6 +13,10 @@ const ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23";
 const ALPHAARK_COND_V031_ID = "alphaark_cond_v031";
 const SIRACUSA_V23_ID = "siracusa_v23";
 const VICTORIA_V1_ID = "victoria_v1";
+const AUTO_ROUTE_ID = "auto_route";
+const SOLO20_MODEL_ID = "solo20";
+let coreBondCatalog = [];
+let solo20Meta = { available: false, installed_count: 0, total_count: 7, installed_bonds: [], bonds: [] };
 const COMMUNITY_NATIVE_META = new Map([
   [ALPHAARK_COND_V031_ID, {
     name: "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）",
