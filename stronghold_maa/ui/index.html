@@ -756,6 +756,15 @@
           </select>
           <small class="quick-add">开启本地 ADB 调试，多开时点选下方实例。实际截图和触控方式见运行日志。</small>
         </div>
+        <div id="win32InputField" class="field">
+          <label id="lblWin32Input">PC 官服输入方式</label>
+          <div id="win32InputSwitch" class="packet-preset-switch" role="radiogroup" aria-labelledby="lblWin32Input" aria-describedby="win32InputHelp">
+            <button type="button" class="packet-preset-btn active" role="radio" data-win32-input="seize" aria-checked="true" onclick="selectWin32Input('seize')">前台（推荐）</button>
+            <button type="button" class="packet-preset-btn" role="radio" data-win32-input="anchored_touch" aria-checked="false" onclick="selectWin32Input('anchored_touch')">后台触控</button>
+            <button type="button" class="packet-preset-btn" role="radio" data-win32-input="window_pos" aria-checked="false" onclick="selectWin32Input('window_pos')">后台（实验）</button>
+          </div>
+          <small id="win32InputHelp" class="quick-add">前台模式接管鼠标并支持快捷键；后台触控（AnchoredTouch）不抢鼠标，需保持游戏 16:9 窗口未最小化。</small>
+        </div>
         <div id="deviceList" class="device-box" aria-live="polite">正在扫描本机模拟器与《明日方舟》窗口…</div>
       </div>
     </details>

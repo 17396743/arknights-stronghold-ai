@@ -375,7 +375,7 @@ class NativeMaaActions:
         if self.dry_run:
             self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
             return True
-        if self.ctrl is None or not self._hotkeys_supported:
+        if self.ctrl is None or not self._hotkeys_supported or self.is_win32_background:
             return False
 
         self._check_input()
@@ -438,18 +438,36 @@ class NativeMaaActions:
         return pt
 
     @cached_property
-    def win32_seize(self) -> bool:
-        """Tasker 返回通用 Controller，ADB 也有 post_touch_move，必须核对实际通道。"""
+    def win32_input_mode(self) -> str:
+        """返回当前 Win32 控制器实际启用的输入模式（seize / anchored_touch / window_pos / 空串）。"""
         if self.dry_run or self.ctrl is None:
-            return False
+            return ""
         try:
             info = self.ctrl.info
         except (AttributeError, RuntimeError, ValueError, OSError):
-            return False
+            return ""
         if not isinstance(info, dict) or info.get("type") != "win32":
-            return False
+            return ""
         from maa.controller import MaaWin32InputMethodEnum
-        return info.get("mouse_method") == MaaWin32InputMethodEnum.Seize
+
+        method = info.get("mouse_method")
+        if method == MaaWin32InputMethodEnum.Seize:
+            return "seize"
+        if method == MaaWin32InputMethodEnum.AnchoredTouch:
+            return "anchored_touch"
+        if method == MaaWin32InputMethodEnum.PostMessageWithWindowPos:
+            return "window_pos"
+        return ""
+
+    @cached_property
+    def is_win32_background(self) -> bool:
+        """当前是否为 Win32 后台触控模式（不占用鼠标、禁用键盘快捷键）。"""
+        return self.win32_input_mode in ("anchored_touch", "window_pos")
+
+    @cached_property
+    def win32_seize(self) -> bool:
+        """Tasker 返回通用 Controller，ADB 也有 post_touch_move，必须核对实际通道。"""
+        return self.win32_input_mode == "seize"
 
     def move_cursor_off_shop(self) -> bool:
         """只移动 Win32 Seize 光标，不点击空白处，也不发送拖动手势。"""

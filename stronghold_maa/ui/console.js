@@ -396,6 +396,7 @@ function launchSnapshot() {
     autoNext: byId("chkAutoNext").checked, farmBadges: Boolean(byId("chkFarmBadges")?.checked),
     scale: byId("selScale").value, device,
     ...(device === "ldplayer9" ? { ldTouch: byId("selLdTouch").value, ldAddress: lastLdAddress || "" } : {}),
+    ...(device === "auto" || device === "win32" ? { win32Input: selectedWin32Input } : {}),
     ...(usesAdbAddress(device) ? { adbAddress: byId("adbAddress").value.trim() } : {}),
   };
 }
@@ -432,8 +433,11 @@ function launchRestore(p) {
       choose("selLdTouch", p.ldTouch);
       lastLdAddress = p.ldAddress || "";
     }
+    if (typeof p.win32Input === "string") selectWin32Input(p.win32Input, { skipSave: true });
     if (usesAdbAddress(p.device)) byId("adbAddress").value = p.adbAddress || "";
     scanDevices();
+  } else if (typeof p.win32Input === "string") {
+    selectWin32Input(p.win32Input, { skipSave: true });
   }
   if (p.perceptionMode) {
     loadPerceptionPrefs(p);
@@ -673,6 +677,26 @@ async function loadConfiguration() {
   syncControls();
 }
 
+const WIN32_INPUT_HINTS = {
+  seize: "前台独占（FramePool + Seize）：支持 D/F/X 快捷键，运行时会接管鼠标。",
+  anchored_touch: "后台触控（PrintWindow + AnchoredTouch）：不抢鼠标，窗口被遮挡时短暂置顶；自动改用纯坐标点击与拖拽。",
+  window_pos: "后台实验（PrintWindow + WindowPos）：不占鼠标，点击时游戏窗口会短暂微移；自动改用纯坐标点击与拖拽。",
+};
+let selectedWin32Input = "seize";
+
+function selectWin32Input(mode, opts = {}) {
+  const val = Object.hasOwn(WIN32_INPUT_HINTS, mode) ? mode : "seize";
+  selectedWin32Input = val;
+  document.querySelectorAll('#win32InputSwitch [data-win32-input]').forEach(btn => {
+    const active = btn.dataset.win32Input === val;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+  const help = byId("win32InputHelp");
+  if (help) help.textContent = WIN32_INPUT_HINTS[val];
+  if (!opts.skipSave) setTimeout(saveLaunchChoices, 0);
+}
+
 function usesAdbAddress(device) {
   return device === "adb-native" || device === "adb-generic";
 }
@@ -683,6 +707,9 @@ function selectedDevice() {
     const choice = byId("deviceList").querySelector('.adb-instance[aria-pressed="true"]');
     if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电实例");
     return { device, adb_address: choice.value, ld_touch: byId("selLdTouch").value };
+  }
+  if (device === "auto" || device === "win32") {
+    return { device, win32_input: selectedWin32Input };
   }
   return usesAdbAddress(device) ? { device, adb_address: byId("adbAddress").value.trim() } : { device };
 }
@@ -697,6 +724,8 @@ async function scanDevices() {
   const ld = device === "ldplayer9";
   byId("genericAdbField").hidden = !generic;
   byId("ldTouchField").hidden = !ld;
+  const win32Field = byId("win32InputField");
+  if (win32Field) win32Field.hidden = !(device === "win32" || device === "auto");
   if (!ld) {
     lastLdAddress = "";
     byId("selLdTouch").value = "auto";

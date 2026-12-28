@@ -1029,6 +1029,7 @@ class StrongholdWebController:
         device: str,
         adb_address: str,
         ld_touch: str,
+        win32_input: str = "seize",
     ) -> tuple[str, Any, str]:
         """复用 run_live 的 MaaFramework 控制器探测与连接（绝不直接调用外部 adb.exe，也不调用 Toolkit.init_option）。"""
         try:
@@ -1036,7 +1037,7 @@ class StrongholdWebController:
 
             wins, adbs = _discover_targets(init_toolkit=False)
             target_kind, maa_ctrl, err_code = _connect_target(
-                device, wins, adbs, adb_address, ld_touch,
+                device, wins, adbs, adb_address, ld_touch, win32_input=win32_input,
             )
         except Exception as exc:
             return "", None, f"连接设备控制器失败：{exc}"
@@ -1138,10 +1139,15 @@ class StrongholdWebController:
         ld_touch = str(raw_payload.get("ld_touch") if "ld_touch" in raw_payload else (cur_cfg.get("ld_touch") or "auto")).strip()
         if ld_touch not in ld.TOUCH_MODES:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"无效的雷电触控方式：{ld_touch}"}
+        win32_input = str(
+            raw_payload.get("win32_input") if "win32_input" in raw_payload else (cur_cfg.get("win32_input") or "seize")
+        ).strip().lower()
+        if win32_input not in ("seize", "anchored_touch", "window_pos"):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"无效的 PC 官服输入方式：{win32_input}"}
         if device == "ldplayer9" and adb_address and not adb_address.startswith("emulator-"):
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "雷电实例地址必须以 emulator- 开头"}
 
-        sig = (device, adb_address, ld_touch)
+        sig = (device, adb_address, ld_touch, win32_input)
         with self._tap_lock:
             maa_ctrl = self._tap_controller if self._tap_controller_sig == sig else None
             if maa_ctrl is not None and getattr(maa_ctrl, "connected", True) is False:
@@ -1158,7 +1164,7 @@ class StrongholdWebController:
                     self._tap_controller_sig = None
 
             if maa_ctrl is None:
-                _kind, maa_ctrl, conn_err = self._connect_tap_controller(device, adb_address, ld_touch)
+                _kind, maa_ctrl, conn_err = self._connect_tap_controller(device, adb_address, ld_touch, win32_input)
                 if maa_ctrl is None:
                     return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
                         "ok": False,
@@ -2913,6 +2919,7 @@ class StrongholdWebController:
         ld_touch: str = "auto",
         *,
         play_mode: str = "",
+        win32_input: str = "seize",
     ) -> tuple[bool, str]:
         """快速抓取一帧当前游戏实机画面（运行中则直接提示已开启实时画面流；保留当前记忆不重置）。"""
         with self._lock:
@@ -2928,6 +2935,8 @@ class StrongholdWebController:
             payload["play_mode"] = play_mode
         if device == "ldplayer9":
             payload["ld_touch"] = ld_touch
+        if device in ("auto", "win32") and win32_input:
+            payload["win32_input"] = win32_input
         return self.start_task(payload)
 
     def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
@@ -2991,6 +3000,11 @@ class StrongholdWebController:
                 return False, "只有雷电通道支持指定雷电触控方式。"
             elif adb_address and device not in ("adb-generic", "adb-native"):
                 return False, "指定模拟器实例时请选择「原生 ADB」「通用 ADB」或「雷电 9 / 14」。"
+            win32_input = str(payload.get("win32_input") or "seize").strip().lower()
+            if win32_input not in ("seize", "anchored_touch", "window_pos"):
+                return False, "无效的 PC 官服 Win32 输入方式。"
+            if device not in ("auto", "win32"):
+                win32_input = "seize"
             raw_brain = str(payload.get("brain") or "").strip()
             brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
             raw_focus = str(payload.get("focus_faction") or "").strip()
@@ -3119,6 +3133,8 @@ class StrongholdWebController:
                 cmd.extend(["--adb-address", adb_address])
             if device == "ldplayer9":
                 cmd.extend(["--ld-touch", ld_touch])
+            if device in ("auto", "win32") and win32_input != "seize":
+                cmd.extend(["--win32-input", win32_input])
             if focus_faction:
                 cmd.extend(["--focus-faction", focus_faction])
             if not prefer_hotkeys:
@@ -3190,6 +3206,7 @@ class StrongholdWebController:
                 "perception_mode": perception_mode,
                 "packet_source": packet_source,
                 "device": device,
+                **({"win32_input": win32_input} if device in ("auto", "win32") else {}),
                 "brain": brain,
                 **({"decision_mode": selected_mode} if selectable else {}),
                 "model_path": model_sel,
@@ -5588,6 +5605,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         str(body.get("device") or "auto"), str(body.get("adb_address") or ""),
                         str(body.get("ld_touch") or "auto"),
                         play_mode=str(body.get("play_mode") or ""),
+                        win32_input=str(body.get("win32_input") or "seize"),
                     )
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return

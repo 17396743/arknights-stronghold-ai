@@ -176,11 +176,57 @@ def _mumu_at_address(devices, address: str) -> list[Any]:
     return matches
 
 
-def _build_controller(target_kind: str, target_obj: Any):
+WIN32_INPUT_MODES: tuple[str, ...] = ("seize", "anchored_touch", "window_pos")
+WIN32_INPUT_LABELS: dict[str, str] = {
+    "seize": "前台独占（FramePool + Seize）",
+    "anchored_touch": "后台触控（PrintWindow + AnchoredTouch，不抢鼠标）",
+    "window_pos": "后台实验（PrintWindow + PostMessageWithWindowPos）",
+}
+
+
+def normalize_win32_input(raw: Any) -> str:
+    """规范化 PC 官服 Win32 输入模式，非法值一律回退为前台 seize。"""
+    val = str(raw or "").strip().lower()
+    return val if val in WIN32_INPUT_MODES else "seize"
+
+
+def _win32_methods_for_input(win32_input: str):
+    """按输入模式返回匹配的 (screencap_method, mouse_method, keyboard_method) 三元组。"""
+    from maa.controller import MaaWin32InputMethodEnum as Input, MaaWin32ScreencapMethodEnum as Shot
+
+    mode = normalize_win32_input(win32_input)
+    if mode == "anchored_touch":
+        # AnchoredTouch 拖拽时会暂时调整被遮挡窗口透明度，必须搭配 PrintWindow 避免 FramePool 黑屏。
+        return Shot.PrintWindow, Input.AnchoredTouch, Input.Null
+    if mode == "window_pos":
+        # WindowPos 会短暂挪动窗口至光标下方，需搭配 PrintWindow 保证稳定抓屏。
+        return Shot.PrintWindow, Input.PostMessageWithWindowPos, Input.Null
+    return Shot.FramePool, Input.Seize, Input.Seize
+
+
+def _check_win32_frame_valid(ctrl: Any, win32_input: str) -> tuple[bool, str]:
+    """后台触控模式启动前校验首帧是否非黑屏，避免窗口最小化或硬件渲染拒绝导致盲点。"""
+    if normalize_win32_input(win32_input) == "seize":
+        return True, ""
+    if not hasattr(ctrl, "post_screencap"):
+        return True, ""
+    try:
+        cap = ctrl.post_screencap().wait()
+        if not getattr(cap, "succeeded", False):
+            return False, "Win32 后台截图失败，请确认游戏窗口未最小化且未全屏独占。"
+        img = cap.get()
+        if img is None or getattr(img, "size", 0) <= 0:
+            return False, "Win32 后台截图为空帧，请恢复游戏窗口后重试。"
+        if hasattr(img, "max") and int(img.max()) < 5:
+            return False, "Win32 后台截图为黑屏，请确认游戏处于 16:9 窗口模式且未最小化。"
+    except Exception as exc:
+        return False, f"Win32 后台截图校验异常（{type(exc).__name__}）"
+    return True, ""
+
+
+def _build_controller(target_kind: str, target_obj: Any, *, win32_input: str = "seize"):
     from maa.controller import (
         AdbController,
-        MaaWin32InputMethodEnum,
-        MaaWin32ScreencapMethodEnum,
         Win32Controller,
     )
 
@@ -204,11 +250,12 @@ def _build_controller(target_kind: str, target_obj: Any):
             config=config,
         )
 
+    screencap_method, mouse_method, keyboard_method = _win32_methods_for_input(win32_input)
     return Win32Controller(
         target_obj.hwnd,
-        screencap_method=MaaWin32ScreencapMethodEnum.FramePool,
-        mouse_method=MaaWin32InputMethodEnum.Seize,
-        keyboard_method=MaaWin32InputMethodEnum.Seize,
+        screencap_method=screencap_method,
+        mouse_method=mouse_method,
+        keyboard_method=keyboard_method,
     )
 
 
@@ -254,8 +301,16 @@ def _pc_input_blocked(mode: str, kind: str, windows) -> bool:
     return True
 
 
-def _connect_target(preference: str, windows, devices, adb_address: str = "", ld_touch: str = "auto"):
+def _connect_target(
+    preference: str,
+    windows,
+    devices,
+    adb_address: str = "",
+    ld_touch: str = "auto",
+    win32_input: str = "seize",
+):
     """返回 (实际通道, 控制器, 退出码)。重试只改变接入方式，不改变设备。"""
+    eff_win32_input = normalize_win32_input(win32_input)
     kind, target = _select_target(preference, windows, devices)
     if preference == "ldplayer9" or (kind == "adb" and not adb_address and ldplayer9.is_ldplayer(target)):
         try:
@@ -312,11 +367,21 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
             print("[MuMu] 当前实例未提供完整的增强通道，改用原生 ADB 截图和触控。", flush=True)
             return _connect_target("adb-native", [], devices, target.address)
 
-    label = "MuMu 增强" if mumu else f"{kind.upper()} 原生"
+    label = (
+        "MuMu 增强"
+        if mumu
+        else (f"Win32 · {WIN32_INPUT_LABELS[eff_win32_input]}" if kind == "win32" else f"{kind.upper()} 原生")
+    )
     print(f"\n[连接中] 正在通过 {label}通道连接游戏...", flush=True)
     try:
-        ctrl = _build_controller(kind, target)
+        ctrl = _build_controller(kind, target, win32_input=eff_win32_input)
         if ctrl.post_connection().wait().succeeded:
+            if kind == "win32":
+                ok_frame, frame_err = _check_win32_frame_valid(ctrl, eff_win32_input)
+                if not ok_frame:
+                    print(f"❌ [{label}] {frame_err}", flush=True)
+                    return kind, None, 3
+                return kind, ctrl, 0
             if kind != "adb" or generic_adb.has_frame(ctrl):
                 if mumu:
                     print(f"[MuMu] 已连接 {target.address}，增强截图 + 增强触控。", flush=True)
@@ -625,9 +690,11 @@ def run_task(
     farm_badges: bool = False,
     perception_mode: str = "ocr",
     packet_source: str = "",
+    win32_input: str = "seize",
     on_tasker_created: Any = None,
 ) -> int:
     global _CLEANUP_EXIT_REGISTERED
+    eff_win32_input = normalize_win32_input(win32_input)
     eff_perception_mode = str(perception_mode or "ocr").strip().lower()
     if eff_perception_mode not in ("ocr", "packet_fast"):
         raise ValueError(f"不支持的感知模式：{perception_mode}")
@@ -748,6 +815,7 @@ def run_task(
             prefer_device=prefer_device,
             adb_address=adb_address,
             ld_touch=ld_touch,
+            win32_input=eff_win32_input,
             prefer_hotkeys=prefer_hotkeys,
             ui_scale=ui_scale,
             eff_play_mode=eff_play_mode,
@@ -759,12 +827,18 @@ def run_task(
     print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个")
     for idx, w in enumerate(windows):
         print(f"  [Win32 #{idx}] 标题={getattr(w, 'window_name', '')} | 类名={getattr(w, 'class_name', '')}")
-    target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
+    target_kind, ctrl, error = _connect_target(
+        prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=eff_win32_input,
+    )
     if error:
         return error
 
     if _pc_input_blocked(mode, target_kind, windows):
         return 3
+
+    eff_prefer_hotkeys = bool(prefer_hotkeys and target_kind == "win32" and eff_win32_input == "seize")
+    if target_kind == "win32" and eff_win32_input != "seize" and prefer_hotkeys:
+        print(f"[Win32 后台触控] 当前模式（{eff_win32_input}）不发送键盘快捷键，已自动切换为纯坐标点击与拖拽。", flush=True)
 
     res = _register_local_resource(core)
     tasker = Tasker()
@@ -777,7 +851,8 @@ def run_task(
         "decision_mode": selected_mode,
         "model_path": model_path,
         "focus_faction": focus_faction,
-        "prefer_hotkeys": prefer_hotkeys if target_kind == "win32" else False,
+        "prefer_hotkeys": eff_prefer_hotkeys,
+        "win32_input": eff_win32_input,
         "ui_scale": ui_scale,
         "play_mode": eff_play_mode,
         "strategy_id": strategy_id,
@@ -937,6 +1012,7 @@ def _run_packet_fast_task(
     prefer_device: str,
     adb_address: str,
     ld_touch: str,
+    win32_input: str = "seize",
     prefer_hotkeys: bool,
     ui_scale: float,
     eff_play_mode: str,
@@ -971,7 +1047,9 @@ def _run_packet_fast_task(
         if mode in ("single", "auto"):
             windows, adb_devices = _discover_targets()
             print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个", flush=True)
-            target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
+            target_kind, ctrl, error = _connect_target(
+                prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=win32_input,
+            )
             if error or ctrl is None:
                 return error or 3
             if _pc_input_blocked(mode, target_kind, windows):
@@ -1002,7 +1080,7 @@ def _run_packet_fast_task(
                 h,
                 dry_run=False,
                 ui_scale=ui_scale,
-                prefer_hotkeys=(prefer_hotkeys if target_kind == "win32" else False),
+                prefer_hotkeys=(prefer_hotkeys if target_kind == "win32" and normalize_win32_input(win32_input) == "seize" else False),
                 timings=timings,
                 before_input=core._check_auto_input,
             )
@@ -1124,6 +1202,8 @@ def main() -> int:
     parser.add_argument("--adb-address", default="", help="雷电 9 / 14 的 emulator-序列号，或原生 / 通用 ADB 的本机端口、地址、序列号")
     parser.add_argument("--ld-touch", choices=ldplayer9.TOUCH_MODES, default="auto",
                         help="雷电 9 / 14 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
+    parser.add_argument("--win32-input", choices=WIN32_INPUT_MODES, default="seize",
+                        help="PC 官服 Win32 输入方式：seize=前台独占（推荐）/ anchored_touch=后台触控不抢鼠标 / window_pos=后台实验")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
@@ -1226,6 +1306,7 @@ def main() -> int:
         prefer_device=args.device,
         adb_address=args.adb_address,
         ld_touch=args.ld_touch,
+        win32_input=args.win32_input,
         prefer_hotkeys=not args.no_hotkeys,
         ui_scale=args.ui_scale,
         strategy_id=args.strategy,

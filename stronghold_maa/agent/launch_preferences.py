@@ -17,6 +17,7 @@ _CHOICES = {
     "packetLiveSource": ("live://auto", "live://etw", "live://npcap"),
     "device": ("auto", "adb", "adb-native", "ldplayer9", "adb-generic", "win32"),
     "ldTouch": ("auto", "minitouch", "maatouch"),
+    "win32Input": ("seize", "anchored_touch", "window_pos"),
     "scale": ("0.9", "1.0"),
 }
 _SWITCHES = {"hotkeys", "resetMemory", "autoNext", "farmBadges", "manualLockStrategy"}
