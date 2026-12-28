@@ -46,6 +46,8 @@ def test_child_mcp_round_trip_keeps_session_and_serializes_real_bag(tmp_path, mo
                 assert response["status"] == "decision", response
                 assert response["brief"]["bag"] == [{"slot": 0, "name": item.name, "elite": True}]
                 decision = {"decisionId": response["decisionId"]}
+                bad = client._call_tool("move", {**decision, "name": "ready"})
+                assert not bad["ok"] and not task.done()
                 bad = client._call_tool("destroy", {**decision, "uid": 123})
                 assert not bad["ok"] and not task.done()
                 assert client._call_tool("ready", decision)["ok"]
@@ -115,3 +117,60 @@ def test_bundled_metadata_works_without_native_models(tmp_path):
     lookup = _build_label_name_lookup(tmp_path)
     assert lookup["char_499_kaitou"] == ("折光", "operator")
     assert lookup["trap_1040_acarm040"] == ("炎国短刀", "equipment")
+
+
+def test_mcp_rejects_foreign_session_and_ignores_ui_polling(tmp_path):
+    from agent.mcp_bridge import read_session_url
+
+    session = tmp_path / "session.json"
+    parent = McpDecisionBridge(ROOT, session_file=session)
+    child = McpDecisionBridge(ROOT, session_file=session)
+    try:
+        url = parent.mark_session_active()
+        assert read_session_url(session) == url
+        assert not parent._handle_rpc("/status", {})[1]["connected"]
+        child.mark_session_active()
+        assert parent._handle_rpc("/next_decision", {"wait": 4})[1]["handoff"]
+        assert not child._handle_rpc("/status", {})[1]["connected"]
+        assert read_session_url(session) != url
+        child.close()
+        parent.ensure_started()
+        assert read_session_url(session) == url
+        for invalid in (url.replace("127.0.0.1", "example.org"), url + "/extra", url + "?addr=remote"):
+            session.write_text(json.dumps({"url": invalid}), encoding="utf-8")
+            assert not read_session_url(session)
+        session.write_text("broken", encoding="utf-8")
+    finally:
+        child.close()
+        parent.close()
+
+
+def test_mcp_projections_stop_at_current_round_and_use_the_proposed_roster(tmp_path, monkeypatch):
+    from test_alphaark_live import scene
+    from env import ACT_REFRESH
+
+    core = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    brain = core._get_brain("mcp", "mcp:agent")
+    st = scene(core, brain)
+    for card in st.shop_cards.values():
+        card.price = 1
+    brain.sync_live_state(st, map_id="m10")
+    before = (brain.env.round_num, brain.env.money, list(brain.env.board), list(brain.env.bench))
+    eval_plans = core._build_mcp_lineup_evaluator(brain, st, {5})
+    advisor = core._get_battle_advisor()
+    original = advisor.predict_battle
+    waves = []
+
+    def predict(env, formation, **kwargs):
+        waves.append((env.round_num, formation, len(env.board)))
+        return original(env, formation, **kwargs)
+
+    monkeypatch.setattr(advisor, "predict_battle", predict)
+    result = eval_plans([[3], [5], [ACT_END_TURTLE, 3]])
+    assert len(waves) == 2 and all(row[0] == st.round_num for row in waves)
+    assert waves[0][1] and waves[1][1] is None and waves[1][2] > waves[0][2]
+    assert result["plans"][0]["appliedActions"] == [brain.action_name(3)]
+    assert all(result["plans"][0][field] is not None for field in ("avgHpLoss", "avgLeaks", "clearRate"))
+    assert all("error" in row and "avgLeaks" not in row for row in result["plans"][1:])
+    assert "error" in eval_plans([[ACT_REFRESH]])["plans"][0]
+    assert (brain.env.round_num, brain.env.money, brain.env.board, brain.env.bench) == before

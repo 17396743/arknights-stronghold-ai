@@ -177,6 +177,10 @@ def test_original_portable_label_matches_staged_engine(tmp_path, commit, weights
             shutil.copyfile(root.parent / relative, tmp_path / relative)
         build["_sanitize_staged_files"](tmp_path, keep_coop=customize != "_customize_alphaark")
         build[customize](tmp_path)
+        if customize == "_customize_full_experience":
+            light = (tmp_path / "启动桌面端控制台(轻量极速版).bat").read_text("utf-8")
+            standard = (tmp_path / "启动桌面端控制台.bat").read_text("utf-8")
+            assert 'desktop_app.py" --light %*' in light and "--light" not in standard
         for entry in ("web_ui.py", "run_live.py", "agent/main.py"):
             staged = (tmp_path / "stronghold_maa" / entry).read_text("utf-8")
             compile(staged, entry, "exec")

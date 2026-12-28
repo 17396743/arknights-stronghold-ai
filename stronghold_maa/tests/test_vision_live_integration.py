@@ -25,10 +25,11 @@ def test_field_coordinates_match_all_camera_tiles(core, expanded):
             assert abs(p.x - x) < 26 and abs(p.y - y) < 16
 
 
-def test_field_verification_keeps_conflicts_and_manual_state(core):
-    def identified(name, **extra):
-        return dict(operator=name, confidence=.99, p_empty=0.0, **extra)
+def identified(name, **extra):
+    return dict(operator=name, confidence=.99, p_empty=0.0, **extra)
 
+
+def test_field_verification_keeps_conflicts_and_manual_state(core):
     core.vision._vision_ai = NS(
         field_ready=True,
         recognize_board=lambda *a, **kw: [
@@ -93,3 +94,18 @@ def test_real_field_and_equipment_packs_reject_black_frame(core):
     assert not vai.recognize_board(frame) and not vai.recognize_bench(frame)
     equips = vai.recognize_equips(frame)
     assert len(equips) == 5 and all(row["certain_empty"] for row in equips)
+
+
+def test_reset_clears_temporal_votes_without_loading_models(core):
+    from agent.vision_ai import FieldFrameFuser
+
+    engine = core.vision.vision_ai
+    assert not engine._loaded
+    core.reset_match_state()
+    assert not engine._loaded
+    fusion = FieldFrameFuser()
+    engine._field = NS(fuser=fusion)
+    fusion.fuse("m01:normal", [identified("折光", row=9, col=3)])
+    assert fusion._buffers
+    core.reset_match_state()
+    assert not fusion._buffers and engine._field.fuser is fusion

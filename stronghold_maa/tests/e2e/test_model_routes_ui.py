@@ -31,7 +31,14 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     page = qt_browser
     assert page.open(live_server["base_url"] + "/")
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    page.eval_js("setBrainZone('solo', 'siracusa_v23')")
+    assert page.eval_js("selectedBrainConfig().target_bond") == "siracusaShip"
+    page.eval_js("setBrainZone('solo', 'alphaark')")
+    assert page.eval_js("selectedBrainConfig().model_path") == "alphaark"
+    assert page.eval_js("!selectedBrainConfig().target_bond && !launchSnapshot().targetBond")
+    page.eval_js("setBrainZone('solo', 'siracusa_v23')")
     page.eval_js("setBrainZone('solo', 'auto_route')")
+    assert page.eval_js("!selectedBrainConfig().target_bond && !launchSnapshot().targetBond")
     assert page.eval_js("selectedBrainConfig().model_path") == "auto_route", page.eval_js(
         "availableModels.map(m => m.id)"
     )

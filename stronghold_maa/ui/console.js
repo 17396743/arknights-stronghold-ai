@@ -391,7 +391,7 @@ function launchSnapshot() {
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
-    targetBond: byId("selTargetBond")?.value || "",
+    targetBond: selected === AUTO_ROUTE_ID ? "" : (byId("selTargetBond")?.value || ""),
     routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
@@ -657,7 +657,7 @@ async function loadMeta() {
   }
   initialModelSelectionApplied = true;
   setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
-  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
   if (!launchLoaded && data.launch_preferences) {
     for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
       const el = byId(id), value = data.launch_preferences[key];
@@ -666,7 +666,7 @@ async function loadMeta() {
         syncCustomSelect(el);
       }
     }
-    syncOpeningRouteUI({ keepBond: true });
+    syncOpeningRouteUI();
     renderSelectedModelInfo();
   }
   renderCoopModels();
@@ -861,29 +861,40 @@ async function analyzeWorkbenchSlim() {
 }
 
 async function runModelHardlinkDedup() {
+  return runModelLinkAction("dedup");
+}
+
+async function runModelLinkAction(action) {
+  const restore = action === "restore";
+  const op = restore ? "还原独立副本" : "合并硬链接";
+  const hint = restore
+    ? "还原模型文件的独立副本会增加磁盘占用。继续吗？"
+    : "去重后，同一硬链接的文件会共享修改。手动编辑权重前请先还原独立副本。继续吗？";
+  if (!window.confirm(hint)) return;
   const st = byId("slimActionStatus");
-  if (st) st.textContent = "正在通过 SHA-256 校验并合并硬链接...";
+  if (st) st.textContent = "正在" + op + "…";
   try {
     const res = await fetch("/api/slim/dedup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dry_run: false }),
+      body: JSON.stringify({ action, dry_run: false }),
     });
     const d = await res.json();
-    if (!res.ok || !d.ok) throw new Error(d.error || "去重失败");
-    const msg = d.linked_files > 0
-      ? `已合并 ${d.linked_files} 个重复副本，实省 ${d.saved_mb} MB`
-      : "当前无可去重的重复模型副本";
-    if (st) st.textContent = msg;
+    if (!res.ok || !d.ok) throw new Error(d.error || op + "失败");
+    let msg = restore ? "已还原 " + d.restored_files + " 份独立模型副本"
+      : "已合并 " + d.linked_files + " 个重复副本，释放 " + d.saved_mb + " MB";
+    if (d.skipped_errors?.length) msg += "，部分文件未处理，详见日志";
     showToast(msg);
-    analyzeWorkbenchSlim();
+    await analyzeWorkbenchSlim();
+    if (st) st.textContent = msg;
   } catch (e) {
-    if (st) st.textContent = "去重失败：" + e.message;
-    showToast("模型去重失败 · " + e.message);
+    if (st) st.textContent = op + "失败 · " + e.message;
+    showToast(op + "失败 · " + e.message);
   }
 }
 
 async function runCleanQtDebug() {
+  if (!window.confirm("确定删除随程序提供的 Qt DevTools 调试包吗？")) return;
   const st = byId("slimActionStatus");
   if (st) st.textContent = "正在清理无用 Qt 调试包...";
   try {

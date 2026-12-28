@@ -117,7 +117,7 @@ def _check_signature(session, path: Path) -> str:
     check(session.get_outputs(), {"logits": ("float", [None]), "value": ("float", [])})
     key = (session.get_modelmeta().custom_metadata_map or {}).get("core")
     canonical = next((bid for bid, spec in SOLO20_SPECS.items() if spec.filename == path.name), "")
-    core = normalize_bond_key(key) if key else canonical
+    core = normalize_bond_key(key) if key else ""
     if core not in SOLO20_SPECS or (canonical and canonical != core):
         raise ValueError(f"{path.name} 主盟约标识无效或不匹配（core={key!r}）")
     return core

@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import json
 from pathlib import Path
@@ -260,6 +260,7 @@ class PacketMatchState:
     strategy_command_used: int | None = None
     strategy_command_limit: int | None = None
     strategy_command_cost: int = 0
+    strategy_command_cost_known: bool = False
     strategy_command_round: int | None = None
     strategy_skill_ready: bool | None = None
 
@@ -270,6 +271,7 @@ class PacketMatchState:
         self.strategy_command_used = None
         self.strategy_command_limit = None
         self.strategy_command_cost = 0
+        self.strategy_command_cost_known = False
         self.strategy_command_round = None
         self.strategy_skill_ready = None
 
@@ -277,11 +279,11 @@ class PacketMatchState:
         """仅放行铃兰『御守之力』可拖拽主动技，防止误拖拜松等点击型主动策略。"""
         cmd_sid = self.strategy_command_strategy_id
         cmd_id = self.strategy_command_id
-        return (
-            cmd_sid == "band_gain"
-            or cmd_id == "aceffect_band_97"
-            or (not cmd_sid and self.strategy_id == "band_gain")
-        )
+        if cmd_sid:
+            return cmd_sid == "band_gain"
+        if cmd_id:
+            return cmd_id == "aceffect_band_97"
+        return self.strategy_id == "band_gain"
 
     @property
     def is_coop_mode(self) -> bool:
@@ -775,6 +777,7 @@ class PacketMatchState:
                 self.strategy_command_used = max(0, cmd_used) if cmd_used is not None else None
                 self.strategy_command_left = max(0, cmd_left) if cmd_left is not None else 0
                 self.strategy_command_cost = cost_val
+                self.strategy_command_cost_known = cmd_cost is not None and cmd_cost >= 0
                 self.strategy_command_round = self.round_num
                 self.strategy_skill_ready = bool(
                     self._is_draggable_band_gain_command()
@@ -2966,6 +2969,44 @@ class PacketFastController:
             if isinstance(pieces, dict) and uid in pieces:
                 return dict(pieces[uid])
         return None
+
+    def _can_review_command(self, st, cfg, control) -> bool:
+        """Only a live, personal rest turn may hand a command to the OCR executor."""
+        p = self.state
+        if (self._receipt_context is None or cfg.get("mode", "auto") != "auto" or cfg.get("dry_run")
+                or p.is_coop_mode or not p.roster_known or not p.is_rest_phase or p.is_spectating
+                or p.is_ready or p.is_battle or p.decision_active or p.is_question_round or p.in_promo_pick
+                or not p.round_num or p.round_num != st.round_num or p.strategy_command_round != p.round_num
+                or not p.strategy_command_left or control.get("paused") or control.get("pending_commands")
+                or control.get("control_unavailable") or any(self._held_for_turn())
+                or getattr(self.owner, "_override_locked_fields", None)
+                or getattr(self.brain, "_override_locked_fields", None)):
+            return False
+        sid = p.strategy_command_strategy_id or p.strategy_id
+        if not sid or (p.strategy_id and sid != p.strategy_id):
+            return False
+        match = getattr(self.owner, "match_strategy_id", "")
+        if match and match != sid:
+            return False
+        if sid == "band_gain":
+            return p.strategy_skill_ready is True
+        from .commander_skills import CLICK_NO_TARGET_BANDS
+        return bool(sid in CLICK_NO_TARGET_BANDS and control.get("auto_commander_skill", True))
+
+    def _needs_command_review(self, st, kind: str) -> bool:
+        p = self.state
+        sid = p.strategy_command_strategy_id or p.strategy_id
+        if sid == "band_gain":
+            return kind == "strategy_skill"
+        from .commander_skills import NoTargetSkillTracker, evaluate_no_target_command
+        tracker = getattr(self.owner, "_no_target_skill_tracker", None) or NoTargetSkillTracker()
+        return evaluate_no_target_command(
+            sid, round_num=st.round_num, round_token=self.owner._state_round_token(st), tracker=tracker,
+            funds=st.money, shop_level=st.level, shop_cards=st.shop_cards,
+            hand_free=0 if st.hand_full else max(0, 10 - len(p.bench_units)), board_count=len(p.board_units),
+            packet_left=p.strategy_command_left, packet_cost=p.strategy_command_cost if p.strategy_command_cost_known else None,
+            want_refresh=kind in ("end", "refresh"),
+        ).should_use
 
     def _execute_alphaark_choice(
         self,
@@ -6473,7 +6514,7 @@ class PacketFastController:
             max_steps = 28 if dry_run else None
         actions_log: list[str] = []
         blocked: set[int] = set()
-        aa_blocked: set[int] = set()
+        aa_blocked: set[Any] = set()
         aa_rejected_equips: set[tuple[int, int | None]] = set()
         closed_pair: tuple[PendingReceipt, int, tuple[int, int]] | None = None
         last_failed_sig: tuple[Any, ...] | None = None
@@ -6712,10 +6753,16 @@ class PacketFastController:
                                     rejected_now.discard((prior.slot, None))
                                     rejected_now.update((prior.slot, uid) for uid in seat.pieces
                                                         if uid not in allowed_targets)
+                    review_command = self._can_review_command(st, cfg, mc)
+                    # The packet executor has no gesture/receipt pair for a skill.
+                    # Exclude it when there is no guarded OCR path to execute it.
+                    decision_blocks = aa_blocked
+                    if not dry_run and not review_command and getattr(st, "strategy_skill_ready", None):
+                        decision_blocks = aa_blocked | {"strategy_skill"}
                     choice = self.brain.decide(
                         seat,
                         self._state_for_alphaark_observe(st),
-                        blocked=aa_blocked,
+                        blocked=decision_blocks,
                         auto_equip=bool(mc.get("auto_equip", True)),
                         rejected_equips=rejected_now,
                         ready_review_pct=0 if dry_run else live_ready_threshold(mc),
@@ -6803,6 +6850,11 @@ class PacketFastController:
                     break
                 action_label = str(getattr(choice, "label", "") or getattr(choice, "kind", ""))
                 c_kind = str(getattr(choice, "kind", "") or "")
+                if review_command and self._needs_command_review(st, c_kind):
+                    # The OCR turn re-reads the shop, target and controls before
+                    # any input. Never replay a packet choice across this handoff.
+                    return {"ok": True, "degraded": True, "degraded_reason": "commander_review",
+                            "ready_clicked": False, "actions": actions_log, "round": st.round_num}
                 choice_slot = getattr(choice, "slot", None)
                 if choice_slot is None and c_kind == "buy":
                     choice_slot = (getattr(choice, "raw", None) or {}).get("slot")
@@ -7670,7 +7722,7 @@ class BackgroundPacketBridge:
                 "recover_turn": turn, "round": turn[1], "ready_clicked": False,
                 "blocked_shop": held, "recovery_locks": locks,
                 "layout_recovery": self._recovery_kind in ("layout", "bench"),
-                "ocr_turn": (reason == "ocr_confirmed_waiting_sync" or st.in_promo_pick
+                "ocr_turn": (reason in ("ocr_confirmed_waiting_sync", "commander_review") or st.in_promo_pick
                              or empty_shop_recovery or coop_review)}
 
     def coop_prep_budget(self, turn=None) -> CoopPrepBudget | None:
@@ -7685,6 +7737,19 @@ class BackgroundPacketBridge:
         with self._lock:
             return (budget is not None and self.coop_prep_budget(turn) is budget
                     and budget.reserve_heal(time.monotonic()))
+
+    def command_snapshot(self, round_num: int | None) -> PacketMatchState | None:
+        """Keep command observations bound to the current personal OCR recovery."""
+        with self._lock:
+            st = self.pf.state
+            if (not self._projection_suspended or not round_num or st.round_num != round_num
+                    or not self.recovery_current((st.match_epoch, round_num))
+                    or st.strategy_command_round != round_num or not st.roster_known):
+                return None
+            snapshot = copy(st)
+            snapshot.bench_units = deepcopy(st.bench_units)
+            snapshot.equip_bag = deepcopy(st.equip_bag)
+            return snapshot
 
     def recovery_current(self, turn) -> bool:
         with self._lock:
@@ -8549,7 +8614,7 @@ class BackgroundPacketBridge:
                 self.pf._receipt_context = None
             reason = res.get("degraded_reason")
             if not run_cfg.get("dry_run") and not res.get("paused") and (
-                reason == "ocr_confirmed_waiting_sync"
+                reason in ("ocr_confirmed_waiting_sync", "commander_review")
                 or (reason in ("ack_timeout", "promo_full", _UNSUPPORTED_VERSION_REASON_CODE)
                     and self.pf._force_continue_enabled())
             ):

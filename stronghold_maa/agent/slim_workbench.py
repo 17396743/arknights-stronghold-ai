@@ -1,21 +1,17 @@
-"""工作台磁盘占用体检与安全瘦身引擎（轻量级架构配套工具）。
+"""工作台磁盘体检和模型文件去重。
 
-设计原则：
-  1. 真实物理体积统计：按 (st_dev, st_ino) 去重统计硬链接文件，绝不虚报空间；
-  2. 零风险模型硬链接去重：仅针对 models/ 与 model_library/objects/ 中 >= 512 KB 且
-     SHA-256 逐字节完全一致的静态大文件建立同卷 NTFS 硬链接，目录结构 100% 保持原样，
-     并支持一键还原独立副本；
-  3. 冗余调试包清理：定位并安全清理 PySide6 中运行时完全用不到的 72 MB DevTools 调试包；
-  4. 轻量级运行架构评估：准确测算切换到 Edge App 轻外壳（移除 PySide6）后可节省的磁盘与内存开销。
+统计按卷和文件编号去重。仅处理同卷、摘要一致的大型模型文件。
+硬链接共享写入，编辑权重前应先还原独立副本。
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import stat
+from tempfile import TemporaryDirectory
 from typing import Any
 
 
@@ -40,18 +36,39 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _is_plain_file(path: Path) -> bool:
+def _plain_path(path: Path, *, directory: bool = False) -> bool:
     try:
         st = path.lstat()
     except OSError:
         return False
-    if not stat.S_ISREG(st.st_mode):
-        return False
-    if stat.S_ISLNK(st.st_mode):
-        return False
-    if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-        return False
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    return kind(st.st_mode) and not getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _is_plain_file(path: Path) -> bool:
+    return _plain_path(path)
+
+
+def _plain_tree(root: Path, folder: Path) -> bool:
+    current = root
+    for component in folder.relative_to(root).parts:
+        current /= component
+        if not _plain_path(current, directory=True):
+            return False
     return True
+
+
+def _walk_files(folder: Path):
+    # os.walk(..., followlinks=False) can still enter Windows junctions.
+    if not _plain_path(folder, directory=True):
+        return
+    for root, dirs, files in os.walk(folder):
+        parent = Path(root)
+        dirs[:] = [d for d in dirs if _plain_path(parent / d, directory=True) and not d.startswith(".slim-")]
+        for filename in files:
+            path = parent / filename
+            if _is_plain_file(path):
+                yield path
 
 
 def _physical_dir_bytes(folder: Path) -> int:
@@ -60,21 +77,17 @@ def _physical_dir_bytes(folder: Path) -> int:
         return 0
     seen_inodes: set[tuple[int, int]] = set()
     total = 0
-    for root, _dirs, files in os.walk(folder):
-        for fname in files:
-            p = Path(root) / fname
-            try:
-                st = p.lstat()
-            except OSError:
+    for p in _walk_files(folder):
+        try:
+            st = p.lstat()
+        except OSError:
+            continue
+        key = (int(st.st_dev), int(st.st_ino))
+        if key[1] != 0:
+            if key in seen_inodes:
                 continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            key = (int(st.st_dev), int(st.st_ino))
-            if key[1] != 0:
-                if key in seen_inodes:
-                    continue
-                seen_inodes.add(key)
-            total += int(st.st_size)
+            seen_inodes.add(key)
+        total += int(st.st_size)
     return total
 
 
@@ -84,18 +97,10 @@ def _iter_model_dedup_candidates(maa_root: Path) -> list[Path]:
     models_dir = maa_root / "models"
     objects_dir = maa_root / "model_library" / "objects"
 
-    if objects_dir.is_dir():
-        for p in objects_dir.iterdir():
-            if _is_plain_file(p) and p.stat().st_size >= MIN_DEDUP_BYTES:
-                candidates.append(p)
-    if models_dir.is_dir():
-        for root, _dirs, files in os.walk(models_dir):
-            for fname in files:
-                p = Path(root) / fname
-                if p.suffix.lower() not in DEDUP_ALLOWED_SUFFIXES:
-                    continue
-                if _is_plain_file(p) and p.stat().st_size >= MIN_DEDUP_BYTES:
-                    candidates.append(p)
+    if _plain_tree(maa_root, objects_dir):
+        candidates.extend(p for p in objects_dir.iterdir() if _is_plain_file(p)
+                          and len(p.name) == 64 and all(c in "0123456789abcdef" for c in p.name))
+    candidates.extend(p for p in _walk_files(models_dir) if p.suffix.lower() in DEDUP_ALLOWED_SUFFIXES)
     return candidates
 
 
@@ -107,7 +112,8 @@ def _find_duplicate_groups(maa_root: Path) -> list[dict[str, Any]]:
             sz = int(p.lstat().st_size)
         except OSError:
             continue
-        by_size[sz].append(p)
+        if sz >= MIN_DEDUP_BYTES:
+            by_size[sz].append(p)
 
     groups: list[dict[str, Any]] = []
     for sz, paths in by_size.items():
@@ -116,7 +122,10 @@ def _find_duplicate_groups(maa_root: Path) -> list[dict[str, Any]]:
         by_hash: dict[str, list[Path]] = defaultdict(list)
         for p in paths:
             try:
-                by_hash[_sha256(p)].append(p)
+                digest = _sha256(p)
+                if p.parent == maa_root / "model_library" / "objects" and digest != p.name:
+                    continue
+                by_hash[digest].append(p)
             except OSError:
                 continue
         for sha, same_paths in by_hash.items():
@@ -136,7 +145,14 @@ def _find_duplicate_groups(maa_root: Path) -> list[dict[str, Any]]:
                 same_paths,
                 key=lambda x: (0 if x.resolve().parent == objects_dir else 1, str(x)),
             )
-            waste = sz * (len(inode_reps) - 1)
+            try:
+                primary = ordered[0].lstat()
+                waste = sz * sum(
+                    device == primary.st_dev and inode != primary.st_ino and len(files) == files[0].lstat().st_nlink
+                    for (device, inode), files in inode_reps.items()
+                )
+            except OSError:
+                continue
             groups.append({
                 "sha256": sha,
                 "size_bytes": sz,
@@ -152,7 +168,7 @@ def _find_duplicate_groups(maa_root: Path) -> list[dict[str, Any]]:
 
 def _find_qt_debug_files(workspace_root: Path) -> list[Path]:
     site = workspace_root / "runtime" / "python" / "Lib" / "site-packages" / "PySide6"
-    if not site.is_dir():
+    if not _plain_tree(workspace_root, site / "resources"):
         return []
     found: list[Path] = []
     for rel in QT_DEBUG_PATTERNS:
@@ -248,38 +264,29 @@ def deduplicate_models_hardlink(maa_root: Path, *, dry_run: bool = True) -> dict
         except OSError as exc:
             skipped_errors.append(f"{canon.name}: {exc}")
             continue
+        replaced = Counter()
         for target in g["paths"][1:]:
             try:
-                t_st = target.lstat()
-                if (int(t_st.st_dev), int(t_st.st_ino)) == (int(canon_st.st_dev), int(canon_st.st_ino)):
+                st = target.lstat()
+                key = (st.st_dev, st.st_ino)
+                if st.st_dev != canon_st.st_dev or st.st_ino == canon_st.st_ino:
                     continue
-                if int(t_st.st_dev) != int(canon_st.st_dev):
-                    continue
-                if dry_run:
-                    linked_files += 1
-                    saved_bytes += int(g["size_bytes"])
-                    continue
-                # Windows NTFS 对多硬链接文件执行 replace 覆写可能触发 WinError 5；
-                # 改用「原文件暂存改名 -> 直接 os.link(canon, target) -> 成功后删暂存，失败秒回滚」。
-                backup = target.with_name(f".{target.name}.hl_bak")
-                if backup.exists():
-                    backup.unlink()
-                try:
-                    os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
-                except OSError:
-                    pass
-                target.rename(backup)
-                try:
-                    os.link(canon, target)
-                except Exception:
-                    backup.replace(target)
-                    raise
-                try:
-                    backup.unlink()
-                except OSError:
-                    pass
+                if not dry_run:
+                    if not all(_plain_tree(maa, p.parent) and _is_plain_file(p) for p in (canon, target)):
+                        raise OSError("目录或文件已变更")
+                    # Never rename the original out of the way. Keep any old
+                    # .hl_bak intact and publish only a verified sibling link.
+                    with TemporaryDirectory(prefix=".slim-", dir=target.parent) as temp:
+                        link = Path(temp) / "link"
+                        os.link(canon, link)
+                        if _sha256(link) != g["sha256"] or _sha256(target) != g["sha256"]:
+                            raise OSError("扫描后文件内容发生变化")
+                        link.replace(target)
                 linked_files += 1
-                saved_bytes += int(g["size_bytes"])
+                replaced[key] += 1
+                # Bytes are reclaimed only when the last link goes away.
+                if (replaced[key] if dry_run else 1) == st.st_nlink:
+                    saved_bytes += int(g["size_bytes"])
             except OSError as exc:
                 skipped_errors.append(f"{target.name}: {exc}")
 
@@ -293,29 +300,29 @@ def deduplicate_models_hardlink(maa_root: Path, *, dry_run: bool = True) -> dict
     }
 
 
-def restore_independent_model_copies(maa_root: Path) -> dict[str, Any]:
-    """将 models/ 中所有硬链接文件（st_nlink > 1）安全还原为独立物理副本。"""
+def restore_independent_model_copies(maa_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
+    """仅拆分模型目录内的静态文件，保留对象库和无关文件。"""
     maa = Path(maa_root).resolve()
-    models_dir = maa / "models"
     restored = 0
-    if not models_dir.is_dir():
-        return {"ok": True, "restored_files": 0}
-    for root, _dirs, files in os.walk(models_dir):
-        for fname in files:
-            p = Path(root) / fname
-            if not _is_plain_file(p):
+    errors = []
+    for p in _walk_files(maa / "models"):
+        if p.suffix.lower() not in DEDUP_ALLOWED_SUFFIXES:
+            continue
+        try:
+            st = p.lstat()
+            if st.st_size < MIN_DEDUP_BYTES or st.st_nlink <= 1:
                 continue
-            try:
-                st = p.lstat()
-                if int(st.st_nlink) <= 1:
-                    continue
-                tmp = p.with_name(f".{p.name}.copy_tmp")
-                shutil.copy2(p, tmp)
-                tmp.replace(p)
-                restored += 1
-            except OSError:
-                continue
-    return {"ok": True, "restored_files": restored}
+            if not dry_run:
+                with TemporaryDirectory(prefix=".slim-", dir=p.parent) as temp:
+                    tmp = Path(temp) / "copy"
+                    shutil.copy2(p, tmp)
+                    if _sha256(tmp) != _sha256(p):
+                        raise OSError("复制期间文件内容发生变化")
+                    tmp.replace(p)
+            restored += 1
+        except OSError as exc:
+            errors.append(f"{p.name}: {exc}")
+    return {"ok": True, "dry_run": dry_run, "restored_files": restored, "skipped_errors": errors[:10]}
 
 
 def clean_qt_debug_resources(maa_root: Path, *, dry_run: bool = True) -> dict[str, Any]:

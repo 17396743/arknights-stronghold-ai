@@ -118,3 +118,96 @@ def test_slim_web_api_and_ui() -> None:
     assert 'id="slimActionStatus"' in html and 'role="status"' in html
     assert "async function analyzeWorkbenchSlim()" in js
     assert "async function runModelHardlinkDedup()" in js
+
+
+def test_dedup_and_restore_keep_user_backups_and_recheck_after_scan(tmp_path, monkeypatch):
+    from agent import slim_workbench as slim
+
+    folder = tmp_path / "models"
+    folder.mkdir()
+    primary, target = folder / "a.onnx", folder / "b.onnx"
+    blob = b"A" * slim.MIN_DEDUP_BYTES
+    primary.write_bytes(blob)
+    target.write_bytes(blob)
+    alias = folder / "c.onnx"
+    alias.hardlink_to(target)
+    backup = folder / ".b.onnx.hl_bak"
+    previous = folder / ".b.onnx.copy_tmp"
+    for p in (backup, previous):
+        p.write_bytes(b"pre-existing")
+    dry = deduplicate_models_hardlink(tmp_path)
+    assert dry["linked_files"] == 2 and dry["saved_mb"] == .5
+    assert analyze_footprint(tmp_path)["duplicate_waste_mb"] == .5
+    real = deduplicate_models_hardlink(tmp_path, dry_run=False)
+    assert real["saved_mb"] == .5 and not real["skipped_errors"]
+    assert alias.samefile(target) and primary.samefile(target)
+    restored = restore_independent_model_copies(tmp_path)
+    assert restored["restored_files"] == 2 and not target.samefile(primary)
+    for p in (backup, previous):
+        assert p.read_bytes() == b"pre-existing"
+
+    scan = slim._find_duplicate_groups
+
+    def change_after_scan(root):
+        groups = scan(root)
+        target.write_bytes(b"new version")
+        return groups
+
+    monkeypatch.setattr(slim, "_find_duplicate_groups", change_after_scan)
+    assert deduplicate_models_hardlink(tmp_path, dry_run=False)["skipped_errors"]
+    assert target.read_bytes() == b"new version" and primary.read_bytes() == blob
+    assert not list(folder.glob(".slim-*"))
+
+
+def test_workbench_restore_and_concurrent_install_guard(tmp_path):
+    from agent.slim_workbench import MIN_DEDUP_BYTES
+
+    ctrl = web_ui.StrongholdWebController(root_dir=tmp_path)
+    folder = tmp_path / "models"
+    folder.mkdir(exist_ok=True)
+    a, b = folder / "a.onnx", folder / "b.onnx"
+    for path in (a, b):
+        path.write_bytes(b"A" * MIN_DEDUP_BYTES)
+    for value in (None, 0, "false", True):
+        ok, code, data = ctrl.run_workbench_dedup({"dry_run": value})
+        assert ok and code == 200 and data["dry_run"] and not a.samefile(b)
+    ctrl._vision_ai_job["running"] = True
+    assert ctrl.run_workbench_dedup({"dry_run": False})[1] == 409
+    ctrl._vision_ai_job["running"] = False
+    assert ctrl.run_workbench_dedup({"dry_run": False})[2]["linked_files"] == 1
+    assert a.samefile(b)
+    assert ctrl.run_workbench_dedup({"action": "restore", "dry_run": False})[2]["restored_files"] == 1
+    assert not a.samefile(b) and a.read_bytes() == b.read_bytes()
+    with ctrl._model_file_job("测试文件锁"):
+        assert ctrl.start_vision_ai_install({"pack": "field"})[1] == 409
+        assert ctrl.run_workbench_dedup({"dry_run": False})[1] == 409
+
+
+def test_slim_never_mutates_through_junctions(tmp_path):
+    from agent.slim_workbench import MIN_DEDUP_BYTES
+
+    root = tmp_path / "app" / "stronghold_maa"
+    folder = root / "models"
+    folder.mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    payload = b"A" * MIN_DEDUP_BYTES
+    a = folder / "a.onnx"
+    b = outside / "b.onnx"
+    a.write_bytes(payload)
+    b.write_bytes(payload)
+    extra = outside / "c.onnx"
+    extra.hardlink_to(b)
+    pak = outside / "python/Lib/site-packages/PySide6/resources/qtwebengine_devtools_resources.debug.pak"
+    pak.parent.mkdir(parents=True)
+    pak.write_bytes(payload)
+    for link in (root.parent / "runtime", folder / "shared"):
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+    assert deduplicate_models_hardlink(root, dry_run=False)["linked_files"] == 0
+    assert restore_independent_model_copies(root)["restored_files"] == 0
+    assert not clean_qt_debug_resources(root, dry_run=False)["removed"]
+    assert not a.samefile(b) and b.samefile(extra) and pak.is_file()

@@ -737,6 +737,8 @@ def run_task(
         atexit.register(cleanup_debug_cache)
         _CLEANUP_EXIT_REGISTERED = True
     eff_play_mode = normalize_play_mode(play_mode)
+    if brain_mode != "onnx" or eff_play_mode == PLAY_MODE_COOP or model_path == AUTO_ROUTE_ID:
+        eff_target_bond = ""
     eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
     if (Path(__file__).parent / "alphaark.only").is_file() and (
             model_path != "alphaark" or brain_mode != "onnx" or focus_faction):

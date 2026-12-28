@@ -24,7 +24,7 @@ import traceback
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, NoReturn
+from typing import Any, Callable, Iterable, NoReturn
 
 # 允许直接作为脚本运行（MFAAvalonia 调用 python agent/main.py <sock_id>）
 _PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -2493,7 +2493,7 @@ class StrongholdAgentController:
         if not vai.field_ready:
             return stats
         view = "shopExpanded" if shop_expanded else "normal"
-        locked = self._override_locked_fields | set(getattr(self._active_brain, "_override_locked_fields", ()))
+        locked = self._override_locked_fields | set(getattr(self._active_brain, "_override_locked_fields", ()) or ())
         try:
             board = [] if "board" in locked else vai.recognize_board(
                 image, stage=str(map_id or self.match_map_id or ""), view=view, include_empty=False,
@@ -2507,7 +2507,8 @@ class StrongholdAgentController:
             if (not row.get("operator") or not row.get("occupied", True)
                     or row.get("summon") or row.get("substitute") or existing.get("is_summon")
                     or existing.get("name") not in (None, "", row["operator"])
-                    or existing.get("source") in {"packet", "manual", "detail_panel"}
+                    or existing.get("source") in {"packet", "packet_fast", "manual", "manual_override",
+                                                  "detail_panel", "resume_detail"}
                     or not float(row.get("confidence", 0)) >= threshold
                     or not float(row.get("p_empty", 1)) <= 0.20):
                 return None
@@ -2674,15 +2675,19 @@ class StrongholdAgentController:
             raise RuntimeError("当前没有可提交的 MCP 动作，请复核局面")
         return state_dict, legal_actions
 
-    def _build_mcp_lineup_evaluator(self, brain: Any, st: Any) -> Callable[[list[list[int]]], dict[str, Any]] | None:
-        """用本地 BattleAdvisor / combat_sim 对比推演现状与最多 3 组采购方案的预计扣血与漏怪。"""
+    def _build_mcp_lineup_evaluator(
+        self, brain: Any, st: Any, step_mask: Iterable[int] = (),
+    ) -> Callable[[list[list[int]]], dict[str, Any]] | None:
+        """Compare purchases on copies of this rest turn, without advancing the wave."""
         advisor = self._get_battle_advisor()
         if advisor is None:
             return None
         board_map = self._build_board_advisor_mapping()
+        blocked = frozenset(step_mask)
+        end_actions = (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE)
 
         def _summarize(pred: Any) -> dict[str, Any]:
-            d = pred.to_dict() if hasattr(pred, "to_dict") else {}
+            d = pred.to_dict()
             return {
                 "clearRate": d.get("win_prob"),
                 "avgHpLoss": d.get("expected_hp_loss"),
@@ -2693,26 +2698,47 @@ class StrongholdAgentController:
         def _eval(plans: list[list[int]]) -> dict[str, Any]:
             import copy
 
-            base_pred = advisor.predict_battle(brain.env, board_map, live_state=st, seed_count=6)
+            snapshot = copy.deepcopy(brain.env)
+            if board_map:
+                confirmed = [(row["name"], row) for row in board_map.values()]
+                snapshot.board, snapshot.bench = copy.deepcopy(brain._confirmed_live_roster(confirmed))
+            base_pred = advisor.predict_battle(snapshot, board_map, live_state=st, seed_count=6)
             out_plans: list[dict[str, Any]] = []
             for idx, act_seq in enumerate(plans[:3]):
-                sim_env = copy.deepcopy(brain.env)
+                sim_env = copy.deepcopy(snapshot)
                 applied: list[str] = []
-                for raw_act in act_seq or ():
-                    a = int(raw_act)
-                    try:
-                        mask = sim_env.action_mask()
-                        if 0 <= a < len(mask) and mask[a]:
-                            sim_env.step(a)
-                            applied.append(str(brain.action_name(a)))
-                    except Exception:
+                error = ""
+                for pos, act in enumerate(act_seq):
+                    mask = sim_env.action_mask()
+                    if type(act) is not int or act in blocked or not (0 <= act < len(mask) and mask[act]):
+                        error = f"步骤 {pos + 1} 的动作不可用"
                         break
-                pred = advisor.predict_battle(sim_env, board_map, live_state=st, seed_count=6)
-                out_plans.append({
-                    "planIndex": idx,
-                    "appliedActions": applied,
-                    **_summarize(pred),
-                })
+                    if act in end_actions:
+                        if pos + 1 != len(act_seq) or getattr(st, "in_promo_pick", False):
+                            error = "就绪只能出现在普通采购方案末尾"
+                        # env.step(end) simulates combat and would compare a different round.
+                        break
+                    if act == ACT_REFRESH:
+                        error = "刷新后的商品未知，请刷新后再推演"
+                        break
+                    sim_env.step(act)
+                    if sim_env.round_num != snapshot.round_num or sim_env.done:
+                        error = "推演不能跨回合"
+                        break
+                    applied.append(str(brain.action_name(act)))
+                row = {"planIndex": idx, "appliedActions": applied}
+                if error:
+                    row["error"] = error
+                else:
+                    pred = base_pred
+                    if applied:
+                        # Rebuild the simulated formation after a purchase, merge
+                        # or sale. Reusing board_map here hides all roster changes.
+                        sim_env._auto_select_roster()
+                        sim_env.last_placement = None
+                        pred = advisor.predict_battle(sim_env, None, live_state=st, seed_count=6)
+                    row.update(_summarize(pred))
+                out_plans.append(row)
             return {"baseline": _summarize(base_pred), "plans": out_plans}
 
         return _eval
@@ -2728,7 +2754,7 @@ class StrongholdAgentController:
         """挂起等待外部大模型通过 MCP 提交单步合法动作，并映射为标准动作编号。"""
         bridge = self._get_mcp_bridge()
         state_dict, legal_actions = self._build_mcp_decision_payload(brain, st, step_mask)
-        evaluator = self._build_mcp_lineup_evaluator(brain, st)
+        evaluator = self._build_mcp_lineup_evaluator(brain, st, step_mask)
         _safe_print(
             f"  [MCP 接管] R{self._round_log_tag(st)} 等待外部大模型决策（合法动作 {len(legal_actions)} 个）..."
         )
@@ -11985,6 +12011,9 @@ class StrongholdAgentController:
         self._alpha_same_exc_heals = 0
         if getattr(self, "_no_target_skill_tracker", None) is not None:
             self._no_target_skill_tracker.reset()
+        reset_vision = getattr(getattr(self.vision, "_vision_ai", None), "reset_match", None)
+        if callable(reset_vision):
+            reset_vision()
         if getattr(self, "_model_router", None) is not None:
             self._model_router.reset_for_next_match()
         self._board_empty_fail_rounds.clear()
@@ -15173,7 +15202,8 @@ class StrongholdAgentController:
                     return self._execute_rest_turn_ocr_body(context, controller, ocr_cfg)
 
                 if res.get("ocr_turn"):
-                    if res["degraded_reason"] != "ocr_confirmed_waiting_sync" and not control["force_continue"]:
+                    if (res["degraded_reason"] not in ("ocr_confirmed_waiting_sync", "commander_review")
+                            and not control["force_continue"]):
                         return res
                     result = run_ocr()
                 else:

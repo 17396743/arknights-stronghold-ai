@@ -126,18 +126,34 @@ class AlphaArkTurn:
             self.owner._no_target_skill_tracker = tracker
         return tracker
 
-    def _active_strategy_id(self) -> str:
+    def _command_state(self, st=None):
+        # The native background bridge keeps info_source=vision during OCR
+        # handoff. It owns its state under pf, independently of the Node feed.
+        bridge = getattr(self.owner, "_packet_bridge", None)
+        snapshot = getattr(bridge, "command_snapshot", None)
+        if callable(snapshot):
+            screen = st if st is not None else getattr(self, "st", None)
+            return snapshot(getattr(screen, "round_num", None))
+        if getattr(self.owner, "info_source", "vision") != "vision":
+            return getattr(bridge, "state", None)
+        return None
+
+    def _active_strategy_id(self, st=None) -> str:
         o, brain = self.owner, self.brain
-        for raw in (
-            getattr(o, "match_strategy_id", ""),
-            getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_command_strategy_id", ""),
-            getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_id", ""),
-            getattr(getattr(brain, "env", None), "strategy_id", ""),
-        ):
-            val = str(raw or "").strip()
-            if val:
-                return val
-        return ""
+        match_id = str(getattr(o, "match_strategy_id", "") or "").strip()
+        state = self._command_state(st)
+        if state is not None:
+            cmd_id = str(getattr(state, "strategy_command_strategy_id", "") or "").strip()
+            if not cmd_id and getattr(state, "strategy_command_id", "") == "aceffect_band_97":
+                cmd_id = "band_gain"
+            packet_id = str(getattr(state, "strategy_id", "") or "").strip()
+            # A stale command must never turn a click into a drag (or vice versa).
+            observed = {sid for sid in (match_id, cmd_id, packet_id) if sid}
+            if len(observed) > 1:
+                return ""
+            if observed:
+                return observed.pop()
+        return match_id or str(getattr(getattr(brain, "env", None), "strategy_id", "") or "").strip()
 
     def _try_click_no_target_skill(
         self,
@@ -153,9 +169,13 @@ class AlphaArkTurn:
             return False
         o = self.owner
         control = o.read_manual_control()
-        if not control.get("auto_commander_skill", True):
+        if (not control.get("auto_commander_skill", True)
+                or control.get("pending_commands") or control.get("paused")
+                or getattr(st, "is_battle", False) or getattr(st, "is_ready", False)
+                or getattr(st, "is_spectating", False)
+                or {"shop", "bench", "money", "level"} & getattr(self, "locked", set())):
             return False
-        band_id = self._active_strategy_id()
+        band_id = self._active_strategy_id(st)
         if band_id not in CLICK_NO_TARGET_BANDS:
             return False
 
@@ -165,29 +185,40 @@ class AlphaArkTurn:
 
         packet_left: int | None = None
         packet_cost: int | None = None
-        bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None) if bridge is not None else None
-        if bstate is not None and getattr(o, "info_source", "vision") != "vision":
+        bstate = self._command_state(st)
+        if bstate is not None:
+            if (getattr(bstate, "is_spectating", False) or getattr(bstate, "is_battle", False)
+                    or getattr(bstate, "is_ready", False) or getattr(bstate, "decision_active", False)):
+                return False
             if getattr(bstate, "strategy_command_round", None) == getattr(st, "round_num", None):
                 if getattr(bstate, "strategy_command_left", None) is not None:
                     packet_left = int(bstate.strategy_command_left)
-                if getattr(bstate, "strategy_command_cost", None) is not None:
+                if (getattr(bstate, "strategy_command_cost_known", True)
+                        and getattr(bstate, "strategy_command_cost", None) is not None):
                     packet_cost = int(bstate.strategy_command_cost)
 
         hud_ready: bool | None = None
         if packet_left is None and img is not None and hasattr(o.vision, "detect_active_strategy_ready"):
             hud_ready = o.vision.detect_active_strategy_ready(img, ui_scale=self.k)
 
-        bench_occ = len(getattr(o, "live_bench_slots", ()) or ())
-        hand_free = max(0, 10 - bench_occ)
-        board_cnt = len(seat.state.get("board") or ()) if seat is not None else len(getattr(o, "board_unit_records", {}) or {})
+        # Unnamed pieces occupy real slots too. Keep both sources conservative.
+        occupied = set(getattr(o, "_last_detected_bench_occ", ()) or ())
+        occupied.update(slot for slot, _ in (getattr(o, "live_bench_slots", ()) or ()))
+        ledger = seat.state if seat is not None else {}
+        bench_occ = max(len(occupied), len(ledger.get("bench") or ()) + len(ledger.get("unknown_bench") or ()))
+        hand_free = 0 if getattr(st, "hand_full", False) else max(0, 10 - bench_occ)
+        board_cnt = len(ledger.get("board") or ()) if seat is not None else len(getattr(o, "board_unit_records", {}) or {})
+        shop_cards = getattr(st, "shop_cards", None)
+        uncertain = getattr(st, "uncertain_shop_slots", None)
+        if uncertain and shop_cards:
+            shop_cards = {slot: card for slot, card in shop_cards.items() if slot not in uncertain}
         dec = evaluate_no_target_command(
             band_id,
             round_num=round_num,
             round_token=round_token,
             funds=getattr(st, "money", None),
             shop_level=getattr(st, "level", None),
-            shop_cards=getattr(st, "shop_cards", None),
+            shop_cards=shop_cards,
             hand_free=hand_free,
             board_count=board_cnt,
             tracker=tracker,
@@ -201,8 +232,16 @@ class AlphaArkTurn:
         if not dec.should_use:
             return False
 
+        # Re-reading the same highlighted HUD is not a second charge.
+        observation = (
+            getattr(st, "money", None), hand_free,
+            tuple(sorted((slot, card.name, card.kind, getattr(card, "bought", False))
+                         for slot, card in (shop_cards or {}).items() if card is not None)),
+        )
+        if tracker.last_packet_left is None and tracker.last_observation == observation:
+            return False
         o._check_auto_input("auto_commander_skill")
-        tracker.record_attempt(round_token)
+        tracker.record_attempt(round_token, packet_left=packet_left, observation=observation)
         self.actor.click_active_strategy(label=f"{dec.band_name}主动指令")
         tracker.record_success(round_token, round_num)
         self._verified_details.clear()
@@ -964,28 +1003,10 @@ class AlphaArkTurn:
                 self._strategy_skill_spent_round = None
 
     def _is_band_gain_active(self) -> bool:
-        o, brain = self.owner, self.brain
-        if str(getattr(getattr(brain, "env", None), "strategy_id", "") or "") == "band_gain":
-            return True
-        if str(getattr(o, "match_strategy_id", "") or "") == "band_gain":
-            return True
-        bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None)
-        if bstate is not None:
-            if str(getattr(bstate, "strategy_id", "") or "") == "band_gain":
-                return True
-            if str(getattr(bstate, "strategy_command_strategy_id", "") or "") == "band_gain":
-                return True
-            if str(getattr(bstate, "strategy_command_id", "") or "") == "aceffect_band_97":
-                return True
-        return False
+        return self._active_strategy_id() == "band_gain"
 
     def _packet_has_command_for_round(self, st) -> bool:
-        o = self.owner
-        bridge = getattr(o, "_packet_bridge", None)
-        if bridge is None or getattr(o, "info_source", "vision") == "vision":
-            return False
-        bstate = getattr(bridge, "state", None)
+        bstate = self._command_state(st)
         if bstate is None:
             return False
         limit = getattr(bstate, "strategy_command_limit", None)
@@ -1330,13 +1351,16 @@ class AlphaArkTurn:
         )
         band_gain_active = self._is_band_gain_active()
         st_for_observe = st
-        if (
+        if band_gain_active and not skill_blocked and self._packet_has_command_for_round(st):
+            packet = self._command_state(st)
+            st_for_observe = copy(st)
+            st_for_observe.strategy_skill_ready = getattr(packet, "strategy_skill_ready", None) is True
+        elif (
             not preview
             and not skill_blocked
             and getattr(st, "strategy_skill_ready", None) is None
             and band_gain_active
             and img is not None
-            and not self._packet_has_command_for_round(st)
             and hasattr(o.vision, "detect_active_strategy_ready")
         ):
             detected = o.vision.detect_active_strategy_ready(img, ui_scale=self.k)
@@ -2064,11 +2088,10 @@ class AlphaArkTurn:
     def _read_strategy_skill_receipt(self, before_st, before_bstate_snap) -> bool:
         """核验御守之力是否已确认生效；仅确信生效时返回 True，不确定一律返回 False。"""
         o = self.owner
-        packet_mode = getattr(o, "info_source", "vision") != "vision"
         bridge = getattr(o, "_packet_bridge", None)
+        bstate = self._command_state(before_st)
         has_round_cmd = self._packet_has_command_for_round(before_st)
-        if packet_mode and bridge is not None:
-            bstate = getattr(bridge, "state", None)
+        if bridge is not None and (bstate is not None or getattr(o, "info_source", "vision") != "vision"):
             if bstate is not None:
                 if getattr(bstate, "strategy_skill_ready", None) is False:
                     return True
@@ -2148,9 +2171,7 @@ class AlphaArkTurn:
         seat_round = 15 if st.is_question_round else st.round_num
         self._sync_strategy_skill_round(round_token)
         self.check()
-        packet_mode = getattr(o, "info_source", "vision") != "vision"
-        bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None) if (packet_mode and bridge is not None) else None
+        bstate = self._command_state(st)
         before_bstate_snap = (
             (
                 getattr(bstate, "money", None),

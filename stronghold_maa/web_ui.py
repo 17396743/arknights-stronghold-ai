@@ -30,6 +30,7 @@ import time
 import webbrowser
 import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -417,12 +418,13 @@ from agent.model_router import (  # noqa: E402
 )
 from agent.solo20_assets import import_solo20_assets  # noqa: E402
 from agent.solo20_adapter import SOLO20_SPECS, solo20_summary  # noqa: E402
-from agent.mcp_bridge import McpDecisionBridge  # noqa: E402
+from agent.mcp_bridge import McpDecisionBridge, read_session_url  # noqa: E402
 from agent.vision_ai import install_vision_ai_pack, vision_ai_status  # noqa: E402
 from agent.slim_workbench import (  # noqa: E402
     analyze_footprint,
     clean_qt_debug_resources,
     deduplicate_models_hardlink,
+    restore_independent_model_copies,
 )
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
@@ -763,15 +765,7 @@ class StrongholdWebController:
             self._mcp_bridge.ensure_started()
         return self._mcp_bridge
 
-    def _read_session_bridge_url(self, session_file: Path) -> str:
-        try:
-            if session_file.is_file():
-                doc = json.loads(session_file.read_text(encoding="utf-8"))
-                if isinstance(doc, dict):
-                    return str(doc.get("url") or "").strip()
-        except (OSError, ValueError):
-            pass
-        return ""
+    _read_session_bridge_url = staticmethod(read_session_url)
 
     def _post_local_bridge(self, base_url: str, endpoint: str, payload: dict[str, Any], timeout: float = 1.5) -> dict[str, Any] | None:
         if not base_url.startswith("http://127.0.0.1:"):
@@ -848,7 +842,9 @@ class StrongholdWebController:
             pack = str(raw_payload["pack"]).strip()
         if pack not in ("all", "shop_faces", "field", "equipment", "ocr_ai"):
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"不支持的视觉模型包：{pack}"}
-        with self._vision_ai_job_lock:
+        with self._lock, self._vision_ai_job_lock:
+            if self._model_job["busy"]:
+                return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "请等待模型库任务完成"}
             if self._vision_ai_job["running"]:
                 return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "已有视觉 AI 模型安装任务在进行中"}
             self._vision_ai_job = {"running": True, "pack": pack, "message": "准备下载与校验模型...", "error": ""}
@@ -879,16 +875,30 @@ class StrongholdWebController:
         return analyze_footprint(self.root_dir)
 
     def run_workbench_dedup(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
-        if self._proc is not None and self._proc.poll() is None:
-            return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "请先停止运行中的实机任务，再执行模型硬链接去重"}
-        dry_run = bool(raw_payload.get("dry_run", True)) if isinstance(raw_payload, dict) else True
-        res = deduplicate_models_hardlink(self.root_dir, dry_run=dry_run)
-        if not dry_run:
-            self.append_log("ok", f"🪶 已通过 NTFS 硬链接去重 {res['linked_files']} 个模型共享文件，释放 {res['saved_mb']} MB 磁盘空间")
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        dry_run = payload.get("dry_run") is not False
+        action = payload.get("action", "dedup")
+        if action not in ("dedup", "restore"):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "未知的模型文件操作"}
+        restore = action == "restore"
+        handler = restore_independent_model_copies if restore else deduplicate_models_hardlink
+        if dry_run:
+            return True, int(HTTPStatus.OK), handler(self.root_dir, dry_run=True)
+        try:
+            with self._model_file_job("还原模型副本" if restore else "去重模型文件"):
+                res = handler(self.root_dir, dry_run=False)
+        except (ValueError, OSError) as exc:
+            return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": str(exc)}
+        if restore:
+            message = f"已还原 {res['restored_files']} 份独立模型副本"
+        else:
+            message = f"已合并 {res['linked_files']} 个重复模型文件，释放 {res['saved_mb']} MB"
+        errors = res.get("skipped_errors") or []
+        self.append_log("warn" if errors else "ok", message + (f"，跳过部分文件：{errors[0]}" if errors else ""))
         return True, int(HTTPStatus.OK), res
 
     def run_workbench_clean_qt_debug(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
-        dry_run = bool(raw_payload.get("dry_run", True)) if isinstance(raw_payload, dict) else True
+        dry_run = not (isinstance(raw_payload, dict) and raw_payload.get("dry_run") is False)
         res = clean_qt_debug_resources(self.root_dir, dry_run=dry_run)
         if not dry_run and res.get("removed"):
             self.append_log("ok", f"🧹 已清理 PySide6 无用调试包，释放 {res['saved_mb']} MB 磁盘空间")
@@ -2408,6 +2418,42 @@ class StrongholdWebController:
         except Exception:
             return {"busy": False, "message": "无法读取模型库，请检查目录权限或数据库。", "failed": True}
 
+    def _release_shadow_models(self) -> None:
+        if self._shadow_controller is None:
+            return
+        # Manual recalculation caches sessions by path, not weight version.
+        # Release idle native executables before renaming their directories.
+        for brain in self._shadow_controller._brains.values():
+            if getattr(brain, "is_alphaark", False):
+                brain.runner.close()
+        self._shadow_controller._brains.clear()
+        self._shadow_controller._active_brain = None
+
+    @contextmanager
+    def _model_file_job(self, operation: str):
+        """Reserve the model library while a synchronous import or link update runs."""
+        with self._lock, self._vision_ai_job_lock:
+            if (self._model_job["busy"] or self._vision_ai_job["running"]
+                    or self.program_updates.snapshot()["action"] in ("install", "unpack")):
+                raise ValueError("请等待模型库或程序更新任务完成")
+            if (self._attached_controller is not None or self._proc is not None and self._proc.poll() is None
+                    or live_task_running(self.debug_dir)):
+                raise ValueError("请先停止实机任务")
+            self._release_shadow_models()
+            self._model_job = {"busy": True, "message": f"正在{operation}…", "failed": False}
+        failed = True
+        try:
+            yield
+            failed = False
+        finally:
+            message = operation + ("失败" if failed else "完成")
+            with self._lock:
+                self._model_job = {"busy": False, "message": message, "failed": failed}
+
+    def import_solo20_files(self, source: Path) -> list[dict]:
+        with self._model_file_job("导入 Solo20 模型"):
+            return import_solo20_assets(source, self.root_dir)
+
     def start_model_job(self, payload: dict[str, Any], *, upload=None) -> tuple[bool, str]:
         action = payload.get("action")
         key, version = payload.get("id", ""), payload.get("version", "")
@@ -2443,14 +2489,8 @@ class StrongholdWebController:
                                      or (self._proc is not None and self._proc.poll() is None)
                                      or live_task_running(self.debug_dir)):
                 return False, "请先停止实机任务"
-            if action in ("install", "use", "import", "community_install") and self._shadow_controller is not None:
-                # Manual recalculation caches sessions by path, not weight version.
-                # Release idle native executables before renaming their directories.
-                for brain in self._shadow_controller._brains.values():
-                    if getattr(brain, "is_alphaark", False):
-                        brain.runner.close()
-                self._shadow_controller._brains.clear()
-                self._shadow_controller._active_brain = None
+            if action in ("install", "use", "import", "community_install"):
+                self._release_shadow_models()
             self._model_job = {"busy": True, "message": "正在处理模型库请求…", "failed": False}
 
         def progress(message):
@@ -3257,7 +3297,10 @@ class StrongholdWebController:
                         return False, "Solo20 的摆位需要安装 AlphaArk 原版。"
                     if not req_bond or req_bond not in s20["installed_bonds"]:
                         return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
-            target_bond = normalize_bond_key(payload.get("target_bond"))
+            target_bond = (
+                normalize_bond_key(payload.get("target_bond"))
+                if brain == "onnx" and play_mode != PLAY_MODE_COOP and model_sel != AUTO_ROUTE_ID else ""
+            )
             route_fallback_model = str(payload.get("route_fallback_model") or "").strip()
             if model_sel == AUTO_ROUTE_ID:
                 if not self._community_native_status(SIRACUSA_V23_ID).get("available"):
@@ -3580,6 +3623,8 @@ class StrongholdWebController:
                     self.append_log("warn", f"实机收尾清理失败：{exc}")
                 finally:
                     if self._proc is proc:
+                        if self._mcp_bridge and self._current_cfg.get("brain") == "mcp":
+                            self._mcp_bridge.end()
                         self._proc = None
                         self._log_reader = None
                         self._status = "idle"
@@ -6056,14 +6101,14 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                                     raise ValueError("文件传输不完整")
                                 out.write(chunk)
                                 left -= len(chunk)
-                        imported = import_solo20_assets(file, ctrl.root_dir)
+                        imported = ctrl.import_solo20_files(file)
                 else:
                     # Keep the existing local path API for native callers and directories.
                     body, err = self._read_json_strict()
                     raw = str((body or {}).get("path") or "").strip().strip('"')
                     if err or not raw:
                         raise ValueError(err or "请输入 ArkHarness 便携包或 Solo20 文件的本地路径")
-                    imported = import_solo20_assets(Path(raw), ctrl.root_dir)
+                    imported = ctrl.import_solo20_files(Path(raw))
                 ctrl.append_log("ok", f"已导入 {len(imported)} 份 Solo20 权重")
                 self._send_json({"ok": True, "imported": imported, "solo20": solo20_summary(ctrl.root_dir)})
             except (ValueError, OSError) as exc:

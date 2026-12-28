@@ -191,6 +191,8 @@ class NoTargetSkillTracker:
     skipped_round: Any = None
     command_discount: int = 0
     command_swapped: bool = False
+    last_packet_left: int | None = None
+    last_observation: tuple | None = None
 
     def reset(self) -> None:
         self.round_token = None
@@ -201,18 +203,25 @@ class NoTargetSkillTracker:
         self.skipped_round = None
         self.command_discount = 0
         self.command_swapped = False
+        self.last_packet_left = None
+        self.last_observation = None
 
     def sync_round(self, round_token: Any) -> None:
         if self.round_token != round_token:
             self.round_token = round_token
             self.round_uses = 0
             self.round_attempts = 0
+            self.last_packet_left = None
+            self.last_observation = None
             if self.skipped_round != round_token:
                 self.skipped_round = None
 
-    def record_attempt(self, round_token: Any) -> None:
+    def record_attempt(self, round_token: Any, *, packet_left: int | None = None,
+                       observation: tuple | None = None) -> None:
         self.sync_round(round_token)
         self.round_attempts += 1
+        self.last_packet_left = packet_left
+        self.last_observation = observation
 
     def record_success(self, round_token: Any, round_num: int | None) -> None:
         self.sync_round(round_token)
@@ -312,6 +321,8 @@ def evaluate_no_target_command(
     label = str(spec.get("name") or label)
 
     # 点击后的旧包可能仍显示有次数。包和本地冷却均允许时才可再点。
+    if tracker.last_packet_left is not None and (packet_left is None or packet_left >= tracker.last_packet_left):
+        return NoTargetSkillDecision(False, bid, label, 0, "等待主动指令剩余次数更新")
     if packet_left is not None and packet_left <= 0:
         return NoTargetSkillDecision(False, bid, label, 0, "抓包显示本回合剩余次数为 0")
     avail_type = str(spec.get("availType") or "ROUND_RESET")
@@ -344,15 +355,21 @@ def evaluate_no_target_command(
     for slot_val in cards.values():
         if slot_val is None:
             continue
-        known_slots += 1
-        if getattr(slot_val, "sold", False):
+        # Live ShopSlotReading uses bought. Older replay rows use sold.
+        if getattr(slot_val, "uncertain", False):
+            continue
+        if getattr(slot_val, "bought", False) or getattr(slot_val, "sold", False):
+            known_slots += 1
             continue
         kind = str(getattr(slot_val, "kind", "") or "").strip().lower()
         name = str(getattr(slot_val, "name", "") or "").strip()
-        if kind == "equipment" or kind == "item":
+        if kind in ("equipment", "item"):
             unbought_items += 1
-        elif name:
+        elif kind in ("operator", "") and name:
             unbought_ops += 1
+        else:
+            continue
+        known_slots += 1
 
     # 4) 赠卡类指挥官的整备区空位硬保护
     expected_grants = 0

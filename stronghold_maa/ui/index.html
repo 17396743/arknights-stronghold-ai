@@ -951,6 +951,7 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">
           <button type="button" id="btnAnalyzeSlim" class="btn btn-xs" onclick="analyzeWorkbenchSlim()">体检磁盘占用</button>
           <button type="button" id="btnDedupModels" class="btn btn-xs btn-primary" onclick="runModelHardlinkDedup()">硬链接去重模型</button>
+          <button type="button" id="btnRestoreModels" class="btn btn-xs" onclick="runModelLinkAction('restore')">还原独立副本</button>
           <button type="button" id="btnCleanQtDebug" class="btn btn-xs" onclick="runCleanQtDebug()">清理 Qt 调试包</button>
           <span id="slimActionStatus" class="field-hint" role="status" aria-live="polite"></span>
         </div>

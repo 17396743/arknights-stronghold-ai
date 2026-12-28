@@ -184,7 +184,8 @@ def test_coop_extra_enemy_keeps_known_base_counts_and_separates_cache(tmp_path: 
     assert predict(rows[:3]).wave_match == "enemy_counts"
     # 追加与基础波次同名也要分别计算，不能误减去整种敌人。
     same_id = predict([*rows[:3], dict(rows[0], count=1, extra=True)])
-    assert same_id.wave_match == "base_counts" and same_id.expected_leaks == 8
+    assert same_id.wave_match == "base_counts" and same_id.expected_leaks == base.expected_leaks + 1
+    assert same_id is not est
 
 
 def test_predict_battle_matches_real_wave_by_enemy_counts_and_falls_back(tmp_path: Path) -> None:

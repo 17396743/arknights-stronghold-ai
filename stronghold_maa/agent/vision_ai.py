@@ -344,6 +344,9 @@ class FieldFrameFuser:
         self.clock = clock
         self._buffers: dict[str, list[tuple[float, dict[tuple[int, int], dict[str, Any]]]]] = {}
 
+    def reset(self) -> None:
+        self._buffers.clear()
+
     @staticmethod
     def _occ_score(row: dict[str, Any]) -> float:
         pe = float(row.get("p_empty", 1.0))
@@ -794,6 +797,12 @@ class VisionAiEngine:
             "field_ai_calls": 0,
             "equip_ai_calls": 0,
         }
+
+    def reset_match(self) -> None:
+        """Drop previous game observations without loading or unloading an ONNX session."""
+        with self._lock:
+            if self._field is not None:
+                self._field.fuser.reset()
 
     def _lookup(self) -> dict[str, tuple[str, str]]:
         if self._label_lookup is None:

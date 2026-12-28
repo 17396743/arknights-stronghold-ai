@@ -951,7 +951,7 @@ function onModelChange() {
 }
 
 function onTargetBondChange() {
-  syncOpeningRouteUI({ keepBond: true });
+  syncOpeningRouteUI();
   renderSelectedModelInfo();
   setTimeout(saveLaunchChoices, 0);
 }
@@ -960,7 +960,7 @@ function onRouteFallbackChange() {
   setTimeout(saveLaunchChoices, 0);
 }
 
-function syncOpeningRouteUI(opts = {}) {
+function syncOpeningRouteUI() {
   const row = byId("openingRouteRow");
   const fieldBond = byId("fieldTargetBond");
   const selBond = byId("selTargetBond");
@@ -988,8 +988,8 @@ function syncOpeningRouteUI(opts = {}) {
     const candidates = (availableModels || []).filter(m =>
       m && m.id && m.route_fallback === true
     );
+    selFb.innerHTML = "";
     if (candidates.length) {
-      selFb.innerHTML = "";
       candidates.forEach(m => {
         const opt = document.createElement("option");
         opt.value = m.id;
@@ -998,12 +998,16 @@ function syncOpeningRouteUI(opts = {}) {
       });
       if (prevFb && candidates.some(m => m.id === prevFb)) selFb.value = prevFb;
       else if (candidates.some(m => m.id === "metav3_split_d2")) selFb.value = "metav3_split_d2";
-      syncCustomSelect(selFb);
     }
+    syncCustomSelect(selFb);
   }
 
   if (selBond) {
-    const prev = opts.keepBond ? selBond.value : (selBond.value || "");
+    // A forced bond is local to that model. Switching back to a general
+    // engine must never silently keep V23 or Solo20's previous target.
+    const scope = (isAuto || isSolo20 || isSiracusa) ? modelId : "general";
+    const prev = selBond.dataset.routeScope === scope ? selBond.value : "";
+    selBond.dataset.routeScope = scope;
     selBond.innerHTML = "";
     if (isSolo20) {
       const installed = (solo20Meta.bonds || []).filter(b => b.installed);
@@ -1106,7 +1110,7 @@ function onBrainChange() {
     mcpCard.hidden = !isMcp;
     if (isMcp && typeof refreshMcpStatus === "function") refreshMcpStatus();
   }
-  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
   renderSelectedModelInfo();
 }
 
@@ -1355,7 +1359,8 @@ function selectedBrainConfig() {
     };
   }
   const modelPath = byId("selModel").value;
-  const targetBond = brainZone === "solo" ? String(byId("selTargetBond")?.value || "").trim() : "";
+  const targetBond = brainZone === "solo" && modelPath !== AUTO_ROUTE_ID
+    ? String(byId("selTargetBond")?.value || "").trim() : "";
   const routeFallbackModel = (brainZone === "solo" && modelPath === AUTO_ROUTE_ID)
     ? String(byId("selRouteFallbackModel")?.value || "").trim() : "";
   const explicit = String(byId("selStrategy")?.value || "").trim();

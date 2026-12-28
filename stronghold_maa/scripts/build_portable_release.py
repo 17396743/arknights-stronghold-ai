@@ -915,8 +915,10 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         'if errorlevel 1 pause\r\n'
     )
     (stage_root / "启动桌面端控制台.bat").write_bytes(bat_desktop.encode("utf-8"))
-    for label, flag in (("花屏兼容", "--software-gpu"), ("硬件加速", "--hardware-gpu")):
+    for label, flag in (("花屏兼容", "--software-gpu"), ("硬件加速", "--hardware-gpu"), ("轻量极速版", "--light")):
         launch = bat_desktop.replace('desktop_app.py" %*', f'desktop_app.py" {flag} %*')
+        if flag == "--light":
+            launch = launch.replace("内嵌窗口，无需外部浏览器", "使用系统 Edge 或浏览器")
         (stage_root / f"启动桌面端控制台({label}).bat").write_bytes(launch.encode("utf-8"))
 
     bat_overlay = (

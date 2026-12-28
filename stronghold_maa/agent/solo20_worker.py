@@ -39,10 +39,17 @@ class Solo20Engine:
         self.policy = Solo20PolicyRuntime(solo20_dir(root) / SOLO20_SPECS[bond].filename, bond_id=bond)
         self.bonds = {r["name"]: key for key, r in json.loads((data / "bonds.json").read_bytes()).items()}
         self.labels = {}
+        # ArkHarness command_targets checks the event on the current piece,
+        # including the golden variant. A star level alone is not eligibility.
+        garrisons = json.loads((data / "garrisons.json").read_bytes())
+        self.gain_targets = set()
         for kind, name in (("chess", "chess.json"), ("item", "items.json")):
             for key, row in json.loads((data / name).read_bytes()).items():
                 if not row.get("isDiy"):
                     self.labels[kind, row["name"], bool(row["isGolden"])] = key
+                    if kind == "chess" and any(garrisons.get(gid, {}).get("eventType") == "SERVER_GAIN"
+                                               for gid in row.get("garrisonIds") or ()):
+                        self.gain_targets.add(key)
         self.picks = {}
         pool = {r["name"]: r for r in json.loads((source / "data/pool/diy_pool.json").read_bytes())["pool"]}
         for slot, name in enumerate(self.policy.spec.squad_picks, start=1):
@@ -126,9 +133,13 @@ class Solo20Engine:
             frozen=bool(q.get("froze")), fielded=q.get("fielded", []), benched=q.get("benched", []),
         )
         if phase == "econ" and q.get("strategy_skill_ready") and q["band"] == "band_gain":
-            targets = tuple(row["uid"] for row in q["bench"] + q["board"] if not row.get("elite"))
+            own = view["self"]
+            targets = tuple(row["uid"] for row in own["board"] + own["hand"]
+                            if row and row["id"] in self.gain_targets)
             if targets:
-                inputs, actions = append_active_command_candidates(inputs, actions, target_uids=targets)
+                inputs, actions = append_active_command_candidates(
+                    inputs, actions, target_uids=targets, effect_id="aceffect_band_97",
+                )
         if not actions:
             raise ValueError(f"Solo20 {phase} 没有可执行候选")
         prediction = self.policy.rank_inputs(inputs)

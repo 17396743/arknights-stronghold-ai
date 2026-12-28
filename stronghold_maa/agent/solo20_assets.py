@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import hashlib
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -65,15 +66,36 @@ FILES = {
 }
 
 
+def _verified_tree(base: Path) -> bool:
+    # Core's package directory is added to sys.path in the isolated worker.
+    # Include parent directories in the check and reject unlisted modules,
+    # bytecode and links before importing anything from the bundle.
+    expected_dirs = {parent for filename in FILES for parent in Path(filename).parents}
+    pending = [base]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return False
+        rel = path.relative_to(base)
+        if stat.S_ISDIR(info.st_mode):
+            if rel not in expected_dirs:
+                return False
+            pending.extend(path.iterdir())
+        elif not stat.S_ISREG(info.st_mode) or rel.as_posix() not in FILES:
+            return False
+    return all(_file_sha256(base / name) == digest for name, digest in FILES.items())
+
+
 def runtime_ready(root: Path, *, verify: bool = False) -> bool:
     base = solo20_dir(root) / RUNTIME_DIR
-    if not base.is_dir():
+    try:
+        if verify:
+            return _verified_tree(base)
+        return base.is_dir() and all((base / name).is_file() for name in FILES)
+    except OSError:
         return False
-    for name, digest in FILES.items():
-        file = base / name
-        if not file.is_file() or (verify and _file_sha256(file) != digest):
-            return False
-    return True
 
 
 def _install_bundle(src: Path, stage: Path, stack: ExitStack) -> list[dict]:

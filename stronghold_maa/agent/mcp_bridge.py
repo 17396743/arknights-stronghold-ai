@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import threading
@@ -25,6 +26,19 @@ from .guide_rag import LocalGuideIndex
 
 
 DEFAULT_DECISION_TIMEOUT_SEC = 180.0
+
+
+def read_session_url(path: Path) -> str:
+    """Only contact the loopback endpoint format written by this bridge."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    url = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(url, str):
+        return ""
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/mcp/[A-Za-z0-9_-]{32}", url)
+    return url if match and int(match[1]) <= 65535 else ""
 
 
 def build_decision_brief(state: dict[str, Any], legal_actions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -149,7 +163,10 @@ class McpDecisionBridge:
         """懒启动本地 127.0.0.1 HTTP 桥接并写入 session 文件，返回完整私密基础 URL。"""
         with self._cond:
             if self._server is not None and not self._closed:
-                # A running child may own the shared file while the UI copies its prompt.
+                # Reclaim the file after a child exited, but never overwrite its
+                # live session merely because the user copied the prompt.
+                if not self.session_file.exists():
+                    self._write_session_file()
                 return f"{self._base_url}{self._prefix}"
             self._closed = False
             bridge = self
@@ -250,10 +267,8 @@ class McpDecisionBridge:
             except Exception:
                 pass
         try:
-            if self.session_file.is_file():
-                doc = json.loads(self.session_file.read_text(encoding="utf-8"))
-                if doc.get("url") == f"{self._base_url}{self._prefix}":
-                    self.session_file.unlink()
+            if read_session_url(self.session_file) == f"{self._base_url}{self._prefix}":
+                self.session_file.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -333,8 +348,9 @@ class McpDecisionBridge:
                 self._cond.wait(timeout=min(left, 1.0))
 
     def _handle_rpc(self, action_path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        with self._cond:
-            self._last_contact = time.monotonic()
+        if action_path in ("/next_decision", "/submit_action", "/evaluate_lineup", "/tool"):
+            with self._cond:
+                self._last_contact = time.monotonic()
 
         if action_path == "/next_decision":
             wait = max(0, min(20, int(body.get("wait") or 0)))
@@ -345,6 +361,10 @@ class McpDecisionBridge:
                 while True:
                     if getattr(self, "_handoff_gen", 0) != start_handoff:
                         return HTTPStatus.OK, {"status": "waiting"}
+                    if self._running and self._pending is None:
+                        current = read_session_url(self.session_file)
+                        if current and current != f"{self._base_url}{self._prefix}":
+                            return HTTPStatus.OK, {"status": "waiting", "handoff": True}
                     if self._pending is not None and self._pending["decisionId"] != after:
                         rem = max(0.0, self._pending["deadline"] - time.monotonic())
                         bonds = [b.get("name") for b in (self._pending["brief"].get("bonds") or ()) if isinstance(b, dict) and b.get("name")]
@@ -399,6 +419,10 @@ class McpDecisionBridge:
                 return HTTPStatus.OK, {"ok": True, "supported": False, "message": "当前阶段（如开局或首领战）暂不提供单波快速推演"}
             try:
                 res = ev_fn(plans)
+                with self._cond:
+                    if (self._pending is None or self._pending["decisionId"] != dec_id
+                            or self._answer is not None):
+                        return HTTPStatus.CONFLICT, {"ok": False, "error": "推演期间决策已失效"}
                 return HTTPStatus.OK, {"ok": True, "supported": True, **res}
             except Exception as exc:
                 return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"阵容推演失败：{exc}"}
