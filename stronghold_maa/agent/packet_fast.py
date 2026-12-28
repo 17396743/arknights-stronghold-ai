@@ -2244,6 +2244,12 @@ class PacketFastController:
                         "label": choice.label,
                         "slot": choice.slot,
                     }
+                elif getattr(self.brain, "brain_mode", "") == "mcp":
+                    blocked = self.owner._unavailable_buys(self.brain, st)
+                    if not self._read_manual_control_safe().get("auto_equip", True):
+                        blocked.update((ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP))
+                    self._mcp_packet_action(st, blocked, stop_event)
+                    preview_decision = dict(self.brain.last_decision)
                 elif hasattr(self.brain, "predict_live_action"):
                     act, val = self.brain.predict_live_action(set())
                     preview_decision = {
@@ -7702,6 +7708,14 @@ class BackgroundPacketBridge:
         if (turn != (st.match_epoch, st.round_num) or not st.round_num or st.is_ready
                 or st.is_battle or not (st.is_rest_phase or st.in_promo_pick)):
             return {**result, "paused": False, "degraded_reason": "phase_changed"}
+        if getattr(self.pf.brain, "brain_mode", "") == "mcp":
+            # A missed response is not an instruction to end the turn.
+            # Never fall through to the automatic ready/replay recovery path.
+            paused = self.owner is not None and self.owner._pause_control(manual=True)
+            if self.on_status is not None:
+                self.on_status(f"[MCP] R{st.round_num} {reason}，停止输入并等待人工确认")
+            return {**result, "ok": False, "paused": bool(paused), "degraded": True,
+                    "degraded_reason": reason, "round": turn[1], "ready_clicked": False}
         if self._recovery_turn != turn:
             self._recovery_kind = str(result.get("failed_kind") or "")
             self._claimed_sale_offer = False

@@ -62,19 +62,28 @@ def build_decision_brief(state: dict[str, Any], legal_actions: list[dict[str, An
             held_counts[str(p["name"])] += 1
     shop_by_name: dict[str, list[dict[str, Any]]] = {}
     for card in shop:
-        if isinstance(card, dict) and card.get("name") and not card.get("sold") and card.get("kind") != "equipment":
+        if (isinstance(card, dict) and card.get("name") and not card.get("sold")
+                and not card.get("uncertain") and card.get("kind") != "equipment"):
             shop_by_name.setdefault(str(card["name"]), []).append(card)
     merges: list[str] = []
-    hand_free = max(0, 10 - len(bench))
+    occupied = max(len(bench), int(state.get("occupied_bench") or 0))
+    hand_free = 0 if state.get("hand_full") else max(0, 10 - occupied)
+    two_merge = set(state.get("two_merge") or ())
     for nm, offers in shop_by_name.items():
         have = held_counts.get(nm, 0)
-        need = 3 - have
+        required = 2 if nm in two_merge else 3
+        need = required - have
         if 1 <= need <= len(offers):
-            picks = sorted(offers, key=lambda x: int(x.get("price") or 0))[:need]
-            cost = sum(int(x.get("price") or 0) for x in picks)
-            can_buy = (funds is not None and funds >= cost and hand_free >= need)
-            tag = f"★可合精锐（买完余 {funds - cost} 金）" if can_buy else f"需 {cost} 金 / {need} 空位"
-            merges.append(f"{nm}（持有 {have}/3，店补 {need} 张，{tag}）")
+            prices = sorted(c["price"] for c in offers if type(c.get("price")) is int and c["price"] >= 0)
+            if len(prices) < need:
+                tag = "价格待核实"
+            else:
+                cost = sum(prices[:need])
+                # The final purchase merges immediately, even at a full bench.
+                free_needed = need - 1
+                can_buy = funds is not None and funds >= cost and hand_free >= free_needed
+                tag = f"★可合精锐（买完余 {funds - cost} 金）" if can_buy else f"需 {cost} 金 / {free_needed} 空位"
+            merges.append(f"{nm}（持有 {have}/{required}，店补 {need} 张，{tag}）")
 
     return {
         "round": rnd,

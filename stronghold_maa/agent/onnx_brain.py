@@ -2417,6 +2417,8 @@ class OnnxStrongholdBrain:
 
     def predict_action(self, *, blocked=()) -> tuple[int, float]:
         """Record the actual decision. Only assisted mode may run the teacher."""
+        if self.brain_mode == "mcp":
+            raise DecisionUnavailable("MCP 接管需从当前休整画面请求外部决策，无法用本地规则重算。")
         if self.model_only:
             excluded = set(blocked)
             if self.upgrade_blocked_round == self.env.round_num:

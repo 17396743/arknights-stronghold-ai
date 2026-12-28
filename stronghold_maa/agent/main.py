@@ -2615,6 +2615,8 @@ class StrongholdAgentController:
         step_mask: set[int],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """构造发给外部大模型 MCP 桥接的精简局面与合法动作列表。"""
+        from env import TWO_MERGE_ELITE_OPS
+
         env = brain.env
         board_rows = [
             {
@@ -2637,8 +2639,9 @@ class StrongholdAgentController:
                 "slot": int(s),
                 "name": str(getattr(card, "name", "") or ""),
                 "kind": str(getattr(card, "kind", "") or "operator"),
-                "price": getattr(card, "price", None),
+                "price": 0 if getattr(st, "in_promo_pick", False) else getattr(card, "price", None),
                 "sold": bool(getattr(card, "bought", False)),
+                "uncertain": bool(getattr(card, "uncertain", False) or s in (getattr(st, "uncertain_shop_slots", ()) or ())),
             })
         cov_counts = env._covenant_counts()
         bonds_rows = [
@@ -2655,6 +2658,9 @@ class StrongholdAgentController:
             "banned_core": sorted(self.match_banned_core) if self.match_banned_core else [],
             "board": board_rows,
             "bench": bench_rows,
+            "hand_full": bool(getattr(st, "hand_full", False)),
+            "occupied_bench": len(set(self._last_detected_bench_occ) | {row["slot"] for row in bench_rows}),
+            "two_merge": sorted(TWO_MERGE_ELITE_OPS),
             "bag": [
                 {"slot": i, "name": str(getattr(getattr(eq, "spec", eq), "name", eq)),
                  "elite": bool(getattr(eq, "elite", False))}
@@ -2664,11 +2670,15 @@ class StrongholdAgentController:
             "bonds": bonds_rows,
         }
         end_actions = (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE)
+        blocked = set(step_mask)
+        for card in shop_rows:
+            if card["uncertain"] or card["sold"] or not card["name"]:
+                blocked.add(ACT_BUY_START + card["slot"])
         legal_actions = [
             {"id": idx, "act": idx, "name": str(brain.action_name(idx)),
              "endsTurn": idx in end_actions}
             for idx, allowed in enumerate(env.action_mask())
-            if allowed and idx not in step_mask
+            if allowed and idx not in blocked
             and not (idx in end_actions and getattr(st, "in_promo_pick", False))
         ]
         if not legal_actions:
@@ -2743,6 +2753,36 @@ class StrongholdAgentController:
 
         return _eval
 
+    def _recheck_mcp_screen(self, context, frame, before, scale, action) -> None:
+        """A response can arrive minutes after the observation. Recheck before touching the game."""
+        self._check_auto_input()
+        if frame is None or not getattr(frame, "size", 0) or self._watching_teammate(frame):
+            raise RuntimeError("无法复核本人画面，取消旧 MCP 决策")
+        now = self.read_live_state(context, frame, read_shop=True, k=scale)
+        token = self._state_round_token(before)
+        if (token is None or self._state_round_token(now) != token or not now.is_rest_phase
+                or now.is_ready or now.is_battle or now.promo_picked or now.upgrade_pending
+                or now.shop_layout_conflict or self.vision.is_sell_overlay_visible(context, frame)):
+            raise RuntimeError("休整状态已变化，取消旧 MCP 决策")
+        fields = ("money", "level", "shop_expanded", "in_promo_pick", "hand_full", "remaining_deploy",
+                  "upgrade_cost", "refresh_cost", "free_refreshes", "frozen")
+
+        def offers(state):
+            return {slot: (card.kind, card.name, card.price) for slot, card in state.shop_cards.items()
+                    if not card.bought}
+
+        if any(getattr(now, key) != getattr(before, key) for key in fields) or offers(now) != offers(before):
+            raise RuntimeError("余额、商店或部署状态已变化，取消旧 MCP 决策")
+        if ACT_BUY_START <= action < ACT_BUY_START + 6:
+            slot = action - ACT_BUY_START
+            card = now.shop_cards.get(slot)
+            if not card or card.bought or card.uncertain or slot in now.uncertain_shop_slots:
+                raise RuntimeError("选定卡位无法核实，取消旧 MCP 决策")
+        self._check_auto_input()
+        control = self.read_manual_control()
+        if control["pending_commands"] or (action in (ACT_EQUIP_DPS, ACT_EQUIP_TANK) and not control["auto_equip"]):
+            raise _AutoInputStopped("操作设置已变化，取消旧 MCP 决策")
+
     def _choose_action_via_mcp(
         self,
         brain: Any,
@@ -2770,12 +2810,15 @@ class StrongholdAgentController:
         )
         check_active()
         if isinstance(ans, dict):
-            if ans.get("name") == "ready":
-                for end in (ACT_END_TURTLE, ACT_END_BALANCED, ACT_END_FRONTPUSH):
-                    if any(row["act"] == end for row in legal_actions):
-                        return end, 0.0
             act = ans.get("act", ans.get("id"))
+            if ans.get("name") == "ready":
+                act = next((end for end in (ACT_END_TURTLE, ACT_END_BALANCED, ACT_END_FRONTPUSH)
+                            if any(row["act"] == end for row in legal_actions)), None)
             if type(act) is int and any(row["act"] == act for row in legal_actions):
+                brain.last_decision = {
+                    "engine": "mcp", "decision_mode": "mcp", "round": state_dict["round"],
+                    "action": act, "label": brain.action_name(act), "reason": "外部 MCP 决策",
+                }
                 return act, 0.0
         raise RuntimeError("外部决策已失效，保留当前局面")
 
@@ -14800,6 +14843,22 @@ class StrongholdAgentController:
         if self._skip_shop_requested or not (st.shop_expanded or st.in_promo_pick) or st.money is None:
             max_steps = 0
             reason = "本回合停买或商店、资金不可见"
+        if getattr(sim, "brain_mode", "") == "mcp":
+            # Only this frame is real. Never offer a second turn on a simulated shop.
+            if max_steps > 0:
+                blocked.update(self._unavailable_buys(sim, st))
+                act, _ = self._choose_action_via_mcp(sim, st, blocked)
+                actions.append(sim.action_name(act))
+                reason = "仅预览当前画面的外部决策"
+            preview = {
+                "actions": actions, "money": int(env.money), "purchased_slots": [],
+                "planned": [], "reason": reason, "input_count": 0, "decision": sim.last_decision,
+            }
+            self._save_ai_memory_snapshot(phase="演练预览", ui_scale=ui_scale, preview=preview)
+            return {
+                "engine": brain.active_engine_name, "posture": posture,
+                "actions": actions, "gestures": 0, "preview": preview,
+            }
         for step in range(min(6, max_steps)):
             if getattr(sim, "uses_model_items", lambda: False)() is True:
                 item_enabled, item_units, item_blocked_slots = self._prepare_live_item_head_context(
@@ -17272,7 +17331,11 @@ class StrongholdAgentController:
                     step_mask.update(equip_actions)
             predict_at = time.perf_counter()
             if brain_mode == "mcp":
+                step_mask.update(self._unavailable_buys(brain, st))
                 act, val = self._choose_action_via_mcp(brain, st, step_mask)
+                if not dry_run:
+                    image = _capture_frame()
+                    self._recheck_mcp_screen(context, image, st, ui_scale, act)
             elif getattr(brain, "uses_model_items", lambda: False)() is True:
                 item_enabled, item_units, item_blocked_slots = self._prepare_live_item_head_context(
                     brain,

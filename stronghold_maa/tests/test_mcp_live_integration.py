@@ -174,3 +174,126 @@ def test_mcp_projections_stop_at_current_round_and_use_the_proposed_roster(tmp_p
     assert all("error" in row and "avgLeaks" not in row for row in result["plans"][1:])
     assert "error" in eval_plans([[ACT_REFRESH]])["plans"][0]
     assert (brain.env.round_num, brain.env.money, brain.env.board, brain.env.bench) == before
+
+
+def test_ocr_mcp_rechecks_the_current_shop_before_automation(tmp_path, monkeypatch):
+    from copy import deepcopy
+    import numpy as np
+    from agent.vision import LiveScreenState, ShopSlotReading
+
+    core = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    before = LiveScreenState(width=1280, height=720, is_rest_phase=True, round_num=3,
+                             money=5, level=2, shop_expanded=True,
+                             shop_cards={0: ShopSlotReading(0, "星极", "operator", price=2)})
+    frame = np.full((720, 1280, 3), 120, np.uint8)
+    monkeypatch.setattr(core.vision, "is_sell_overlay_visible", lambda *args: False)
+    reader = Mock(return_value=deepcopy(before))
+    monkeypatch.setattr(core, "read_live_state", reader)
+
+    def recheck():
+        core._recheck_mcp_screen(None, frame, before, 1.0, 0)
+
+    recheck()
+    for key, value in (("round_num", 4), ("is_ready", True), ("is_battle", True), ("level", 3),
+                       ("in_promo_pick", True), ("shop_expanded", False), ("hand_full", True),
+                       ("money", 4), ("uncertain_shop_slots", [0]), ("shop_layout_conflict", "待核实")):
+        reader.return_value = deepcopy(before)
+        setattr(reader.return_value, key, value)
+        with pytest.raises(RuntimeError, match="取消旧 MCP"):
+            recheck()
+    for key, value in (("name", "慕斯"), ("price", 1), ("bought", True), ("uncertain", True)):
+        reader.return_value = deepcopy(before)
+        setattr(reader.return_value.shop_cards[0], key, value)
+        with pytest.raises(RuntimeError, match="取消旧 MCP"):
+            recheck()
+    monkeypatch.setattr(core, "_watching_teammate", lambda image=None: image is frame)
+    with pytest.raises(RuntimeError, match="本人画面"):
+        recheck()
+
+
+def test_mcp_brief_uses_confirmed_offers_and_the_real_merge_rule(tmp_path):
+    from agent.mcp_bridge import build_decision_brief
+    from agent.vision import LiveScreenState, ShopSlotReading
+
+    core = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    core.live_bench_slots = [(0, "星极")]
+    core._last_detected_bench_occ = list(range(10))
+    brain = core._get_brain("mcp", "mcp:agent")
+    st = LiveScreenState(1280, 720, is_rest_phase=True, round_num=2, money=5, level=3,
+                         shop_cards={0: ShopSlotReading(0, "星极", "operator", price=None)})
+
+    def detail():
+        state, legal = core._build_mcp_decision_payload(brain, st, set())
+        return build_decision_brief(state, legal)
+
+    brief = detail()
+    assert brief["handFree"] == 0 and "价格待核实" in brief["mergeOpportunities"][0]
+    st.shop_cards[0].price = 2
+    assert "持有 1/2" in detail()["mergeOpportunities"][0] and "买完余 3 金" in detail()["mergeOpportunities"][0]
+    st.shop_cards[0].uncertain = True
+    assert not detail()["mergeOpportunities"]
+
+
+@pytest.mark.parametrize("reason,count", [("observe_aborted", 3), ("ack_timeout", 1)])
+def test_native_mcp_never_auto_submits_after_interrupted_decisions(tmp_path, monkeypatch, reason, count):
+    from agent.packet_fast import BackgroundPacketBridge
+    from test_packet_fast import _ScriptedPacketSource
+
+    core = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    source = _ScriptedPacketSource([])
+    source.source_kind = "fixture_live"
+    bridge = BackgroundPacketBridge(source, owner=core, brain=NS(brain_mode="mcp"))
+    bridge.pf.state.is_rest_phase = True
+    bridge.pf.state.round_num = 3
+    monkeypatch.setattr(bridge.pf, "_force_continue_enabled", lambda: True)
+    result = dict(actions=[], ready_clicked=False, degraded=True, degraded_reason=reason,
+                  observe_aborted=reason == "observe_aborted")
+    monkeypatch.setattr(bridge.pf, "execute_rest_turn_packet_fast", Mock(return_value=result))
+    actor = Mock(dry_run=False)
+    for _ in range(count):
+        result = bridge.execute_rest_turn(None, {"mode": "auto"}, actor=actor, ocr_context=object())
+    assert result["paused"] and core.read_manual_control()["paused"]
+    assert not result["ready_clicked"] and not result.get("recover_turn")
+    assert bridge._recovery_turn is None and not actor.method_calls
+
+
+@pytest.mark.parametrize("mode", ["ocr", "packet"])
+def test_mcp_dry_run_requests_one_external_decision_without_input(tmp_path, monkeypatch, mode):
+    from agent.onnx_brain import DecisionUnavailable
+    from test_alphaark_live import scene
+    from test_briefing_live_integration import Controller
+    from test_packet_fast import _make_controller, _sample_events_jsonl, create_packet_source
+
+    core = _make_controller(tmp_path)
+    core.configure_runtime_lock(brain_mode="mcp", model_path="mcp:agent")
+    brain = core._get_brain("mcp", "mcp:agent")
+    with pytest.raises(DecisionUnavailable, match="外部决策"):
+        brain.predict_action()
+    monkeypatch.setattr(type(brain), "predict_live_action", Mock(side_effect=AssertionError("local policy")))
+
+    def choose(state, legal, *, check_active, **kwargs):
+        check_active()
+        return next(row for row in legal if row["endsTurn"])
+
+    bridge = NS(request_decision=Mock(side_effect=choose))
+    monkeypatch.setattr(core, "_get_mcp_bridge", lambda: bridge)
+    ctrl = Controller()
+    if mode == "ocr":
+        st = scene(core, brain)
+        core.vision.read_state = Mock(return_value=st)
+        core.vision.detect_occupied_bench_slots = Mock(return_value=[9])
+        core.vision.has_detail_panel = Mock(return_value=False)
+        result = core.execute_rest_turn(None, ctrl, dict(brain="mcp", model_path="mcp:agent", map_id="m10",
+                                                        dry_run=True, auto_ready=False, mode="dry", play_mode="solo"))
+        assert result["gestures"] == result["preview"]["input_count"] == 0
+        assert result["preview"]["money"] == st.money
+        decision = result["preview"]["decision"]
+    else:
+        source = create_packet_source(f"replay://{_sample_events_jsonl(tmp_path)}")
+        result = PacketFastController(source, owner=core, brain=brain).run_check_or_dry(dry_run=True)
+        assert result["ok"] and result["money"] == 12
+        decision = result["preview_decision"]
+    assert decision.get("engine") == "mcp", decision
+    assert decision["label"] == brain.action_name(decision["action"])
+    assert not ctrl.clicks
+    bridge.request_decision.assert_called_once()
