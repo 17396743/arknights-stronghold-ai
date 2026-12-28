@@ -841,6 +841,16 @@ class StrongholdVision:
         self._op_level_conflicts: set[str] = set()
         self._load_operator_level_rules(data_dir, alphaark_data_dir)
         self._cov_digit_templates: list[tuple[int, np.ndarray]] | None = None
+        self.vision_ai_enabled: bool = True
+        self._vision_ai: Any = None
+
+    @property
+    def vision_ai(self) -> Any:
+        if self._vision_ai is None:
+            from .vision_ai import VisionAiEngine
+
+            self._vision_ai = VisionAiEngine(Path(__file__).resolve().parents[1])
+        return self._vision_ai
 
     @staticmethod
     def _strip_op_quotes(name: str) -> str:
@@ -5432,6 +5442,12 @@ class StrongholdVision:
             return 0
         if crop.size and crop.shape[1] >= 30 and classic_shop.dim_zero_balance(crop):
             return 0
+        if self.vision_ai_enabled and self._custom_ocr_fn is None and self.vision_ai.digits_ocr_ready:
+            ai_val, ai_conf = self.vision_ai.recognize_digits(
+                crop, min_val=0, max_val=99, color_filter="gold_or_light",
+            )
+            if ai_val is not None and ai_conf >= 0.90:
+                return int(ai_val)
         money_boxes = self._run_ocr(context, img, rect)
         if classic_k and not any(re.fullmatch(r"[0-9]{1,2}", b.text.strip()) and b.score >= 0.75
                                  for b in money_boxes):
@@ -6298,6 +6314,41 @@ class StrongholdVision:
                         if st.level is None and (not slot_best) and s_chk == 0 and (not edge_flags[1]) and any(edge_flags[2:]):
                             return True
                     return False
+
+                # 视觉 AI 卡面分类优先：高置信度直接命中并跳过该卡位高耗时中文 OCR，低置信度/动画中无缝回退原 OCR
+                if self.vision_ai_enabled and self._custom_ocr_fn is None and self.vision_ai.shop_faces_ready:
+                    ai_stable, ai_hits = self.vision_ai.recognize_shop_slots(
+                        img,
+                        card_rects,
+                        sold_flags=sold_flags,
+                        reward_phase=bool(st.in_promo_pick),
+                    )
+                    if ai_stable and ai_hits:
+                        for s_ai, hit_ai in ai_hits.items():
+                            if _is_upgrade_or_left_empty(s_ai) or sold_flags[s_ai]:
+                                continue
+                            prev_ai = slot_best.get(s_ai)
+                            if prev_ai is not None and prev_ai[5] >= float(hit_ai["confidence"]):
+                                continue
+                            rect_ai = card_rects[s_ai]
+                            price_ai = prev_ai[4] if prev_ai is not None else classic_prices.get(s_ai)
+                            if price_ai is None and price_boxes:
+                                near_ai = [
+                                    (abs(px - (rect_ai.center.x + w * 0.032)), pv)
+                                    for px, _py, pv in price_boxes
+                                    if (rect_ai.x - w * 0.01) <= px <= (rect_ai.x + rect_ai.w + w * 0.02)
+                                ]
+                                if near_ai:
+                                    near_ai.sort(key=lambda item: item[0])
+                                    price_ai = near_ai[0][1]
+                            slot_best[s_ai] = (
+                                float(rect_ai.center.x),
+                                float(rect_ai.center.y),
+                                str(hit_ai["name"]),
+                                str(hit_ai["kind"]),
+                                price_ai,
+                                float(hit_ai["confidence"]),
+                            )
 
                 # 单槽宽/窄名称条带重读（含非可露希尔主题冻结蓝罩红通道增强），全遍历 6 槽兼容 1–4 本右对齐与左对齐用例
                 name_y = max(0, int(round(vy + vh - (62.0 if eff_theme == "terminal" else 74.0) * s_ui)))

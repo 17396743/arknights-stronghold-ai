@@ -417,6 +417,7 @@ from agent.model_router import (  # noqa: E402
 )
 from agent.solo20_adapter import import_solo20_onnx, solo20_summary  # noqa: E402
 from agent.mcp_bridge import McpDecisionBridge  # noqa: E402
+from agent.vision_ai import install_vision_ai_pack, vision_ai_status  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -732,6 +733,8 @@ class StrongholdWebController:
         }
         self._meta_cache = self._load_static_meta()
         self._mcp_bridge: McpDecisionBridge | None = None
+        self._vision_ai_job_lock = threading.Lock()
+        self._vision_ai_job: dict[str, Any] = {"running": False, "pack": "", "message": "", "error": ""}
         self._ensure_manual_control_file()
         init_clean = cleanup_debug_cache(self.debug_dir)
         if init_clean["freed_mb"] >= 0.5:
@@ -824,6 +827,48 @@ class StrongholdWebController:
         self.append_log("ok", f"📚 已导入本地攻略 {stats['imported_count']} 条，当前索引共 {stats['total_docs']} 条")
         return True, int(HTTPStatus.OK), {"ok": True, **stats}
 
+    def get_vision_ai_status(self) -> dict[str, Any]:
+        with self._vision_ai_job_lock:
+            job = dict(self._vision_ai_job)
+        return {
+            "ok": True,
+            **vision_ai_status(self.root_dir),
+            "job": job,
+        }
+
+    def start_vision_ai_install(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        pack = "all"
+        if isinstance(raw_payload, dict) and raw_payload.get("pack"):
+            pack = str(raw_payload["pack"]).strip()
+        if pack not in ("all", "shop_faces", "field", "equipment", "ocr_ai"):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"不支持的视觉模型包：{pack}"}
+        with self._vision_ai_job_lock:
+            if self._vision_ai_job["running"]:
+                return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "已有视觉 AI 模型安装任务在进行中"}
+            self._vision_ai_job = {"running": True, "pack": pack, "message": "准备下载与校验模型...", "error": ""}
+
+        def _worker() -> None:
+            try:
+                def _prog(msg: str) -> None:
+                    with self._vision_ai_job_lock:
+                        self._vision_ai_job["message"] = msg
+                res = install_vision_ai_pack(self.root_dir, pack=pack, progress_cb=_prog)
+                with self._vision_ai_job_lock:
+                    self._vision_ai_job = {
+                        "running": False,
+                        "pack": pack,
+                        "message": f"已完成安装校验：{', '.join(res.get('installed') or ())}",
+                        "error": "",
+                    }
+                self.append_log("ok", f"👁️ 视觉 AI 模型包（{pack}）下载与 SHA-256 校验完成")
+            except Exception as exc:
+                with self._vision_ai_job_lock:
+                    self._vision_ai_job = {"running": False, "pack": pack, "message": "", "error": str(exc)}
+                self.append_log("error", f"视觉 AI 模型安装失败：{exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True, int(HTTPStatus.ACCEPTED), {"ok": True, "message": "已开始后台下载与校验视觉模型", "pack": pack}
+
     def _default_manual_control(self) -> dict[str, Any]:
         return {
             "paused": False,
@@ -831,6 +876,7 @@ class StrongholdWebController:
             "force_continue": DEFAULT_FORCE_CONTINUE,
             "auto_equip": True,
             "auto_commander_skill": True,
+            "vision_ai_enabled": True,
             "auto_sell_muelsyse": True,
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
@@ -861,6 +907,7 @@ class StrongholdWebController:
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
+                    state["vision_ai_enabled"] = bool(raw.get("vision_ai_enabled", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -959,6 +1006,7 @@ class StrongholdWebController:
                 "force_continue",
                 "auto_equip",
                 "auto_commander_skill",
+                "vision_ai_enabled",
                 "auto_pick_reward",
                 "auto_pick_strategy",
                 "click_inspect_uncertain",
@@ -1011,6 +1059,8 @@ class StrongholdWebController:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
         elif "auto_commander_skill" in patch:
             self.append_log("info", f"⚡ 自动施放无目标指挥官主动技（9位）：{'已开启' if st['auto_commander_skill'] else '已关闭'}")
+        elif "vision_ai_enabled" in patch:
+            self.append_log("info", f"👁️ 视觉 AI 加速（低置信度自动回退原 OCR）：{'已开启' if st['vision_ai_enabled'] else '已关闭'}")
         elif "auto_pick_reward" in patch:
             self.append_log("info", f"🎁 自动选择奖励道具与悬赏：{'已开启' if st['auto_pick_reward'] else '已关闭（改为手选）'}")
         elif "auto_pick_strategy" in patch:
@@ -5604,6 +5654,9 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             if path == "/api/mcp/prompt":
                 self._send_json(ctrl.get_mcp_prompt())
                 return
+            if path == "/api/vision-ai/status":
+                self._send_json(ctrl.get_vision_ai_status())
+                return
             if path == "/api/devices":
                 device = parse_qs(parsed.query).get("device")
                 if device == ["ldplayer9"]:
@@ -5860,6 +5913,18 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         return
                     ok, msg, st = ctrl.update_manual_control(self._read_json())
                     self._send_json({"ok": ok, "message": msg, "manual": st})
+                    return
+                if path == "/api/vision-ai/install":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.start_vision_ai_install(raw_obj)
+                    self._send_json(resp_obj, status_code)
                     return
                 if path == "/api/manual/command":
                     ok_orig, orig_err = self._check_local_origin()

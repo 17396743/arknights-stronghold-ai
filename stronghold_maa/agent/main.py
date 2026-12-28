@@ -2260,6 +2260,7 @@ class StrongholdAgentController:
         "force_continue": DEFAULT_FORCE_CONTINUE,
         "auto_equip": True,
         "auto_commander_skill": True,
+        "vision_ai_enabled": True,
         "auto_sell_muelsyse": True,
         "auto_pick_reward": True,
         "auto_pick_strategy": True,
@@ -2474,6 +2475,88 @@ class StrongholdAgentController:
         self._battle_advisor: Any = None
         self._advisor_advice_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
         self._mcp_bridge: Any = None
+
+    def _try_vision_ai_board_and_bench(
+        self,
+        image: np.ndarray,
+        *,
+        shop_expanded: bool,
+        map_id: str | None = None,
+    ) -> dict[str, Any]:
+        """启用视觉 AI 且棋盘小人模型就绪时，批量确认高置信度棋盘格与整备区槽位，免逐格点开详情。"""
+        if not getattr(self.vision, "vision_ai_enabled", True):
+            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        vai = self.vision.vision_ai
+        if not vai.field_ready:
+            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        view = "shopExpanded" if shop_expanded else "normal"
+        confirmed_board = 0
+        confirmed_bench = 0
+        try:
+            board_rows = vai.recognize_board(image, stage=str(map_id or self.match_map_id or ""), view=view, include_empty=False)
+            for row in board_rows:
+                op = row.get("operator")
+                conf = float(row.get("confidence") or 0.0)
+                pe = float(row.get("p_empty") or 1.0)
+                if op and (1.0 - pe) >= 0.80 and conf >= 0.80:
+                    # 统一映射为本机棋盘坐标 (col_idx, row_idx) 或按已有记录匹配
+                    cell_key = (int(row["col"]) - 3, int(row["row"]) - 9)
+                    if cell_key in self.board_unit_records and self.board_unit_records.get(cell_key) == op:
+                        meta = dict(self.board_unit_meta.get(cell_key) or {})
+                        meta.update({
+                            "source": "vision_ai",
+                            "uncertain": False,
+                            "inspect_status": "confirmed",
+                            "confidence": conf,
+                            "elite": bool(row.get("gold", meta.get("elite", False))),
+                            "facing": str(row.get("dir") or meta.get("facing") or "right").lower(),
+                        })
+                        self.board_unit_meta[cell_key] = meta
+                        self._pending_board_verify.discard(cell_key)
+                        confirmed_board += 1
+            bench_rows = vai.recognize_bench(image, view=view, include_empty=False)
+            for row in bench_rows:
+                op = row.get("operator")
+                conf = float(row.get("confidence") or 0.0)
+                if op and conf >= 0.85:
+                    slot = int(row["slot"])
+                    self.live_bench_meta[slot] = {
+                        **(self.live_bench_meta.get(slot) or {}),
+                        "name": str(op),
+                        "elite": bool(row.get("gold", False)),
+                        "source": "vision_ai",
+                        "confidence": conf,
+                    }
+                    confirmed_bench += 1
+        except Exception:
+            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        return {"used": True, "confirmed_board": confirmed_board, "confirmed_bench": confirmed_bench}
+
+    def _try_vision_ai_equips(self, image: np.ndarray) -> dict[int, dict[str, Any]]:
+        """启用视觉 AI 且装备模型就绪时，批量识别 5 格装备栏空槽/图标/金色强化，低置信度交回详情 OCR。"""
+        if not getattr(self.vision, "vision_ai_enabled", True):
+            return {}
+        vai = self.vision.vision_ai
+        if not vai.equipment_ready:
+            return {}
+        try:
+            rows = vai.recognize_equips(image)
+        except Exception:
+            return {}
+        resolved: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            slot = int(row["slot"])
+            if row.get("certain_empty"):
+                resolved[slot] = {"status": "empty", "source": "vision_ai"}
+            elif row.get("occupied") and row.get("name") and float(row.get("confidence") or 0.0) >= 0.90:
+                resolved[slot] = {
+                    "status": "occupied",
+                    "name": str(row["name"]),
+                    "gold": row.get("gold"),
+                    "confidence": float(row.get("confidence") or 0.0),
+                    "source": "vision_ai",
+                }
+        return resolved
 
     def _get_mcp_bridge(self) -> Any:
         if self._mcp_bridge is None:
@@ -7800,6 +7883,7 @@ class StrongholdAgentController:
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
+                    state["vision_ai_enabled"] = bool(raw.get("vision_ai_enabled", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -15821,6 +15905,7 @@ class StrongholdAgentController:
             # 每步决策前实时响应控制台「人工暂停接管 / 手动纠正热指令 / 预设阵容热切换」
             brain.set_custom_preset(self.read_active_preset())
             mc_step = self.read_manual_control()
+            self.vision.vision_ai_enabled = bool(mc_step.get("vision_ai_enabled", True))
             if mc_step["pending_commands"] and not dry_run:
                 if alpha is not None:
                     alpha.clear_review_memory()
@@ -16685,6 +16770,11 @@ class StrongholdAgentController:
                     )
                 else:
                     entry_verify_max = entry_coop_budget["max_entry_verify_cells"] if entry_coop_budget is not None else 10
+                    self._try_vision_ai_board_and_bench(
+                        image,
+                        shop_expanded=bool(st.shop_expanded),
+                        map_id=self.match_map_id or cfg_map,
+                    )
                     self._verify_operated_board_cells(
                         context,
                         controller,

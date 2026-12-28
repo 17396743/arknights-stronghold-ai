@@ -774,6 +774,58 @@ async function copyMcpAgentPrompt() {
   }
 }
 
+async function refreshVisionAiStatus() {
+  try {
+    const res = await fetch("/api/vision-ai/status", { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return;
+    const d = await res.json();
+    const setPill = (id, label, ready, extra = "") => {
+      const el = byId(id);
+      if (!el) return;
+      el.textContent = `${label}: ${ready ? "已就绪" : "未安装"}${extra}`;
+      el.className = "info-pill " + (ready ? "is-ok" : "is-amber");
+    };
+    setPill("vaiShopBadge", "商店卡面", Boolean(d.shop_faces?.ready));
+    setPill("vaiFieldBadge", "棋盘小人", Boolean(d.field?.ready));
+    setPill("vaiEquipBadge", "装备栏", Boolean(d.equipment?.ready), d.equipment?.gold_ready ? "·含金装" : "");
+    const ocrReady = Boolean(d.ocr_ai?.digits_ready || d.ocr_ai?.ppocr_v6_small);
+    const ocrHint = d.ocr_ai?.ppocr_v6_small ? "PP-OCRv6" : (d.ocr_ai?.ocr_rec_mb ? `${d.ocr_ai.ocr_rec_mb}MB` : "");
+    setPill("vaiOcrBadge", "轻量 OCR", ocrReady, ocrHint ? ` (${ocrHint})` : "");
+
+    const job = d.job || {};
+    const statusEl = byId("vaiInstallStatus");
+    const btnAll = byId("btnInstallVisionAi");
+    const btnOcr = byId("btnInstallOcrV6");
+    if (btnAll) btnAll.disabled = Boolean(job.running);
+    if (btnOcr) btnOcr.disabled = Boolean(job.running);
+    if (statusEl) {
+      statusEl.textContent = job.running
+        ? (job.message || "正在后台下载与校验...")
+        : (job.error ? `失败：${job.error}` : (job.message || ""));
+    }
+    if (job.running) setTimeout(refreshVisionAiStatus, 1200);
+  } catch (_) {}
+}
+
+async function installVisionAiPack(pack) {
+  const statusEl = byId("vaiInstallStatus");
+  try {
+    if (statusEl) statusEl.textContent = "正在提交安装任务...";
+    const res = await fetch("/api/vision-ai/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pack: pack || "all" }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "安装请求失败");
+    showToast(d.message || "已开始后台下载视觉模型");
+    refreshVisionAiStatus();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "安装失败：" + e.message;
+    showToast("视觉 AI 模型安装失败 · " + e.message);
+  }
+}
+
 async function onMcpGuideFilePicked(ev) {
   const input = ev?.target;
   const file = input?.files?.[0];
@@ -1010,6 +1062,7 @@ function applyManualState(mc) {
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
   setC("chkAutoCommanderSkill", mc.auto_commander_skill !== false);
+  setC("chkVisionAiEnabled", mc.vision_ai_enabled !== false);
   setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
@@ -1289,6 +1342,7 @@ renderEmptySlotsPlaceholders();
 selectMode("check");
 loadConfiguration();
 scanDevices();
+refreshVisionAiStatus();
 pollStatus();
 setInterval(() => {
   if (!document.hidden) pollStatus();

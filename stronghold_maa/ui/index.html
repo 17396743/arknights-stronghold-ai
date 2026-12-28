@@ -881,6 +881,33 @@
       </div>
     </details>
 
+    <details class="rail-fold" id="secVisionAi" open>
+      <summary>
+        <span>视觉 AI 加速与轻量 OCR</span>
+        <span class="fold-meta" id="vaiSummaryMeta">ONNX 极速识图<span class="fold-caret" aria-hidden="true">▾</span></span>
+      </summary>
+      <div class="rail-fold-body">
+        <div class="toggles">
+          <label class="remember" title="使用纯 CPU ONNX 视觉模型直出商店卡面、棋盘/整备小人、装备栏与轻量数字 OCR，置信度不足时自动回退原 OCR 与详情查名。">
+            <input type="checkbox" id="chkVisionAiEnabled" checked onchange="updateManualSetting({vision_ai_enabled: this.checked})" />
+            启用视觉 AI 加速（替代高频 OCR，低置信度自动回退）
+          </label>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;font-size:12px">
+          <span id="vaiShopBadge" class="info-pill">商店卡面: 检测中</span>
+          <span id="vaiFieldBadge" class="info-pill">棋盘小人: 检测中</span>
+          <span id="vaiEquipBadge" class="info-pill">装备栏: 检测中</span>
+          <span id="vaiOcrBadge" class="info-pill">轻量 OCR: 检测中</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
+          <button type="button" id="btnInstallVisionAi" class="btn btn-xs btn-primary" onclick="installVisionAiPack('all')">一键下载/校验视觉模型</button>
+          <button type="button" id="btnInstallOcrV6" class="btn btn-xs" onclick="installVisionAiPack('ocr_ai')">升级 PP-OCRv6 轻量识字</button>
+          <span id="vaiInstallStatus" class="field-hint" role="status" aria-live="polite"></span>
+        </div>
+        <div class="context-note is-passive">商店卡面（994 KB）可复用本机已验证缓存；棋盘/装备模型按固定 ModelScope 提交做 SHA-256 核验；PP-OCRv6 升级前自动备份原 OCR 模型。</div>
+      </div>
+    </details>
+
     <details class="rail-fold" open>
       <summary>
         <span>触控与缩放偏好</span>
