@@ -67,3 +67,27 @@ def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
     assert page.eval_js("!supportsDecisionMode()")
     assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
     assert not page.console_errors
+
+
+def test_link_and_restore_ui_on_isolated_disposable_files(make_isolated_root, live_server_factory, qt_browser):
+    from agent.slim_workbench import MIN_DEDUP_BYTES
+
+    root = make_isolated_root(models_mode="empty")
+    folder = root / "models" / "fixtures"
+    folder.mkdir(parents=True)
+    a, b = folder / "a.bin", folder / "b.bin"
+    for p in (a, b):
+        p.write_bytes(b"K" * MIN_DEDUP_BYTES)
+    server = live_server_factory(root)
+    page = qt_browser
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    page.eval_js("(() => { window.confirm = () => false; byId('btnDedupModels').click(); })()")
+    assert not a.samefile(b)
+    page.eval_js("(() => { window.confirm = () => true; byId('btnDedupModels').click(); })()")
+    page.wait_for("byId('slimActionStatus').textContent.includes('已合并 1')")
+    assert a.samefile(b)
+    page.eval_js("byId('btnRestoreModels').click()")
+    page.wait_for("byId('slimActionStatus').textContent.includes('已还原 1')")
+    assert not a.samefile(b) and a.read_bytes() == b.read_bytes() == b"K" * MIN_DEDUP_BYTES
+    assert not page.console_errors
