@@ -418,6 +418,11 @@ from agent.model_router import (  # noqa: E402
 from agent.solo20_adapter import import_solo20_onnx, solo20_summary  # noqa: E402
 from agent.mcp_bridge import McpDecisionBridge  # noqa: E402
 from agent.vision_ai import install_vision_ai_pack, vision_ai_status  # noqa: E402
+from agent.slim_workbench import (  # noqa: E402
+    analyze_footprint,
+    clean_qt_debug_resources,
+    deduplicate_models_hardlink,
+)
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -868,6 +873,25 @@ class StrongholdWebController:
 
         threading.Thread(target=_worker, daemon=True).start()
         return True, int(HTTPStatus.ACCEPTED), {"ok": True, "message": "已开始后台下载与校验视觉模型", "pack": pack}
+
+    def analyze_workbench_footprint(self) -> dict[str, Any]:
+        return analyze_footprint(self.root_dir)
+
+    def run_workbench_dedup(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        if self._proc is not None and self._proc.poll() is None:
+            return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "请先停止运行中的实机任务，再执行模型硬链接去重"}
+        dry_run = bool(raw_payload.get("dry_run", True)) if isinstance(raw_payload, dict) else True
+        res = deduplicate_models_hardlink(self.root_dir, dry_run=dry_run)
+        if not dry_run:
+            self.append_log("ok", f"🪶 已通过 NTFS 硬链接去重 {res['linked_files']} 个模型共享文件，释放 {res['saved_mb']} MB 磁盘空间")
+        return True, int(HTTPStatus.OK), res
+
+    def run_workbench_clean_qt_debug(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        dry_run = bool(raw_payload.get("dry_run", True)) if isinstance(raw_payload, dict) else True
+        res = clean_qt_debug_resources(self.root_dir, dry_run=dry_run)
+        if not dry_run and res.get("removed"):
+            self.append_log("ok", f"🧹 已清理 PySide6 无用调试包，释放 {res['saved_mb']} MB 磁盘空间")
+        return True, int(HTTPStatus.OK), res
 
     def _default_manual_control(self) -> dict[str, Any]:
         return {
@@ -5657,6 +5681,9 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             if path == "/api/vision-ai/status":
                 self._send_json(ctrl.get_vision_ai_status())
                 return
+            if path == "/api/slim/analyze":
+                self._send_json(ctrl.analyze_workbench_footprint())
+                return
             if path == "/api/devices":
                 device = parse_qs(parsed.query).get("device")
                 if device == ["ldplayer9"]:
@@ -5924,6 +5951,30 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
                         return
                     _ok, status_code, resp_obj = ctrl.start_vision_ai_install(raw_obj)
+                    self._send_json(resp_obj, status_code)
+                    return
+                if path == "/api/slim/dedup":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.run_workbench_dedup(raw_obj)
+                    self._send_json(resp_obj, status_code)
+                    return
+                if path == "/api/slim/clean-debug":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.run_workbench_clean_qt_debug(raw_obj)
                     self._send_json(resp_obj, status_code)
                     return
                 if path == "/api/manual/command":

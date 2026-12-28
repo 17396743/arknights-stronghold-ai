@@ -826,6 +826,71 @@ async function installVisionAiPack(pack) {
   }
 }
 
+async function analyzeWorkbenchSlim() {
+  const box = byId("slimMetricsBox");
+  const st = byId("slimActionStatus");
+  if (st) st.textContent = "正在扫描磁盘真实占用...";
+  try {
+    const res = await fetch("/api/slim/analyze", { signal: AbortSignal.timeout(20000) });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "体检失败");
+    if (box) {
+      box.innerHTML =
+        `<div>当前总占盘：<b>${d.total_mb} MB</b>（PySide6 <b>${d.pyside6_mb} MB</b> · 模型重复副本浪费 <b>${d.duplicate_waste_mb} MB</b> · Qt 调试包 <b>${d.qt_debug_pak_mb} MB</b> · 截图缓存 <b>${d.debug_cache_mb} MB</b>）</div>` +
+        `<div style="margin-top:4px">无损瘦身后预估：<b>${d.projected_after_safe_slim_mb} MB</b>；改用 Edge 轻量外壳（免 PySide6）可压至约 <b>${d.projected_lite_no_pyside_mb} MB</b>。</div>`;
+    }
+    if (st) st.textContent = `体检完成（发现 ${d.duplicate_groups} 组重复模型文件）`;
+  } catch (e) {
+    if (st) st.textContent = "体检失败：" + e.message;
+  }
+}
+
+async function runModelHardlinkDedup() {
+  const st = byId("slimActionStatus");
+  if (st) st.textContent = "正在通过 SHA-256 校验并合并硬链接...";
+  try {
+    const res = await fetch("/api/slim/dedup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: false }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "去重失败");
+    const msg = d.linked_files > 0
+      ? `已合并 ${d.linked_files} 个重复副本，实省 ${d.saved_mb} MB`
+      : "当前无可去重的重复模型副本";
+    if (st) st.textContent = msg;
+    showToast(msg);
+    analyzeWorkbenchSlim();
+  } catch (e) {
+    if (st) st.textContent = "去重失败：" + e.message;
+    showToast("模型去重失败 · " + e.message);
+  }
+}
+
+async function runCleanQtDebug() {
+  const st = byId("slimActionStatus");
+  if (st) st.textContent = "正在清理无用 Qt 调试包...";
+  try {
+    const res = await fetch("/api/slim/clean-debug", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: false }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "清理失败");
+    const msg = (d.removed && d.removed.length)
+      ? `已清理 ${d.removed.length} 个调试包，释放 ${d.saved_mb} MB`
+      : "未检测到冗余 Qt 调试包";
+    if (st) st.textContent = msg;
+    showToast(msg);
+    analyzeWorkbenchSlim();
+  } catch (e) {
+    if (st) st.textContent = "清理失败：" + e.message;
+    showToast("清理 Qt 调试包失败 · " + e.message);
+  }
+}
+
 async function onMcpGuideFilePicked(ev) {
   const input = ev?.target;
   const file = input?.files?.[0];
