@@ -377,7 +377,7 @@ class _WindowsJobGuard:
             pass
 
 _ROOT = Path(__file__).resolve().parent
-_RELEASE_HINT = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
+_RELEASE_HINT = "请对照项目发布页核验下载包的 SHA-256。"
 _WORKSPACE = _ROOT.parent
 _RL_DIR = _WORKSPACE / "stronghold_rl_ai"
 for _p in (str(_ROOT), str(_RL_DIR)):
@@ -406,7 +406,7 @@ from agent.model_registry import (  # noqa: E402
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
     COMMUNITY_NATIVE_IDS, COMMUNITY_SOLO_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
     SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
-    ALPHAARK_CARRY_V4_AMIYA_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
+    ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
@@ -418,7 +418,15 @@ from agent.onnx_brain import (  # noqa: E402
     resolve_data_dir,
 )
 from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch, ready_review_settings
-from agent.alphaark_sim_rerank import LEVEL_LABELS, normalize_battle_sim_level
+from agent.alphaark_sim_rerank import (
+    DEFAULT_BATTLE_SIM_PREFERENCE,
+    DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
+    LEVEL_LABELS,
+    PREFERENCE_LABELS,
+    normalize_battle_sim_level,
+    normalize_battle_sim_preference,
+    normalize_defer_placement,
+)
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_ALPHAARK_DEFAULT_FALLBACKS,
@@ -557,8 +565,7 @@ MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
 }
 
 # 旧联机十阵营叠层模型展示表已清空（磁盘 models/coop/ 权重保留，联机改用最新通用 AI 模型池）
-COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
-}
+COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {}
 
 
 VALID_PERCEPTION_MODES: tuple[str, ...] = ("ocr", "packet_fast")
@@ -742,8 +749,10 @@ class StrongholdWebController:
             "click_inspect_uncertain": True,
             "battle_sim_rerank": True,
             "battle_sim_level": "auto",
+            "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
+            "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
             **ready_review_settings(),
-            "board_verify_mode": "full",
+            "board_verify_mode": "high_risk",
             "equip_priority_ops": [],
             "pending_commands": [],
         }
@@ -771,9 +780,11 @@ class StrongholdWebController:
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
+                    state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
+                    state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
                     state.update(ready_review_settings(raw))
-                    bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
-                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
+                    bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()
+                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
                         state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]
@@ -862,6 +873,7 @@ class StrongholdWebController:
                 "auto_pick_strategy",
                 "click_inspect_uncertain",
                 "battle_sim_rerank",
+                "defer_placement_after_econ",
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
@@ -871,6 +883,8 @@ class StrongholdWebController:
                 st["auto_sell_muelsyse"] = patch["auto_sell_muelsyse"]
             if "battle_sim_level" in patch:
                 st["battle_sim_level"] = normalize_battle_sim_level(patch["battle_sim_level"])
+            if "battle_sim_preference" in patch:
+                st["battle_sim_preference"] = normalize_battle_sim_preference(patch["battle_sim_preference"])
             if REVIEW_KEYS.intersection(patch):
                 try:
                     st.update(apply_ready_review_patch(st, patch))
@@ -911,10 +925,17 @@ class StrongholdWebController:
             self.append_log("info", f"🃏 2/3 开局自动识图选策略：{'已开启' if st['auto_pick_strategy'] else '已关闭（改为手选）'}")
         elif "click_inspect_uncertain" in patch:
             self.append_log("info", f"🔍 识别不清时点击详情栏查名：{'已开启' if st['click_inspect_uncertain'] else '已关闭'}")
-        elif "battle_sim_rerank" in patch or "battle_sim_level" in patch:
+        elif "battle_sim_rerank" in patch or "battle_sim_level" in patch or "battle_sim_preference" in patch:
             level = LEVEL_LABELS[st["battle_sim_level"]]
-            status = f"已开启（{level}档）" if st["battle_sim_rerank"] else "已关闭"
+            pref_label = PREFERENCE_LABELS[st["battle_sim_preference"]]
+            status = f"已开启（{level}档 · {pref_label}）" if st["battle_sim_rerank"] else "已关闭"
             self.append_log("info", "摆位深度思考" + status)
+        elif "defer_placement_after_econ" in patch:
+            if st["defer_placement_after_econ"]:
+                sim_hint = "（当前深度思考已开启，结束采购后将自动推演）" if st["battle_sim_rerank"] else "（提示：当前深度思考未开启，若需结束采购后自动推演请勾选上方深度思考）"
+                self.append_log("info", "采购完再统一摆位：已开启，采购期快捷落位、结束采购后一次性切换摆位模型" + sim_hint)
+            else:
+                self.append_log("info", "采购完再统一摆位：已关闭（恢复每步上场即时调摆位模型）")
         elif REVIEW_KEYS.intersection(patch):
             if st["ready_review_enabled"]:
                 self.append_log("info", f"准备门槛 {st['ready_review_pct']}%，可放行 {len(st['ready_review_actions'])} 类动作")
@@ -1550,7 +1571,6 @@ class StrongholdWebController:
         return res_info
 
     _VIRTUAL_PIVOT_LABELS: dict[str, str] = {
-        "pivot_coop": "动态转型接力（先规则等核 → 4人叠层AI）",
         "pivot_solo": "动态转型接力（先规则等核 → 单人V7 AI）",
     }
 
@@ -1906,7 +1926,15 @@ class StrongholdWebController:
         return {"available": available, "error": "" if available else (error or f"{variant} 未就绪")}
 
     def _build_native_carry_model_entry(self, variant: str) -> dict[str, Any]:
-        if variant in CARRY_V4_PREFERRED:
+        size_mb = 13.3
+        arch_label = ALPHAARK_CARRY_V2_ARCH_LABEL
+        if variant == METAV3_SPLIT_D2_ID:
+            preferred = CARRY_V4_PREFERRED[variant]
+            desc = "MetaV3-Split D2 独立经济（EMA12）与摆位（EI01B）权重，单人终极+20 封存盲测显著胜出。推荐复奏、阿米娅。切换策略时保留已选模型。"
+            econ, placement = "Unified-3.19M-SplitD2-EMA12", "SHGENRS4-EI01B-s1000"
+            size_mb = 20.6
+            arch_label = "MetaV3-Split D2 · UnifiedBrain-3.19M 经济（EMA12）+ SHGENRS4 摆位（EI01B）"
+        elif variant in CARRY_V4_PREFERRED:
             preferred = CARRY_V4_PREFERRED[variant]
             version = "v4-S62-IT64" if variant == ALPHAARK_CARRY_V4_AMIYA_ID else "v4-S54-IT24"
             desc = "独立经济与摆位权重。推荐" + "、".join(LABELS.get(b, b) for b in preferred) + "。切换策略时保留已选模型。"
@@ -1934,10 +1962,10 @@ class StrongholdWebController:
             "coop_fallback_ids": list(default_coop_fallbacks_for_model(variant)),
             "first_choice": labels[0],
             "name": variant,
-            "size_mb": 13.3,
+            "size_mb": size_mb,
             "obs_dim": 0,
             "num_actions": 0,
-            "arch_label": ALPHAARK_CARRY_V2_ARCH_LABEL,
+            "arch_label": arch_label,
             "updated_at": "-",
             "alphaark": {
                 "available": True,
@@ -2074,8 +2102,8 @@ class StrongholdWebController:
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
         if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in NATIVE_IDS:
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus、metav3_split_d2 或 alphaark_rain_hs5。"
+            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus、metav3_split_d2 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
@@ -2144,8 +2172,7 @@ class StrongholdWebController:
             sub_dir = "models"
             fname = parts[1]
         elif len(parts) == 3 and parts[0] == "models" and parts[1] == "coop":
-            sub_dir = "models/coop"
-            fname = parts[2]
+            return None
         else:
             return None
         if not fname.endswith(".onnx") or fname.startswith("."):
@@ -3323,166 +3350,8 @@ class StrongholdWebController:
                 self._log_reader = None
         return True, "实机任务已停止"
 
-    def sync_model_from_5090(self) -> tuple[bool, str]:
-        source = os.environ.get("STRONGHOLD_MODEL_SOURCE", "").strip()
-        if not source:
-            try:
-                source = (self.root_dir / "config" / "model_source.local.txt").read_text(encoding="utf-8-sig").strip()
-            except FileNotFoundError:
-                return False, "同步前请设置 STRONGHOLD_MODEL_SOURCE 或填写 config/model_source.local.txt。"
-            except (OSError, UnicodeError):
-                return False, "无法读取本机模型同步配置，请检查文件权限和编码。"
-        source = source.rstrip("/")
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:[A-Za-z]:)?/[^\\\r\n]+", source):
-            return False, "模型同步地址格式错误，请使用 SSH 别名和远端 runs 绝对路径。"
-
-        with self._lock:
-            if self._syncing or (self._sync_proc is not None and self._sync_proc.poll() is None):
-                return False, "正在同步模型，请稍候..."
-            self._syncing = True
-
-        def _worker() -> None:
-            models_dir = self.model_path.parent
-            tmp_dst = models_dir / f".sync_{os.getpid()}.tmp"
-            try:
-                models_dir.mkdir(parents=True, exist_ok=True)
-                # Wave 17 全能自主择阵 + Wave 16 (2.8.01 精修) 优先，回退 Wave 14/15 V7 与 V6 通用兜底
-                sync_plan: list[tuple[str, str, tuple[str, ...]]] = [
-                    (
-                        "全阵营自主择阵(2.8.01)",
-                        "generalist_v7_2801.onnx",
-                        (
-                            "v8_v311_solo20_free_gen_u1000/checkpoints/upd_0800.onnx",
-                            "v8_v311_pivot_generalist_w22/ppo_stage2/checkpoints/best.onnx",
-                            "v7_2801_generalist/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "全阵营通用兜底",
-                        "best.onnx",
-                        (
-                            "v6_4_stable_ppo/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "卡西米尔(2.8.01)",
-                        "kazimierz_v7_grid.onnx",
-                        (
-                            "v7_2801_kazimierz/checkpoints/best.onnx",
-                            "v7_big_kazimierz_nowaste/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "谢拉格(2.8.01)",
-                        "kjerag_v7_grid.onnx",
-                        (
-                            "v7_2801_kjerag/checkpoints/best.onnx",
-                            "v7_big_kjerag_nowaste/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "炎(2.8.01)",
-                        "yan_v7_grid.onnx",
-                        (
-                            "v7_2801_yan/checkpoints/best.onnx",
-                            "v7_big_yan_grid/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "伊比利亚(2.8.01)",
-                        "iberia_v7_grid.onnx",
-                        (
-                            "v7_2801_iberia/checkpoints/best.onnx",
-                            "v7_big_iberia_grid/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "阿戈尔(2.8.01)",
-                        "aegir_v7_grid.onnx",
-                        (
-                            "v7_2801_aegir/checkpoints/best.onnx",
-                            "v7_big_aegir_grid/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "乌萨斯(V7无废金)",
-                        "ursus_v7_grid.onnx",
-                        ("v7_big_ursus_nowaste/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "萨尔贡(V7无废金)",
-                        "sargon_v7_grid.onnx",
-                        ("v7_big_sargon_nowaste/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "莱塔尼亚(V7无废金)",
-                        "leithanien_v7_grid.onnx",
-                        ("v7_big_leithanien_nowaste/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "维多利亚(V7)",
-                        "victoria_v7_grid.onnx",
-                        ("v7_big_victoria_grid/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "叙拉古(V7)",
-                        "siracusa_v7_grid.onnx",
-                        ("v7_big_siracusa_grid/checkpoints/best.onnx",),
-                    ),
-                ]
-                synced_count = 0
-                for label, local_name, remotes in sync_plan:
-                    dst_file = self.model_path if local_name == "best.onnx" else (models_dir / local_name)
-                    for relative in remotes:
-                        self.append_log("info", f"📡 正在同步 [{label}] ...")
-                        # scp 的输出可能包含远端地址、本地用户目录和密钥文件名。
-                        p = subprocess.Popen(
-                            ["scp", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "--", f"{source}/{relative}", str(tmp_dst)],
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                        )
-                        self._job_guard.bind(p)
-                        with self._lock:
-                            self._sync_proc = p
-                        try:
-                            p.wait(timeout=90.0)
-                            reason = f"scp 退出码 {p.returncode}" if p.returncode else "文件为空或不存在"
-                        except subprocess.TimeoutExpired:
-                            p.kill()
-                            p.wait()
-                            reason = "scp 传输超时（90s）"
-                        if p.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size > 0:
-                            os.replace(str(tmp_dst), str(dst_file))
-                            with self._lock:
-                                self._model_inspect_cache.clear()
-                            info = self.inspect_model(dst_file)
-                            self.append_log(
-                                "ok",
-                                f"✅ 成功同步 [{label}] -> {dst_file.name}：{info['arch_label']} | {info['size_mb']} MB",
-                            )
-                            synced_count += 1
-                            break
-                        if tmp_dst.is_file():
-                            tmp_dst.unlink(missing_ok=True)
-                        self.append_log("warn", f"未拉取到 {label}：{reason}")
-                if synced_count == 0:
-                    self.append_log("error", "❌ 未能拉取到模型，请检查同步配置、SSH 连接和训练进度。")
-            except Exception as exc:
-                self.append_log("error", f"❌ 同步模型过程发生异常：{type(exc).__name__}")
-            finally:
-                if tmp_dst.is_file():
-                    try:
-                        tmp_dst.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                with self._lock:
-                    self._sync_proc = None
-                    self._syncing = False
-
-        threading.Thread(target=_worker, daemon=True).start()
-        return True, "已开始从训练机同步 ONNX 模型"
+    def sync_model_disabled(self) -> tuple[bool, str]:
+        return False, "便携离线版未启用远端模型同步"
 
     _ALLOWED_OVERRIDE_KEYS: frozenset[str] = frozenset({
         "ocr", "match", "shadow", "board", "bench", "bench_slots", "equip_bag", "equip_slots", "shop",
@@ -5727,8 +5596,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_json({"ok": ok, "message": msg})
                     return
                 if path == "/api/sync-model":
-                    ok, msg = ctrl.sync_model_from_5090()
-                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)
                     return
                 if path == "/api/clear-logs":
                     ctrl.clear_logs()
@@ -5912,10 +5780,18 @@ def main() -> int:
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     args = parser.parse_args()
 
+    import errno as _errno
     ctrl = StrongholdWebController()  # 只在启动任务时按前端选项清空记忆
-    server = create_server(args.host, args.port, controller=ctrl)
+    try:
+        server = create_server(args.host, args.port, controller=ctrl)
+    except OSError as exc:
+        if exc.errno not in (_errno.EADDRINUSE, _errno.EACCES):
+            raise
+        server = create_server(args.host, 0, controller=ctrl)
+        print(f"[提示] 端口 {args.port} 已被占用，已自动切换至端口 {server.server_address[1]}。", flush=True)
     atexit.register(lambda: server.controller.stop_task())  # type: ignore[attr-defined]
-    url = f"http://{args.host}:{args.port}/"
+    actual_port = int(server.server_address[1])
+    url = f"http://{args.host}:{actual_port}/"
     atexit.register(lambda: server.controller.stop_overlay())  # type: ignore[attr-defined]
     print("=" * 68, flush=True)
     print(f"🐱 StrongholdMAA 图形控制台已启动：{url}", flush=True)

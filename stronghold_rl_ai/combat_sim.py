@@ -237,6 +237,9 @@ class EnemyTemplate:
     leader_route: tuple[tuple[float, float], ...] = ()
     attack_speed: float = 100.0
     leader: LeaderTraits = LeaderTraits()
+    unblockable: bool = False
+    hit_count_only: bool = False
+    death_spawns: tuple[tuple[Any, int], ...] = ()
 
     @property
     def can_target_at_range(self) -> bool:
@@ -845,6 +848,212 @@ class EnemyEffectSpec:
     exclude_mspd: frozenset[str] = frozenset()
 
 
+# 不可阻挡且按固定受击次数击倒的分裂/衍生物（官方 enemies.json 与 effects.json max_hp 例外表一致）
+_HIT_COUNT_ENEMIES: frozenset[str] = frozenset({
+    "enemy_1196_msfyin", "enemy_1196_msfyin_2",
+    "enemy_1198_msfshu", "enemy_1198_msfshu_2",
+    "enemy_1200_msfjin", "enemy_1200_msfjin_2",
+    "enemy_1204_msfhu", "enemy_1204_msfhu_2",
+    "enemy_1208_msfji", "enemy_1208_msfji_2",
+})
+_UNBLOCKABLE_ENEMIES: frozenset[str] = _HIT_COUNT_ENEMIES
+
+# 死亡后原地分裂/生成衍生物表（仅在子体存在 enemies_raw 时生效，子体不递归分裂）
+_DEATH_SPAWN_SPECS: dict[str, tuple[tuple[str, int], ...]] = {
+    "enemy_1195_sfyin": (("enemy_1196_msfyin", 2),),
+    "enemy_1195_sfyin_2": (("enemy_1196_msfyin_2", 2),),
+    "enemy_1197_sfshu": (("enemy_1198_msfshu", 3),),
+    "enemy_1197_sfshu_2": (("enemy_1198_msfshu_2", 3),),
+    "enemy_1199_sfjin": (("enemy_1200_msfjin", 1),),
+    "enemy_1199_sfjin_2": (("enemy_1200_msfjin_2", 1),),
+    "enemy_1207_sfji": (("enemy_1208_msfji", 1),),
+    "enemy_1207_sfji_2": (("enemy_1208_msfji_2", 1),),
+    "enemy_1131_sbeast": (("enemy_1137_plasm", 2),),
+    "enemy_1131_sbeast_2": (("enemy_1138_tumor", 2),),
+    "enemy_1132_sarchn": (("enemy_1137_plasm", 3),),
+    "enemy_1132_sarchn_2": (("enemy_1138_tumor", 3),),
+    "enemy_1133_harchn": (("enemy_1137_plasm", 4),),
+    "enemy_1133_harchn_2": (("enemy_1138_tumor", 4),),
+    "enemy_1162_magmot": (("enemy_1161_tidmag", 1),),
+    "enemy_1362_dfat": (("enemy_1221_dzomg", 1),),
+    "enemy_1362_dfat_2": (("enemy_1221_dzomg_2", 1),),
+    "enemy_1437_dsfull": (("enemy_1433_dsbasi", 1),),
+    "enemy_1437_dsfull_2": (("enemy_1433_dsbasi_2", 1),),
+}
+
+
+def _find_companion_game_data(data_dir: Path, filename: str) -> Path | None:
+    """在 data_dir 或同工作台原生模型 data 目录中查找官方解包表（waves.json / effects.json）。"""
+    ws_root = data_dir.parent.parent
+    candidates = [
+        data_dir / filename,
+        ws_root / "stronghold_maa" / "models" / "alphaark" / "data" / filename,
+        ws_root / "stronghold_maa" / "models" / "metav3_split_d2" / "data" / filename,
+        ws_root / "stronghold_maa" / "models" / "unified_metav3" / "data" / filename,
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _load_fallback_enemy_effects(data_dir: Path) -> dict[str, EnemyEffectSpec]:
+    """当 garrison_spawns.json 未内嵌 enemy_effects 时，从官方 effects.json 补充全部 aceffect_enemy_*。"""
+    ef_path = _find_companion_game_data(data_dir, "effects.json")
+    if ef_path is None:
+        return {}
+    try:
+        raw = json.loads(ef_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    specs: dict[str, EnemyEffectSpec] = {}
+    for eid, info in raw.items():
+        if not str(eid).startswith("aceffect_enemy_") or not isinstance(info, Mapping):
+            continue
+        atk_m = 1.0
+        hp_m = 1.0
+        aspd_add = 0.0
+        mspd_m = 1.0
+        ex_atk: set[str] = set()
+        ex_hp: set[str] = set()
+        ex_aspd: set[str] = set()
+        ex_mspd: set[str] = set()
+        for b in info.get("buffs") or ():
+            if not isinstance(b, Mapping):
+                continue
+            bkey = str(b.get("key") or "")
+            bb = b.get("bb") if isinstance(b.get("bb"), Mapping) else {}
+            bb_str = b.get("bbStr") if isinstance(b.get("bbStr"), Mapping) else {}
+            raw_ex = str(bb_str.get("enemy_exclude") or "")
+            excl = {tok.strip() for tok in raw_ex.split("|") if tok.strip()}
+            if bkey == "enemy_attribute_mul":
+                if "atk" in bb:
+                    atk_m *= float(bb["atk"])
+                    ex_atk.update(excl)
+                if "max_hp" in bb:
+                    hp_m *= float(bb["max_hp"])
+                    ex_hp.update(excl)
+            elif bkey == "enemy_attribute_add":
+                if "attack_speed" in bb:
+                    aspd_add += float(bb["attack_speed"])
+                    ex_aspd.update(excl)
+            elif bkey == "env_gbuff_new" and str(bb_str.get("key") or "") == "enemy_move_speed_mul":
+                if "move_speed" in bb:
+                    mspd_m *= 1.0 + float(bb["move_speed"])
+                    ex_mspd.update(excl)
+        specs[str(eid)] = EnemyEffectSpec(
+            effect_id=str(eid),
+            name=str(info.get("name") or eid),
+            desc=str(info.get("desc") or ""),
+            atk_mult=atk_m,
+            hp_mult=hp_m,
+            aspd_add=aspd_add,
+            mspd_mult=mspd_m,
+            exclude_atk=frozenset(ex_atk),
+            exclude_hp=frozenset(ex_hp),
+            exclude_aspd=frozenset(ex_aspd),
+            exclude_mspd=frozenset(ex_mspd),
+        )
+    return specs
+
+
+def _load_wave_template_counts(data_dir: Path) -> dict[int, dict[tuple[str, float, float], int]]:
+    """加载 R1–R13 官方波次模板的 (slot, pre, interval) -> 原始模板数量，用于按官方窗口公式压缩放量波次间隔。"""
+    wv_path = _find_companion_game_data(data_dir, "waves.json")
+    if wv_path is None:
+        return {}
+    try:
+        raw = json.loads(wv_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[int, dict[tuple[str, float, float], int]] = {}
+    for w in raw.values():
+        if not isinstance(w, Mapping):
+            continue
+        rounds_used = {
+            int(u["round"])
+            for u in (w.get("usedBy") or ())
+            if isinstance(u, Mapping)
+            and u.get("modeId") == "mode_multi_abyss"
+            and isinstance(u.get("round"), int)
+            and 1 <= int(u["round"]) <= 13
+        }
+        if not rounds_used:
+            continue
+        spawns = w.get("spawns") or ()
+        for r in rounds_used:
+            rmap = out.setdefault(r, {})
+            for s in spawns:
+                if not isinstance(s, Mapping):
+                    continue
+                slot = str(s.get("slot") or "")
+                t0 = round(float(s.get("time") or 0.0), 2)
+                iv0 = round(float(s.get("interval") or 0.0), 2)
+                n0 = max(1, int(s.get("count") or 1))
+                key = (slot, t0, iv0)
+                if key not in rmap or n0 < rmap[key]:
+                    rmap[key] = n0
+    return out
+
+
+def _load_fallback_enemies(
+    data_dir: Path,
+    existing: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """从官方 enemies.json 补充 garrison_spawns.json 未收录的敌人（供悬赏追加/首领动态小怪/分裂子体使用）。"""
+    en_path = _find_companion_game_data(data_dir, "enemies.json")
+    if en_path is None:
+        return {}
+    try:
+        raw = json.loads(en_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    extra: dict[str, dict[str, Any]] = {}
+    for ek, info in raw.items():
+        if ek in existing or not isinstance(info, Mapping):
+            continue
+        st = info.get("stats") if isinstance(info.get("stats"), Mapping) else {}
+        imm_map = st.get("immunities") if isinstance(st.get("immunities"), Mapping) else {}
+        immune = [k for k, v in imm_map.items() if v]
+        other_imm = st.get("otherImmunities")
+        if isinstance(other_imm, Sequence) and not isinstance(other_imm, (str, bytes)):
+            immune.extend(str(x) for x in other_imm if x)
+        dmg_type = str(st.get("dmgType") or "phys").lower()
+        motion = str(st.get("motion") or "WALK").upper()
+        apply_way = str(info.get("applyWay") or "").upper()
+        rng = float(st.get("rangeRadius") or 0.0)
+        if apply_way == "MELEE" and rng < 0.0:
+            rng = 0.0
+        entry: dict[str, Any] = {
+            "name": str(info.get("name") or ek),
+            "hp": float(st.get("maxHp") if st.get("maxHp") is not None else 2000.0),
+            "atk": float(st.get("atk") if st.get("atk") is not None else 0.0),
+            "def": float(st.get("def") if st.get("def") is not None else 0.0),
+            "res": float(st.get("res") if st.get("res") is not None else 0.0),
+            "speed": float(st.get("moveSpeed") if st.get("moveSpeed") is not None else 0.8),
+            "interval": float(st.get("bat") if st.get("bat") is not None else 2.0),
+            "attackSpeed": float(st.get("aspd") if st.get("aspd") is not None else 100.0),
+            "range": max(0.0, rng),
+            "flying": bool(info.get("isFlyEnemy") or motion == "FLY"),
+            "arts": dmg_type == "arts",
+            "rank": str(info.get("rank") or "NORMAL"),
+            "lifePoints": max(1, int(st.get("lpr") or 1)),
+            "weight": int(st.get("massLevel") if st.get("massLevel") is not None else 1),
+        }
+        if apply_way == "NONE" or entry["atk"] <= 0.0:
+            entry["noAttack"] = True
+        if immune:
+            entry["immune"] = immune
+        extra[str(ek)] = entry
+    return extra
+
+
 class WaveCatalog:
     """从 garrison_spawns.json 加载指定模式的普通怪组、首领、固定随从及官方敌人强化词条表。"""
 
@@ -898,6 +1107,8 @@ class WaveCatalog:
                 exclude_aspd=frozenset(str(x) for x in (excl.get("attack_speed") or ())),
                 exclude_mspd=frozenset(str(x) for x in (excl.get("move_speed") or ())),
             )
+        if not self.enemy_effects:
+            self.enemy_effects = _load_fallback_enemy_effects(data_dir)
 
         # 按模式加载可选的逐回合 aceffect_enemy_* ID 列表（由 sync_game_data.py --apply-pcap-buffs 回填）
         raw_round_effs = (raw.get("round_enemy_effects") or {}).get(difficulty_mode) or ()
@@ -936,9 +1147,13 @@ class WaveCatalog:
         self.boss_lpr: dict[str, int] = raw.get("boss_lpr") or {}
 
         # 全量加载地面 + 飞行波次（遵守模式 inactive 列表；mode_multi_abyss 全波次开启）
+        # 对照官方 waves.json 模板，按官方窗口公式 step = max(orig_n * iv / cnt, 0.05 * window)
+        # 压缩放量刷怪波次的间隔，消除 R2–R7 末怪卡超时线导致的假漏怪。
+        tpl_counts = _load_wave_template_counts(data_dir)
         self.groups_by_round: dict[int, list[tuple[float, list[dict[str, Any]], bool]]] = {}
         for r in range(1, 14):
             groups = self.rounds_raw.get(str(r)) or []
+            rmap = tpl_counts.get(r) or {}
             parsed: list[tuple[float, list[dict[str, Any]], bool]] = []
             for g in groups:
                 gkey = str(g.get("key") or "")
@@ -946,10 +1161,26 @@ class WaveCatalog:
                     continue
                 acts = self._filter_valid_acts(g.get("acts") or [])
                 if acts:
+                    if rmap:
+                        adj_acts: list[dict[str, Any]] = []
+                        for a in acts:
+                            cnt = int(a.get("count") or 1)
+                            pre = float(a.get("pre", 2.5))
+                            iv = float(a.get("interval", 2.5))
+                            slot = str(a.get("slot") or "")
+                            orig_n = rmap.get((slot, round(pre, 2), round(iv, 2)))
+                            if orig_n is not None and cnt > orig_n and iv > 0.0:
+                                window = orig_n * iv
+                                new_iv = round(max(window / float(cnt), 0.05 * window), 4)
+                                adj_acts.append({**a, "interval": new_iv})
+                            else:
+                                adj_acts.append(a)
+                        acts = adj_acts
                     w = float(g.get("prob") or g.get("weight") or 1.0)
                     parsed.append((max(1e-4, w), acts, False))
             self.groups_by_round[r] = parsed
 
+        self.endgame_by_boss: dict[tuple[int, str], tuple[float, list[dict[str, Any]], bool]] = {}
         for r in (14, 15):
             groups = self.endgame_raw.get(str(r)) or []
             parsed = []
@@ -959,8 +1190,17 @@ class WaveCatalog:
                     actions = g.get("singleActions", actions)
                 acts = self._filter_valid_acts(actions)
                 if acts:
-                    parsed.append((1.0, acts, True))
+                    entry = (1.0, acts, True)
+                    parsed.append(entry)
+                    bid = str(g.get("bossId") or g.get("key") or g.get("id") or "").strip()
+                    if bid:
+                        self.endgame_by_boss[(r, bid)] = entry
             self.groups_by_round[r] = parsed
+
+        # 静态波次构建完成后，再补充官方 enemies.json 中未收录的悬赏/动态/分裂敌人，避免影响静态波次表过滤
+        extra_enemies = _load_fallback_enemies(data_dir, self.enemies_raw)
+        if extra_enemies:
+            self.enemies_raw = {**self.enemies_raw, **extra_enemies}
 
     def _ensure_compat_state(self) -> None:
         """兼容恢复旧版（如 2d0bcdf）序列化快照：仅补齐缺失新字段，保留原版速度开关与回合倍率。"""
@@ -975,6 +1215,8 @@ class WaveCatalog:
             self.round_enemy_effects = []
         if "_universal_excludes" not in d:
             self._universal_excludes = {}
+        if "endgame_by_boss" not in d:
+            self.endgame_by_boss = {}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
@@ -1120,6 +1362,7 @@ class WaveCatalog:
         *,
         live_enemy_effect_ids: Sequence[str] | None = None,
         round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
+        _is_child: bool = False,
     ) -> EnemyTemplate:
         e = self.enemies_raw[key]
         atk_m, hp_m, aspd_add, spd_m = self.resolve_enemy_buffs(
@@ -1128,13 +1371,18 @@ class WaveCatalog:
             live_enemy_effect_ids=live_enemy_effect_ids,
             round_buff_override=round_buff_override,
         )
+        hit_count_only = key in _HIT_COUNT_ENEMIES
+        unblockable = key in _UNBLOCKABLE_ENEMIES
 
         # 2.8.01 (V3_1_1) 官方独立 bloodPoint 血池（unaffectedByEnemyScale: true，不乘回合 hp_m！）
         # 官方解包：终极模拟（mode_multi_abyss / ABYSS）全 16 名首领血量相对单人 20 难（mode_single_20）统一 1.50x
         rank = str(e.get("rank") or "NORMAL")
         bp_map = self.boss_blood_points.get(key)
         bp_diff_key = _MODE_TO_BLOOD_KEY.get(self.difficulty_mode)
-        if bp_map and bp_diff_key and bp_diff_key in bp_map:
+        if hit_count_only:
+            # 固定受击次数怪（木制瑞印/卷轴/青铜镜等）不受回合生命倍率影响
+            hp = max(1.0, float(_number(e, "hp", 2.0) if base_hp is None else base_hp))
+        elif bp_map and bp_diff_key and bp_diff_key in bp_map:
             hp = float(bp_map[bp_diff_key])
         elif bp_map and self.difficulty_mode == "mode_single_20" and "ABYSS" in bp_map:
             hp = float(round(float(bp_map["ABYSS"]) / ABYSS_V3_1_1_BOSS_HP_MULT))
@@ -1159,6 +1407,19 @@ class WaveCatalog:
         weight = int(_number(e, "weight", 1))
         traits = e.get("traits") or {}
         invisible = bool(traits.get("invisible", False))
+        death_spawns: list[tuple[EnemyTemplate, int]] = []
+        if not _is_child and key in _DEATH_SPAWN_SPECS:
+            for child_key, child_cnt in _DEATH_SPAWN_SPECS[key]:
+                if child_cnt > 0 and child_key in self.enemies_raw:
+                    child_tmpl = self._build_enemy(
+                        child_key,
+                        round_num,
+                        is_boss_round,
+                        live_enemy_effect_ids=live_enemy_effect_ids,
+                        round_buff_override=round_buff_override,
+                        _is_child=True,
+                    )
+                    death_spawns.append((child_tmpl, int(child_cnt)))
         return EnemyTemplate(
             key=key,
             name=str(e.get("name") or key),
@@ -1179,6 +1440,9 @@ class WaveCatalog:
             leader_route=tuple((float(x), float(y)) for x, y in e.get("leaderRoute", ())),
             attack_speed=attack_speed,
             leader=LeaderTraits(**e.get("leaderTraits", {})),
+            unblockable=unblockable,
+            hit_count_only=hit_count_only,
+            death_spawns=tuple(death_spawns),
         )
 
     def sample_wave(
@@ -1296,7 +1560,7 @@ class WaveCatalog:
             gate = "upper" if str(a.get("gate") or "lower") == "upper" else "lower"
             cnt = min(14, int(_number(a, "count", 1)))
             pre = _number(a, "pre", 2.5)
-            iv = max(0.8, _number(a, "interval", 2.5))
+            iv = max(0.4, _number(a, "interval", 2.5))
             for k in range(cnt):
                 spawn_time = pre + k * iv
                 if deadline is not None and spawn_time > deadline + 1e-9:
@@ -2446,6 +2710,8 @@ def simulate_wave_combat(
     #  19:bind_timer(束缚), 20:stun_timer, 21:decel_slow_timer, 22:lei_blocked_sid,
     #  27:_EnemyControl, 28:是否仍在空中, 29–32:伊比利亚, 33–38:元素与减抗]
     active_enemies: list[list[Any]] = []
+    pending_death_spawns: list[list[Any]] = []
+    death_spawn_total = 0
     spawn_cursor = 0
     n_spawns = len(spawns)
     leaks = 0
@@ -2476,6 +2742,9 @@ def simulate_wave_combat(
             state.dodge_until = t + trait.dodge_duration
 
     def _hit_damage(enemy: list[Any], damage: float, *, standard: bool = True) -> float:
+        # 固定受击次数敌方衍生物（木制瑞印/卷轴/青铜镜等）每次有效伤害仅扣 1 次计数
+        if enemy[0].hit_count_only:
+            return 1.0 if damage > 0.0 else 0.0
         # 规程领袖取消超过 30 万的一段伤害。主伤、附加法伤与附加真伤分别判定。
         if not enemy[0].is_boss or not leader_round:
             return damage
@@ -2599,11 +2868,25 @@ def simulate_wave_combat(
             en_k[22] = -1
 
     def _on_enemy_killed(en_k: list[Any], killer_idx: int = -1) -> None:
-        nonlocal killed, boss_killed, siracusa_kills, boss_kill_sec
+        nonlocal killed, boss_killed, siracusa_kills, boss_kill_sec, death_spawn_total
         if en_k[7] <= -1e8:
             return
         en_k[7] = -1e9
         killed += 1
+        if en_k[0].death_spawns:
+            poly_p, cum_p, tot_p, dist_p = en_k[1], en_k[2], en_k[3], float(en_k[4])
+            for child_tmpl, child_cnt in en_k[0].death_spawns:
+                for c_idx in range(child_cnt):
+                    c_dist = max(0.0, min(tot_p - 1e-4, dist_p - 0.12 * c_idx))
+                    cx, cy = _sample_pos(poly_p, cum_p, c_dist)
+                    pending_death_spawns.append([
+                        child_tmpl, poly_p, cum_p, tot_p, c_dist, cx, cy, child_tmpl.hp, 0.0, -1,
+                        False, 0, 0.0, "", 0.0, 0.0, 0, False, 0.0, 0.0, 0.0, 0.0, -1, 0.0, 0.0,
+                        0.0, 0.0, _EnemyControl(next_trample=t + child_tmpl.leader.pulse_iv),
+                        child_tmpl.flying, 0, 0.0, 0.0, 0,
+                        [0.0] * _YAN_ELEM_SLOT_COUNT, [0.0] * _YAN_ELEM_SLOT_COUNT, 0.0, 0.0, 0.0, 0.0,
+                    ])
+                    death_spawn_total += 1
         if 0 <= killer_idx < n_placed and killer_idx != giant_idx:
             u_kill_src: CombatUnitSpec = ops[killer_idx][34]
             if u_kill_src is orig_slot_specs[killer_idx]:
@@ -3841,7 +4124,10 @@ def simulate_wave_combat(
                 if op[17] <= 0. and (op[0] - en[5]) ** 2 + (op[1] - en[6]) ** 2 <= trait.radius ** 2:
                     _hurt_operator(en, i, panel * scale, basic=False)
 
-    while t <= max_time + 1e-9 and (spawn_cursor < n_spawns or active_enemies):
+    while t <= max_time + 1e-9 and (spawn_cursor < n_spawns or active_enemies or pending_death_spawns):
+        if pending_death_spawns:
+            active_enemies.extend(pending_death_spawns)
+            pending_death_spawns.clear()
         if leader_round and boss_kill_sec is None and t > deadline:
             # 每满一秒先扣血，致死的这一刻不再给下一次攻击机会。
             due = int(t - deadline + 1e-9)
@@ -3920,7 +4206,7 @@ def simulate_wave_combat(
                 # 未满阻挡时向附近地面敌人缓慢推进并阻挡（小节阻挡1、乐部阻挡2）
                 if active_enemies:
                     if ls[12] == 0:
-                        g_cands = [e_g for e_g in active_enemies if e_g[7] > 0.0 and not e_g[28]]
+                        g_cands = [e_g for e_g in active_enemies if e_g[7] > 0.0 and not e_g[28] and not e_g[0].unblockable]
                         if g_cands:
                             near_g = min(g_cands, key=lambda e_g: (e_g[5] - ls[1]) ** 2 + (e_g[6] - ls[2]) ** 2)
                             dgx, dgy = near_g[5] - ls[1], near_g[6] - ls[2]
@@ -3937,7 +4223,9 @@ def simulate_wave_combat(
                         for en_blk in active_enemies:
                             if ls[12] >= ls[11]:
                                 break
-                            if en_blk[7] > 0.0 and not en_blk[28] and not en_blk[27].induced(t) and not en_blk[0].giant_cells and en_blk[9] < 0 and en_blk[22] < 0:
+                            if (en_blk[7] > 0.0 and not en_blk[28] and not en_blk[0].unblockable
+                                    and not en_blk[27].induced(t) and not en_blk[0].giant_cells
+                                    and en_blk[9] < 0 and en_blk[22] < 0):
                                 cost = en_blk[0].block_cost(en_blk[7])
                                 if (ls[12] + cost <= ls[11] and
                                         (en_blk[5] - ls[1]) ** 2 + (en_blk[6] - ls[2]) ** 2 <= 0.85 ** 2):
@@ -4262,7 +4550,7 @@ def simulate_wave_combat(
                 en[37] = max(0.0, en[37] - dt)
             if en[38] > 0.0:
                 en[38] = max(0.0, en[38] - dt)
-                en[7] -= 800.0 * dt
+                en[7] -= _hit_damage(en, 800.0 * dt, standard=False)
                 if en[7] <= 0.0:
                     _on_enemy_killed(en)
                     continue
@@ -4332,7 +4620,7 @@ def simulate_wave_combat(
                 else:
                     en[12] = 0.0
                 if en[10]:  # 活性源石持续真实伤害
-                    en[7] -= INFECTION_DPS * dt
+                    en[7] -= _hit_damage(en, INFECTION_DPS * dt, standard=False)
                     if en[7] <= 0.0:
                         _on_enemy_killed(en)
                         continue
@@ -4423,8 +4711,8 @@ def simulate_wave_combat(
                     continue
                 ex, ey = _sample_pos(en[1], en[2], en[4])
                 en[5], en[6] = ex, ey
-                # 仅非飞行敌人可被地面干员阻挡
-                if not en[28] and not induced:
+                # 仅非飞行且可阻挡敌人可被地面干员阻挡
+                if not en[28] and not tmpl.unblockable and not induced:
                     cell = (int(math.floor(ex)), int(math.floor(ey)))
                     if b_idx < 0:
                         cand = ground_cell_to_op.get(cell)
@@ -4441,6 +4729,9 @@ def simulate_wave_combat(
                 en[8] -= dt
             still_alive_enemies.append(en)
         active_enemies = still_alive_enemies
+        if pending_death_spawns:
+            active_enemies.extend(pending_death_spawns)
+            pending_death_spawns.clear()
         if leader_round and hp_budget is not None and hp_damage >= hp_budget:
             break
 
@@ -4462,6 +4753,9 @@ def simulate_wave_combat(
                         if victim[7] <= 0.0:
                             _on_enemy_killed(victim)
             active_enemies = [en for en in active_enemies if en[7] > 0.0]
+            if pending_death_spawns:
+                active_enemies.extend(pending_death_spawns)
+                pending_death_spawns.clear()
 
         # 4. 干员治疗 / 攻击 / 周期与持续技能 / 积雪领域 / 流沙制造 / 雪山巨人远程法术溅射（医疗与自增益技能在无怪间隙同样正常生效！）
         if ops:
@@ -5129,6 +5423,9 @@ def simulate_wave_combat(
                 continue
             post_counter_enemies.append(en)
         active_enemies = post_counter_enemies
+        if pending_death_spawns:
+            active_enemies.extend(pending_death_spawns)
+            pending_death_spawns.clear()
 
         if leader_round and boss_kill_sec is not None:
             break
@@ -5160,7 +5457,7 @@ def simulate_wave_combat(
         leaks=leaks,
         hp_damage=hp_damage,
         killed=killed,
-        total_enemies=spawn_cursor,
+        total_enemies=spawn_cursor + death_spawn_total,
         operator_deaths=op_deaths,
         duration_sec=min(t, max_time),
         flying_leaks=flying_leaks,

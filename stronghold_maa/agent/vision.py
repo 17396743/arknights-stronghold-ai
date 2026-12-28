@@ -271,7 +271,7 @@ ROMAN_TO_LEVEL = {
     "VI": 6, "Ⅵ": 6,
 }
 
-# 卫戍协议高频 OCR 视觉纠错表（融合 MaaAutoReverse & StrongholdAssistant 实机总结；注意勿加 明->盟 以免误伤 流明/赤刃明霄陈）
+# 卫戍协议高频 OCR 视觉纠错表（融合社区实机识别总结；注意勿加 明->盟 以免误伤 流明/赤刃明霄陈）
 OCR_TEXT_CORRECTIONS: dict[str, str] = {
     "铜": "锏",
     "湖": "溯",
@@ -5091,7 +5091,7 @@ class StrongholdVision:
         return None
 
     def _load_covenant_digit_templates(self) -> list[tuple[int, np.ndarray]]:
-        """仅从 self.data_dir 加载可选的 covenant_bar_digits.json（严禁运行时读取 StrongholdAssistant/ 目录）。"""
+        """仅从 self.data_dir 加载可选的 covenant_bar_digits.json（严禁运行时读取外部目录）。"""
         if self._cov_digit_templates is not None:
             return self._cov_digit_templates
         templates: list[tuple[int, np.ndarray]] = []

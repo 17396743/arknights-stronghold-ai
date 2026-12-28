@@ -52,12 +52,17 @@ from .onnx_brain import (
     EquipInst, OnnxStrongholdBrain, PlacedUnit, UnitInst, compute_attack_cells,
 )
 from .alphaark_sim_rerank import (
+    BALANCED_CELL_MOVE_MIN_STACK_GAIN,
+    BALANCED_TURN_ONLY_MIN_STACK_GAIN,
     DEFAULT_LAYOUT_SEARCH_EVALS,
     DEFAULT_LAYOUT_SEARCH_ROUNDS,
     DEFAULT_LAYOUT_SEARCH_SECONDS,
     DEFAULT_LAYOUT_VALIDATION_SEEDS,
     DEFAULT_LAYOUT_VALIDATION_TOP_K,
     LayoutControl,
+    evaluate_positional_stacking,
+    normalize_battle_sim_preference,
+    plan_move_cost,
     prediction_metrics,
     prediction_score,
 )
@@ -70,7 +75,7 @@ UNIFIED_METAV3_LABEL = "UnifiedBrain-MetaV3 · 血狼版（上限） · CPU"
 UNIFIED_CARRY_LABEL = "UnifiedBrain-MetaV3 · 兜底版 V6.1 IT24 · CPU"
 CARRY_V23_LABEL = "AlphaArk · 四策略兜底 V2.3 IT64（999 层 / 原版双网）"
 CARRY_V2_LABEL = "AlphaArk · 原版999层兜底V2（终极模拟3倍波 / 原版双网）"
-# 原版低换位衍生版定稿参数（5090 256 局 no_link 与 gate=0.00–0.25 配对曲线 + 6 图 R4–R11 残局实测标定）
+# 原版低换位衍生版定稿参数（离线 256 局 no_link 与 gate=0.00–0.25 配对曲线 + 6 图 R4–R11 残局实测标定）
 STABLE_MOVE_PENALTY = 0.05
 STABLE_TURN_PENALTY = 0.04
 STABLE_CYCLE_PENALTY = 0.03
@@ -526,6 +531,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.battle_sim_validation_top_k = DEFAULT_LAYOUT_VALIDATION_TOP_K
         self.last_layout_rerank: dict[str, Any] | None = None
         self._layout_live_context: dict[str, Any] = {}
+        self._deferred_field_cells: set[tuple[int, int]] = set()
         self.enable_lookahead_placement = False
         self.auto_flip_ethan = False
         if variant == DAMAZTIC_ID:
@@ -928,6 +934,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.advice_limits = None
         self._decision_history = []
         self.last_layout: dict = {}
+        self._deferred_field_cells: set[tuple[int, int]] = set()
         if getattr(self, "_strategy_skill_blocked_round", None) != rnd:
             self._strategy_skill_blocked_round = None
 
@@ -1923,13 +1930,20 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             buff_summary = dict(raw_buff) if raw_buff else None
         except (TypeError, ValueError):
             buff_summary = None
+        rnd = 15 if st.is_question_round else st.round_num
+        raw_boss_id = (
+            getattr(owner, "match_hidden_boss_id", None)
+            if (rnd or 0) >= 15
+            else getattr(owner, "match_boss_id", None)
+        )
+        boss_id = raw_boss_id.strip() if isinstance(raw_boss_id, str) and raw_boss_id.strip() else None
         self._layout_live_context = {
             "wave_enemy_key": wave_key,
             "wave_enemies": wave_enemies,
             "enemy_effects": effect_ids,
             "enemy_buff_summary": buff_summary,
+            "boss_id": boss_id,
         }
-        rnd = 15 if st.is_question_round else st.round_num
         if rnd is None or not 1 <= rnd <= 15:
             raise AlphaArkError("未确认回合")
         if not st.in_promo_pick and (st.money is None or st.level is None or not st.shop_expanded):
@@ -2057,6 +2071,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         summary = live.get("enemy_buff_summary") or None
         if summary:
             kwargs["enemy_buff_summary"] = summary
+        boss_id = live.get("boss_id") or None
+        if boss_id:
+            kwargs["boss_id"] = boss_id
         return advisor.predict_battle(self.env, placed, **kwargs)
 
     @staticmethod
@@ -2104,9 +2121,48 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             mapping[uid] = (row, unit)
         return mapping
 
+    def _score_layout_prediction(self, plan, placed, pred, q, *, preference: str = "combat"):
+        pref = normalize_battle_sim_preference(preference)
+        stack_info = None
+        is_final_boss = False
+        stack_score = 0.0
+        if pref != "combat":
+            stack_info = evaluate_positional_stacking(
+                plan, placed, pred, q, data_root=getattr(self, "_asset_root", None)
+            )
+            is_final_boss = bool(stack_info.get("final_boss", False))
+            stack_score = float(stack_info.get("score", 0.0) or 0.0)
+        score = prediction_score(
+            pred,
+            preference=pref,
+            stack_score=stack_score,
+            is_final_boss=is_final_boss,
+        )
+        metrics = prediction_metrics(pred, stack_info=stack_info)
+        return score, metrics, stack_info
+
     @staticmethod
-    def _layout_entry_perfect(entry) -> bool:
+    def _layout_entry_perfect(entry, *, preference: str = "combat") -> bool:
         score = entry.get("score") or ()
+        pref = normalize_battle_sim_preference(preference)
+        if entry.get("stack_final_boss") or pref == "combat":
+            return (
+                len(score) >= 3
+                and float(score[0]) >= 1.0
+                and float(score[1]) >= 0.0
+                and float(score[2]) >= 0.0
+            )
+        if pref == "stack":
+            if entry.get("stack_any_improvable"):
+                return False
+            return (
+                len(score) >= 4
+                and float(score[1]) >= 1.0
+                and float(score[2]) >= 0.0
+                and float(score[3]) >= 0.0
+            )
+        if entry.get("stack_improvable"):
+            return False
         return (
             len(score) >= 3
             and float(score[0]) >= 1.0
@@ -2114,14 +2170,18 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             and float(score[2]) >= 0.0
         )
 
-    def _search_layout_candidates(self, seat, evaluated, start_entry, *, max_evals, max_seconds):
+    def _search_layout_candidates(
+        self, seat, evaluated, start_entry, *, max_evals, max_seconds, preference: str = "combat"
+    ):
         """Improve the best layout with bounded local search.
 
-        Neighbourhoods, in order: per-operator recombination of the engine's
+        Neighbourhoods, in order: targeted hub facing/alignment (when stacking
+        preference is active), per-operator recombination of the engine's
         candidates, pairwise cell swaps, in-place facing changes, and moving a
         single operator to any legal tile with any facing. Every accepted move
         must strictly improve the current-round simulation score.
         """
+        pref = normalize_battle_sim_preference(preference)
         meta = {"used": False, "evals": 0, "improved": False, "reason": "disabled"}
         try:
             budget = max(0, int(max_evals))
@@ -2130,7 +2190,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return start_entry, [], meta
         if budget <= 0 or seconds <= 0.0:
             return start_entry, [], meta
-        if self._layout_entry_perfect(start_entry):
+        if self._layout_entry_perfect(start_entry, preference=pref):
             return start_entry, [], {
                 "used": False, "evals": 0, "improved": False, "reason": "already_perfect",
             }
@@ -2215,6 +2275,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if not first_error:
                     first_error = f"{type(exc).__name__}: {exc}"
                 return None
+            score, metrics, stack_info = self._score_layout_prediction(
+                plan, placed, pred, seat.state, preference=pref
+            )
             return {
                 "plan": plan,
                 "sig": sig,
@@ -2222,8 +2285,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 "picked": False,
                 "source": "local_search",
                 "placed": tuple(placed),
-                "score": prediction_score(pred),
-                "metrics": prediction_metrics(pred),
+                "score": score,
+                "metrics": metrics,
+                "stack_improvable": bool(stack_info and stack_info.get("improvable")),
+                "stack_any_improvable": bool(stack_info and stack_info.get("any_improvable")),
+                "stack_hub_uids": tuple(stack_info.get("hub_uids") or ()) if stack_info else (),
+                "stack_final_boss": bool(stack_info and stack_info.get("final_boss")),
             }
 
         def build_plan(overrides):
@@ -2254,8 +2321,42 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if best_by_uid is None:
                 reason = "invalid_layout"
                 break
-            # 1) Recombine per-operator placements from every engine candidate.
+            # 0) 叠层偏好激活时，优先尝试站位叠层核心（如华法琳/帕拉斯/阿米娅/青枳/浊蒂）原地转向（0 换位成本）
             pass_best = None
+            hub_uids = tuple(best.get("stack_hub_uids") or ())
+            if pref != "combat" and not best.get("stack_final_boss") and hub_uids:
+                for uid in hub_uids:
+                    if stop:
+                        break
+                    pair = best_by_uid.get(uid)
+                    if pair is None:
+                        continue
+                    row, _placed_unit = pair
+                    cell = (int(row["cell"][0]), int(row["cell"][1]))
+                    for face in _LAYOUT_FACING_ORDER:
+                        if face == str(row["dir"]):
+                            continue
+                        entry = evaluate_plan(build_plan({uid: (cell, face)}))
+                        if entry is None:
+                            continue
+                        if entry["score"] > best["score"] and (
+                            pass_best is None or entry["score"] > pass_best["score"]
+                        ):
+                            pass_best = entry
+                        if self._layout_entry_perfect(entry, preference=pref):
+                            pass_best = entry
+                            break
+                    if stop or (pass_best is not None and self._layout_entry_perfect(pass_best, preference=pref)):
+                        break
+                if pass_best is not None:
+                    accept(pass_best)
+                    if self._layout_entry_perfect(best, preference=pref):
+                        reason = "perfect"
+                        break
+                    continue
+                if stop:
+                    break
+            # 1) Recombine per-operator placements from every engine candidate.
             for source in sources:
                 if stop:
                     break
@@ -2305,19 +2406,108 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         pass_best is None or entry["score"] > pass_best["score"]
                     ):
                         pass_best = entry
-                    if self._layout_entry_perfect(entry):
+                    if self._layout_entry_perfect(entry, preference=pref):
                         pass_best = entry
                         break
-                if stop or (pass_best is not None and self._layout_entry_perfect(pass_best)):
+                if stop or (pass_best is not None and self._layout_entry_perfect(pass_best, preference=pref)):
                     break
             if pass_best is not None:
                 accept(pass_best)
-                if self._layout_entry_perfect(best):
+                if self._layout_entry_perfect(best, preference=pref):
                     reason = "perfect"
                     break
                 continue
             if stop:
                 break
+            # 1.5) 叠层核心定向微调：将核心贴近其他友军空邻格，或把友军挪到核心身前/身后空位
+            if pref != "combat" and not best.get("stack_final_boss") and hub_uids:
+                occupied_all = {
+                    (int(r_item["cell"][0]), int(r_item["cell"][1]))
+                    for r_item, _u in best_by_uid.values()
+                }
+                for hub_uid in hub_uids:
+                    if stop:
+                        break
+                    hub_pair = best_by_uid.get(hub_uid)
+                    if hub_pair is None:
+                        continue
+                    hub_row, hub_placed = hub_pair
+                    hub_cell = (int(hub_row["cell"][0]), int(hub_row["cell"][1]))
+                    # A) 尝试把核心移动到任意其他干员的正交空邻格并面向/背向该干员
+                    candidate_hub_moves: list[tuple[tuple[int, int], str]] = []
+                    seen_hub_moves: set[tuple[tuple[int, int], str]] = set()
+                    for other_uid, (o_row, _o_unit) in best_by_uid.items():
+                        if other_uid == hub_uid:
+                            continue
+                        oc, orow = int(o_row["cell"][0]), int(o_row["cell"][1])
+                        for dc, dr, face_toward, face_away in (
+                            (-1, 0, "right", "left"),
+                            (1, 0, "left", "right"),
+                            (0, -1, "down", "up"),
+                            (0, 1, "up", "down"),
+                        ):
+                            nc = (oc + dc, orow + dr)
+                            if nc not in allowed or (nc in occupied_all and nc != hub_cell):
+                                continue
+                            if not tile_ok(hub_placed.unit, nc):
+                                continue
+                            for f_try in (face_toward, face_away):
+                                key = (nc, f_try)
+                                if key not in seen_hub_moves:
+                                    seen_hub_moves.add(key)
+                                    candidate_hub_moves.append(key)
+                    for nc, f_try in candidate_hub_moves:
+                        if stop:
+                            break
+                        entry = evaluate_plan(build_plan({hub_uid: (nc, f_try)}))
+                        if entry is None:
+                            continue
+                        if entry["score"] > best["score"] and (
+                            pass_best is None or entry["score"] > pass_best["score"]
+                        ):
+                            pass_best = entry
+                        if self._layout_entry_perfect(entry, preference=pref):
+                            pass_best = entry
+                            break
+                    if stop or (pass_best is not None and self._layout_entry_perfect(pass_best, preference=pref)):
+                        break
+                    # B) 尝试把其他友军挪到核心的 4 个正交空邻格中（保持友军原朝向）
+                    hc, hrow = hub_cell
+                    adj_free = [
+                        (hc + dc, hrow + dr)
+                        for dc, dr in ((1, 0), (-1, 0), (0, -1), (0, 1))
+                        if (hc + dc, hrow + dr) in allowed and (hc + dc, hrow + dr) not in occupied_all
+                    ]
+                    for nc in adj_free:
+                        if stop:
+                            break
+                        for other_uid, (o_row, o_placed) in best_by_uid.items():
+                            if stop or other_uid == hub_uid:
+                                continue
+                            if not tile_ok(o_placed.unit, nc):
+                                continue
+                            entry = evaluate_plan(build_plan({other_uid: (nc, str(o_row["dir"]))}))
+                            if entry is None:
+                                continue
+                            if entry["score"] > best["score"] and (
+                                pass_best is None or entry["score"] > pass_best["score"]
+                            ):
+                                pass_best = entry
+                            if self._layout_entry_perfect(entry, preference=pref):
+                                pass_best = entry
+                                break
+                        if stop or (pass_best is not None and self._layout_entry_perfect(pass_best, preference=pref)):
+                            break
+                    if stop or (pass_best is not None and self._layout_entry_perfect(pass_best, preference=pref)):
+                        break
+                if pass_best is not None:
+                    accept(pass_best)
+                    if self._layout_entry_perfect(best, preference=pref):
+                        reason = "perfect"
+                        break
+                    continue
+                if stop:
+                    break
             # 2) Swap the cells of two operators, keeping each one's facing.
             uids = list(best_by_uid)
             for pos, uid_a in enumerate(uids):
@@ -2343,7 +2533,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         pass_best = entry
             if pass_best is not None:
                 accept(pass_best)
-                if self._layout_entry_perfect(best):
+                if self._layout_entry_perfect(best, preference=pref):
                     reason = "perfect"
                     break
                 continue
@@ -2366,7 +2556,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         pass_best = entry
             if pass_best is not None:
                 accept(pass_best)
-                if self._layout_entry_perfect(best):
+                if self._layout_entry_perfect(best, preference=pref):
                     reason = "perfect"
                     break
                 continue
@@ -2398,11 +2588,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         if entry["score"] > best["score"]:
                             accept(entry)
                             moved = True
-                            if self._layout_entry_perfect(best):
+                            if self._layout_entry_perfect(best, preference=pref):
                                 reason = "perfect"
                                 stop = True
                             break
-                    if self._layout_entry_perfect(best):
+                    if self._layout_entry_perfect(best, preference=pref):
                         break
             if moved:
                 if reason == "perfect" or stop:
@@ -2416,13 +2606,16 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             meta["error"] = first_error[:200]
         return best, search_entries, meta
 
-    def _rerank_layout_candidates(self, seat, reply, mp, *, started, unit_cache):
+    def _rerank_layout_candidates(
+        self, seat, reply, mp, *, started, unit_cache, deferred_cells: frozenset[tuple[int, int]] = frozenset()
+    ):
         raw_candidates = reply.get("candidates")
         if not isinstance(raw_candidates, list) or not raw_candidates:
             return {"used": False, "reason": "no_candidates"}
         control = seat.layout_control
         if control.interrupted(force=True):
             return {"used": False, "reason": "disabled"}
+        pref = normalize_battle_sim_preference(getattr(control, "preference", "combat"))
         try:
             budget_evals = int(getattr(self, "battle_sim_search_evals", DEFAULT_LAYOUT_SEARCH_EVALS))
             budget_seconds = float(getattr(self, "battle_sim_search_seconds", DEFAULT_LAYOUT_SEARCH_SECONDS))
@@ -2521,11 +2714,18 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if not first_error:
                     first_error = f"{type(exc).__name__}: {exc}"
                 continue
+            score, metrics, stack_info = self._score_layout_prediction(
+                entry["plan"], placed, pred, seat.state, preference=pref
+            )
             evaluated.append({
                 **entry,
                 "placed": placed,
-                "score": prediction_score(pred),
-                "metrics": prediction_metrics(pred),
+                "score": score,
+                "metrics": metrics,
+                "stack_improvable": bool(stack_info and stack_info.get("improvable")),
+                "stack_any_improvable": bool(stack_info and stack_info.get("any_improvable")),
+                "stack_hub_uids": tuple(stack_info.get("hub_uids") or ()) if stack_info else (),
+                "stack_final_boss": bool(stack_info and stack_info.get("final_boss")),
             })
         evaluated.sort(key=lambda entry: order[entry["sig"]])
         if len(evaluated) < 2:
@@ -2614,6 +2814,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     seat, evaluated, pre_search,
                     max_evals=budget_evals,
                     max_seconds=budget_seconds,
+                    preference=pref,
                 )
             except Exception as exc:
                 chosen = pre_search
@@ -2642,7 +2843,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             total_search_evals = int(search_meta.get("evals", 0) or 0)
             while (
                 search_rounds < max_rounds
-                and not self._layout_entry_perfect(chosen)
+                and not self._layout_entry_perfect(chosen, preference=pref)
                 and last_round_meta.get("reason") == "local_optimum"
             ):
                 remaining_evals = budget_evals - total_search_evals
@@ -2723,6 +2924,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool)
                         else pos
                     )
+                    score, metrics, stack_info = self._score_layout_prediction(
+                        raw["plan"], placed, pred, seat.state, preference=pref
+                    )
                     entry = {
                         "plan": raw["plan"],
                         "sig": sig,
@@ -2731,8 +2935,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         "picked": bool(raw.get("picked")),
                         "source": "engine_candidate",
                         "placed": placed,
-                        "score": prediction_score(pred),
-                        "metrics": prediction_metrics(pred),
+                        "score": score,
+                        "metrics": metrics,
+                        "stack_improvable": bool(stack_info and stack_info.get("improvable")),
+                        "stack_any_improvable": bool(stack_info and stack_info.get("any_improvable")),
+                        "stack_hub_uids": tuple(stack_info.get("hub_uids") or ()) if stack_info else (),
+                        "stack_final_boss": bool(stack_info and stack_info.get("final_boss")),
                         "ordinal": next_ordinal,
                     }
                     next_ordinal += 1
@@ -2763,6 +2971,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         seat, pool, round_start,
                         max_evals=remaining_evals,
                         max_seconds=remaining_seconds,
+                        preference=pref,
                     )
                 except Exception as exc:
                     chosen = round_start
@@ -2782,7 +2991,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     chosen = previous_best
                     recursion_stop = "no_improvement"
                     break
-                if self._layout_entry_perfect(chosen):
+                if self._layout_entry_perfect(chosen, preference=pref):
                     recursion_stop = "perfect"
                     break
                 if search_rounds >= max_rounds:
@@ -2805,6 +3014,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             search_meta["reason"] = "eval_limit"
         if control.interrupted():
             return {"used": False, "reason": "interrupted"}
+        validated_pool: list[dict[str, Any]] | None = None
         if validation_reserved_evals and str(chosen["metrics"].get("wave_match") or "") == "enemy_counts":
             by_sig: dict[str, dict[str, Any]] = {}
             for entry in pool:
@@ -2845,11 +3055,18 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     pred = self._predict_layout_candidate(
                         placed, seat.state, seed_count=validation_seeds
                     )
+                    score, metrics, stack_info = self._score_layout_prediction(
+                        entry["plan"], placed, pred, seat.state, preference=pref
+                    )
                     validated.append({
                         **entry,
                         "placed": placed,
-                        "score": prediction_score(pred),
-                        "metrics": prediction_metrics(pred),
+                        "score": score,
+                        "metrics": metrics,
+                        "stack_improvable": bool(stack_info and stack_info.get("improvable")),
+                        "stack_any_improvable": bool(stack_info and stack_info.get("any_improvable")),
+                        "stack_hub_uids": tuple(stack_info.get("hub_uids") or ()) if stack_info else (),
+                        "stack_final_boss": bool(stack_info and stack_info.get("final_boss")),
                     })
                 except Exception:
                     validation_errors += 1
@@ -2866,6 +3083,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     final_chosen = best if best["score"] > baseline_validated["score"] else baseline_validated
                     chosen = final_chosen
                     baseline_eval = baseline_validated
+                    validated_pool = validated
                     if current_eval is not None and current_eval["sig"] in validated_by_sig:
                         current_eval = validated_by_sig[current_eval["sig"]]
                     search_meta["improved"] = bool(chosen["score"] > baseline_eval["score"])
@@ -2881,6 +3099,45 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         ],
                         "errors": validation_errors,
                     }
+        # 均衡模式反抖动护栏：战斗四项完全打平时，搬砖换格须带来足够净叠层收益（>=2.0/格，转向 >=0.5），
+        # 本回合快捷落位的临时格不计换位成本。
+        final_boss_override = bool(chosen.get("stack_final_boss"))
+        if (
+            pref == "balanced"
+            and not final_boss_override
+            and baseline_eval.get("current_board")
+            and chosen["sig"] != baseline_eval["sig"]
+            and len(chosen["score"]) >= 5
+            and len(baseline_eval["score"]) >= 5
+            and chosen["score"][:4] == baseline_eval["score"][:4]
+        ):
+            def _passes_balanced_move_guard(cand: Mapping[str, Any]) -> bool:
+                if cand["sig"] == baseline_eval["sig"]:
+                    return True
+                if cand["score"][:4] > baseline_eval["score"][:4]:
+                    return True
+                if cand["score"][:4] < baseline_eval["score"][:4]:
+                    return False
+                c_moves, t_only = plan_move_cost(
+                    baseline_eval["plan"], cand["plan"], ignore_baseline_cells=deferred_cells
+                )
+                s_gain = float(cand["score"][4]) - float(baseline_eval["score"][4])
+                if s_gain > 0.0:
+                    if c_moves > 0:
+                        return s_gain >= BALANCED_CELL_MOVE_MIN_STACK_GAIN * c_moves
+                    if t_only > 0:
+                        return s_gain >= BALANCED_TURN_ONLY_MIN_STACK_GAIN
+                    return True
+                return cand["score"] > baseline_eval["score"]
+
+            if not _passes_balanced_move_guard(chosen):
+                guard_source = validated_pool if validated_pool is not None else pool
+                fallback_pool = sorted(
+                    (e for e in guard_source if _passes_balanced_move_guard(e)),
+                    key=lambda e: e.get("score") or (),
+                    reverse=True,
+                )
+                chosen = fallback_pool[0] if fallback_pool and fallback_pool[0]["score"] > baseline_eval["score"] else baseline_eval
         baseline_source = "current_board" if baseline_entry.get("current_board") else "engine_picked"
         picked_source = (
             "local_search" if chosen.get("source") == "local_search"
@@ -2900,6 +3157,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             "initial_evals": initial_evals,
             "candidate_evals": candidate_evals,
             "level": control.level,
+            "preference": pref,
+            "final_boss_combat_override": final_boss_override,
             "eval_limit": eval_limit,
             "elapsed_ms": round((time.monotonic() - started) * 1000),
             "current_included": current_eval is not None,
@@ -2926,6 +3185,64 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             result["validation"] = validation_meta
         return result
 
+    def _quick_field_placement(self, seat, uid: int, *, record: bool = True) -> dict[str, Any]:
+        """采购阶段临时落位：不调用摆位模型/推演，快速挑一个合法且靠近中前防线的空位。"""
+        q = seat.state
+        raw_mid = str(q.get("map") or "")
+        mid = self._normalize_map_id(raw_mid) or raw_mid
+        mp = self.env.catalog.maps.get(mid)
+        allowed = {(int(c), int(r)) for c, r, _ in (q.get("tiles") or ())}
+        occupied = {(int(p["cell"][0]), int(p["cell"][1])) for p in (q.get("board") or ())}
+        free = sorted(allowed - occupied)
+        if not free or mp is None:
+            return self.layout(seat, uid)["plan"][0]
+        unit_spec = self._mirror_unit(seat.identity(uid)).to_combat_spec()
+        try:
+            from combat_sim import can_place_unit_on_tile
+        except Exception:
+            try:
+                from stronghold_rl_ai.combat_sim import can_place_unit_on_tile
+            except Exception:
+                can_place_unit_on_tile = None
+        legal = []
+        for cell in free:
+            tile = mp.tiles.get(cell)
+            if tile is None:
+                continue
+            if can_place_unit_on_tile is not None:
+                try:
+                    if not can_place_unit_on_tile(unit_spec, tile):
+                        continue
+                except Exception:
+                    continue
+            legal.append((cell, tile))
+        if not legal:
+            return self.layout(seat, uid)["plan"][0]
+        cols = [c for (c, _), _ in legal]
+        rows = [r for (_, r), _ in legal]
+        min_c, max_c = min(cols), max(cols)
+        mid_r = (min(rows) + max(rows)) / 2.0
+        route_set = set(getattr(mp, "route_cell_set", ()) or ())
+        is_ranged = bool(
+            getattr(unit_spec, "is_ranged", False)
+            or str(getattr(unit_spec, "position", "")).upper() == "RANGED"
+        )
+        target_c = min_c + (max_c - min_c) * (0.45 if is_ranged else 0.58)
+
+        def _tile_rank(item):
+            (c, r), tile = item
+            on_route = 1 if (c, r) in route_set else 0
+            prefer_high = 1 if (is_ranged and getattr(tile, "is_high", False)) else 0
+            prefer_route = on_route if not is_ranged else 0
+            dist = abs(c - target_c) + 0.8 * abs(r - mid_r)
+            return (-prefer_high, -prefer_route, round(dist, 3), c, r)
+
+        best_cell, _best_tile = min(legal, key=_tile_rank)
+        default_face = "left" if best_cell[0] >= max_c and max_c > min_c else "right"
+        if record:
+            self._deferred_field_cells.add(best_cell)
+        return {"uid": int(uid), "cell": [best_cell[0], best_cell[1]], "dir": default_face}
+
     def layout(self, seat, incoming: int | None = None):
         q = seat.state.copy()
         raw_mid = str(q.get("map") or "")
@@ -2937,11 +3254,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("地图尚未确认，请在工作台选择本局地图后继续")
         if incoming is not None:
             q["field_uid"] = incoming
+        defer_on = seat.layout_control.defer_placement_enabled()
+        deferred_cells = frozenset(self._deferred_field_cells) if (incoming is None and defer_on) else frozenset()
+        deferred_this_round = bool(deferred_cells)
         if self.variant in (STABLE_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS, *COMMUNITY_NATIVE_IDS):
             q.update(
-                move_penalty=STABLE_MOVE_PENALTY,
-                turn_penalty=STABLE_TURN_PENALTY,
-                cycle_penalty=STABLE_CYCLE_PENALTY,
+                move_penalty=0.0 if deferred_this_round else STABLE_MOVE_PENALTY,
+                turn_penalty=0.0 if deferred_this_round else STABLE_TURN_PENALTY,
+                cycle_penalty=0.0 if deferred_this_round else STABLE_CYCLE_PENALTY,
                 include_current=True,
                 match_identical=True,
                 incremental_field=True,
@@ -2956,7 +3276,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         unit_cache: dict[int, Any] = {}
         if incoming is None and self.variant in (ID, RAIN_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS) and self.enable_battle_sim_rerank:
             try:
-                meta = self._rerank_layout_candidates(seat, reply, mp, started=started, unit_cache=unit_cache)
+                meta = self._rerank_layout_candidates(
+                    seat, reply, mp, started=started, unit_cache=unit_cache, deferred_cells=deferred_cells
+                )
             except Exception as exc:
                 meta = {
                     "used": False,
@@ -2992,7 +3314,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_layout = reply
         return reply
 
-    def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=(), *, check_only=False):
+    def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=(), *, check_only=False, record_deferred=True):
         kind = row["kind"]
         q = seat.state
         if q["promo"] and kind != "offer":
@@ -3069,6 +3391,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     return "部署人数已满"
                 if check_only:
                     return Choice(kind, f"上场{loc}「{p['name']}」", row, slot=p["slot"])
+                if seat.layout_control.defer_placement_enabled():
+                    plan = self._quick_field_placement(seat, row["uid"], record=record_deferred)
+                    return Choice(kind, f"快捷上场{loc}「{p['name']}」→ {plan['cell']} {plan['dir']}（采购完统一摆位）",
+                                  row, slot=p["slot"], placement=plan)
                 plan = self.layout(seat, row["uid"])["plan"][0]
                 return Choice(kind, f"上场{loc}「{p['name']}」→ {plan['cell']} {plan['dir']}",
                               row, slot=p["slot"], placement=plan)
@@ -3118,7 +3444,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return f"当前客户端无法执行 {kind}"
 
     def _ranked_candidates(self, ranked, seat, st, locked, blocked, auto_equip, rejected_equips,
-                           *, check_only=False):
+                           *, check_only=False, record_deferred=True):
         """Use the same eligibility rules for review, advice and execution."""
         locked = set(locked)
         skip_substitute_sales = False
@@ -3132,7 +3458,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     continue
             try:
                 choice = self._candidate(row, seat, st, locked, blocked, auto_equip,
-                                         rejected_equips, check_only=check_only)
+                                         rejected_equips, check_only=check_only, record_deferred=record_deferred)
             except (AlphaArkError, KeyError, TypeError, ValueError, IndexError, OverflowError):
                 if not check_only:
                     raise  # Real selection still performs price and identity reconciliation.
@@ -3226,7 +3552,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         # Use the normal executor until the first legal selection. A sale or buy
         # ranked ahead of End is not governed by the replacement checklist.
         for first, choice in self._ranked_candidates(
-                ranked, seat, st, locked, blocked, auto_equip, rejected_equips):
+                ranked, seat, st, locked, blocked, auto_equip, rejected_equips, record_deferred=not preview):
             if isinstance(choice, str):
                 reasons.append(f"{ranked[first]['kind']} {choice}")
                 continue

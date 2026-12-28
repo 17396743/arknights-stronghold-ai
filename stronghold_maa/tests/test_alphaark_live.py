@@ -210,8 +210,10 @@ def test_dice_item_is_never_equipped(demo):
     assert b.last_decision["rank"] == 2
 
 
-def test_layout_exact_uid_cell_and_facing(demo):
+def test_layout_exact_uid_cell_and_facing(demo, monkeypatch):
     o, b, r, st, _ = demo
+    orig_mc = o.read_manual_control
+    monkeypatch.setattr(o, "read_manual_control", lambda: {**orig_mc(), "defer_placement_after_econ": False})
     s = b.observe(o, st)
     r.rows = [dict(kind="field", uid=109)]
     r.plan = [dict(uid=109, cell=[2, 3], dir="up")]
@@ -469,7 +471,7 @@ def test_layout_reserves_wall_time_for_validation(demo, monkeypatch, coop, step,
         now[0] += step * seed_count
         return replace(_fake_battle_prediction(good=False), wave_match="enemy_counts", seed_count=seed_count)
 
-    def search(seat, evaluated, best, *, max_seconds, max_evals):
+    def search(seat, evaluated, best, *, max_seconds, max_evals, **_kwargs):
         now[0] += max_seconds
         return best, [], {"used": True, "evals": 1, "reason": "time_limit"}
 

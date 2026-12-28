@@ -36,7 +36,7 @@ from .board_swap import select_next_board_reposition_move
 from .coop_support import CoopPrepBudget
 from .alphaark_policy import AlphaArkOfferFull, AlphaArkPriceMismatch, equip_capacity
 from .alphaark_ready import live_ready_threshold
-from .alphaark_sim_rerank import format_layout_rerank_note
+from .alphaark_sim_rerank import format_layout_rerank_note, normalize_battle_sim_preference
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt
@@ -212,6 +212,8 @@ class PacketMatchState:
     shop_capacity: int | None = None
 
     map_id: str = ""
+    boss_id: str | None = None
+    hidden_boss_id: str | None = None
     strategy_id: str = ""
     banned_core: set[str] = field(default_factory=set)
     banned_add: set[str] = field(default_factory=set)
@@ -398,6 +400,8 @@ class PacketMatchState:
         self.hand_full = False
         self.shop_capacity = None
         self.map_id = ""
+        self.boss_id = None
+        self.hidden_boss_id = None
         self.strategy_explicit_in_match = False
         self.banned_core.clear()
         self.banned_add.clear()
@@ -688,6 +692,10 @@ class PacketMatchState:
             self.shop_capacity = scv
         if "map_id" in p and p["map_id"]:
             self.map_id = str(p["map_id"]).strip()
+        if "boss_id" in p and p["boss_id"]:
+            self.boss_id = str(p["boss_id"]).strip() or None
+        if "hidden_boss_id" in p and p["hidden_boss_id"]:
+            self.hidden_boss_id = str(p["hidden_boss_id"]).strip() or None
         if "strategy_id" in p and p["strategy_id"]:
             sid = str(p["strategy_id"]).strip()
             if sid:
@@ -1668,6 +1676,11 @@ class PacketFastController:
             try:
                 env, placed = formation if formation is not None else self._advisor_formation(brain)
                 if placed:
+                    eff_boss_id = (
+                        self.state.hidden_boss_id
+                        if (st.round_num or 0) >= 15
+                        else self.state.boss_id
+                    )
                     self.last_prediction = advisor.predict_battle(
                         env,
                         placed,
@@ -1676,6 +1689,7 @@ class PacketFastController:
                         enemy_effects=list(self.state.enemy_effects) if self.state.enemy_effects else None,
                         enemy_buff_summary=dict(self.state.enemy_buff_summary) if self.state.enemy_buff_summary else None,
                         live_state=self.state,
+                        boss_id=eff_boss_id,
                     )
                     updated = updated or (self.last_prediction is not None)
                 else:
@@ -2006,6 +2020,8 @@ class PacketFastController:
                 eff_owner.match_layers = dict(self.state.covenant_layers)
             eff_owner.enemy_effects = list(self.state.enemy_effects)
             eff_owner.enemy_buff_summary = dict(self.state.enemy_buff_summary)
+            eff_owner.match_boss_id = self.state.boss_id
+            eff_owner.match_hidden_boss_id = self.state.hidden_boss_id
             eff_owner._last_live_state = st
             if st.round_num is not None:
                 eff_owner._last_turn_round = int(st.round_num)
@@ -3036,11 +3052,23 @@ class PacketFastController:
                 slot = ident.get("slot") if ident.get("slot") is not None else raw.get("slot")
             pl = getattr(choice, "placement", None) or {}
             cell = pl.get("cell") or raw.get("cell")
-            if cell is None and self.brain is not None and hasattr(self.brain, "layout") and seat is not None and raw.get("uid") is not None:
+            if cell is None and self.brain is not None and seat is not None and raw.get("uid") is not None:
                 try:
-                    plan = self.brain.layout(seat, raw["uid"])["plan"][0]
-                    cell = plan["cell"]
-                    pl = plan
+                    ctl = getattr(seat, "layout_control", None)
+                    if (
+                        ctl is not None
+                        and hasattr(ctl, "defer_placement_enabled")
+                        and ctl.defer_placement_enabled()
+                        and hasattr(self.brain, "_quick_field_placement")
+                    ):
+                        plan = self.brain._quick_field_placement(seat, raw["uid"])
+                    elif hasattr(self.brain, "layout"):
+                        plan = self.brain.layout(seat, raw["uid"])["plan"][0]
+                    else:
+                        plan = None
+                    if isinstance(plan, dict):
+                        cell = plan["cell"]
+                        pl = plan
                 except Exception:
                     cell = None
             if slot is None or cell is None:
@@ -4786,7 +4814,12 @@ class PacketFastController:
 
         try:
             seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
-            board_sig = self._alphaark_board_signature(seat)
+            mc_now = self._read_manual_control_safe()
+            board_sig = (
+                self._alphaark_board_signature(seat),
+                bool(mc_now.get("battle_sim_rerank", True)),
+                normalize_battle_sim_preference(mc_now.get("battle_sim_preference")),
+            )
             turn = (self.state.match_epoch, int(seat.state.get("round") or st.round_num or 0))
             seen = self._alphaark_layout_seen
             if self._alphaark_layout_turn != turn:
@@ -6779,7 +6812,12 @@ class PacketFastController:
                 if review and on_status and not dry_run:
                     on_status(f"[准备复核] R{st.round_num} {review}")
                 if c_kind == "end":
-                    if not dry_run and live_ready_threshold(mc) and layout_result is None:
+                    if (
+                        not dry_run
+                        and live_ready_threshold(mc)
+                        and layout_result is None
+                        and mc.get("defer_placement_after_econ", True) is False
+                    ):
                         # An end decision covers the board the model saw. Once
                         # pieces have moved, rank the confirmed board before Ready.
                         turn = (self.state.match_epoch, st.round_num, self.state.my_seat)

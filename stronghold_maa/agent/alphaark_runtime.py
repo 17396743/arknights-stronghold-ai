@@ -14,7 +14,7 @@ import threading
 from typing import Any
 
 from .model_registry import (
-    ALPHAARK_CARRY_V4_AMIYA_ID, ALPHAARK_CARRY_V4_BONUS_ID, NATIVE_PROFILES,
+    ALPHAARK_CARRY_V4_AMIYA_ID, ALPHAARK_CARRY_V4_BONUS_ID, METAV3_SPLIT_D2_ID, NATIVE_PROFILES,
 )
 
 ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
@@ -27,6 +27,7 @@ CARRY_V23_ROOT = CARRY_V2_ROOT.with_name("alphaark_carry_v23")
 CARRY_V4_MANIFESTS = {
     ALPHAARK_CARRY_V4_AMIYA_ID: "44d9ba0644c1474382d56406a2cd50a65d803bb9664b6362a340c2cf00d9a0e9",
     ALPHAARK_CARRY_V4_BONUS_ID: "a53ccbb4fcdc764af718948d2699c33b0ad4d4d101f747919fab18f311fa704a",
+    METAV3_SPLIT_D2_ID: "0e8351b68879e4c1556a816c749a25a51659a264cd9647d77a1a3ab48ae1b1de",
 }
 CARRY_V4_ROOTS = {key: CARRY_V2_ROOT.with_name(key) for key in CARRY_V4_MANIFESTS}
 CARRY_V23_MANIFEST_SHA256 = "7d31bc211b34e9027451de40b2641aa6f8bbb08ed154b199472d5eda5aad994b"
@@ -369,16 +370,25 @@ def _check_native_carry_install(root: Path, variant: str, *, force: bool) -> Non
         raise AlphaArkError(f"{label} 组件清单与发布版本不符")
     meta = json.loads(raw)
     hashes = meta["sha256"]
+    expected_econ_json = (
+        _CARRY_V61_WEIGHTS["econ-v0.3.2.json"]
+        if variant == METAV3_SPLIT_D2_ID
+        else WEIGHTS["econ-v0.3.2.json"]
+    )
     if (
         meta.get("api") != 1
         or meta.get("commit") != COMMIT
         or meta.get("variant") != variant
         or not _REQUIRED.issubset(hashes)
         or hashes.get("alphaark_cpu.exe") != CARRY_V2_ENGINE_SHA256
-        or hashes.get("econ-v0.3.2.json") != WEIGHTS["econ-v0.3.2.json"]
+        or hashes.get("econ-v0.3.2.json") != expected_econ_json
         or hashes.get("placement-scorer-v0.1.0.bin") != WEIGHTS["placement-scorer-v0.1.0.bin"]
     ):
-        raise AlphaArkError(f"原版 999 层兜底 {label} 清单、引擎或原生 GELU 规格校验不符")
+        raise AlphaArkError(
+            f"{label} 清单、引擎或模型规格校验不符"
+            if variant == METAV3_SPLIT_D2_ID
+            else f"原版 999 层兜底 {label} 清单、引擎或原生 GELU 规格校验不符"
+        )
     with _verify_lock:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):

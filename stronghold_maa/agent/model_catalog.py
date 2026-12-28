@@ -23,8 +23,9 @@ PLAY_MODES = ("both", "solo", "coop")
 REPOSITORY = "bluenight258/arknights-stronghold-models"
 # The older client rejects an entire catalog containing an unknown native ID.
 # Its original catalog.json stays independently usable on the same branch.
-CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/v4/catalog.json"
-BOOTSTRAP_SHA256 = "666634508b7f6a06b5fcdec063098110649906f9c17d049803dd68d0cc394dc2"
+CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/v5/catalog.json"
+BOOTSTRAP_SHA256 = "85795c8497b106ed974b2eda2368a274204aec3d05c3be654b8573b06e76fc46"
+R3_SHA256 = "666634508b7f6a06b5fcdec063098110649906f9c17d049803dd68d0cc394dc2"
 R2_SHA256 = "33ce75b0572bb05f0710bd6a32ba4232a6e56dba975e500ff427ee6cd3e4fb35"
 MAX_CATALOG = 2 * 1024 * 1024
 MAX_PART = 256 * 1024 * 1024

@@ -74,7 +74,13 @@ from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
 from agent.alphaark_ready import ready_review_settings
-from agent.alphaark_sim_rerank import normalize_battle_sim_level
+from agent.alphaark_sim_rerank import (
+    DEFAULT_BATTLE_SIM_PREFERENCE,
+    DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
+    normalize_battle_sim_level,
+    normalize_battle_sim_preference,
+    normalize_defer_placement,
+)
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_MAX_AUTO_HEALS,
@@ -2259,8 +2265,10 @@ class StrongholdAgentController:
         "click_inspect_uncertain": True,
         "battle_sim_rerank": True,
         "battle_sim_level": "auto",
+        "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
+        "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
         **ready_review_settings(),
-        "board_verify_mode": BOARD_VERIFY_MODE_FULL,
+        "board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,
         "equip_priority_ops": [],
         "pending_commands": [],
     }
@@ -7649,8 +7657,10 @@ class StrongholdAgentController:
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
+                    state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
+                    state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
                     state.update(ready_review_settings(raw))
-                    state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))
+                    state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
                         state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]

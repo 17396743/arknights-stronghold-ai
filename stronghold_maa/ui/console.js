@@ -873,6 +873,7 @@ function applyManualState(mc) {
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
   setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
+  setC("chkDeferPlacement", mc.defer_placement_after_econ !== false);
   window.ReadyReview?.sync(mc);
   const simLevel = byId("selBattleSimLevel");
   if (simLevel) {
@@ -882,6 +883,16 @@ function applyManualState(mc) {
       simLevel.value = level;
       simLevel.disabled = disabled;
       syncCustomSelect(simLevel);
+    }
+  }
+  const simPref = byId("selBattleSimPreference");
+  if (simPref) {
+    const pref = mc.battle_sim_preference || "balanced";
+    const disabled = mc.battle_sim_rerank === false;
+    if (simPref.value !== pref || simPref.disabled !== disabled) {
+      simPref.value = pref;
+      simPref.disabled = disabled;
+      syncCustomSelect(simPref);
     }
   }
   setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");

@@ -18,6 +18,7 @@ ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2"
 ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23"
 ALPHAARK_CARRY_V4_AMIYA_ID = "alphaark_carry_v4_amiya"
 ALPHAARK_CARRY_V4_BONUS_ID = "alphaark_carry_v4_bonus"
+METAV3_SPLIT_D2_ID = "metav3_split_d2"
 RAIN_ID = "alphaark_rain_hs5"
 ALPHAARK_COND_V031_ID = "alphaark_cond_v031"
 SIRACUSA_V23_ID = "siracusa_v23"
@@ -27,6 +28,7 @@ UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 CARRY_V4_PREFERRED = {
     ALPHAARK_CARRY_V4_AMIYA_ID: ("band_amiya", "band_takecare"),
     ALPHAARK_CARRY_V4_BONUS_ID: ("band_bonus", "band_fund"),
+    METAV3_SPLIT_D2_ID: ("band_bonus", "band_amiya"),
 }
 NATIVE_CARRY_IDS = (ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, *CARRY_V4_PREFERRED)
 COMMUNITY_NATIVE_IDS = (ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID)
@@ -59,6 +61,7 @@ _PROFILES = (
     NativeProfile(ALPHAARK_BLOODWOLF_ID, "AlphaArk · 血狼电表倒转版（单人/联机通用）", 2),
     NativeProfile(UNIFIED_METAV3_ID, "MetaV3 · 血狼版（上限）", 3, "选上限版"),
     NativeProfile(UNIFIED_CARRY_ID, "MetaV3 · 兜底版（V6.1）", 3, "选兜底版", UNIFIED_METAV3_ID),
+    NativeProfile(METAV3_SPLIT_D2_ID, "MetaV3-Split D2 · 复奏/阿米娅（单人终极+20）", 3),
     NativeProfile(ALPHAARK_CARRY_V2_ID, "AlphaArk · 原版999层兜底V2（终极模拟3倍波）", 4),
     NativeProfile(ALPHAARK_CARRY_V23_ID, "AlphaArk · 四策略兜底 V2.3 IT64（999 层）", 4),
     NativeProfile(ALPHAARK_CARRY_V4_AMIYA_ID, "AlphaArk V4 · 阿米娅特化 S62 IT64", 4),

@@ -816,6 +816,7 @@
       <div class="rail-fold-body">
         <div class="toggles">
           <label class="remember"><input type="checkbox" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />深度思考</label>
+          <label class="remember" title="采购阶段只跑经济模型并快捷落位，全部采购完成后再一次性切换摆位模型并开启推演，大幅减少多余拖拉与二次换位"><input type="checkbox" id="chkDeferPlacement" checked onchange="updateManualSetting({defer_placement_after_econ: this.checked})" />采购完再统一摆位（减少多余操作）</label>
         </div>
         <div class="field settings-scale-row">
           <label for="selBattleSimLevel">思考等级</label>
@@ -826,7 +827,15 @@
             <option value="deep">深入 · 400 次 / 10 秒</option>
           </select>
         </div>
-        <div class="context-note is-passive">适用于 AlphaArk 原版和 MetaV3 的普通回合。只比较站位和朝向，买卖由模型决定。次数和时长均为上限，联机会预留操作时间。</div>
+        <div class="field settings-scale-row">
+          <label for="selBattleSimPreference">摆位偏好</label>
+          <select id="selBattleSimPreference" class="sel-inline" onchange="updateManualSetting({battle_sim_preference: this.value})">
+            <option value="balanced">均衡 · 零漏优先叠层</option>
+            <option value="combat">战斗优先 · 纯保血/击杀</option>
+            <option value="stack">叠层优先 · 纯叠层不保血</option>
+          </select>
+        </div>
+        <div class="context-note is-passive">适用于 AlphaArk 原版和 MetaV3 的普通回合。支持局中热切：均衡档在零漏前提下优先对齐华法琳/帕拉斯/阿米娅等站位叠层；叠层优先档不保血直接冲叠层；R15 终局自动切回战斗优先。</div>
       </div>
     </details>
 

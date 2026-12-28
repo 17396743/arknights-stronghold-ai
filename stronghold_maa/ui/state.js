@@ -51,6 +51,10 @@ const CARRY_V4 = new Map([
     name: "AlphaArk V4 · 复奏特化 S54 IT24", version: "v4-S54-IT24",
     tag: "复奏 · S54 IT24", note: "推荐复奏 / 私募基金 · 999 层", bands: ["band_bonus", "band_fund"],
   }],
+  ["metav3_split_d2", {
+    name: "MetaV3-Split D2 · 复奏/阿米娅（单人终极+20）", version: "split-d2-ema12-ei01b",
+    tag: "MetaV3-Split D2", note: "推荐复奏 / 阿米娅 · 999 层 · 经济 EMA12 + 摆位 EI01B", bands: ["band_bonus", "band_amiya"],
+  }],
 ]);
 function isMetaV3Model(id) {
   return id === UNIFIED_METAV3_ID || id === UNIFIED_CARRY_ID;

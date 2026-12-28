@@ -50,7 +50,7 @@ def apply_catalog(library, db, raw: bytes, *, offline: bool):
     doc = catalog.parse_catalog(raw)
     old = library.catalog(db)
     if offline:
-        require(hashlib.sha256(raw).hexdigest() in {catalog.BOOTSTRAP_SHA256, catalog.R2_SHA256} or doc == old,
+        require(hashlib.sha256(raw).hexdigest() in {catalog.BOOTSTRAP_SHA256, catalog.R3_SHA256, catalog.R2_SHA256} or doc == old,
                 "离线目录未经本机确认，请先在线检查更新或使用内置版本")
     if old:
         require(doc["sequence"] > old["sequence"] or doc == old, "目录版本回退或序号冲突")

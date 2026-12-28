@@ -1426,10 +1426,11 @@ class AlphaArkTurn:
             raise AlphaArkError("有身份未确认的棋盘格，请核对后就绪")
         if not seat.state["board"]:
             raise AlphaArkError("没有确认已上场的干员，已阻止空场就绪")
+        defer_placement = bool(self.owner.read_manual_control().get("defer_placement_after_econ", True))
         if not self._layout_review_pending:
             self._layout_moved = False
             self._try_reposition(seat)
-            if review and self._layout_moved:
+            if review and self._layout_moved and not defer_placement:
                 # The next normal OCR step observes the new squares and asks
                 # the economy model again. A second end needs no new layout.
                 self._layout_review_pending = True
