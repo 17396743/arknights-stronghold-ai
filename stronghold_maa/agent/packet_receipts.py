@@ -88,8 +88,14 @@ class PendingReceipt:
         self.bench = state.bench_units.copy()
         moving = self.kind in ("layout", "bench")
         self.bench_entity_ids = (getattr(state, "bench_entity_ids", {}).copy()
-                                 if moving or self.kind in ("sell", "equip") else {})
-        self.board_entity_ids = getattr(state, "board_entity_ids", {}).copy() if moving else {}
+                                 if moving or self.kind in ("buy", "sell", "equip") else {})
+        # 伊桑离场可能补回一名干员并立即合成赠品。保留出手前的编号，防止误认同名替换。
+        ethan = (self.kind == "sell" and slot is not None and origin is None
+                 and _rule_name(self.bench.get(slot) or {}) == "伊桑")
+        self._ethan_mode = (state.mode_id if ethan and state.roster_known and state.is_rest_phase
+                            and not (state.is_spectating or state.decision_active or state.is_battle
+                                     or state.is_ready or state.is_question_round) else None)
+        self.board_entity_ids = (getattr(state, "board_entity_ids", {}).copy() if moving or ethan else {})
         self.summons = getattr(state, "summon_board_cells", {}).copy() if moving else {}
         self.client_layout_seen = False
         self.client_positions: dict[str, list] = {}
@@ -99,7 +105,7 @@ class PendingReceipt:
         self.recruit_gifts: dict[str, str] = {}
         self.bag = state.equip_bag.copy()
         self.equip_entity_ids = (getattr(state, "equip_entity_ids", {}).copy()
-                                 if self.kind == "equip" else {})
+                                 if self.kind == "equip" or ethan else {})
         self.last_event = "无"
         self.grip: tuple[int, int] | None = None
         self.shop_expanded: bool | None = None
@@ -110,6 +116,8 @@ class PendingReceipt:
         # A passive early read belongs only to this roll, never to the next action.
         self.refresh_preview: tuple[float, ShopObservation] | None = None
         self.confirm_sent = False
+        self.ocr_arrival = None  # 本次买入超时复核通过后的新增格与详情，不能跨交易使用
+        self.auto_sale_attempted = False
         self.aim_sent = False
         self.replacement_closed = False
 
@@ -346,23 +354,28 @@ class PendingReceipt:
         return typed
 
     def _ethan_gift_confirmed(self, event, state, old, new) -> bool:
-        """伊桑离场补回的干员可以同时送装备。只认本席同帧新增的一件对应赠品。"""
+        """同一帧只接受一件已知赠品，或该赠品与原有的一件普通装备合成。"""
         from env import ACQUIRE_EQUIP_BY_OP
 
         p = event.payload
         item = ACQUIRE_EQUIP_BY_OP.get(_rule_name(new))
-        added = state.equip_bag.keys() - self.bag.keys()
-        if (not item or not state.is_coop_mode or p.get("my_seat") != self.seat
+        if (not item or p.get("my_seat") != self.seat
                 or p.get("inventory_observed") is not True or p.get("roster_known") is not True
                 or p.get("is_rest_phase") is not True or not state.is_rest_phase or state.is_question_round
                 or p.get("is_ready") or p.get("is_battle") or p.get("is_decision_phase")
                 or p.get("unknown_ids") or p.get("error") or p.get("ok") is False or p.get("success") is False
                 or self.free != state.free_refreshes or p.get("level") != self.level
                 or old.get("elite") or old.get("equip_items") or new.get("elite") or new.get("equip_items")
-                or len(added) != 1 or any(state.equip_bag.get(i) != v for i, v in self.bag.items())
                 or any(len(p[key]) != len(rows) for key, rows in (
                     ("units", state.board_units), ("bench", state.bench_units),
                     ("shop_cards", state.shop_cards), ("equip_bag", state.equip_bag)))):
+            return False
+        if len(self.bag) == len(state.equip_bag):
+            return self._ethan_gift_promoted(event, state, new, item)
+        # 普通新增沿用已有联机检查，单人只扩展已证实的同槽补人和合成。
+        added = state.equip_bag.keys() - self.bag.keys()
+        if (not state.is_coop_mode or len(added) != 1
+                or any(state.equip_bag.get(i) != v for i, v in self.bag.items())):
             return False
         slot = added.pop()
         gift = state.equip_bag[slot]
@@ -372,6 +385,50 @@ class PendingReceipt:
                     and gift["elite"] is False and uid and recruit
                     and uid not in self.bench_entity_ids.values()
                     and recruit == state.bench_entity_ids.get(self.slot))
+
+    def _ethan_gift_promoted(self, event, state, recruit, expected) -> bool:
+        """R11：同槽补人，普通赠品自动合成精锐，装备总数不变、落格可能改变。"""
+        from env import NON_ELITE_EQUIPS
+
+        p = event.payload
+        mode = self._ethan_mode
+        if (not isinstance(mode, str) or not mode.startswith(("mode_single_", "mode_multi_"))
+                or state.mode_id != mode or p.get("mode_id", mode) != mode
+                or not self.round or type(self.money) is not int or type(p.get("money")) is not int
+                or self.board_entity_ids.keys() != self.board.keys()
+                or state.board_entity_ids != self.board_entity_ids
+                or len(set(self.board_entity_ids.values())) != len(self.board)):
+            return False
+        # 召唤物可以引用场上本体编号，普通整备干员不能与场上干员共用编号。
+        if any(uid in self.board_entity_ids.values() and not self.bench.get(i, {}).get("is_summon")
+               for i, uid in self.bench_entity_ids.items()):
+            return False
+
+        bag = state.equip_bag
+        lost = [i for i, old in self.bag.items() if bag.get(i) != old]
+        gained = [i for i, new in bag.items() if self.bag.get(i) != new]
+        if len(lost) != 1 or len(gained) != 1:
+            return False
+        source, dest = lost[0], gained[0]
+        original, elite = self.bag[source], bag[dest]
+        name = original["name"]
+        if (original["elite"] is not False or elite["elite"] is not True or elite["name"] != name
+                or name in NON_ELITE_EQUIPS or not _matches_acquisition_gift(_rule_name(recruit), expected, name)
+                or sum(x["name"] == name and not x["elite"] for x in self.bag.values()) != 1):
+            return False
+
+        before, after = self.equip_entity_ids, state.equip_entity_ids
+        prior_units = set(self.bench_entity_ids.values()) | set(self.board_entity_ids.values())
+        if (before.keys() != self.bag.keys() or after.keys() != bag.keys()
+                or len(set(before.values())) != len(before) or prior_units.intersection(before.values())
+                or any(after.get(i) != uid for i, uid in before.items() if i != source)):
+            return False
+        # 两个新编号必须对应本次补人和合成，不能来自此前的任一库存。
+        previous = prior_units | set(before.values())
+        unit_id = self.inventory_id(event, "bench", self.slot, recruit)
+        gift_id = self.inventory_id(event, "equip_bag", dest, elite)
+        return bool(unit_id and gift_id and unit_id not in previous and gift_id not in previous
+                    and unit_id == state.bench_entity_ids.get(self.slot) and gift_id == after[dest])
 
     def _ethan_promotion_confirmed(self, event: PacketEvent, state: PacketMatchState) -> bool:
         """伊桑离场送出的第三张牌可直接合成，精英占回原槽并弹出免费三选一。"""

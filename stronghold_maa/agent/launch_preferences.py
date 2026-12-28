@@ -10,17 +10,18 @@ from .runtime import control_lock, write_control
 _CHOICES = {
     "mode": ("check", "dry", "single", "auto", "advisor"),
     "brainZone": ("solo", "coop"),
-    "soloBrain": ("onnx", "astra", "nana"),
+    "soloBrain": ("onnx", "astra", "nana", "mcp"),
     "decisionMode": ("model", "assisted"),
     "perceptionMode": ("ocr", "packet_fast"),
     "packetEngine": ("native", "node"),
     "packetLiveSource": ("live://auto", "live://etw", "live://npcap"),
     "device": ("auto", "adb", "adb-native", "ldplayer9", "adb-generic", "win32"),
     "ldTouch": ("auto", "minitouch", "maatouch"),
+    "win32Input": ("seize", "anchored_touch", "window_pos"),
     "scale": ("0.9", "1.0"),
 }
 _SWITCHES = {"hotkeys", "resetMemory", "autoNext", "farmBadges", "manualLockStrategy"}
-_NAMES = {"lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus"}
+_NAMES = {"lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus", "targetBond", "routeFallbackModel"}
 _VALID_NAME = re.compile(r"[\w.\-·（）() ]{0,120}")
 
 

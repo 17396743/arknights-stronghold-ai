@@ -22,22 +22,287 @@ def workbench(tmp_path, live_server_factory, qt_browser, monkeypatch):
     assert not qt_browser.console_errors
 
 
+def test_model_endpoints_are_local_and_never_accept_paths(tmp_path, live_server_factory):
+    service = live_server_factory(tmp_path)
+    client = service["client"]
+    path = "/api/model-library"
+    external = {"Origin": "https://example.invalid"}
+    assert client.get(path, headers=external).status_code == 403
+    assert client.post(path, {"action": "sync"}, headers=external).status_code == 403
+    assert client.post_raw(path, b"{}", content_type="text/plain").status_code == 403
+    assert client.post_raw(path, b"{").status_code == 400
+    assert client.post(path, {"action": "install", "id": "alphaark", "url": "x"}).status_code == 409
+    assert client.post(path, {"action": "import-onnx", "path": "x"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": "false"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": True, "url": "x"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": False}, headers=external).status_code == 403
+    assert client.post(path, {"action": "seen", "source": "community", "token": "old"}).status_code == 409
+    assert not (tmp_path / "model_library").exists()
+
+
+def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
+    page, ctrl = workbench
+    from agent.model_catalog import ModelError
+
+    items = []
+
+    def sync(*, automatic):
+        if automatic:
+            return False
+        items.extend([
+            dict(id="example", adapter="onnx", name="ONNX 试验", version="1",
+                 description="<img src=x onerror=alert(1)>", installed=None,
+                 present=False, published=True, versions=[], download_bytes=1024),
+            dict(id="alphaark", adapter="alphaark", name="原版", version="2",
+                 description="测试", installed="1", present=True, published=True,
+                 versions=["1"], download_bytes=4096),
+        ])
+        return True
+
+    def fail(key, report, *, expected_version):
+        assert key == "example" and expected_version == "1"
+        raise ModelError("文件校验失败")
+
+    monkeypatch.setattr(ctrl.library, "list", lambda: {"models": items})
+    monkeypatch.setattr(ctrl.model_feeds, "request", sync)
+    monkeypatch.setattr(ctrl.library, "install", fail)
+    assert page.click(".library-open")
+    page.wait_for("byId('libraryNotice').textContent.includes('检查更新')")
+    assert items == []
+    assert page.click("#librarySync")
+    page.wait_for("byId('libraryRows').children.length === 2")
+    assert not page.eval_js("!!byId('libraryRows').querySelector('img')")
+    assert page.click("#libraryFilters [data-filter='updates']")
+    assert page.eval_js("byId('libraryRows').children.length === 1")
+    assert page.click("#libraryFilters [data-filter='all']")
+    page.eval_js("byId('librarySearch').value='onnx', byId('librarySearch').dispatchEvent(new Event('input'))")
+    assert page.eval_js("byId('libraryRows').children.length === 1")
+    assert page.click("#libraryRows [data-model-id='example'] button")
+    page.wait_for("byId('libraryNotice').textContent === '文件校验失败'")
+    assert page.eval_js("!byId('librarySync').disabled")
+    assert not ctrl._proc
+
+
+def test_model_library_background_updates_before_open(tmp_path, live_server_factory, qt_browser, monkeypatch):
+    from model_feed_fixture import community, install_demo, official
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    install_demo(ctrl.library)
+    feeds, calls = ctrl.model_feeds, []
+    responses = {"official": official(2, "2", add=True), "community": community()}
+
+    def fetch(source):
+        calls.append(source)
+        return responses[source]
+
+    monkeypatch.setattr(feeds, "_fetch", fetch)
+    feeds.automatic = True
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("connected && metadataReady && !byId('librarySync').disabled && "
+                  "document.querySelector('.library-open.library-unread') !== null")
+    assert not page.eval_js("byId('utilityDock').open")
+    assert sorted(calls) == ["community", "official"]
+    assert page.eval_js("document.querySelector('.library-open').title.includes('1 个模型可更新')")
+    assert page.click(".library-open")
+    page.wait_for("byId('utilityDock').open && byId('libraryRows').textContent.includes('新上架')")
+    assert page.click("#librarySeen")
+    page.wait_for("byId('librarySeen').hidden && !byId('libraryRows').textContent.includes('新上架')")
+    assert page.click("#libraryFilters [data-filter='updates']")
+    page.wait_for("byId('libraryRows').children.length === 1 && byId('libraryRows').textContent.includes('1 → 2')")
+    assert page.click("#libraryFilters [data-filter='community']")
+    page.wait_for("byId('libraryRows').textContent.includes('新收录')")
+    assert page.eval_js("byId('libraryRows').textContent.includes('<img src=x>') && "
+                        "!byId('libraryRows').querySelector('img, script, a') && "
+                        "!byId('libraryRows').textContent.includes('安装')")
+    assert page.click("#librarySeen")
+    page.wait_for("byId('librarySeen').hidden && !byId('libraryRows').textContent.includes('新收录')")
+    assert len(calls) == 2
+    assert page.eval_js("document.querySelector('.library-open').title === '1 个模型可更新'")
+    responses["community"] = community("b" * 64, day="13")
+    responses["official"] = b"bad"
+    assert page.click("#librarySync")
+    page.wait_for("!byId('librarySync').disabled && byId('libraryCloud').classList.contains('failed') && "
+                  "byId('libraryRows').textContent.includes('有变化')")
+    assert len(calls) == 4
+    assert page.click("#libraryFilters [data-filter='updates']")
+    assert page.eval_js("byId('libraryRows').textContent.includes('1 → 2')")
+    assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors
+    assert (ctrl.library.models / "demo.onnx").read_bytes() == b"demo1"
+
+
+@pytest.mark.parametrize("hold_first_fetch", [False, True], ids=["immediate", "already-due"])
+def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, live_server_factory,
+                                                                  qt_browser, monkeypatch, hold_first_fetch):
+    from agent import model_feeds
+    from model_feed_fixture import community, official
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    monkeypatch.setattr(model_feeds, "RETRY", 0.5)
+    monkeypatch.setattr(model_feeds, "INTERVAL", 1)
+    ctrl.model_feeds.automatic = True
+    calls = {"official": 0, "community": 0}
+    first_poll = threading.Event()
+    if hold_first_fetch:
+        # 首次轮询看到任务进行中，750ms 后再取状态时 500ms 的重试期已过。
+        snapshot = ctrl.model_feeds.snapshot
+
+        def observe():
+            result = snapshot()
+            if result["checking"]:
+                first_poll.set()
+            return result
+
+        monkeypatch.setattr(ctrl.model_feeds, "snapshot", observe)
+
+    def fetch(source):
+        calls[source] += 1
+        if source == "community":
+            if calls[source] == 1:
+                if hold_first_fetch:
+                    assert first_poll.wait(5)
+                raise OSError("offline")
+            return community()
+        count = min(3, calls[source])
+        return official(count, str(count))
+
+    monkeypatch.setattr(ctrl.model_feeds, "_fetch", fetch)
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("byId('libraryCloudStatus').textContent.includes('正式目录 R3') && "
+                  "byId('libraryCloudStatus').textContent.includes('社区 1 条新动态') && "
+                  "!byId('librarySync').disabled", timeout_sec=14)
+    assert min(calls.values()) >= 3
+    assert not hold_first_fetch or first_poll.is_set()
+    assert not page.eval_js("byId('utilityDock').open")
+    assert not ctrl._proc and not ctrl.model_feeds.snapshot()["errors"] and not page.console_errors
+
+
 def test_ready_review_threshold_survives_reload(workbench):
     page, controller = workbench
     assert page.click("#openSettings")
-    page.wait_for("byId('settingsDialog').open && byId('selReadyReviewPct').value === '60'")
-    assert controller.get_manual_control()["ready_review_pct"] == 60
-    for pct in (0, 40, 50, 60):
-        assert page.click("[data-for=selReadyReviewPct] .cselect-trigger")
-        assert page.click(f"[data-for=selReadyReviewPct] [data-value='{pct}']")
+    page.wait_for("byId('settingsDialog').open && !byId('chkReadyReview').disabled")
+    assert page.eval_js("!byId('chkReadyReview').checked && byId('rrOptions').hidden")
+    assert controller.get_manual_control()["ready_review_enabled"] is False
+
+    def saved(enabled, percent, kinds):
         deadline = time.monotonic() + 5
-        while controller.get_manual_control()["ready_review_pct"] != pct and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            mc = controller.get_manual_control()
+            if (mc["ready_review_enabled"], mc["ready_review_pct"], set(mc["ready_review_actions"])) == (
+                    enabled, percent, set(kinds)):
+                return
             page.pump_events(50)
-        assert controller.get_manual_control()["ready_review_pct"] == pct
-        assert page.open(page.eval_js("location.href"))
-        page.wait_for(f"connected && metadataReady && byId('selReadyReviewPct').value === '{pct}'")
-        assert page.click("#openSettings")
-        page.wait_for("byId('settingsDialog').open")
+        pytest.fail(f"准备复核设置未保存 {mc}")
+
+    safe = {"buy", "refresh", "level", "freeze", "field", "equip", "link"}
+    assert page.click("#chkReadyReview")
+    assert page.click("#rrSafe")
+    assert page.set_value("#rrPct", 73)
+    saved(True, 73, safe)
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && byId('chkReadyReview').checked")
+    assert page.click("#openSettings")
+    assert page.eval_js("byId('rrPct').value === '73' && byId('rrSlider').value === '73'")
+    assert page.eval_js("!document.querySelector('#rrKinds input[value=sell]').checked")
+    assert page.click("#chkReadyReview")
+    saved(False, 73, safe)
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && !byId('chkReadyReview').disabled")
+    assert page.click("#openSettings")
+    assert page.eval_js("!byId('chkReadyReview').checked && byId('rrOptions').hidden")
+    assert page.click("#chkReadyReview")
+    saved(True, 73, safe)
+    assert page.set_value("#rrSlider", 44)
+    assert page.click("#rrNone")
+    saved(True, 44, set())
+    assert page.click("#rrKinds input[value=equip]")
+    saved(True, 44, {"equip"})
+    assert page.click("#rrAll")
+    saved(True, 44, safe | {"sell", "bench"})
+
+
+def test_main_log_shows_battle_advice_without_opening_the_dock(workbench, monkeypatch):
+    page, controller = workbench
+    original = controller.get_status
+    assert page.eval_js("byId('reviewConsole').offsetHeight === 0")
+    memory = dict(ocr={"round": 14}, ts=3, battle_prediction=dict(
+        round_num=14, win_prob=.73, projected_clear_prob=.77, expected_hp_loss=4.3,
+        projected_hp_after=13, combat_power_score=81, key_threats=[dict(message="对空不足")]),
+        hand_advice={"round_num": 14, "ready_rank": 4, "ready_probability": .17, "advices": [
+            dict(rank=1, kind="link", confidence=.38, title="华法琳 → 迷迭香"),
+            dict(rank=2, kind="equip", confidence=.25, title="给卡达穿装"),
+            dict(rank=3, kind="buy", confidence=.20, title="购买 <img>"),
+        ]})
+
+    def status(*args, **kwargs):
+        return dict(original(*args, **kwargs), status="running", ai_memory=memory)
+
+    monkeypatch.setattr(controller, "get_status", status)
+    page.wait_for("byId('rrAdvList').childElementCount === 3 && !byId('rrAdvBody').hidden")
+    assert page.eval_js("!byId('utilityDock').open && byId('decisionOrder').hidden")
+    assert page.eval_js("byId('reviewConsole').nextElementSibling === byId('consoleApp')")
+    assert page.eval_js("byId('rrAdvList').innerText.includes('华法琳') && !byId('rrAdvList').querySelector('img')")
+    assert "73%" in page.eval_js("byId('rrAdvMetrics').innerText")
+    assert "17.00%" in page.eval_js("byId('rrAdvMetrics').innerText")
+    assert "对空不足" in page.eval_js("byId('rrAdvRisk').textContent")
+    assert page.click("#rrAdvToggle")
+    assert page.eval_js("byId('rrAdvBody').hidden")
+    assert page.click("#rrAdvToggle")
+    assert page.click("#rrAdvFull")
+    page.wait_for("byId('utilityDock').open && !byId('dpaneAdvisor').hidden")
+    assert page.eval_js("byId('rrAdvList').textContent === byId('advisorList').textContent")
+    memory.update(ocr={"round": 15}, ts=4)
+    page.wait_for("byId('rrAdvBody').hidden && !byId('rrAdvList').childElementCount")
+    assert not page.eval_js("byId('rrAdvMetrics').textContent")
+    assert page.eval_js("byId('reviewConsole').offsetHeight === 0")
+
+
+def test_live_decision_order_is_from_executor(workbench, monkeypatch):
+    page, controller = workbench
+    original = controller.get_status
+    order = dict(step=8, model_rank=1, selected_rank=3, threshold=60, status="substituted",
+                 rows=[
+                     dict(rank=1, kind="end", label="结束采购", probability=.49,
+                          outcome="deferred", reason="低于准备门槛"),
+                     dict(rank=2, kind="sell", label="卖牌", probability=.29,
+                          outcome="excluded", reason="未勾选放行"),
+                     dict(rank=3, kind="equip", label="穿装 → 能天使", probability=.22, outcome="selected"),
+                     dict(rank=4, kind="buy", label="购买 <img>", probability=None,
+                          outcome="blocked", reason="槽位已锁定"),
+                 ], history=[dict(step=7, rank=1, kind="buy", label="购买"),
+                             dict(step=8, rank=3, kind="equip", label="穿装 → 能天使")])
+    memory = dict(ocr={"round": 14}, decision={"round": 14, "order": order})
+    assert page.eval_js("byId('decisionOrder').hidden")
+
+    def running(*args, **kwargs):
+        return dict(original(*args, **kwargs), status="running", ai_memory=memory)
+
+    monkeypatch.setattr(controller, "get_status", running)
+    page.wait_for("!byId('decisionOrder').hidden && byId('rrRound').textContent.includes('R14')")
+    assert page.eval_js("byId('rrFlow').textContent.includes('49.00%') && byId('rrDetails').hidden")
+    assert page.eval_js("byId('decisionOrder').offsetHeight > 0 && byId('liveBattleAdvisor').offsetHeight === 0")
+    assert page.click("#rrToggle")
+    assert page.eval_js("byId('rrRows').rows.length === 4 && !byId('rrRows').querySelector('img')")
+    assert "49.00% < 60%" in page.eval_js("byId('rrOutcome').textContent")
+    assert "改选" in page.eval_js("byId('rrRows').rows[2].textContent")
+    assert "未勾选" in page.eval_js("byId('rrRows').rows[1].textContent")
+    assert "槽位已锁定" in page.eval_js("byId('rrRows').rows[3].textContent")
+    assert "穿装 #3" in page.eval_js("byId('rrHistory').textContent")
+    order["step"] = 9
+    page.wait_for("byId('rrRound').textContent.includes('第 9 步')")
+    assert page.click("#rrShortcut")
+    page.wait_for("byId('settingsDialog').open && byId('readyReviewPanel').open")
+    memory["ocr"]["round"] = 15
+    page.wait_for("byId('decisionOrder').hidden")
+    memory["decision"]["round"] = 15
+    page.wait_for("!byId('decisionOrder').hidden && byId('rrRound').textContent.includes('R15')")
+    monkeypatch.setattr(controller, "get_status", original)
+    page.wait_for("byId('decisionOrder').hidden")
 
 
 def test_alphaark_battle_sim_setting_survives_reload(workbench):
@@ -475,12 +740,14 @@ def test_generic_adb_instance_capture_manual_port_and_channel_switch(workbench, 
         assert all(not p.get("adb_address") for p in received)
 
 
-def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(workbench, monkeypatch):
+@pytest.mark.parametrize("version", [9, 14])
+def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(workbench, monkeypatch, version):
     page, ctrl = workbench
     received = []
     devices = [
         {"name": "雷电 9 #0", "detail": "emulator-5554"},
-        {"name": "雷电 9 #1", "detail": "emulator-5556"},
+        {"name": f"雷电 {version} #1", "detail": "emulator-5556",
+         **({"ldVersion": 14} if version == 14 else {})},
     ]
 
     def fake_discover(*, ldplayer9=False, generic=False):
@@ -511,6 +778,7 @@ def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(w
 
     assert page.click("#openSettings")
     assert page.click("#deviceList .adb-instance:nth-child(2)")
+    assert page.eval_js("byId('deviceSummaryTxt').textContent") == f"雷电 {version} · emulator-5556"
     assert page.click("[data-for=selLdTouch] .cselect-trigger")
     assert page.click("[data-for=selLdTouch] [data-value=maatouch]")
     assert page.click("#settingsDialog [aria-label='关闭设置']")
@@ -944,3 +1212,134 @@ def test_response_handles_disconnected_workbench_only(error):
         obj._send_bytes(b"abc", "image/png")
         assert obj.close_connection
         obj.wfile.write.assert_called_once()
+
+
+def test_community_ui_reuse_install_verify_and_hides_unlicensed(
+    tmp_path, live_server_factory, qt_browser, monkeypatch
+):
+    """验证社区页零下载复用、安装后校验、无许可与非 HTTPS 条目隐藏安装按钮且无敏感路径泄露。"""
+    import hashlib
+    from agent import model_catalog as catalog
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    cache_dir = tmp_path / "community_cache"
+    weights = b"cached-community-weights-payload"
+    sha = hashlib.sha256(weights).hexdigest()
+    local_file = cache_dir / "cached_demo" / "data" / "weights.bin"
+    local_file.parent.mkdir(parents=True)
+    local_file.write_bytes(weights)
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(catalog, "download_community", lambda *args: pytest.fail("禁止触发网络下载"))
+    monkeypatch.setattr(catalog, "download", lambda *args: pytest.fail("禁止触发网络下载"))
+
+    manifest = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "pack_count": 3,
+        "packs": [
+            {
+                "pack_id": "cached_demo",
+                "name": "本地缓存示例",
+                "source_repo": "author/cached",
+                "release_tag": "v1.0.0",
+                "integration_mode": "pytorch_checkpoint",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "weights_license": "MIT",
+                "runtime_notes": "测试本地零下载复用",
+                "files": [{
+                    "local_relpath": "data/weights.bin",
+                    "size_bytes": len(weights),
+                    "sha256": sha,
+                    "url": "https://github.com/author/cached/releases/download/v1.0.0/weights.bin",
+                }],
+            },
+            {
+                "pack_id": "private_url_demo",
+                "name": "私有协议示例",
+                "source_repo": "author/private",
+                "release_tag": "v1.0.0",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "weights_license": "MIT",
+                "runtime_notes": "测试非安全地址禁止获取",
+                "files": [{
+                    "local_relpath": "data/model.onnx",
+                    "size_bytes": 5,
+                    "sha256": "a" * 64,
+                    "url": "file:///private/secret.onnx",
+                }],
+            },
+            {
+                "pack_id": "unlicensed_demo",
+                "name": "无许可示例",
+                "source_repo": "author/unlicensed",
+                "release_tag": "v1.0.0",
+                "integration_mode": "pytorch_checkpoint",
+                "auto_download_default": False,
+                "code_license": "NONE",
+                "weights_license": "未声明",
+                "runtime_notes": "测试无许可禁止获取",
+                "files": [{
+                    "local_relpath": "data/no_license.bin",
+                    "size_bytes": 12,
+                    "sha256": "b" * 64,
+                    "url": "https://github.com/author/unlicensed/releases/download/v1.0.0/no_license.bin",
+                }],
+            },
+        ],
+    }).encode("utf-8")
+
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    ctrl.model_feeds.automatic = False
+    with ctrl.library.connect() as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS model_feeds (source TEXT PRIMARY KEY, "
+            "checked INTEGER, body BLOB, seen TEXT)"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO model_feeds VALUES(?,?,?,?)",
+            ("community", 1735344000, manifest, "{}"),
+        )
+
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("connected && metadataReady && !byId('btnStart').disabled")
+    assert page.click(".library-open")
+    page.wait_for("!byId('libraryFilters').querySelector('[data-filter=\"community\"]').hidden")
+    assert page.click("#libraryFilters [data-filter='community']")
+    page.wait_for("byId('libraryRows').querySelectorAll('[data-community-id]').length === 3")
+
+    # 1) 本地命中包出现「可零下载复用」与「复用并登记」按钮。
+    cached_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent")
+    assert "可零下载复用" in cached_text and "复用并登记" in cached_text
+
+    # 2) file:///private 合成包不出现「安装」或「复用并登记」按钮。
+    priv_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"private_url_demo\"]').textContent")
+    assert "安装" not in priv_text and "复用并登记" not in priv_text
+
+    # 3) 无许可包显示「未声明许可」且不出现「安装」或「复用并登记」按钮。
+    unlic_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"unlicensed_demo\"]').textContent")
+    assert "未声明许可" in unlic_text and "安装" not in unlic_text and "复用并登记" not in unlic_text
+
+    # 检查 API 与 DOM 绝无敏感路径或 file:// 泄露。
+    api_resp = server["client"].get("/api/model-library")
+    assert api_resp.status_code == 200
+    api_dump = json.dumps(api_resp.json(), ensure_ascii=False)
+    dom_dump = page.eval_js("document.body.innerText")
+    for leaked in ("file://", str(cache_dir), str(tmp_path), "private/secret.onnx"):
+        assert leaked not in api_dump
+        assert leaked not in dom_dump
+
+    # 点击「复用并登记」后零网络落盘，状态切换为「权重已落盘」并出现「校验」按钮。
+    assert page.click("[data-community-id='cached_demo'] button.btn-primary")
+    page.wait_for(
+        "byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent.includes('权重已落盘') && "
+        "byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent.includes('校验')",
+        timeout_sec=10,
+    )
+    assert page.click("[data-community-id='cached_demo'] button")
+    page.wait_for("byId('libraryNotice').textContent.includes('校验通过')", timeout_sec=10)
+    assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors

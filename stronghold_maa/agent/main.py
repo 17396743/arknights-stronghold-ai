@@ -34,6 +34,7 @@ if str(_PROJECT_DIR) not in sys.path:
 from agent.actions import AutoInputStopped as _AutoInputStopped
 from agent.actions import COOP_ACTION_TIMINGS, InputChannelError, NativeMaaActions
 from agent.drag_shop import OcrDragShop
+from agent import muelsyse
 from agent.board_swap import select_next_board_reposition_move
 from agent.runtime import (
     DEFAULT_FORCE_CONTINUE, control_lock, control_preferences, debug_dir as runtime_debug_dir,
@@ -41,6 +42,14 @@ from agent.runtime import (
 )
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
+from agent.model_registry import (
+    ALPHAARK_BLOODWOLF_ID,
+    ALPHAARK_DAMAZTIC_ID,
+    CARRY_V4_PREFERRED,
+    COMMUNITY_NATIVE_PREFERRED,
+    NATIVE_IDS,
+    reserved_onnx_name,
+)
 from agent.onnx_brain import (
     route_decision_mode,
     ACT_BUY_START,
@@ -64,8 +73,14 @@ from agent.onnx_brain import (
 from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
-from agent.alphaark_ready import DEFAULT_READY_REVIEW_PCT, normalize_ready_review_pct
-from agent.alphaark_sim_rerank import normalize_battle_sim_level
+from agent.alphaark_ready import ready_review_settings
+from agent.alphaark_sim_rerank import (
+    DEFAULT_BATTLE_SIM_PREFERENCE,
+    DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
+    normalize_battle_sim_level,
+    normalize_battle_sim_preference,
+    normalize_defer_placement,
+)
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_MAX_AUTO_HEALS,
@@ -462,6 +477,28 @@ class _PurchaseReceipt:
     unchanged: bool = False
     full: bool = False
     packet_bench: dict[int, str] | None = None
+    unbuyable: bool = False
+
+
+def _solo_ocr_auto(owner) -> bool:
+    return (getattr(owner, "info_source", None) == "vision"
+            and getattr(owner, "_play_mode", None) == PLAY_MODE_SOLO
+            and getattr(owner, "_unattended", False) is True)
+
+
+def _untracked_bench_slot(owner, visible) -> int | None:
+    """单人 OCR 托管只针对一个多出来的无名占位复核，不能据此认定该格为空。"""
+    if not _solo_ocr_auto(owner) or owner.live_bench_summon_slots:
+        return None
+    known = {s for s, name in owner.live_bench_slots if name}
+    visible = set(visible)
+    unknown = visible - known
+    if len(unknown) != 1 or not known <= visible:
+        return None
+    slot = next(iter(unknown))
+    if not 0 <= slot < 10 or (owner.live_bench_meta.get(slot) or {}).get("name"):
+        return None
+    return slot
 
 
 class _ShopPurchase:
@@ -516,6 +553,8 @@ class _ShopPurchase:
             self.before_slots = frozenset(self._packet_base["bench"].keys())
         self.before_hand = self._bench_area(before)
         self.committed = False
+        self._auto_sale_checked = False
+        self._money_locked = "money" in locked
         self.equipment_locked = "equip_bag" in locked
         self.roster_locked = bool({"board", "bench"} & locked)
         self.recorded_equip_slot: int | None = None
@@ -725,13 +764,45 @@ class _ShopPurchase:
                 return frame
         raise _CardChangedBeforeTouch(f"{self.label} 选卡前卡面已变化，取消触控")
 
+    def _short_free_pick_matches(self, frame, view, *, confirming: bool) -> bool:
+        """寻呼模块只有一、两张候选时，比较完整零价区和未被遮住的每一张牌。"""
+        slots = self.state.short_free_slots
+        card = self.card
+        expected, visible = self.state.shop_cards, view.shop_cards
+        if (slots not in ({5}, {4, 5}) or card.slot not in slots or expected.keys() != slots
+                or getattr(view, "short_free_slots", None) != slots or not view.in_promo_pick
+                or view.free_equipment_slots or self.state.free_equipment_slots
+                or view.shop_layout_conflict or view.money is None or view.money != self.state.money
+                or card.kind != "operator" or card.price != 0 or card.name != expected[card.slot].name):
+            return False
+        needed = slots - {card.slot} if confirming else slots
+        if not needed <= visible.keys() <= slots:
+            return False
+        for st in (self.state, view):
+            if (slots.intersection(st.uncertain_shop_slots)
+                    or any(c.slot != i or c.kind != "operator" or c.price != 0 or c.bought
+                           or c.uncertain or not c.name or c.name != expected[i].name
+                           for i, c in st.shop_cards.items())):
+                return False
+        if not confirming:
+            return True
+        # 商店列名可能变为「确认购买」。只读已弹出的详情，不再点击其它干员。
+        detail = self.vision.read_detail_panel(
+            self.context, frame, before_image=self.before, expected_kind="operator",
+        )
+        self._check_shopping()
+        return bool(detail.panel_opened and detail.exact_title and detail.confidence >= 0.9
+                    and detail.kind == "operator" and detail.name == card.name)
+
     def _verify_ocr_reward(self, frame, *, confirming: bool) -> None:
         """A reward can disappear between the decision, selection and confirmation."""
         if not self.state.in_promo_pick or getattr(self, "_packet_base", None) is not None:
             return
         card = self.card
+        short = getattr(self.state, "short_free_slots", frozenset())
+        lookup = {"confirming_short_slot": card.slot} if confirming and short else {}
         with self.vision.same_frame_ocr(self.context, frame):
-            view = self.vision.read_state(self.context, frame, read_shop=True, k=self.k)
+            view = self.vision.read_state(self.context, frame, read_shop=True, k=self.k, **lookup)
         self._check_shopping()
         fresh = view.shop_cards.get(card.slot)
         reason = getattr(view, "shop_layout_conflict", "")
@@ -751,6 +822,9 @@ class _ShopPurchase:
                     or any(c.kind != "equipment" or c.bought or c.price != 0 or c.uncertain
                            or c.name != expected[i].name for i, c in visible.items())):
                 reason = "促销券候选或可选位置已变化"
+        if short or getattr(view, "short_free_slots", None):
+            if not short or not self._short_free_pick_matches(frame, view, confirming=confirming):
+                reason = reason or "寻呼模块零价栏、卡名或详情与选卡前不符"
         if (card.slot not in (coupon or (3, 4, 5)) or self.price != 0 or card.price not in (None, 0)
                 or any(not c.bought and c.price not in (0, None) for c in view.shop_cards.values())):
             reason = "免费选牌位置或价格不符"
@@ -767,7 +841,7 @@ class _ShopPurchase:
                     reason = "免费选牌位置已变化"
         elif not confirming:
             reason = "未读到原免费商品"
-        elif not coupon and not self.vision._has_free_pick_prices(frame):
+        elif not coupon and not short and not self.vision._has_free_pick_prices(frame):
             reason = "确认按钮遮住卡名且未看清免费价签"
         if reason:
             if confirming:
@@ -912,6 +986,57 @@ class _ShopPurchase:
                     f"扣款={status} 选中={pending} 卡面变化={changed} 原卡消失={vacant} 新增槽={sorted(added)}")
         return _PurchaseReceipt(confirmed, debit, slot, occupied, unchanged)
 
+    def _review_free_arrival(self, frame, result: _PurchaseReceipt) -> _PurchaseReceipt | None:
+        """连续三选一换页但整备占用数没变。只查唯一变化的无名格，不重选、不补付款。"""
+        if (not self.confirm_clicked or not self.state.in_promo_pick or not self.operator or self.price != 0
+                or self.roster_locked or self.may_merge or self._packet_base is not None or not self.visible
+                or result.debit is not None or result.occupied != self.before_slots or not self.state.round_num
+                or self.state.is_question_round or self.card.slot not in (3, 4, 5)):
+            return None
+        slot = _untracked_bench_slot(self.owner, self.before_slots)
+        if slot is None or not self.owner.read_manual_control()["click_inspect_uncertain"]:
+            return None
+        if (self.vision.has_detail_panel(frame) or not self._changed(frame)
+                or self._bench_area(frame) != self.before_hand):
+            return None
+        # 只用差分定位候选。动画、金币和整备背景变化均不能单独作为成交依据。
+        changed = self.vision.find_hand_change_slot(self.before, frame, k=self.k, change_threshold=40.0)
+        if not changed or changed[0] != slot:
+            return None
+        view = self.vision.read_state(self.context, frame, read_shop=True, k=self.k)
+        fresh = view.shop_cards.get(self.card.slot)
+        if (not view.is_rest_phase or view.is_ready or view.is_battle or not view.shop_expanded
+                or not view.in_promo_pick or view.round_num != self.state.round_num
+                or view.is_question_round != self.state.is_question_round or view.shop_layout_conflict
+                or self.card.slot in view.uncertain_shop_slots or not fresh or not fresh.name
+                or fresh.name == self.card.name or fresh.kind != "operator" or fresh.price != 0
+                or fresh.uncertain or fresh.bought):
+            return None
+        # OCR 期间可能发生换回合、用户接管或镜头移动。
+        latest = self._frame()
+        if (self.vision.has_detail_panel(latest) or self._selected(latest) is not None
+                or self._slots(latest) != self.before_slots or self._bench_area(latest) != self.before_hand):
+            return None
+        self._check_phase(latest, before_touch=True)
+        self.owner._check_auto_input("click_inspect_uncertain")
+        if self.owner.read_manual_control()["pending_commands"]:
+            raise _AutoInputStopped(f"{self.label} 收到人工指令，未查整备区")
+        rd = self.owner.inspect_point_via_detail(
+            self.context, self.actor.ctrl, self.actor, changed[1], expected_kind="operator",
+            before_image=latest, shop_expanded=True, label=f"免费领取整备#{slot}",
+            avoid_cells=self.owner.occupied_board_cells | set(self.owner.summon_board_cells),
+        )
+        if (rd.panel_opened is not True or rd.kind != "operator" or rd.name != self.card.name
+                or not rd.exact_title or rd.confidence < 0.9 or rd.elite != 0 or rd.equips):
+            return None
+        final = self._frame()
+        self._check_phase(final, before_touch=True)
+        if (self.vision.has_detail_panel(final) or self._slots(final) != self.before_slots
+                or self._bench_area(final) != self.before_hand or _untracked_bench_slot(self.owner, result.occupied) != slot):
+            return None
+        _safe_print(f"  [免费领取复核] {self.label} 已换页，整备#{slot} 详情同名，按原卡记账一次")
+        return _PurchaseReceipt(confirmed=True, new_slot=slot, occupied=result.occupied)
+
     def commit(self, receipt: _PurchaseReceipt, brain: OnnxStrongholdBrain) -> None:
         """在原卡仍位于影子商店时提交一次。严禁用刷新后的卡位重演购买。"""
         act = ACT_BUY_START + self.card.slot
@@ -920,7 +1045,10 @@ class _ShopPurchase:
             raise RuntimeError(f"{self.label} 禁止重复或未确认记账")
         if self.live:
             original = brain.env.shop[self.card.slot]
-            if original.bought or (original.name, original.kind) != (name, self.card.kind):
+            # 抓包转识图时模型以标准名记账，点击和详情均保留画面名。
+            # 与模型读取商店使用同一个补位解析器，仍严格比对卡位、种类和已买状态。
+            expected = _model_operator(brain, name, self.card) if self.operator else name
+            if not expected or original.bought or (original.name, original.kind) != (expected, self.card.kind):
                 self.owner._pause_for_verification(f"{self.label} 商店已变更，停止补账")
         if self.operator:
             bench_change = None
@@ -976,6 +1104,48 @@ class _ShopPurchase:
         # 仿真买卡会自动重选上场名单，实机必须等拖拽落地后才改变站位。
         if self.live and self.operator and not self.roster_locked:
             self.owner._realign_live_shop_roster(brain, self.state)
+
+    def sell_muelsyse(self, receipt: _PurchaseReceipt, brain, actions) -> int | None:
+        """只绑定本次已提交的购入，禁止在后续决策中按同名搜索和补卖。"""
+        name = self.card.name
+        if (name not in (muelsyse.MUELSYSE, muelsyse.STAND_IN) or not self.live
+                or not self.committed or self._auto_sale_checked or not receipt.confirmed or not self.operator
+                or self.roster_locked or self._money_locked or self.may_merge
+                or self.price is None or (self.paid and self.balance is None)
+                or not muelsyse.enabled(self.owner.read_manual_control())):
+            return None
+        self._auto_sale_checked = True
+        slot = muelsyse.new_slot(self.before_slots, receipt.occupied)
+        o = self.owner
+        if (slot is None or receipt.new_slot != slot or (slot, name) not in o.live_bench_slots
+                or slot in o.live_bench_summon_slots):
+            _safe_print(f"  [买后即卖] 「{name}」未确认独立新增的整备格，不卖已有干员")
+            return None
+        meta = o.live_bench_meta.get(slot) or {}
+        if meta.get("elite") or meta.get("equips") or meta.get("uncertain"):
+            return None
+        # 纯 OCR 的郁金香无法证明是补位。抓包降级时只认当前局的名册或明确的条目。
+        identity = {"is_stand_in": getattr(self.card, "is_stand_in", None),
+                    "canonical_name": getattr(self.card, "canonical_name", None)}
+        aliases = getattr(self.state, "stand_in_map", None)
+        if name == muelsyse.STAND_IN and not aliases:
+            bridge = getattr(o, "_packet_bridge", None)
+            if bridge is not None and o._packet_recovery_guard is not None and o._packet_recovery_guard():
+                aliases = bridge.pf.state.stand_in_map
+        if not muelsyse.matches(name, identity, aliases):
+            return None
+        balance = muelsyse.sell_from_screen(
+            o, self.context, self.actor, self._frame, name=name, slot=slot, before=self.before_slots,
+            money=(self.balance - self.price if self.paid else self.balance), turn=o._state_round_token(self.state),
+            actions=actions, log=_safe_print,
+        )
+        if balance is not None:
+            o._record_bench_sale(brain, slot, name)
+            o._last_detected_bench_occ = sorted(self.before_slots)
+            o._rebuild_unit_equipped_items(name)
+            if getattr(brain, "is_alphaark", False):
+                brain.record("sell", uid=100 + slot)
+        return balance
 
     def late_receipt(self, frame, state) -> _PurchaseReceipt | None:
         """复用下一步首张稳定帧，赶在商店同步、刷新或其他输入之前检查迟到的扣款。"""
@@ -1062,6 +1232,10 @@ class _ShopPurchase:
         if self.live:
             # 付款后仍停在同一确认按钮，且未扣钱。只关闭选中态，不补点付款。
             selected = self._selected(frame)
+            if selected is None and not charged and not no_debit_samples:
+                reviewed = self._review_free_arrival(frame, result)
+                if reviewed is not None:
+                    return reviewed
             if selected and result.debit is False and not charged and no_debit_samples >= 2:
                 self._check_phase(frame)
                 fresh = self._frame()
@@ -1092,7 +1266,8 @@ class _ShopPurchase:
                 )
                 if chk_debit is True:
                     self.owner._pause_for_verification(f"{self.label} 无法购买关闭详情后余额变动，暂停核对")
-                return _PurchaseReceipt(debit=False, occupied=result.occupied, unchanged=True, full=True)
+                # “无法购买”只描述这张卡，不提供整备容量证据，也不能据此腾位。
+                return _PurchaseReceipt(debit=False, occupied=result.occupied, unchanged=True, unbuyable=True)
             # 抓包模式下装备/免费卡全程未见扣款且装备袋未变，直接按未成交返回，不拉响人工安全暂停
             if self._packet_base is not None and not self.operator and not charged and result.debit is not True:
                 return _PurchaseReceipt(debit=False, occupied=result.occupied, unchanged=True)
@@ -1100,8 +1275,9 @@ class _ShopPurchase:
                 self.owner._pause_for_verification(f"{self.label} 扣款、卡面或入队记录无法相互印证，取消记账")
             self._check_phase(frame)
 
-        # 仅明确的满员拒购提示允许立即腾位。单独的满员横幅也可能来自刚买入的最后一人。
-        full = self.operator and result.debit is False and self.vision.is_bench_full_toast(self.context, frame)
+        # 只有未扣款、商品未变且买前买后十个整备格都确认占用，才允许满员恢复。
+        full = (self.operator and self.paid and not charged and no_debit_samples >= 2
+                and result.unchanged and self.before_slots == result.occupied == frozenset(range(10)))
         pk_end = self._packet_receipt()
         if pk_end is not None and pk_end.confirmed:
             return pk_end
@@ -1605,6 +1781,7 @@ class _BoardDeployment:
         down_step_verify = False
         verify_source_empty = False
         source_below_occupied = False
+        lost_neighbour = None
         down_prior_remaining = None
         static_noise: set[tuple[int, int]] = set()
         if before is not None:
@@ -1630,6 +1807,15 @@ class _BoardDeployment:
             previous = None
             trace = []
             ever_conflict = False
+            # 例如摆渡人从 #8 上场时，立绘延伸形成的无名 #9 可能一同消失。
+            # 仅记录独立证据，等所有帧都一致后再查落点姓名，绝不凭相邻格变化直接记账。
+            neighbour = None
+            if (source is None and slot is not None and not (self.actor.dry_run or self.bench_locked or summon or owner_deploy)
+                    and self.round_num and name and dict(getattr(self.owner, "live_bench_slots", ())).get(slot) == name):
+                unknown = _untracked_bench_slot(self.owner, current)
+                if unknown is not None and abs(unknown - slot) == 1:
+                    neighbour = unknown
+            lost_neighbour_frames = 0
             final_conflict = False
             for attempt in range(6):
                 if attempt:
@@ -1644,6 +1830,10 @@ class _BoardDeployment:
                 extra = (set(current) ^ set(after_slots)) - {slot} - self.confirmed_empty_slots - ignore_bench
                 new_summon = (owner_deploy and slot not in after_slots and len(extra) == 1
                               and extra <= set(after_slots) - set(current))
+                if (neighbour is not None and extra == {neighbour} and arrivals == {cell}
+                        and set(after_slots) == set(current) - {slot, neighbour}
+                        and set(after.scores) == set(before.scores) | {cell} and cell not in before.scores):
+                    lost_neighbour_frames += 1
                 if extra and not new_summon:
                     arrivals = None
                 final_conflict = bool(arrivals and (arrivals - {cell, (col, row - 1)}))
@@ -1675,7 +1865,17 @@ class _BoardDeployment:
                     and (source not in after.scores or source_residual_ok)
                     and self.owner.read_manual_control()["click_inspect_uncertain"]
                 )
-                if tall_move_flicker:
+                if (neighbour is not None and lost_neighbour_frames == len(trace)
+                        and self.owner.read_manual_control()["click_inspect_uncertain"]):
+                    # 与普通的立绘抖动共用名额、目标详情、整备复核。原槽和邻格都必须保持为空。
+                    initial = self._remaining(before_frame)
+                    if not initial or (remaining is not None and remaining != initial):
+                        self.pause(f"「{name}」部署前名额无法确认，未更新站位")
+                    remaining = initial
+                    lost_neighbour = neighbour
+                    arrivals = {cell}
+                    unstable = True
+                elif tall_move_flicker:
                     unstable = True
                 else:
                     # 只对目标附近的闪烁兜底。镜头漂移、其他槽改变、旧人消失或新格不相关都不能放行。
@@ -1862,10 +2062,44 @@ class _BoardDeployment:
                 landing_operator=None if summon else name,
                 avoid_cells=set(after.scores) | self.owner.occupied_board_cells | {actual},
             )
+            # 空位曾被邻格立绘遮住时，格内差分可能只命中头顶。仅在上格明确无详情、
+            # 确实消耗一个部署名额且其余格未动时，再看原定位置一次，不重拖。
+            verified_below = False
+            if (pre_empty_verified and source is None and not (summon or owner_deploy or self.bench_locked)
+                    and actual == (col, row - 1) and arrivals == {actual} and not ever_conflict
+                    and rd.panel_opened is False and not rd.name and self.round_num
+                    and _solo_ocr_auto(self.owner) and dict(self.owner.live_bench_slots).get(slot) == name
+                    and set(after_slots) == set(current) - {slot}
+                    and set(after.scores) == set(before.scores) | {cell, actual}):
+                initial = self._remaining(before_frame)
+                latest = self.frame()
+                latest_grid = self._grid_frame(latest)
+                if (not initial or (remaining is not None and initial != remaining)
+                        or self._remaining(latest) != initial - 1
+                        or latest_grid.corners != after.corners or latest_grid.scores.keys() != after.scores.keys()
+                        or set(self.owner._scan_bench_slots_safe(latest, shop_expanded=True, k=self.ui_scale)) != set(after_slots)):
+                    self.pause(f"「{name}」上格未见详情且画面或名额不符，未更新站位")
+                remaining = initial
+                self.check_input("click_inspect_uncertain")
+                if self.owner.read_manual_control()["pending_commands"]:
+                    raise _AutoInputStopped(f"收到人工指令，未复核原定位置 {cell}")
+                actual = cell
+                pt = self.geo.board_cell_point(*cell, self.actor.w, self.actor.h, shop_expanded=True)
+                rd = self.owner.inspect_point_via_detail(
+                    self.context, self.controller, self.actor, pt, expected_kind="operator",
+                    before_image=latest, shop_expanded=True, label=f"原定落点核对{cell}",
+                    landing_operator=name, avoid_cells=set(after.scores) | self.owner.occupied_board_cells,
+                )
+                verified_below = True
             if (rd.name != name or rd.kind != ("summon" if summon else "operator")
                     or rd.confidence < 0.80 or rd.panel_opened is False
                     or ((unstable or stale_slot or tall_move or down_step_verify) and rd.panel_opened is not True)):
                 self.pause(f"「{name}」未能确认实际落格 {actual}，未扣除整备记录")
+            if lost_neighbour is not None or verified_below:
+                rank = self.owner.live_bench_meta.get(slot, {}).get("elite")
+                if (not rd.exact_title or rd.panel_opened is not True or rd.confidence < 0.9
+                        or (rank is not None and (rd.elite is None or bool(rd.elite) != bool(rank)))):
+                    self.pause(f"「{name}」落点标题或精锐状态不符，未更新站位")
             detail_verified = True
             if not summon and hasattr(self.owner, "_sync_detail_reading_equips"):
                 self.owner._sync_detail_reading_equips(
@@ -1955,6 +2189,14 @@ class _BoardDeployment:
                     _safe_print(f"    [换位复核] {name} 移至 {actual}，原格 {source} 已详情确认为空")
                 else:
                     _safe_print(f"    [换位复核] {name} 下移至 {actual}，原格 {source} 为立绘/角标延伸")
+            elif lost_neighbour is not None or verified_below:
+                if (final_scan.corners != after.corners or set(final_scan.scores) != set(after.scores)
+                        or final_slots != set(after_slots) or self._remaining(final_frame) != remaining - 1
+                        or (lost_neighbour is not None and _untracked_bench_slot(self.owner, current) != lost_neighbour)
+                        or dict(self.owner.live_bench_slots).get(slot) != name):
+                    self.pause(f"「{name}」落点查名后棋盘、名额或整备格变化，未更新站位")
+                reason = "上格为空" if verified_below else f"相邻无名格#{lost_neighbour} 消失"
+                _safe_print(f"    [落格复核] {reason}，名额 {remaining}→{remaining - 1}，落点 {actual} 已确认「{name}」")
             elif stale_slot:
                 elite = self.owner.live_bench_meta.get(slot, {}).get("elite")
                 if elite is not None and rd.elite is not None and bool(rd.elite) != bool(elite):
@@ -2017,13 +2259,18 @@ class StrongholdAgentController:
         "pause_before_ready": False,
         "force_continue": DEFAULT_FORCE_CONTINUE,
         "auto_equip": True,
+        "auto_commander_skill": True,
+        "vision_ai_enabled": True,
+        "auto_sell_muelsyse": True,
         "auto_pick_reward": True,
         "auto_pick_strategy": True,
         "click_inspect_uncertain": True,
         "battle_sim_rerank": True,
         "battle_sim_level": "auto",
-        "ready_review_pct": DEFAULT_READY_REVIEW_PCT,
-        "board_verify_mode": BOARD_VERIFY_MODE_FULL,
+        "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
+        "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
+        **ready_review_settings(),
+        "board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,
         "equip_priority_ops": [],
         "pending_commands": [],
     }
@@ -2187,12 +2434,17 @@ class StrongholdAgentController:
         self._override_ocr_round: int | None = None
         self._ban_hit_once: bool = False
         self._match_settled: bool = False
+        # 仅当前工作台启动的自动托管读取热开关，跨局重置不清空。
+        self.match_loop_id = ""
+        self.single_opening = False
+        self._solo_report_enabled = False
         self._bounty_selected_at = 0.0
         self._matches_finished: int = 0
         self._match_results: list[str] = []
         self._next_opening_strategy: tuple[str, str] | None = None
         self._flow_last_step: str = ""
         self._flow_repeat: int = 0
+        self._coop_search_retry_after: dict[str, float] = {}
         self._strategy_attempts: int = 0
         self._badge_retry_after: float = 0.0
         self._boss_push_done_round: int | None = None
@@ -2222,6 +2474,235 @@ class StrongholdAgentController:
         self._exusiai_mood: str = "idle"
         self._battle_advisor: Any = None
         self._advisor_advice_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+        self._mcp_bridge: Any = None
+
+    def _try_vision_ai_board_and_bench(
+        self,
+        image: np.ndarray,
+        *,
+        shop_expanded: bool,
+        map_id: str | None = None,
+    ) -> dict[str, Any]:
+        """启用视觉 AI 且棋盘小人模型就绪时，批量确认高置信度棋盘格与整备区槽位，免逐格点开详情。"""
+        if not getattr(self.vision, "vision_ai_enabled", True):
+            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        vai = self.vision.vision_ai
+        if not vai.field_ready:
+            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        view = "shopExpanded" if shop_expanded else "normal"
+        confirmed_board = 0
+        confirmed_bench = 0
+        try:
+            board_rows = vai.recognize_board(image, stage=str(map_id or self.match_map_id or ""), view=view, include_empty=False)
+            for row in board_rows:
+                op = row.get("operator")
+                conf = float(row.get("confidence") or 0.0)
+                pe = float(row.get("p_empty") or 1.0)
+                if op and (1.0 - pe) >= 0.80 and conf >= 0.80:
+                    # 统一映射为本机棋盘坐标 (col_idx, row_idx) 或按已有记录匹配
+                    cell_key = (int(row["col"]) - 3, int(row["row"]) - 9)
+                    if cell_key in self.board_unit_records and self.board_unit_records.get(cell_key) == op:
+                        meta = dict(self.board_unit_meta.get(cell_key) or {})
+                        meta.update({
+                            "source": "vision_ai",
+                            "uncertain": False,
+                            "inspect_status": "confirmed",
+                            "confidence": conf,
+                            "elite": bool(row.get("gold", meta.get("elite", False))),
+                            "facing": str(row.get("dir") or meta.get("facing") or "right").lower(),
+                        })
+                        self.board_unit_meta[cell_key] = meta
+                        self._pending_board_verify.discard(cell_key)
+                        confirmed_board += 1
+            bench_rows = vai.recognize_bench(image, view=view, include_empty=False)
+            for row in bench_rows:
+                op = row.get("operator")
+                conf = float(row.get("confidence") or 0.0)
+                if op and conf >= 0.85:
+                    slot = int(row["slot"])
+                    self.live_bench_meta[slot] = {
+                        **(self.live_bench_meta.get(slot) or {}),
+                        "name": str(op),
+                        "elite": bool(row.get("gold", False)),
+                        "source": "vision_ai",
+                        "confidence": conf,
+                    }
+                    confirmed_bench += 1
+        except Exception:
+            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        return {"used": True, "confirmed_board": confirmed_board, "confirmed_bench": confirmed_bench}
+
+    def _try_vision_ai_equips(self, image: np.ndarray) -> dict[int, dict[str, Any]]:
+        """启用视觉 AI 且装备模型就绪时，批量识别 5 格装备栏空槽/图标/金色强化，低置信度交回详情 OCR。"""
+        if not getattr(self.vision, "vision_ai_enabled", True):
+            return {}
+        vai = self.vision.vision_ai
+        if not vai.equipment_ready:
+            return {}
+        try:
+            rows = vai.recognize_equips(image)
+        except Exception:
+            return {}
+        resolved: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            slot = int(row["slot"])
+            if row.get("certain_empty"):
+                resolved[slot] = {"status": "empty", "source": "vision_ai"}
+            elif row.get("occupied") and row.get("name") and float(row.get("confidence") or 0.0) >= 0.90:
+                resolved[slot] = {
+                    "status": "occupied",
+                    "name": str(row["name"]),
+                    "gold": row.get("gold"),
+                    "confidence": float(row.get("confidence") or 0.0),
+                    "source": "vision_ai",
+                }
+        return resolved
+
+    def _get_mcp_bridge(self) -> Any:
+        if self._mcp_bridge is None:
+            from agent.mcp_bridge import McpDecisionBridge
+
+            env_sess = os.environ.get("STRONGHOLD_MCP_SESSION", "").strip()
+            sess_path = Path(env_sess) if env_sess else None
+            self._mcp_bridge = McpDecisionBridge(self.root_dir, session_file=sess_path)
+            self._mcp_bridge.mark_session_active()
+        return self._mcp_bridge
+
+    def _build_mcp_decision_payload(
+        self,
+        brain: Any,
+        st: Any,
+        step_mask: set[int],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """构造发给外部大模型 MCP 桥接的精简局面与合法动作列表。"""
+        env = brain.env
+        board_rows = [
+            {
+                "cell": [int(cell[0]), int(cell[1])],
+                "name": str(nm),
+                "elite": bool((self.board_unit_meta.get(cell) or {}).get("elite", False)),
+                "facing": str((self.board_unit_meta.get(cell) or {}).get("facing") or "right"),
+            }
+            for cell, nm in sorted(self.board_unit_records.items())
+            if nm
+        ]
+        bench_rows = [
+            {"slot": int(s), "name": str(nm)}
+            for s, nm in sorted(self.live_bench_slots)
+            if nm
+        ]
+        shop_rows = []
+        for s, card in sorted((getattr(st, "shop_cards", None) or {}).items()):
+            shop_rows.append({
+                "slot": int(s),
+                "name": str(getattr(card, "name", "") or ""),
+                "kind": str(getattr(card, "kind", "") or "operator"),
+                "price": getattr(card, "price", None),
+                "sold": bool(getattr(card, "bought", False)),
+            })
+        bonds_rows = []
+        try:
+            cov_counts = env._count_covenants() if hasattr(env, "_count_covenants") else {}
+            for k, v in sorted(cov_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                if v > 0:
+                    bonds_rows.append({"name": str(k), "count": int(v)})
+        except Exception:
+            pass
+        state_dict = {
+            "round": int(getattr(st, "round_num", None) or getattr(env, "round_num", 1) or 1),
+            "hp": int(getattr(env, "hp", 25) or 0),
+            "money": getattr(st, "money", None) if getattr(st, "money", None) is not None else getattr(env, "money", 0),
+            "level": getattr(st, "level", None) if getattr(st, "level", None) is not None else getattr(env, "level", 1),
+            "strategy_id": str(getattr(env, "strategy_id", "") or ""),
+            "map_id": str(getattr(env, "map_id", "") or self.match_map_id or ""),
+            "banned_core": sorted(self.match_banned_core) if self.match_banned_core else [],
+            "board": board_rows,
+            "bench": bench_rows,
+            "bag": list(getattr(env, "equip_bag", ()) or ()),
+            "shop": shop_rows,
+            "bonds": bonds_rows,
+        }
+        legal_actions: list[dict[str, Any]] = []
+        try:
+            mask = env.action_mask()
+            for a_idx, allowed in enumerate(mask):
+                if allowed and a_idx not in step_mask:
+                    legal_actions.append({
+                        "id": int(a_idx),
+                        "act": int(a_idx),
+                        "name": str(brain.action_name(a_idx)),
+                    })
+        except Exception:
+            pass
+        if not any(item["act"] in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE) for item in legal_actions):
+            legal_actions.append({"id": int(ACT_END_TURTLE), "act": int(ACT_END_TURTLE), "name": "结束休整(开打)"})
+        return state_dict, legal_actions
+
+    def _build_mcp_lineup_evaluator(self, brain: Any, st: Any) -> Callable[[list[list[int]]], dict[str, Any]] | None:
+        """用本地 BattleAdvisor / combat_sim 对比推演现状与最多 3 组采购方案的预计扣血与漏怪。"""
+        advisor = self._get_battle_advisor()
+        if advisor is None:
+            return None
+        board_map = self._build_board_advisor_mapping()
+
+        def _summarize(pred: Any) -> dict[str, Any]:
+            d = pred.to_dict() if hasattr(pred, "to_dict") else {}
+            return {
+                "clearRate": d.get("clear_rate"),
+                "avgHpLoss": d.get("avg_hp_loss"),
+                "avgLeaks": d.get("avg_leaks"),
+                "threats": [t.get("label") for t in (d.get("threats") or ())[:3] if isinstance(t, dict)],
+            }
+
+        def _eval(plans: list[list[int]]) -> dict[str, Any]:
+            import copy
+
+            base_pred = advisor.predict_battle(brain.env, board_map, live_state=st, seed_count=6)
+            out_plans: list[dict[str, Any]] = []
+            for idx, act_seq in enumerate(plans[:3]):
+                sim_env = copy.deepcopy(brain.env)
+                applied: list[str] = []
+                for raw_act in act_seq or ():
+                    a = int(raw_act)
+                    try:
+                        mask = sim_env.action_mask()
+                        if 0 <= a < len(mask) and mask[a]:
+                            sim_env.step(a)
+                            applied.append(str(brain.action_name(a)))
+                    except Exception:
+                        break
+                pred = advisor.predict_battle(sim_env, board_map, live_state=st, seed_count=6)
+                out_plans.append({
+                    "planIndex": idx,
+                    "appliedActions": applied,
+                    **_summarize(pred),
+                })
+            return {"baseline": _summarize(base_pred), "plans": out_plans}
+
+        return _eval
+
+    def _choose_action_via_mcp(
+        self,
+        brain: Any,
+        st: Any,
+        step_mask: set[int],
+    ) -> tuple[int, float]:
+        """挂起等待外部大模型通过 MCP 提交单步合法动作，并映射为标准动作编号。"""
+        bridge = self._get_mcp_bridge()
+        state_dict, legal_actions = self._build_mcp_decision_payload(brain, st, step_mask)
+        evaluator = self._build_mcp_lineup_evaluator(brain, st)
+        _safe_print(
+            f"  [MCP 接管] R{self._round_log_tag(st)} 等待外部大模型决策（合法动作 {len(legal_actions)} 个）..."
+        )
+        ans = bridge.request_decision(state_dict, legal_actions, evaluator=evaluator)
+        if isinstance(ans, dict):
+            if ans.get("name") == "ready":
+                return ACT_END_TURTLE, 0.0
+            if ans.get("act") is not None:
+                return int(ans["act"]), 0.0
+            if ans.get("id") is not None:
+                return int(ans["id"]), 0.0
+        return ACT_END_TURTLE, 0.0
 
     def _get_battle_advisor(self) -> Any:
         if self._battle_advisor is None:
@@ -2392,6 +2873,8 @@ class StrongholdAgentController:
         raw = str(mode or "onnx").strip().lower()
         if raw == "teacher":
             return "rule"
+        if raw == "mcp":
+            return "mcp"
         return raw if raw in RULE_BRAIN_MODES else "onnx"
 
     @staticmethod
@@ -7373,6 +7856,17 @@ class StrongholdAgentController:
         if setting and not mc[setting]:
             raise _AutoInputStopped(f"自动操作已关闭：{setting}")
 
+    def match_loop_settings(self, control: dict[str, Any] | None = None) -> dict[str, Any]:
+        """未绑定工作台时使用调用方的启动参数。读取失败不按启动旧值继续点击。"""
+        if not self.match_loop_id:
+            return {}
+        mc = control if control is not None else self.read_manual_control()
+        settings = mc.get("match_loop") or {}
+        if (mc.get("control_unavailable") or settings.get("id") != self.match_loop_id
+                or any(type(settings.get(key)) is not bool for key in ("auto_next", "farm_badges"))):
+            raise _AutoInputStopped("等待重新读取本次托管的连打设置")
+        return settings
+
     def read_manual_control(self) -> dict[str, Any]:
         """读取前端控制台写入的实时热控制配置（人工暂停接管 / 摆完暂停纠正 / 自动穿装 / 详情查名 / 装备优先主力 / 热指令队列）。"""
         state = {
@@ -7388,13 +7882,20 @@ class StrongholdAgentController:
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
+                    state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
+                    state["vision_ai_enabled"] = bool(raw.get("vision_ai_enabled", True))
+                    state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
+                    if isinstance(raw.get("match_loop"), dict):
+                        state["match_loop"] = raw["match_loop"]
                     state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
                     state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
                     state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
                     state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
-                    state["ready_review_pct"] = normalize_ready_review_pct(raw.get("ready_review_pct"))
-                    state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))
+                    state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
+                    state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
+                    state.update(ready_review_settings(raw))
+                    state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
                         state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]
@@ -7784,12 +8285,23 @@ class StrongholdAgentController:
             _safe_print(f"[手动指令] 队列提交失败，本次不执行：{exc}")
             return []
 
-    def check_manual_control(self, image: Any) -> tuple[bool, dict[str, Any]]:
+    def check_manual_control(self, image: Any, context: Any = None) -> tuple[bool, dict[str, Any]]:
         """供主循环高频检测：若当前处于人工接管暂停态或存在待执行热指令，立刻接管并阻断自动买牌/选奖。"""
         self._save_live_preview(image, min_interval=1.0)
         mc = self.read_manual_control()
         if mc["paused"] or mc["pending_commands"]:
             return True, {"paused": mc["paused"], "pending": len(mc["pending_commands"])}
+        if self.match_loop_id and context is not None and self._play_mode == PLAY_MODE_SOLO:
+            # 单局除「返回主页」还可以按胜负标题结束。连打时标题不能代替按钮。
+            try:
+                report = not self.match_loop_settings(mc)["auto_next"]
+            except _AutoInputStopped:
+                # 连打设置缺失不能抢占局内操作。选策和结算各自在点击前复核。
+                return False, {}
+            if report != self._solo_report_enabled:
+                patch = {"Stronghold_SettlementReport": {"enabled": report}}
+                if context.override_pipeline(patch):
+                    self._solo_report_enabled = report
         return False, {}
 
     def resolve_transform_covenant(self, brain: OnnxStrongholdBrain, equip_name: str | None) -> str | None:
@@ -9214,17 +9726,7 @@ class StrongholdAgentController:
                             paused = self._pause_control()
                             _safe_print(f"[手动纠正 · 穿装] {'已暂停' if paused else '强制继续，跳过穿装'}：{exc}")
                             return {"paused": paused, "executed": executed, "clicked_ready": clicked_ready, "error": str(exc)}
-                    is_alpha_mc = eff_model_path in (
-                        "alphaark",
-                        "alphaark_stable",
-                        "alphaark_bloodwolf",
-                        "alphaark_damaztic",
-                        "unified_metav3",
-                        "unified_metav3_carry",
-                        "alphaark_carry_v2",
-                        "alphaark_carry_v23",
-                        "alphaark_rain_hs5",
-                    )
+                    is_alpha_mc = eff_model_path in NATIVE_IDS
                     can_reuse_active = False
                     if self._active_brain is not None:
                         if is_alpha_mc:
@@ -9593,17 +10095,7 @@ class StrongholdAgentController:
             avail_opts = [o for o in cur_reading.options if o.col_idx not in excluded_cols and getattr(o, "available", True)]
             if not avail_opts:
                 return None
-            if eff_model_path in (
-                "alphaark",
-                "alphaark_stable",
-                "alphaark_bloodwolf",
-                "alphaark_damaztic",
-                "unified_metav3",
-                "unified_metav3_carry",
-                "alphaark_carry_v2",
-                "alphaark_carry_v23",
-                "alphaark_rain_hs5",
-            ):
+            if eff_model_path in NATIVE_IDS:
                 from agent.alphaark_runtime import AlphaArkError
                 from dataclasses import replace
 
@@ -9807,6 +10299,125 @@ class StrongholdAgentController:
             self._save_ai_memory_snapshot(phase="识别Ban表", min_interval=0.0)
         return hit, b_core, b_add
 
+    def configure_model_router(
+        self,
+        *,
+        configured_model: str,
+        fallback_model: str = "metav3_split_d2",
+        fallback_strategy: str = "band_bonus",
+        target_bond: str = "",
+        siracusa_available: bool = False,
+    ) -> None:
+        from .model_router import MatchModelRouter
+
+        self._model_router = MatchModelRouter(
+            configured_model=configured_model,
+            fallback_model=fallback_model,
+            fallback_strategy=fallback_strategy,
+            target_bond=target_bond,
+            siracusa_available=siracusa_available,
+        )
+
+    def detect_briefing_screen(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
+        """检测单人开局「1/3 盟约简报」二选一页面。"""
+        if self._resolve_play_mode() == PLAY_MODE_COOP:
+            return False, {}
+        mc = self.read_manual_control()
+        if mc["paused"] or not mc["auto_pick_strategy"]:
+            return False, {}
+        reading = self.vision.read_briefing_groups_screen(context, image)
+        if not reading.get("is_briefing"):
+            return False, {}
+        g0, g1 = reading["groups"]
+        return True, {
+            "group0": sorted(g0),
+            "group1": sorted(g1),
+            "has_confirm": reading.get("confirm_point") is not None,
+        }
+
+    @_guarded_action
+    def execute_pick_briefing(
+        self,
+        context: Any,
+        controller: Any,
+        raw_param: Any,
+        *,
+        fallback_box: Any = None,
+    ) -> dict[str, Any]:
+        """在 1/3 简报页按目标主盟约或智能自动路由选择盟约组并点击确认。"""
+        from .model_router import (
+            AUTO_ROUTE_ID,
+            CORE_BOND_ID_TO_NAME,
+            SOLO20_MODEL_ID,
+            MatchModelRouter,
+            normalize_bond_key,
+        )
+
+        cfg = self._parse_param(raw_param)
+        dry_run = bool(cfg.get("dry_run", False))
+        img = self._grab_frame(controller)
+        reading = self.vision.read_briefing_groups_screen(context, img)
+        if not reading.get("is_briefing"):
+            return {"ok": False, "reason": "not_briefing"}
+
+        router = getattr(self, "_model_router", None)
+        if router is None:
+            router = MatchModelRouter(
+                configured_model=str(cfg.get("model_path") or ""),
+                fallback_model=str(cfg.get("route_fallback_model") or "alphaark"),
+                fallback_strategy=str(cfg.get("strategy_id") or "band_bonus") or "band_bonus",
+                target_bond=str(cfg.get("target_bond") or ""),
+                siracusa_available=bool(cfg.get("siracusa_available", False)),
+            )
+            self._model_router = router
+
+        require_bond = bool(
+            str(cfg.get("model_path") or "").strip() == SOLO20_MODEL_ID
+            and normalize_bond_key(cfg.get("target_bond") or router.target_bond)
+        )
+        dec = router.resolve_from_briefing(
+            reading["groups"],
+            highlighted_idx=0,
+            avoid_bonds=cfg.get("avoid_covenants") or (),
+            require_target_bond=require_bond,
+        )
+        if dec.blocked:
+            _safe_print(f"⏸️ [1/3 简报阻断] {dec.block_message}")
+            self._pause_for_manual_control(dec.block_message)
+            return {"ok": False, "blocked": True, "reason": dec.block_message}
+
+        # 同步最终禁用核心盟约表，供 2/3 选策与局内推理直接读取
+        disabled_cn = {CORE_BOND_ID_TO_NAME[b] for b in dec.disabled_bonds if b in CORE_BOND_ID_TO_NAME}
+        if disabled_cn:
+            self.match_banned_core = set(disabled_cn)
+            for br in self._brains.values():
+                br.set_banned_covenants(self.match_banned_core, self.match_banned_add)
+        if dec.routed_model:
+            self._match_alphaark_handoff_model = dec.routed_model
+            self._match_alphaark_handoff_reason = dec.reason
+        if dec.routed_strategy:
+            self._next_opening_strategy = dec.routed_strategy
+
+        _safe_print(f"📋 [1/3 简报选组] {dec.reason}（禁用核心={sorted(disabled_cn)}）")
+        if not dry_run and controller is not None:
+            self._check_auto_input("auto_pick_strategy")
+            gx, gy = reading["group_points"][dec.group_idx]
+            cx, cy = reading["confirm_point"]
+            controller.post_click(int(gx), int(gy)).wait()
+            time.sleep(0.35)
+            controller.post_click(int(cx), int(cy)).wait()
+            time.sleep(0.45)
+
+        self._save_ai_memory_snapshot(phase="1/3简报已选", min_interval=0.0)
+        return {
+            "ok": True,
+            "group_idx": dec.group_idx,
+            "routed_model": dec.routed_model,
+            "routed_strategy": dec.routed_strategy,
+            "selected_bond": dec.selected_bond,
+            "reason": dec.reason,
+        }
+
     def detect_strategy_screen(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
         """检测是否正处于「2/3选择策略」开局页面（受 auto_pick_strategy 独立开关与暂停锁控制，命中后交由头像识图+AI/规则自动选策）。"""
         is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
@@ -9849,14 +10460,18 @@ class StrongholdAgentController:
         model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
         cfg_strategy = str(cfg.get("strategy_id") or "").strip()
         lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
-        farm_badges = cfg.get("farm_badges") is True
-        is_alphaark_orig = model_path in (
-            "alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry",
-            "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23",
-        )
-        is_alphaark_bw = model_path == "alphaark_bloodwolf"
-        is_alphaark_dm = model_path == "alphaark_damaztic"
-        is_alphaark = is_alphaark_orig or is_alphaark_bw or is_alphaark_dm
+        farm_badges = self.match_loop_settings().get("farm_badges", cfg.get("farm_badges")) is True
+
+        def check_strategy_input():
+            self._check_auto_input("auto_pick_strategy")
+            if self.match_loop_settings().get("farm_badges", farm_badges) != farm_badges:
+                raise _AutoInputStopped("刷角标设置已变更，重新选策")
+
+        is_alphaark = model_path in NATIVE_IDS
+        is_alphaark_bw = model_path == ALPHAARK_BLOODWOLF_ID
+        is_alphaark_dm = model_path == ALPHAARK_DAMAZTIC_ID
+        is_alphaark_orig = is_alphaark and not (is_alphaark_bw or is_alphaark_dm)
+        native_opening = COMMUNITY_NATIVE_PREFERRED.get(model_path) or CARRY_V4_PREFERRED.get(model_path, ("band_bonus",))
         custom_fallbacks = parse_strategy_fallbacks(cfg.get("strategy_fallbacks")) if is_coop else ()
         coop_priority: tuple[str, ...] = (
             build_coop_strategy_priority(
@@ -10128,7 +10743,7 @@ class StrongholdAgentController:
                 try:
                     best_id, value = brain.predict_opening_strategy(
                         [c.strategy_id for c in pool],
-                        preferred_ids=coop_priority or ("band_bonus",),
+                        preferred_ids=coop_priority or native_opening,
                     )
                 except Exception as exc:
                     if not dry_run and self._is_force_continue() and pool:
@@ -10274,7 +10889,7 @@ class StrongholdAgentController:
                 h,
                 dry_run=False,
                 timings=COOP_ACTION_TIMINGS if is_coop else None,
-                before_input=lambda: self._check_auto_input("auto_pick_strategy"),
+                before_input=check_strategy_input,
             )
             from agent.geometry import PixelPoint
 
@@ -10340,7 +10955,7 @@ class StrongholdAgentController:
                 h,
                 dry_run=dry_run,
                 timings=COOP_ACTION_TIMINGS if is_coop else None,
-                before_input=lambda: self._check_auto_input("auto_pick_strategy"),
+                before_input=check_strategy_input,
             )
             from agent.geometry import PixelPoint
             from agent.vision import ShopChangeDetector
@@ -10351,7 +10966,8 @@ class StrongholdAgentController:
                 min_fast_hits = 1
             elif is_coop and coop_priority:
                 rem_prio = [sid for sid in coop_priority if sid not in self._unavailable_strategies]
-                fast_targets = set(rem_prio[:1] if ((is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == "band_bonus") else rem_prio[:3])
+                prefer_first = (is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == native_opening[0]
+                fast_targets = set(rem_prio[:1] if prefer_first else rem_prio[:3])
                 min_fast_hits = 1
             elif scan_strategy:
                 fast_targets = {scan_strategy}
@@ -10360,7 +10976,7 @@ class StrongholdAgentController:
                 fast_targets = {"band_damaztic"}
                 min_fast_hits = 1
             elif is_alphaark_orig or is_alphaark_bw:
-                fast_targets = {"band_bonus"}
+                fast_targets = {native_opening[0]}
                 min_fast_hits = 1
             elif preferred_ids:
                 fast_targets = {preferred_ids[0]}
@@ -10650,14 +11266,8 @@ class StrongholdAgentController:
                                 or (not avail_pool and self._is_force_continue())
                             )
                         elif is_alphaark_orig or is_alphaark_bw:
-                            top_need = (
-                                "band_bonus"
-                                if (
-                                    "band_bonus" not in self._unavailable_strategies
-                                    and "band_bonus" not in tried_in_call
-                                )
-                                else ""
-                            )
+                            top_need = next((sid for sid in native_opening
+                                             if sid not in self._unavailable_strategies and sid not in tried_in_call), "")
                             need_more_scan = bool((top_need and top_need not in avail_ids_now) or not avail_pool)
                         elif preferred_ids:
                             rem_pref_now = [
@@ -11131,7 +11741,7 @@ class StrongholdAgentController:
                 h,
                 dry_run=False,
                 timings=COOP_ACTION_TIMINGS if is_coop else None,
-                before_input=lambda: self._check_auto_input("auto_pick_strategy"),
+                before_input=check_strategy_input,
             )
             from agent.geometry import PixelPoint
 
@@ -11269,6 +11879,10 @@ class StrongholdAgentController:
         self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""
         self._alpha_same_exc_heals = 0
+        if getattr(self, "_no_target_skill_tracker", None) is not None:
+            self._no_target_skill_tracker.reset()
+        if getattr(self, "_model_router", None) is not None:
+            self._model_router.reset_for_next_match()
         self._board_empty_fail_rounds.clear()
         self.unit_equipped_items.clear()
         self._swaps_done_by_round.clear()
@@ -11389,18 +12003,57 @@ class StrongholdAgentController:
         if step == "enter_quick":
             step, label = "enter_solo", "独立模拟"
         dry_run = bool(cfg.get("dry_run", False))
-        if self.read_manual_control()["paused"]:
+        control = self.read_manual_control()
+        if control["paused"]:
             return {"step": step, "clicked": False, "reason": "paused"}
+        opening = step in ("select_solo_tab", "enter_solo", "start_sim", "search_coop")
+        loop = self.match_loop_settings(control) if opening or step in ("settlement", "confirm_info") else {}
+        auto_next = loop.get("auto_next", cfg.get("auto_next", True))
+        # 允许从开局页启动的单局完成本次开局，不能在跳过战报后再次匹配。
+        single_start = self.single_opening and not self._matches_finished and not self._last_turn_round
+        if (loop and not auto_next and not self._match_settled and not self._last_turn_round
+                and (step == "search_coop" or (opening and not single_start))):
+            return {"step": step, "clicked": False, "reason": "opening_disabled"}
+        if loop and not auto_next and step == "confirm_info" and not single_start and self._last_turn_round:
+            return {"step": step, "clicked": False, "reason": "opening_disabled"}
+        if step == "settlement" and cfg.get("report_only") and auto_next:
+            return {"step": step, "clicked": False, "reason": "wait_for_return"}
+
+        if step == "search_coop":
+            if (cfg.get("auto_next") is not True or cfg.get("play_mode") != PLAY_MODE_COOP
+                    or self._play_mode != PLAY_MODE_COOP
+                    or (self._locked_runtime_cfg or {}).get("play_mode", PLAY_MODE_COOP) != PLAY_MODE_COOP):
+                return {"step": step, "clicked": False, "reason": "coop_search_disabled"}
 
         image = controller.post_screencap().wait().get()
         if image is None or getattr(image, "size", 0) == 0:
             return {"step": step, "clicked": False, "reason": "empty_frame"}
         self._save_live_preview(image, min_interval=0.0)
         h, w = image.shape[:2]
-        actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=self._check_control_input)
+
+        def check_flow_input():
+            self._check_control_input()
+            if loop and self.match_loop_settings()["auto_next"] != auto_next:
+                raise _AutoInputStopped("连打设置已变更，重新核实当前页面")
+
+        actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=check_flow_input)
 
         res_label = ""
-        hold_report = step == "settlement" and not cfg.get("auto_next", True)
+        tap: tuple[int, int] | None = None
+        hold_report = step == "settlement" and not auto_next
+        if step == "search_coop":
+            # 大厅和难度页共用右下角，不能复用上一次的按钮名或点击框。
+            target = self.vision.coop_search_target(context, image)
+            if target is None:
+                _safe_print("[联机连打] 未确认大厅、难度页或可用的搜寻按钮，等待下一帧复核")
+                return {"step": step, "clicked": False, "reason": "coop_lobby_unconfirmed"}
+            label, point = target
+            if time.monotonic() < self._coop_search_retry_after.get(label, 0.0):
+                return {"step": step, "clicked": False, "reason": "coop_search_pending"}
+            mc = self.read_manual_control()
+            if mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable"):
+                return {"step": step, "clicked": False, "reason": "manual_control"}
+            tap = (point.x, point.y)
         if step == "settlement" and (cfg.get("personal_report") or cfg.get("team_report")) and not hold_report:
             # 联机个人战报的匹配框是标题，不能盲点标题。只在同一新帧同时确认
             # 胜负标题和右下角「下一步」时记账并翻页，后续队伍页继续沿用结算去重。
@@ -11432,14 +12085,21 @@ class StrongholdAgentController:
             b = labels[0][1]
             box = (b.x, b.y, b.w, b.h)
         # 过场期间的未确认读帧没有点击，不应计入卡住重试次数。
-        if step == self._flow_last_step:
+        flow_step = label if step == "search_coop" else step
+        if flow_step == self._flow_last_step:
             self._flow_repeat += 1
         else:
-            self._flow_last_step = step
+            self._flow_last_step = flow_step
             self._flow_repeat = 1
 
         if step == "settlement" and not self._match_settled:
             res_label = res_label or self._read_settlement_result(context, image)
+            if loop:
+                current = self.read_manual_control()
+                if current["paused"] or current["pending_commands"]:
+                    return {"step": step, "clicked": False, "reason": "manual_control"}
+                if self.match_loop_settings(current)["auto_next"] != auto_next:
+                    return {"step": step, "clicked": False, "reason": "repeat_changed"}
             self._matches_finished += 1
             self._match_results.append(res_label)
             wins = sum(1 for r in self._match_results if r == "模拟完成")
@@ -11468,9 +12128,9 @@ class StrongholdAgentController:
             self._save_ai_memory_snapshot(phase=f"对局结算({res_label})", min_interval=0.0)
 
         if hold_report:
+            self._next_opening_strategy = None
             return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
-        tap: tuple[int, int] | None = None
         if step == "confirm_info":
             hit, _, _ = self.detect_and_store_bans(context, image, force=True)
             if not hit:
@@ -11507,6 +12167,11 @@ class StrongholdAgentController:
                 hint = "请确认已选「个人模拟」且右下角按钮无遮挡" if step != "start_sim" else "请确认左下角已选规程等级"
                 _safe_print(f"[自动开局] 未确认『{label}』，{hint}，等待下一帧复核")
                 return {"step": step, "clicked": False, "reason": "solo_unconfirmed"}
+            tap = (point.x, point.y)
+        elif step == "claimed_pv_notice":
+            point = self.vision.claimed_pv_close_point(context, image)
+            if point is None:
+                return {"step": step, "clicked": False, "reason": "claimed_pv_unconfirmed"}
             tap = (point.x, point.y)
         elif step in ("data_sync", "daily_supply", "daily_checkin", "ark_notice"):
             fx, fy = self.FLOW_FALLBACK_TAPS[step]
@@ -11563,7 +12228,7 @@ class StrongholdAgentController:
                         tap = (int(bx[0]) + int(bx[2]) // 2, int(bx[1]) + int(bx[3]) // 2)
                 except Exception:
                     tap = None
-        elif box is not None:
+        elif tap is None and box is not None:
             try:
                 bx = tuple(box)
                 if len(bx) >= 4 and int(bx[2]) > 0 and int(bx[3]) > 0:
@@ -11576,11 +12241,21 @@ class StrongholdAgentController:
         if tap is None:
             return {"step": step, "clicked": False, "reason": "no_point"}
 
+        if loop and opening and not auto_next and not single_start:
+            # 结算画面被跳过。上面已用新帧复核大厅，不能仅凭旧按钮框结束任务。
+            check_flow_input()
+            self._next_opening_strategy = None
+            _safe_print("[自动连打] 已回到大厅，按设置结束托管，不开启下一局")
+            return {"step": step, "clicked": False, "reason": "next_match_disabled"}
+
         _safe_print(f"[自动开局] 第 {self._flow_repeat} 次点击『{label}』@{tap}")
         from agent.geometry import PixelPoint
 
         actor.click(PixelPoint(*tap), f"自动开局:{label}")
-        if step == "enter_solo" and not dry_run and self._last_turn_round > 0 and not self._match_settled:
+        if step == "search_coop" and not dry_run:
+            # 匹配请求可能有延迟。若点击丢失，冷却后仍须重新确认完整大厅。
+            self._coop_search_retry_after[label] = time.monotonic() + 15.0
+        if step in ("enter_solo", "search_coop") and not dry_run and self._last_turn_round > 0 and not self._match_settled:
             # 结算动画被跳过时也可能直接回到首页，避免旧地图、禁选和阵容带进下一局。
             self.reset_match_state()
 
@@ -12499,12 +13174,11 @@ class StrongholdAgentController:
         difficulty_mode: str | None = None,
     ) -> OnnxStrongholdBrain:
         norm_mode = self._normalize_brain_mode(mode)
-        low_mp = str(model_path).lower()
-        if ("alphaark" in low_mp or "unified_metav3" in low_mp) and (
-                model_path not in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23")
+        if reserved_onnx_name(str(model_path)) and (
+                model_path not in NATIVE_IDS
                 or norm_mode != "onnx"
                 or focus_faction):
-            raise ValueError("AlphaArk 只能通过模型标识 alphaark / alphaark_stable / alphaark_bloodwolf / alphaark_damaztic / unified_metav3 / unified_metav3_carry / alphaark_rain_hs5 / alphaark_carry_v2 / alphaark_carry_v23 运行，不能搭配阵营脚本")
+            raise ValueError(f"AlphaArk 只能通过模型标识 {' / '.join(NATIVE_IDS)} 运行，不能搭配阵营脚本")
         is_rule = norm_mode in RULE_BRAIN_MODES
         model_path = self._effective_model_path(norm_mode, model_path, focus_faction)
         eff_focus = self._infer_model_focus_faction(model_path, focus_faction) if is_rule else None
@@ -12512,7 +13186,7 @@ class StrongholdAgentController:
         eff_diff = str(difficulty_mode or "").strip() if not is_rule else ""
         key = (norm_mode, "" if is_rule else model_path, eff_focus or "", selected_mode, eff_diff)
         if key not in self._brains:
-            if model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23"):
+            if model_path in NATIVE_IDS:
                 from agent.alphaark_policy import AlphaArkBrain
                 br = AlphaArkBrain(
                     data_dir=self.data_dir,
@@ -13007,6 +13681,10 @@ class StrongholdAgentController:
     def _clear_same_exc_reconcile(self) -> None:
         self._alpha_same_exc_msg = ""
         self._alpha_same_exc_heals = 0
+        if getattr(self, "_no_target_skill_tracker", None) is not None:
+            self._no_target_skill_tracker.reset()
+        if getattr(self, "_model_router", None) is not None:
+            self._model_router.reset_for_next_match()
 
     def _coop_prep_for_ocr(self, cfg, round_num, entered_mono):
         """优先使用本人休整帧。纯 OCR 在同一局的首次有效休整画面上固定起点。"""
@@ -13742,6 +14420,19 @@ class StrongholdAgentController:
                 self._maybe_unlock_override_on_round(st.round_num, None)
             self._reconcile_live_state_with_locks(st, None)
         self._last_live_state = st
+        notice = self.vision.coop_wait_notice(context, image) if not hit and is_coop and context is not None else None
+        if notice in ("coop_reconnecting", "coop_restriction"):
+            if notice == "coop_restriction":
+                phase, message = "联机限制提示", "游戏提示将限制联合模拟，请查看游戏内通知"
+            else:
+                phase, message = "联机重连中", "游戏显示「等待重新连接中」，正在等待客户端恢复连接"
+            now = time.monotonic()
+            changed = self._last_phase_tag != phase
+            if changed or now - self._last_wait_log_ts >= 30.0:
+                self._last_wait_log_ts = now
+                _safe_print(f"[{phase}] {message}")
+            self._save_ai_memory_snapshot(phase=phase, min_interval=0.0 if changed else 0.8)
+            return False, {"round": st.round_num, "is_rest_phase": False, "is_ready": False, "source": notice}
         self._save_ai_memory_snapshot(phase="发现休整期" if hit else "等待休整期", min_interval=0.8 if is_coop else 1.5)
         if not hit and context is not None:
             now = time.monotonic()
@@ -14400,17 +15091,7 @@ class StrongholdAgentController:
             geo.ocr_boss_rest = previous
 
     def _ocr_rest_actions(self, context: Any, controller: Any, cfg: dict[str, Any]) -> dict[str, Any]:
-        alphaark = cfg.get("model_path") in (
-            "alphaark",
-            "alphaark_stable",
-            "alphaark_bloodwolf",
-            "alphaark_damaztic",
-            "unified_metav3",
-            "unified_metav3_carry",
-            "alphaark_carry_v2",
-            "alphaark_carry_v23",
-            "alphaark_rain_hs5",
-        )
+        alphaark = cfg.get("model_path") in NATIVE_IDS
         model_only = route_decision_mode(
             self._normalize_brain_mode(cfg.get("brain")), str(cfg.get("model_path") or ""), cfg.get("decision_mode"),
         ) == MODEL
@@ -15224,6 +15905,7 @@ class StrongholdAgentController:
             # 每步决策前实时响应控制台「人工暂停接管 / 手动纠正热指令 / 预设阵容热切换」
             brain.set_custom_preset(self.read_active_preset())
             mc_step = self.read_manual_control()
+            self.vision.vision_ai_enabled = bool(mc_step.get("vision_ai_enabled", True))
             if mc_step["pending_commands"] and not dry_run:
                 if alpha is not None:
                     alpha.clear_review_memory()
@@ -15450,6 +16132,12 @@ class StrongholdAgentController:
                     unchanged_purchases = unconfirmed_purchases = 0
                     unaffordable_guard_hits = full_bench_buy_guard_hits = 0
                     _safe_print(f"  [延迟成交] 下一步已核对 {pending_purchase.label}，同步商店前补账完成")
+                    cash = pending_purchase.sell_muelsyse(late, brain, actions_taken)
+                    if cash is not None:
+                        previous_money = cash
+                        pending_purchase = prev_sig = last_state = None
+                        last_act_was_op_buy = False
+                        continue
                     locked_late = set(getattr(brain, "_override_locked_fields", ()) or ()) | set(self._override_locked_fields)
                     used_late_rec = self._try_use_bought_recruitment(
                         context,
@@ -16082,6 +16770,11 @@ class StrongholdAgentController:
                     )
                 else:
                     entry_verify_max = entry_coop_budget["max_entry_verify_cells"] if entry_coop_budget is not None else 10
+                    self._try_vision_ai_board_and_bench(
+                        image,
+                        shop_expanded=bool(st.shop_expanded),
+                        map_id=self.match_map_id or cfg_map,
+                    )
                     self._verify_operated_board_cells(
                         context,
                         controller,
@@ -16416,7 +17109,9 @@ class StrongholdAgentController:
                 if not auto_equip_step:
                     step_mask.update(equip_actions)
             predict_at = time.perf_counter()
-            if getattr(brain, "uses_model_items", lambda: False)() is True:
+            if brain_mode == "mcp":
+                act, val = self._choose_action_via_mcp(brain, st, step_mask)
+            elif getattr(brain, "uses_model_items", lambda: False)() is True:
                 item_enabled, item_units, item_blocked_slots = self._prepare_live_item_head_context(
                     brain,
                     st,
@@ -16697,18 +17392,21 @@ class StrongholdAgentController:
                 if receipt.confirmed:
                     unaffordable_guard_hits = 0
                     full_bench_buy_guard_hits = 0
+                elif receipt.unbuyable:
+                    blocked_actions.add(act)
+                    _safe_print(f"  [无法购买] 屏蔽卡位#{slot}，不改变整备区记录")
                 elif receipt.full and model_only:
                     if purchase.operator:
                         st.hand_full = True
                     blocked_actions.add(act)
-                    _safe_print(f"  [AI 原始决策] 整备区已满或卡位无法购买，未代售干员，屏蔽卡位#{slot} 重新推理")
+                    _safe_print(f"  [AI 原始决策] 整备区已满，未代售干员，屏蔽卡位#{slot} 重新推理")
                 elif receipt.full and not purchase.operator:
                     blocked_actions.add(act)
                     _safe_print(f"  [装备无法购买] 卡位#{slot}「{cname or '?'}」无法购买，屏蔽本槽继续决策")
                 elif receipt.full:
                     st.hand_full = True
                     _safe_print(
-                        f"  [买卡未生效·整备区已满] 卡位#{slot}「{cname or '?'}」未扣钱且命中满手牌提示，取消记账并触发腾位自救！"
+                        f"  [买卡未生效·整备区已满] 卡位#{slot}「{cname or '?'}」未扣钱且买前买后十格占满，取消记账并触发腾位自救！"
                     )
                     if ("bench" not in locked_after_sync) and auto_free_full_bench_sells < 2:
                         occ_fb = (sorted(receipt.occupied) if purchase.live else
@@ -17171,7 +17869,7 @@ class StrongholdAgentController:
                 # 已确认没有扣钱、没有入队的普通失效，与结果不明的交易分开处理。
                 if receipt.confirmed:
                     unconfirmed_purchases = unchanged_purchases = 0
-                elif receipt.full:
+                elif receipt.full or receipt.unbuyable:
                     pass
                 elif receipt.unchanged:
                     unchanged_purchases += 1
@@ -17193,6 +17891,13 @@ class StrongholdAgentController:
                 if ACT_BUY_START <= act < ACT_BUY_START + 6:
                     # 新买入可能填回原来的空整备格和装备格。
                     blocked_actions.difference_update(bench_sales | equip_actions)
+                    cash = purchase.sell_muelsyse(receipt, brain, actions_taken)
+                    if cash is not None:
+                        previous_money = cash
+                        prev_sig = last_state = None
+                        last_act_was_op_buy = False
+                        allow_promo_overtime = True
+                        continue
                     used_bought_rec = self._try_use_bought_recruitment(
                         context,
                         controller,

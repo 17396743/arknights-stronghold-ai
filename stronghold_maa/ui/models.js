@@ -15,6 +15,10 @@ function isRuleEngine(brain) {
   return brain === "astra" || brain === "nana";
 }
 
+function isMcpEngine(brain) {
+  return brain === "mcp";
+}
+
 function isValidCoopModelId(id) {
   return Boolean(id && coopModels.some(x => x.id === id));
 }
@@ -240,10 +244,11 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
 function defaultFallbacksForModelId(modelId) {
   const id = String(modelId || "").trim();
   if (id === ALPHAARK_MODEL_ID) return [...(defaultCoopFallbacks.alphaark || DEFAULT_COOP_FALLBACKS.alphaark)];
+  if (id === ALPHAARK_COND_V031_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
   if (id === RAIN_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
   if (id === ALPHAARK_STABLE_ID) return [...(defaultCoopFallbacks.alphaark_stable || DEFAULT_COOP_FALLBACKS.alphaark_stable)];
   if (id === ALPHAARK_BLOODWOLF_ID) return [...(defaultCoopFallbacks.alphaark_bloodwolf || DEFAULT_COOP_FALLBACKS.alphaark_bloodwolf)];
-  if (id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS[id])];
+  if (id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID || CARRY_V4.has(id)) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS[id])];
   if (isMetaV3Model(id)) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.unified_metav3)];
   return [...(defaultCoopFallbacks.onnx || DEFAULT_COOP_FALLBACKS.onnx)];
 }
@@ -756,7 +761,7 @@ function populateModelOptionsForZone(preferredId) {
   const selModel = byId("selModel");
   if (!selModel) return;
   selModel.innerHTML = "";
-  const list = brainZone === "coop" ? (coopModels.length ? coopModels : availableModels) : availableModels;
+  const list = brainZone === "coop" ? coopModels : availableModels;
   list.forEach(item => {
     const opt = document.createElement("option");
     opt.value = item.id;
@@ -797,7 +802,8 @@ function setBrainZone(zone, preferredModelId, opts) {
   if (engine) {
     if (brainZone === "solo") engine.dataset.solo = engine.value;
     if (brainZone === "coop" && next === "solo") {
-      engine.value = isRuleEngine(engine.dataset.solo) ? engine.dataset.solo : "onnx";
+      const savedSolo = engine.dataset.solo;
+      engine.value = (isRuleEngine(savedSolo) || isMcpEngine(savedSolo)) ? savedSolo : "onnx";
       syncCustomSelect(engine);
     }
   }
@@ -829,7 +835,7 @@ function alphaArkEngineStatus(id) {
   let prefix = "";
   if (id === ALPHAARK_STABLE_ID) prefix = "stable_";
   else if (id === ALPHAARK_BLOODWOLF_ID) prefix = "bloodwolf_";
-  else if (isMetaV3Model(id) || id === RAIN_ID || id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID) {
+  else if (isMetaV3Model(id) || id === RAIN_ID || id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID || CARRY_V4.has(id) || COMMUNITY_NATIVE_META.has(id)) {
     prefix = id + "_";
   }
   return {
@@ -839,6 +845,14 @@ function alphaArkEngineStatus(id) {
 }
 
 function alphaArkVersions(id) {
+  if (CARRY_V4.has(id)) {
+    const version = CARRY_V4.get(id).version;
+    return ["v0.3.2-carry-" + version, "v0.2.0-carry-" + version];
+  }
+  if (COMMUNITY_NATIVE_META.has(id)) {
+    const cm = COMMUNITY_NATIVE_META.get(id);
+    return [cm.econ, cm.placement];
+  }
   if (id === ALPHAARK_CARRY_V23_ID) return ["v0.3.2-carry-v2.3-IT64", "v0.2.0-carry-v2.3-IT64"];
   if (id === ALPHAARK_CARRY_V2_ID) return ["v0.3.2-carry-v2-999L", "v0.2.0-carry-v2-stable"];
   if (id === ALPHAARK_STABLE_ID) return [
@@ -863,6 +877,8 @@ function renderAlphaArkInlineCard() {
   const curId = selModel ? selModel.value : ALPHAARK_MODEL_ID;
   const isBw = curId === ALPHAARK_BLOODWOLF_ID;
   const isStable = curId === ALPHAARK_STABLE_ID;
+  const v4 = CARRY_V4.get(curId);
+  const cm = COMMUNITY_NATIVE_META.get(curId);
   const isCarryV2 = curId === ALPHAARK_CARRY_V2_ID;
   const isUni = isMetaV3Model(curId);
   const isCarry = curId === UNIFIED_CARRY_ID;
@@ -871,14 +887,14 @@ function renderAlphaArkInlineCard() {
   const metaEl = byId("alphaArkInlineMeta");
   const warnEl = byId("alphaArkInlineWarn");
   if (titleEl) {
-    titleEl.textContent = curId === ALPHAARK_CARRY_V23_ID ? "AlphaArk · 四策略兜底 V2.3 IT64" : curId === RAIN_ID ? RAIN_TITLE : isUni
+    titleEl.textContent = v4 ? v4.name : cm ? cm.name : curId === ALPHAARK_CARRY_V23_ID ? "AlphaArk · 四策略兜底 V2.3 IT64" : curId === RAIN_ID ? RAIN_TITLE : isUni
       ? (isCarry ? "MetaV3 · 兜底版 V6.1" : "MetaV3 · 血狼版（上限）")
       : (isCarryV2 ? "AlphaArk · 原版999层兜底V2" : (isBw ? "AlphaArk · 血狼电表倒转版" : (isStable ? "AlphaArk · 原版低换位 CPU" : "AlphaArk · 原版 CPU")));
   }
   const [ecoVer, plcVer] = isCarry ? ["V6.1 IT24", "V6.1 IT24"]
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(curId);
   if (metaEl) {
-    metaEl.textContent = curId === ALPHAARK_CARRY_V23_ID
+    metaEl.textContent = v4 ? v4.note : cm ? cm.note : curId === ALPHAARK_CARRY_V23_ID
       ? "复奏 / 阿米娅 / 私募基金 / 重点监护 · 999 层"
       : isUni
       ? (isCarry ? "IT24 · 推荐复奏 / 阿米娅 · 999 层" : "原通用权重 · 固定血狼版 · 999 层")
@@ -925,8 +941,117 @@ function onModelChange() {
     if (brainZone === "coop") lastCoopModelId = selModel.value;
     else lastSoloModelId = selModel.value;
   }
+  syncOpeningRouteUI();
   saveCoopUiPrefs();
   renderSelectedModelInfo();
+}
+
+function onTargetBondChange() {
+  syncOpeningRouteUI({ keepBond: true });
+  setTimeout(saveLaunchChoices, 0);
+}
+
+function onRouteFallbackChange() {
+  setTimeout(saveLaunchChoices, 0);
+}
+
+function syncOpeningRouteUI(opts = {}) {
+  const row = byId("openingRouteRow");
+  const fieldBond = byId("fieldTargetBond");
+  const selBond = byId("selTargetBond");
+  const fieldFb = byId("fieldRouteFallback");
+  const selFb = byId("selRouteFallbackModel");
+  const hint = byId("routeHintBanner");
+  const brain = byId("selBrain")?.value || "onnx";
+  const modelId = byId("selModel")?.value || "";
+  const isSoloOnnx = brainZone === "solo" && brain === "onnx";
+  if (row) row.hidden = !isSoloOnnx;
+  if (!isSoloOnnx) {
+    if (hint) hint.hidden = true;
+    return;
+  }
+
+  const isAuto = modelId === AUTO_ROUTE_ID;
+  const isSolo20 = modelId === SOLO20_MODEL_ID;
+  const isSiracusa = modelId === SIRACUSA_V23_ID;
+
+  if (fieldFb) fieldFb.hidden = !isAuto;
+  if (fieldBond) fieldBond.hidden = isAuto;
+
+  if (selFb && isAuto) {
+    const prevFb = selFb.value;
+    const candidates = (availableModels || []).filter(m =>
+      m && m.id && m.id !== AUTO_ROUTE_ID && m.id !== SOLO20_MODEL_ID && m.id !== SIRACUSA_V23_ID && m.supports_coop !== false
+    );
+    if (candidates.length) {
+      selFb.innerHTML = "";
+      candidates.forEach(m => {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.display_name || m.id;
+        selFb.appendChild(opt);
+      });
+      if (prevFb && candidates.some(m => m.id === prevFb)) selFb.value = prevFb;
+      syncCustomSelect(selFb);
+    }
+  }
+
+  if (selBond) {
+    const prev = opts.keepBond ? selBond.value : (selBond.value || "");
+    selBond.innerHTML = "";
+    if (isSolo20) {
+      const installed = (solo20Meta.bonds || []).filter(b => b.installed);
+      if (!installed.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "尚未导入 Solo20 权重";
+        selBond.appendChild(opt);
+      } else {
+        installed.forEach(b => {
+          const opt = document.createElement("option");
+          opt.value = b.bond_id;
+          opt.textContent = `${b.bond_name}（Solo20）`;
+          selBond.appendChild(opt);
+        });
+        selBond.value = installed.some(b => b.bond_id === prev) ? prev : installed[0].bond_id;
+      }
+    } else if (isSiracusa) {
+      const opt = document.createElement("option");
+      opt.value = "siracusaShip";
+      opt.textContent = "叙拉古（V23 固定保留）";
+      selBond.appendChild(opt);
+      selBond.value = "siracusaShip";
+    } else {
+      const autoOpt = document.createElement("option");
+      autoOpt.value = "";
+      autoOpt.textContent = "自动（模型决定）";
+      selBond.appendChild(autoOpt);
+      (coreBondCatalog || []).forEach(b => {
+        const opt = document.createElement("option");
+        opt.value = b.id;
+        opt.textContent = b.name;
+        selBond.appendChild(opt);
+      });
+      if (prev && Array.from(selBond.options).some(o => o.value === prev)) selBond.value = prev;
+    }
+    syncCustomSelect(selBond);
+  }
+
+  if (hint) {
+    if (isAuto) {
+      hint.textContent = "自动路由：1/3 简报优先保留「叙拉古」并启用 Siracusa V23 + 铃兰；叙拉古双禁时无缝切至备选模型与指挥官。";
+      hint.hidden = false;
+    } else if (isSolo20) {
+      const curBond = selBond?.value || "";
+      const info = (solo20Meta.bonds || []).find(b => b.bond_id === curBond);
+      hint.textContent = info
+        ? `Solo20 · ${info.bond_name}：开局自动保留该主盟约，自选编队建议携带 ${info.squad_picks.join(" / ")}。`
+        : "Solo20：请在模型库导入至少一份 solo20-*.onnx 权重后再启动。";
+      hint.hidden = false;
+    } else {
+      hint.hidden = true;
+    }
+  }
 }
 
 function renderCoopInlineCard(activeModel) {
@@ -962,13 +1087,20 @@ function onBrainChange() {
     saveCoopUiPrefs();
   }
   const isRule = isRuleEngine(brain);
-  const isCoop = brainZone === "coop" && !isRule;
+  const isMcp = isMcpEngine(brain);
+  const isCoop = brainZone === "coop" && !isRule && !isMcp;
   const engField = byId("fieldBrainEngine");
   if (engField) engField.style.display = isCoop ? "none" : "";
   const modelField = byId("fieldModel");
-  if (modelField) modelField.style.display = isRule ? "none" : "";
+  if (modelField) modelField.style.display = (isRule || isMcp) ? "none" : "";
   const focusField = byId("fieldRuleFocus");
   if (focusField) focusField.style.display = isRule ? "" : "none";
+  const mcpCard = byId("mcpInlineCard");
+  if (mcpCard) {
+    mcpCard.hidden = !isMcp;
+    if (isMcp && typeof refreshMcpStatus === "function") refreshMcpStatus();
+  }
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
   renderSelectedModelInfo();
 }
 
@@ -988,6 +1120,15 @@ function renderSelectedModelInfo() {
   const dmPill = `<span class="info-pill ${dm === "assisted" ? "is-amber" : "is-accent"}">${escHtml(dmMeta.label)}</span>`;
   const dmLine = `<div class="model-info-status ${dm === "assisted" ? "is-amber" : "is-ok"}">● ${escHtml(dmMeta.detail)}</div>`;
 
+  if (isMcpEngine(brain)) {
+    renderCoopInlineCard(null);
+    renderAlphaArkInlineCard();
+    renderStrategyOptions([]);
+    box.innerHTML = `<div>当前大脑：<b>外部大模型 MCP 接管</b><span class="info-pill is-accent">stdio JSON-RPC 2.0</span></div>
+      <div>接入方式：支持 <b>Claude Code / Codex / Antigravity</b> 通过本机私密桥接长轮询决策</div>
+      <div class="model-info-status is-ok">● 内置干员/盟约/敌怪/装备图鉴、本地 BM25 攻略检索与实战模拟器方案推演（evaluate_lineup）。</div>`;
+    return;
+  }
   if (isRuleEngine(brain)) {
     renderCoopInlineCard(null);
     renderAlphaArkInlineCard();
@@ -1018,13 +1159,16 @@ function renderSelectedModelInfo() {
     renderCoopInlineCard(brainZone === "coop" ? (activeEntry || { id: selVal }) : null);
     renderAlphaArkInlineCard();
     const disp = (activeEntry && activeEntry.display_name) || (selVal === RAIN_ID && RAIN_TITLE)
+      || CARRY_V4.get(selVal)?.name
+      || COMMUNITY_NATIVE_META.get(selVal)?.name
       || (selVal === ALPHAARK_CARRY_V23_ID && ALPHAARK_CARRY_V23_DISPLAY_NAME)
       || (isUni ? (isCarry ? UNIFIED_CARRY_DISPLAY_NAME : UNIFIED_METAV3_DISPLAY_NAME) : (isCarryV2 ? ALPHAARK_CARRY_V2_DISPLAY_NAME : (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : (isStable ? ALPHAARK_STABLE_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME))));
     const [ecoVer, plcVer] = isCarry ? ["V6.1 IT24", "V6.1 IT24"]
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(selVal);
     const { available: engineReady, error: engineErr } = alphaArkEngineStatus(selVal);
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
-    const modeTag = brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎";
+    const cmInfo = COMMUNITY_NATIVE_META.get(selVal);
+    const modeTag = cmInfo?.soloOnly ? "单人 20 · 专精引擎" : (brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎");
     const stLine = !engineReady
       ? `<div class="model-info-status is-danger">● 引擎不可用：${escHtml(engineErr || "请检查安装状态")}</div>`
       : (presetConflict
@@ -1043,12 +1187,17 @@ function renderSelectedModelInfo() {
       ? `人工锁定 <b>${escHtml(strategyLabelById(curStratId))}</b>（<code translate="no">${escHtml(curStratId)}</code>，未刷到或被抢则暂停）`
       : (brainZone === "coop"
         ? `自动顺位 <b>${escHtml(fbLabels.join(" → "))}${fbIds.length > fbLabels.length ? " …" : ""}</b>`
+        : cmInfo
+          ? `默认优先 <b>${escHtml(cmInfo.bands.map(strategyLabelById).join(" → "))}</b>，支持人工指定或锁定`
+        : CARRY_V4.has(selVal)
+          ? `默认优先 <b>${escHtml(CARRY_V4.get(selVal).bands.map(strategyLabelById).join(" → "))}</b>，支持人工指定或锁定`
         : (isBw
           ? `默认优先 <b>二重奏(复奏)</b>，支持全策略直跑与人工指定/锁定`
           : `默认优先 <b>二重奏(复奏)</b>，已解除复奏锁定，支持全策略直跑与人工指定/锁定`));
     box.innerHTML = `<div>当前引擎：<b>${escHtml(disp)}</b><span class="info-pill is-accent">${modeTag}</span></div>
       <div class="model-info-dim">经济决策（${escHtml(ecoVer)}）、摆位（${escHtml(plcVer)}）和评分（v0.1.0）；单人与联机共享通用模型池。</div>
       <div class="tnum">路由参数：<code translate="no">--brain onnx --model ${escHtml(selVal)}${brainZone === "coop" ? " --play-mode coop" : ""}${escHtml(lockArg)}${escHtml(customFbArg)}</code></div>
+      ${cmInfo && selVal === VICTORIA_V1_ID ? '<div class="model-info-status is-amber">● 原作者仅完成模拟器评测，实机运行请留意观察。</div>' : ""}
       ${isUni ? '<div class="model-info-dim">按所选版本固定权重，改选策略或连打时保持当前版本。</div>' : ""}
       <div>开局选策：${stratDesc}</div>
       ${stLine}`;
@@ -1096,13 +1245,13 @@ function renderSelectedModelInfo() {
 
   const m = (brainZone === "coop"
     ? (coopModels.find(x => x.id === selVal) || coopModels[0])
-    : (availableModels.find(x => x.id === selVal) || coopModels.find(x => x.id === selVal) || availableModels[0]));
+    : (availableModels.find(x => x.id === selVal) || availableModels[0]));
   if (!m || !m.exists) {
     renderStrategyOptions([]);
     renderCoopInlineCard(null);
     renderAlphaArkInlineCard();
-    box.innerHTML = `<div class="model-info-status is-amber">当前分区暂无可用 ONNX 模型</div>
-      <div>可在 <b>单人模式</b> 下选择 Astra 或奈奈，无需模型即可运行。使用 ONNX 时，请将模型放入对应的 models/ 目录。</div>`;
+    box.innerHTML = `<div class="model-info-status is-amber">当前分区暂无可用模型</div>
+      <div>可在 <b>单人模式</b> 下选择 Astra 或奈奈，无需模型即可运行。要使用 AI，请打开「模型库」，安装或导入模型后点「选用」。</div>`;
     renderCoopModels();
     return;
   }
@@ -1114,8 +1263,8 @@ function renderSelectedModelInfo() {
   renderCoopInlineCard(brainZone === "coop" ? m : null);
   renderAlphaArkInlineCard();
   const coopTag = brainZone === "coop"
-    ? `<span class="info-pill is-amber">联机模式 · 通用 AI</span>`
-    : `<span class="info-pill is-accent">单人模式 · 通用 AI</span>`;
+    ? `<span class="info-pill is-amber">联机模式 · ${m.supports_solo === false ? "联机专用" : "通用 AI"}</span>`
+    : `<span class="info-pill is-accent">单人模式 · ${m.supports_coop === false ? "单人专用" : "通用 AI"}</span>`;
   const met = m.metrics || {};
   const coopMetricLine = "";
   const firstHtml = dm === "assisted" && m.first_choice ? `<div>出现时优先选择 <b>${escHtml(m.first_choice)}</b></div>` : "";
@@ -1142,23 +1291,23 @@ function renderCoopModels() {
   const selBrain = byId("selBrain");
   const curId = (selBrain && selBrain.value === "onnx" && selModel) ? selModel.value : "";
 
-  const list = coopModels.length ? coopModels : availableModels;
+  const list = soloPackage ? availableModels : coopModels;
   if (!list.length) {
-    grid.innerHTML = `<div class="coop-empty">暂未检测到可用的最新通用 AI 模型，请检查 AlphaArk 引擎或 <code translate="no">stronghold_maa/models/</code>。</div>`;
+    grid.innerHTML = `<div class="coop-empty">暂无通用 AI 模型。请在「模型库」安装或导入模型，再点「选用」。</div>`;
     return;
   }
 
   grid.innerHTML = list.map(m => {
     const selected = curId === m.id;
-    const tagTxt = m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
+    const tagTxt = CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
-      : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "3M 通用 ONNX"));
+      : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
     const stratTxt = fbIds.slice(0, 4).map(strategyLabelById).join(" → ") || "自动识图选策";
     return `<article class="coop-card${selected ? " is-selected" : ""}" data-model-id="${escHtml(m.id)}">
       <div class="coop-card-head">
         <div class="coop-card-meta">
-          <span class="coop-tier-tag coop-tier-1">单人/联机通用</span>
+          <span class="coop-tier-tag coop-tier-1">${m.supports_solo === false ? "仅联机" : m.supports_coop === false ? "仅单人" : "单人/联机通用"}</span>
           <span class="coop-sub-badge tnum">${escHtml(tagTxt)}</span>
         </div>
         <div class="coop-card-title" title="${escHtml(m.display_name)}">${escHtml(m.display_name)}</div>
@@ -1172,6 +1321,15 @@ function renderCoopModels() {
 function selectedBrainConfig() {
   const brain = byId("selBrain").value;
   const playMode = brainZone === "coop" ? "coop" : "solo";
+  if (isMcpEngine(brain)) {
+    renderCoopInlineCard(null);
+    renderAlphaArkInlineCard();
+    renderStrategyOptions([]);
+    box.innerHTML = `<div>当前大脑：<b>外部大模型 MCP 接管</b><span class="info-pill is-accent">stdio JSON-RPC 2.0</span></div>
+      <div>接入方式：支持 <b>Claude Code / Codex / Antigravity</b> 通过本机私密桥接长轮询决策</div>
+      <div class="model-info-status is-ok">● 内置干员/盟约/敌怪/装备图鉴、本地 BM25 攻略检索与实战模拟器方案推演（evaluate_lineup）。</div>`;
+    return;
+  }
   if (isRuleEngine(brain)) {
     const focus = byId("selRuleFocus").value;
     return {
@@ -1184,6 +1342,9 @@ function selectedBrainConfig() {
     };
   }
   const modelPath = byId("selModel").value;
+  const targetBond = brainZone === "solo" ? String(byId("selTargetBond")?.value || "").trim() : "";
+  const routeFallbackModel = (brainZone === "solo" && modelPath === AUTO_ROUTE_ID)
+    ? String(byId("selRouteFallbackModel")?.value || "").trim() : "";
   const explicit = String(byId("selStrategy")?.value || "").trim();
   const lockStrategy = isStrategyLockActive();
   let fallbacks = playMode === "coop" ? activeCoopFallbacks(modelPath) : [];
@@ -1194,6 +1355,19 @@ function selectedBrainConfig() {
       fallbacks = [explicit, ...fallbacks.filter(sid => sid !== explicit)];
     }
   }
+  if (modelPath === AUTO_ROUTE_ID || modelPath === SOLO20_MODEL_ID) {
+    return {
+      brain,
+      play_mode: "solo",
+      zone: "solo",
+      coop: false,
+      model_path: modelPath,
+      focus_faction: "",
+      lock_strategy: lockStrategy,
+      ...(targetBond ? { target_bond: targetBond } : {}),
+      ...(routeFallbackModel ? { route_fallback_model: routeFallbackModel } : {}),
+    };
+  }
   if (isAlphaArkModelId(modelPath)) {
     return {
       brain,
@@ -1203,6 +1377,7 @@ function selectedBrainConfig() {
       model_path: modelPath,
       focus_faction: "",
       lock_strategy: lockStrategy,
+      ...(targetBond ? { target_bond: targetBond } : {}),
       ...(fallbacks.length ? { strategy_fallbacks: fallbacks } : {}),
     };
   }
@@ -1215,6 +1390,7 @@ function selectedBrainConfig() {
     focus_faction: "",
     decision_mode: selectedDecisionMode(),
     lock_strategy: lockStrategy,
+    ...(targetBond ? { target_bond: targetBond } : {}),
     ...(fallbacks.length ? { strategy_fallbacks: fallbacks } : {}),
   };
 }
@@ -1238,6 +1414,8 @@ function validateAlphaArkStart(brainCfg) {
       || s === UNIFIED_METAV3_ID
       || s === `${UNIFIED_METAV3_ID}.onnx`
       || s.startsWith(`${UNIFIED_METAV3_ID}:`)
+      || CARRY_V4.has(s.split(":")[0].replace(/\.onnx$/, ""))
+      || COMMUNITY_NATIVE_META.has(s.split(":")[0].replace(/\.onnx$/, ""))
       || s === ALPHAARK_CARRY_V23_ID
       || s === ALPHAARK_CARRY_V23_ID + ".onnx"
       || s.startsWith(ALPHAARK_CARRY_V23_ID + ":")
@@ -1250,7 +1428,10 @@ function validateAlphaArkStart(brainCfg) {
     return "AlphaArk 仅支持 ONNX 路由（--brain onnx --model alphaark），禁止与阵营或规则脚本混用。";
   }
   if (parts.includes("coop") || !isAlphaArkModelId(mp)) {
-    return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5，不能拼接 models/ 或 .onnx 后缀。";
+    return "AlphaArk 模型标识必须为精确小写原生 ID（如 alphaark、alphaark_cond_v031、siracusa_v23、victoria_v1 等），不能拼接 models/ 或 .onnx 后缀。";
+  }
+  if (brainCfg && brainCfg.play_mode === "coop" && COMMUNITY_NATIVE_META.get(mp)?.soloOnly) {
+    return `${COMMUNITY_NATIVE_META.get(mp).name} 仅支持单人模式，联机请选用原版 AlphaArk 或 alphaark_cond_v031。`;
   }
   if (String((brainCfg && brainCfg.focus_faction) || "").trim()) {
     return "AlphaArk 不支持指定目标阵营参数，请清空后再启动。";

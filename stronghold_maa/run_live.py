@@ -4,7 +4,7 @@ StrongholdMAA V7 (2.8.01) 一键直连实机启动器（run_live.py）
 ===============================================================================
 无需手动折腾 MFAAvalonia，直接使用 MaaFramework 原生 Python API 直连游戏：
   - 自动探测本机正在运行的《明日方舟》PC 官服桌面端（Win32 FramePool + Seize）
-    以及 MuMu 12、雷电 9（增强截图 + 分段触控）和通用 ADB 模拟器；
+    以及 MuMu 12、雷电 9 / 14（增强截图 + 分段触控）和通用 ADB 模拟器；
   - 支持本地 V7 / V8 逐格选位 ONNX 模型，兼容 V6 阵型模型
   - 独立 ONNX 默认按模型决策，使用 --decision-mode assisted 可启用规则辅助
   - 两种模式均保留交易确认、触控校验和人工接管。转型接力固定使用规则辅助。
@@ -35,7 +35,7 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from agent import generic_adb, ldplayer9
+from agent import generic_adb, ldplayer9, ldplayer14
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
@@ -67,6 +67,13 @@ def _single_instance(fn):
     @wraps(fn)
     def guarded(*args, **kwargs):
         lock = file_lock(debug_dir(_ROOT) / "run_live.lock", timeout=0)
+        if (_ROOT / "model_library" / "activation").exists():
+            from agent.model_store import ModelStore
+            try:
+                ModelStore(_ROOT).recover_before_start()
+            except Exception as exc:
+                print(f"模型库正在更新或恢复失败（{type(exc).__name__}），已取消启动。", flush=True)
+                return 5
         try:
             with lock:
                 return fn(*args, **kwargs)
@@ -123,7 +130,7 @@ def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any
         adb_devices = list(Toolkit.find_adb_devices() or [])
     except Exception:
         pass
-    return windows, adb_devices
+    return windows, ldplayer14.supplement(adb_devices)
 
 
 def _is_mumu_adb_target(target_obj: Any) -> bool:
@@ -169,11 +176,57 @@ def _mumu_at_address(devices, address: str) -> list[Any]:
     return matches
 
 
-def _build_controller(target_kind: str, target_obj: Any):
+WIN32_INPUT_MODES: tuple[str, ...] = ("seize", "anchored_touch", "window_pos")
+WIN32_INPUT_LABELS: dict[str, str] = {
+    "seize": "前台独占（FramePool + Seize）",
+    "anchored_touch": "后台触控（PrintWindow + AnchoredTouch，不抢鼠标）",
+    "window_pos": "后台实验（PrintWindow + PostMessageWithWindowPos）",
+}
+
+
+def normalize_win32_input(raw: Any) -> str:
+    """规范化 PC 官服 Win32 输入模式，非法值一律回退为前台 seize。"""
+    val = str(raw or "").strip().lower()
+    return val if val in WIN32_INPUT_MODES else "seize"
+
+
+def _win32_methods_for_input(win32_input: str):
+    """按输入模式返回匹配的 (screencap_method, mouse_method, keyboard_method) 三元组。"""
+    from maa.controller import MaaWin32InputMethodEnum as Input, MaaWin32ScreencapMethodEnum as Shot
+
+    mode = normalize_win32_input(win32_input)
+    if mode == "anchored_touch":
+        # AnchoredTouch 拖拽时会暂时调整被遮挡窗口透明度，必须搭配 PrintWindow 避免 FramePool 黑屏。
+        return Shot.PrintWindow, Input.AnchoredTouch, Input.Null
+    if mode == "window_pos":
+        # WindowPos 会短暂挪动窗口至光标下方，需搭配 PrintWindow 保证稳定抓屏。
+        return Shot.PrintWindow, Input.PostMessageWithWindowPos, Input.Null
+    return Shot.FramePool, Input.Seize, Input.Seize
+
+
+def _check_win32_frame_valid(ctrl: Any, win32_input: str) -> tuple[bool, str]:
+    """后台触控模式启动前校验首帧是否非黑屏，避免窗口最小化或硬件渲染拒绝导致盲点。"""
+    if normalize_win32_input(win32_input) == "seize":
+        return True, ""
+    if not hasattr(ctrl, "post_screencap"):
+        return True, ""
+    try:
+        cap = ctrl.post_screencap().wait()
+        if not getattr(cap, "succeeded", False):
+            return False, "Win32 后台截图失败，请确认游戏窗口未最小化且未全屏独占。"
+        img = cap.get()
+        if img is None or getattr(img, "size", 0) <= 0:
+            return False, "Win32 后台截图为空帧，请恢复游戏窗口后重试。"
+        if hasattr(img, "max") and int(img.max()) < 5:
+            return False, "Win32 后台截图为黑屏，请确认游戏处于 16:9 窗口模式且未最小化。"
+    except Exception as exc:
+        return False, f"Win32 后台截图校验异常（{type(exc).__name__}）"
+    return True, ""
+
+
+def _build_controller(target_kind: str, target_obj: Any, *, win32_input: str = "seize"):
     from maa.controller import (
         AdbController,
-        MaaWin32InputMethodEnum,
-        MaaWin32ScreencapMethodEnum,
         Win32Controller,
     )
 
@@ -197,11 +250,12 @@ def _build_controller(target_kind: str, target_obj: Any):
             config=config,
         )
 
+    screencap_method, mouse_method, keyboard_method = _win32_methods_for_input(win32_input)
     return Win32Controller(
         target_obj.hwnd,
-        screencap_method=MaaWin32ScreencapMethodEnum.FramePool,
-        mouse_method=MaaWin32InputMethodEnum.Seize,
-        keyboard_method=MaaWin32InputMethodEnum.Seize,
+        screencap_method=screencap_method,
+        mouse_method=mouse_method,
+        keyboard_method=keyboard_method,
     )
 
 
@@ -247,8 +301,16 @@ def _pc_input_blocked(mode: str, kind: str, windows) -> bool:
     return True
 
 
-def _connect_target(preference: str, windows, devices, adb_address: str = "", ld_touch: str = "auto"):
+def _connect_target(
+    preference: str,
+    windows,
+    devices,
+    adb_address: str = "",
+    ld_touch: str = "auto",
+    win32_input: str = "seize",
+):
     """返回 (实际通道, 控制器, 退出码)。重试只改变接入方式，不改变设备。"""
+    eff_win32_input = normalize_win32_input(win32_input)
     kind, target = _select_target(preference, windows, devices)
     if preference == "ldplayer9" or (kind == "adb" and not adb_address and ldplayer9.is_ldplayer(target)):
         try:
@@ -260,7 +322,7 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
             print(f"❌ {error}", flush=True)
             return "", None, 2
         if len(matches) != 1:
-            print("❌ 检测到多个雷电 9 实例，请在设备连接中点选实例，或通过 --adb-address 指定以下序列号之一。")
+            print("❌ 检测到多个雷电实例，请在设备连接中点选实例，或通过 --adb-address 指定以下序列号之一。")
             for device in matches:
                 print(f"  {device.address} · {device.name}", flush=True)
             return "", None, 2
@@ -305,11 +367,21 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
             print("[MuMu] 当前实例未提供完整的增强通道，改用原生 ADB 截图和触控。", flush=True)
             return _connect_target("adb-native", [], devices, target.address)
 
-    label = "MuMu 增强" if mumu else f"{kind.upper()} 原生"
+    label = (
+        "MuMu 增强"
+        if mumu
+        else (f"Win32 · {WIN32_INPUT_LABELS[eff_win32_input]}" if kind == "win32" else f"{kind.upper()} 原生")
+    )
     print(f"\n[连接中] 正在通过 {label}通道连接游戏...", flush=True)
     try:
-        ctrl = _build_controller(kind, target)
+        ctrl = _build_controller(kind, target, win32_input=eff_win32_input)
         if ctrl.post_connection().wait().succeeded:
+            if kind == "win32":
+                ok_frame, frame_err = _check_win32_frame_valid(ctrl, eff_win32_input)
+                if not ok_frame:
+                    print(f"❌ [{label}] {frame_err}", flush=True)
+                    return kind, None, 3
+                return kind, ctrl, 0
             if kind != "adb" or generic_adb.has_frame(ctrl):
                 if mumu:
                     print(f"[MuMu] 已连接 {target.address}，增强截图 + 增强触控。", flush=True)
@@ -336,7 +408,7 @@ def _register_local_resource(core: StrongholdAgentController):
     @res.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):
         def analyze(self, context, argv):
-            hit, detail = core.check_manual_control(argv.image)
+            hit, detail = core.check_manual_control(argv.image, context)
             if not hit:
                 return None
             return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
@@ -366,6 +438,24 @@ def _register_local_resource(core: StrongholdAgentController):
             ok = run_custom_action_safely(
                 "Stronghold_PickReward",
                 lambda: core.execute_pick_reward(context, ctrl, argv.custom_action_param),
+            )
+            return CustomAction.RunResult(success=ok)
+
+    @res.custom_recognition("Stronghold_DetectBriefingScreen")
+    class DetectBriefingScreenReco(CustomRecognition):
+        def analyze(self, context, argv):
+            hit, detail = core.detect_briefing_screen(context, argv.image)
+            if not hit:
+                return None
+            return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
+
+    @res.custom_action("Stronghold_PickBriefing")
+    class PickBriefingAction(CustomAction):
+        def run(self, context, argv):
+            ctrl = context.tasker.controller
+            ok = run_custom_action_safely(
+                "Stronghold_PickBriefing",
+                lambda: core.execute_pick_briefing(context, ctrl, argv.custom_action_param),
             )
             return CustomAction.RunResult(success=ok)
 
@@ -403,10 +493,16 @@ def _register_local_resource(core: StrongholdAgentController):
     class MatchFlowAction(CustomAction):
         def run(self, context, argv):
             ctrl = context.tasker.controller
-            ok = run_custom_action_safely(
-                "Stronghold_MatchFlow",
-                lambda: core.execute_match_flow(context, ctrl, argv.custom_action_param, box=tuple(argv.box)),
-            )
+
+            def execute_flow():
+                outcome = core.execute_match_flow(context, ctrl, argv.custom_action_param, box=tuple(argv.box))
+                if core.match_loop_id and outcome.get("reason") in ("report_kept", "next_match_disabled"):
+                    # 只在本局记账完成（或已复核返回大厅）后切断循环。暂停、空帧仍由框架重试。
+                    if not context.override_next(argv.node_name, []):
+                        core.loop_stop_requested = True
+                        context.tasker.post_stop()  # 回调中不能同步等待自己退出
+
+            ok = run_custom_action_safely("Stronghold_MatchFlow", execute_flow)
             return CustomAction.RunResult(success=ok)
 
     @res.custom_recognition("Stronghold_CheckRestPhase")
@@ -520,6 +616,9 @@ def _build_auto_override(
         "Stronghold_PickReward": {
             "custom_action_param": {**common_param, "dry_run": False}
         },
+        "Stronghold_PickBriefing": {
+            "custom_action_param": {**common_param, "dry_run": False}
+        },
         "Stronghold_PickStrategy": {
             "custom_action_param": {**common_param, "dry_run": False}
         },
@@ -559,6 +658,11 @@ def _auto_flow_override(
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
         if auto_next:
+            nodes["Stronghold_FlowCoopSearch"] = {
+                "enabled": True,
+                "custom_action_param": {"step": "search_coop", "play_mode": PLAY_MODE_COOP,
+                                        "auto_next": True},
+            }
             # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
             # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
             for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
@@ -607,9 +711,17 @@ def run_task(
     farm_badges: bool = False,
     perception_mode: str = "ocr",
     packet_source: str = "",
+    win32_input: str = "seize",
+    target_bond: str = "",
+    route_fallback_model: str = "",
     on_tasker_created: Any = None,
 ) -> int:
+    from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, normalize_bond_key
+
     global _CLEANUP_EXIT_REGISTERED
+    eff_win32_input = normalize_win32_input(win32_input)
+    eff_target_bond = normalize_bond_key(target_bond)
+    eff_fallback_model = str(route_fallback_model or "").strip() or "metav3_split_d2"
     eff_perception_mode = str(perception_mode or "ocr").strip().lower()
     if eff_perception_mode not in ("ocr", "packet_fast"):
         raise ValueError(f"不支持的感知模式：{perception_mode}")
@@ -645,15 +757,39 @@ def run_task(
         raise ValueError("此便携版本仅支持 AlphaArk 模式")
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
+    if mode == "auto":
+        core.match_loop_id = os.environ.get("STRONGHOLD_MATCH_LOOP", "")
     core._perception_mode = eff_perception_mode
     core.set_play_mode(eff_play_mode)
+    from agent.alphaark_community import community_native_status
+    siracusa_ok = bool(community_native_status("siracusa_v23").get("available"))
+    if model_path == AUTO_ROUTE_ID:
+        if eff_play_mode == PLAY_MODE_COOP:
+            raise ValueError("智能自动路由仅支持单人模式")
+        core.configure_model_router(
+            configured_model=AUTO_ROUTE_ID,
+            fallback_model=eff_fallback_model,
+            fallback_strategy=(strategy_id or "band_bonus"),
+            target_bond="siracusaShip",
+            siracusa_available=siracusa_ok,
+        )
+    elif eff_target_bond or model_path == SOLO20_MODEL_ID:
+        core.configure_model_router(
+            configured_model=model_path,
+            fallback_model=eff_fallback_model,
+            fallback_strategy=(strategy_id or "band_bonus"),
+            target_bond=eff_target_bond,
+            siracusa_available=siracusa_ok,
+        )
     if brain_mode in ("astra", "nana"):
         prefix = f"{brain_mode}:"
         focus_faction = core._infer_model_focus_faction(
             model_path if model_path.lower().startswith(prefix) else "", focus_faction,
         )
         model_path = f"{brain_mode}:{focus_faction or 'auto'}"
-    selected_mode = route_decision_mode(brain_mode, model_path, decision_mode)
+    elif brain_mode == "mcp":
+        model_path = "mcp:agent"
+    selected_mode = "assisted" if brain_mode == "mcp" else route_decision_mode(brain_mode, model_path, decision_mode)
     if selected_mode == MODEL:
         avoid_list = []
     if mode not in ("check", "advisor"):
@@ -666,18 +802,36 @@ def run_task(
             lock_strategy=bool(lock_strategy and strategy_id),
         )
     preview_model_path = model_path
+    if model_path == AUTO_ROUTE_ID:
+        preview_model_path = eff_fallback_model
+    elif model_path == SOLO20_MODEL_ID:
+        preview_model_path = "alphaark"
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
             "models/best.onnx",
             avoid_covenants=avoid_list,
         )
+    if brain_mode == "onnx" and str(preview_model_path).lower().endswith(".onnx") and mode != "check":
+        from agent.model_store import ModelStore
+        from agent.model_catalog import ModelError
+        try:
+            ModelStore(_ROOT).check_play_mode(preview_model_path, eff_play_mode, verify_files=True)
+        except ModelError as exc:
+            print(f"模型库检查未通过，未连接设备。{exc}", flush=True)
+            return 4
     brain = core._get_brain(
-        brain_mode,
-        preview_model_path,
+        ("nana" if brain_mode == "mcp" else brain_mode),
+        ("nana:auto" if brain_mode == "mcp" else preview_model_path),
         focus_faction=focus_faction,
         decision_mode=selected_mode,
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
+    if brain_mode == "mcp":
+        print("🤖 [MCP 接管] 已启用外部大模型 MCP 决策模式，请将作战台复制的提示词发给 Agent 接入。", flush=True)
+    if (mode != "check" and brain_mode == "onnx" and (_ROOT / "models.on-demand").is_file()
+            and str(preview_model_path).lower().endswith(".onnx") and brain.session is None):
+        print("按需版未加载决策模型，未连接设备。请先在模型库安装，并用 --model 指定模型。", flush=True)
+        return 4
     if mode not in ("check", "advisor") and selected_mode == MODEL and brain.session is None:
         print(f"AI 原始决策无法加载 {preview_model_path}，未连接设备。请检查模型或切换规则辅助。", flush=True)
         return 4
@@ -716,6 +870,7 @@ def run_task(
             prefer_device=prefer_device,
             adb_address=adb_address,
             ld_touch=ld_touch,
+            win32_input=eff_win32_input,
             prefer_hotkeys=prefer_hotkeys,
             ui_scale=ui_scale,
             eff_play_mode=eff_play_mode,
@@ -727,12 +882,18 @@ def run_task(
     print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个")
     for idx, w in enumerate(windows):
         print(f"  [Win32 #{idx}] 标题={getattr(w, 'window_name', '')} | 类名={getattr(w, 'class_name', '')}")
-    target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
+    target_kind, ctrl, error = _connect_target(
+        prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=eff_win32_input,
+    )
     if error:
         return error
 
     if _pc_input_blocked(mode, target_kind, windows):
         return 3
+
+    eff_prefer_hotkeys = bool(prefer_hotkeys and target_kind == "win32" and eff_win32_input == "seize")
+    if target_kind == "win32" and eff_win32_input != "seize" and prefer_hotkeys:
+        print(f"[Win32 后台触控] 当前模式（{eff_win32_input}）不发送键盘快捷键，已自动切换为纯坐标点击与拖拽。", flush=True)
 
     res = _register_local_resource(core)
     tasker = Tasker()
@@ -745,7 +906,11 @@ def run_task(
         "decision_mode": selected_mode,
         "model_path": model_path,
         "focus_faction": focus_faction,
-        "prefer_hotkeys": prefer_hotkeys if target_kind == "win32" else False,
+        "prefer_hotkeys": eff_prefer_hotkeys,
+        "win32_input": eff_win32_input,
+        "target_bond": eff_target_bond,
+        "route_fallback_model": eff_fallback_model,
+        "siracusa_available": siracusa_ok,
         "ui_scale": ui_scale,
         "play_mode": eff_play_mode,
         "strategy_id": strategy_id,
@@ -809,12 +974,21 @@ def run_task(
         at_opening = not auto_next and _at_opening_screen(tasker)
         if not auto_next:
             print("[单局] " + ("从开局界面启动" if at_opening else "接管当前对局") + "，结算后保留报告", flush=True)
+        # 工作台可在结算前改回连打，保留所有已校验的连打节点，是否点击由实时设置决定。
         override = _build_auto_override(
-            auto_next,
+            bool(core.match_loop_id) or auto_next,
             common_param,
             at_opening=at_opening,
             play_mode=eff_play_mode,
         )
+        if core.match_loop_id:
+            core.single_opening = at_opening
+            if eff_play_mode == PLAY_MODE_SOLO:
+                core._solo_report_enabled = not auto_next
+                override["Stronghold_SettlementReport"] = {
+                    "enabled": not auto_next, "next": ["Stronghold_AutoPlay"],
+                    "custom_action_param": {"step": "settlement", "report_only": True},
+                }
 
     packet_bridge = None
     if use_hybrid_packet_auto:
@@ -867,7 +1041,7 @@ def run_task(
             core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
         job.wait()
-        if not job.succeeded:
+        if not job.succeeded and not getattr(core, "loop_stop_requested", False):
             print("❌ 实机任务未正常完成，请查看框架日志。", flush=True)
             return 6
         print("\n✅ 任务执行结束！")
@@ -896,6 +1070,7 @@ def _run_packet_fast_task(
     prefer_device: str,
     adb_address: str,
     ld_touch: str,
+    win32_input: str = "seize",
     prefer_hotkeys: bool,
     ui_scale: float,
     eff_play_mode: str,
@@ -930,7 +1105,9 @@ def _run_packet_fast_task(
         if mode in ("single", "auto"):
             windows, adb_devices = _discover_targets()
             print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个", flush=True)
-            target_kind, ctrl, error = _connect_target(prefer_device, windows, adb_devices, adb_address, ld_touch)
+            target_kind, ctrl, error = _connect_target(
+                prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=win32_input,
+            )
             if error or ctrl is None:
                 return error or 3
             if _pc_input_blocked(mode, target_kind, windows):
@@ -961,7 +1138,7 @@ def _run_packet_fast_task(
                 h,
                 dry_run=False,
                 ui_scale=ui_scale,
-                prefer_hotkeys=(prefer_hotkeys if target_kind == "win32" else False),
+                prefer_hotkeys=(prefer_hotkeys if target_kind == "win32" and normalize_win32_input(win32_input) == "seize" else False),
                 timings=timings,
                 before_input=core._check_auto_input,
             )
@@ -1080,9 +1257,15 @@ def main() -> int:
         help="抓包数据源 URI（如 auto / replay://path.jsonl / pcap://path.pcapng / udp://127.0.0.1:19850 / ws://... / passive://...）",
     )
     parser.add_argument("--device", choices=["auto", "win32", "adb", "ldplayer9", "adb-generic", "adb-native"], default="auto", help="设备类型")
-    parser.add_argument("--adb-address", default="", help="雷电 9 的 emulator-序列号，或原生 / 通用 ADB 的本机端口、地址、序列号")
+    parser.add_argument("--adb-address", default="", help="雷电 9 / 14 的 emulator-序列号，或原生 / 通用 ADB 的本机端口、地址、序列号")
     parser.add_argument("--ld-touch", choices=ldplayer9.TOUCH_MODES, default="auto",
-                        help="雷电 9 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
+                        help="雷电 9 / 14 分段触控，自动模式优先 Minitouch，初始化失败再尝试 MaaTouch")
+    parser.add_argument("--win32-input", choices=WIN32_INPUT_MODES, default="seize",
+                        help="PC 官服 Win32 输入方式：seize=前台独占（推荐）/ anchored_touch=后台触控不抢鼠标 / window_pos=后台实验")
+    parser.add_argument("--target-bond", default="",
+                        help="单人 1/3 简报目标保留主盟约（如 siracusaShip / 叙拉古 / yanShip / 炎）")
+    parser.add_argument("--route-fallback-model", default="",
+                        help="智能自动路由在叙拉古被禁时切换的备选模型（如 metav3_split_d2 / alphaark）")
     parser.add_argument("--no-hotkeys", action="store_true", help="禁用 D/X 快捷键，强制纯触控拖拽")
     parser.add_argument("--ui-scale", type=float, default=1.0, help="游戏 UI 缩放（1.0 或 0.9）")
     parser.add_argument(
@@ -1108,10 +1291,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--brain",
-        choices=["onnx"] if only_alphaark else ["onnx", *RULE_BRAIN_MODES, "teacher"],
+        choices=["onnx"] if only_alphaark else ["onnx", *RULE_BRAIN_MODES, "teacher", "mcp"],
         default="onnx",
         help=argparse.SUPPRESS if only_alphaark else
-             f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL}，teacher 为 rule 兼容别名）",
+             f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL} / mcp 外部大模型接管，teacher 为 rule 兼容别名）",
     )
     parser.add_argument(
         "--model",
@@ -1158,7 +1341,7 @@ def main() -> int:
         except ValueError as exc:
             parser.error(str(exc))
         if args.device == "ldplayer9" and not args.adb_address.startswith("emulator-"):
-            parser.error("雷电 9 请使用扫描列表中的 emulator-序列号，端口连接请改用 --device adb-generic")
+            parser.error("雷电通道请使用扫描列表中的 emulator-序列号，端口连接请改用 --device adb-generic")
 
     raw_avoid = (args.avoid_covenants or "").strip()
     if raw_avoid.lower() in ("", "none", "off", "false"):
@@ -1185,6 +1368,9 @@ def main() -> int:
         prefer_device=args.device,
         adb_address=args.adb_address,
         ld_touch=args.ld_touch,
+        win32_input=args.win32_input,
+        target_bond=args.target_bond,
+        route_fallback_model=args.route_fallback_model,
         prefer_hotkeys=not args.no_hotkeys,
         ui_scale=args.ui_scale,
         strategy_id=args.strategy,

@@ -157,7 +157,7 @@ def draw_shop_cards(
 
 
 def draw_hand_full_banner(img: np.ndarray, geo: StrongholdGeometry, k: float = 1.0) -> None:
-    """在整备区满载警示条 ROI 填充高饱和橙色像素，使 is_hand_full 返回 True。"""
+    """只绘制共用的橙色横幅。整备区是否占满由 bench_occupied 单独构造。"""
     h, w = img.shape[:2]
     rect = geo.roi_hand_full_banner(w, h, k)
     img[rect.y : rect.y + rect.h, rect.x : rect.x + rect.w] = (15, 130, 240)

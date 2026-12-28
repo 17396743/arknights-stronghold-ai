@@ -210,8 +210,10 @@ def test_dice_item_is_never_equipped(demo):
     assert b.last_decision["rank"] == 2
 
 
-def test_layout_exact_uid_cell_and_facing(demo):
+def test_layout_exact_uid_cell_and_facing(demo, monkeypatch):
     o, b, r, st, _ = demo
+    orig_mc = o.read_manual_control
+    monkeypatch.setattr(o, "read_manual_control", lambda: {**orig_mc(), "defer_placement_after_econ": False})
     s = b.observe(o, st)
     r.rows = [dict(kind="field", uid=109)]
     r.plan = [dict(uid=109, cell=[2, 3], dir="up")]
@@ -469,7 +471,7 @@ def test_layout_reserves_wall_time_for_validation(demo, monkeypatch, coop, step,
         now[0] += step * seed_count
         return replace(_fake_battle_prediction(good=False), wave_match="enemy_counts", seed_count=seed_count)
 
-    def search(seat, evaluated, best, *, max_seconds, max_evals):
+    def search(seat, evaluated, best, *, max_seconds, max_evals, **_kwargs):
         now[0] += max_seconds
         return best, [], {"used": True, "evals": 1, "reason": "time_limit"}
 
@@ -1530,10 +1532,12 @@ def test_bench_slots_snapshot_preserves_duplicate_operator_equips(demo):
     assert by_slot[8]["equip_items"] == [{"name": "奥术法阵", "elite": True}]
 
 
-@pytest.mark.parametrize("threshold,expected", [(0, False), (50, True), (60, True)])
+@pytest.mark.parametrize("threshold,expected", [(0, False), (50, True), (60, True), (71, False)])
 def test_ready_review_ocr_reads_live_setting_without_touching_device(demo, threshold, expected):
     o, b, runner, st, device = demo
-    o.read_manual_control = Mock(return_value={**o.read_manual_control(), "ready_review_pct": threshold})
+    o.read_manual_control = Mock(return_value={**o.read_manual_control(), "ready_review_pct": threshold,
+                                                "ready_review_enabled": bool(threshold),
+                                                "ready_review_actions": ["equip"] if threshold == 71 else ["link"]})
     turn = AlphaArkTurn(o, b, object(), device, 1, [])
     turn._try_reposition = Mock()
     turn.current = Mock()
@@ -1593,7 +1597,7 @@ def test_unbuyable_shop_card_dismisses_and_blocks_slot(demo):
     frames = Mock(side_effect=[img, img, selected, selected, selected, selected, selected, selected, img])
     purchase = _ShopPurchase(o, object(), actor, frames, st, card, img, 4, set(), [])
     receipt = purchase.run()
-    assert not receipt.confirmed and receipt.full is True and receipt.debit is False
+    assert not receipt.confirmed and receipt.unbuyable and not receipt.full and receipt.debit is False
     actor.dismiss_detail_safe.assert_called_once()
 
 

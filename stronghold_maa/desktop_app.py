@@ -24,29 +24,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-# 仅在离屏/无头自检或显式 --software-gpu / STRONGHOLD_SOFTWARE_GPU=1 时附加 --disable-gpu；
-# 正常 Windows 桌面窗口保留基础 GPU 合成（避免 QtWebEngine 原生弹窗失效），
-# 同时关闭 GPU 光栅化与冗余显存缓冲，防止高刷屏（如 240Hz）下 Chromium 持续占用核显 3D 与共享显存。
-_is_offscreen_or_headless = (
-    os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
-    or "--headless" in sys.argv
-)
-_want_software_gpu = (
-    "--software-gpu" in sys.argv
-    or os.environ.get("STRONGHOLD_SOFTWARE_GPU", "").strip().lower() in ("1", "true", "yes", "on")
-)
-if _is_offscreen_or_headless or _want_software_gpu:
-    _default_chromium_flags = "--no-sandbox --disable-gpu"
-else:
-    _default_chromium_flags = (
-        "--no-sandbox"
-        " --disable-gpu-rasterization"
-        " --disable-gpu-memory-buffer-video-frames"
-        " --disable-features=BackForwardCache"
-        " --renderer-process-limit=1"
-    )
-os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", _default_chromium_flags)
-
 _ROOT = Path(__file__).resolve().parent
 _DEFAULT_PORT = 8765
 _WORKSPACE = _ROOT.parent
@@ -62,9 +39,99 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, help=f"指定监听端口，0 自动分配。省略时优先使用 {_DEFAULT_PORT}，占用时自动换端口")
     parser.add_argument("--headless", action="store_true", help="无头自检模式：启动并验证服务与组件后立即安全退出")
     parser.add_argument("--no-auto-open", action="store_true", help="不弹出外部系统浏览器（桌面窗口仍内嵌加载控制台）")
-    parser.add_argument("--software-gpu", action="store_true", help="强制禁用 QtWebEngine GPU 合成（纯软件渲染，核显占用彻底归零）")
+    graphics = parser.add_mutually_exclusive_group()
+    graphics.add_argument("--software-gpu", action="store_true", help="使用兼容渲染，避免黑块或残影")
+    graphics.add_argument("--hardware-gpu", action="store_true", help="允许桌面端使用硬件加速")
     parser.add_argument("--overlay", action="store_true", help="随桌面控制台一并启动棋盘透明悬浮窗（无头模式忽略）")
+    parser.add_argument(
+        "--shell",
+        choices=("auto", "edge", "browser", "qt"),
+        default="auto",
+        help="桌面外壳模式：auto（默认，缺 PySide6 自动降级 Edge 独立窗）、edge（零 Qt 轻量极速独立窗）、browser（系统浏览器）、qt（原 PySide6 窗口）",
+    )
+    parser.add_argument("--light", action="store_true", help="轻量极速模式（等价 --shell edge，不加载 614 MB PySide6/QtWebEngine）")
     return parser
+
+
+def _find_chromium_app_browser() -> str | None:
+    """探测系统自带的 Microsoft Edge 或 Chrome，用于零依赖拉起独立应用窗口（--app）。"""
+    import shutil
+
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        for env_key in ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData"):
+            base = os.environ.get(env_key, "").strip()
+            if not base:
+                continue
+            bpath = Path(base)
+            candidates.extend([
+                bpath / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                bpath / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ])
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    for cmd_name in ("msedge", "msedge.exe", "google-chrome", "chromium", "chrome"):
+        found = shutil.which(cmd_name)
+        if found:
+            return found
+    return None
+
+
+def _run_lightweight_shell(
+    server: Any,
+    host: str,
+    actual_port: int,
+    srv_thread: threading.Thread,
+    *,
+    mode: str = "edge",
+    no_auto_open: bool = False,
+) -> int:
+    """零 PySide6 轻量桌面外壳：复用系统 Edge/Chrome App 模式（无地址栏独立窗）或系统浏览器。"""
+    import shutil
+    import tempfile
+    import webbrowser
+
+    connect_host = _connect_host_for_bind(host)
+    url = f"http://{connect_host}:{actual_port}/"
+    browser_exe = _find_chromium_app_browser() if mode == "edge" else None
+    profile_dir: Path | None = None
+    proc: subprocess.Popen[Any] | None = None
+    try:
+        if not no_auto_open:
+            if browser_exe:
+                profile_dir = Path(tempfile.mkdtemp(prefix="stronghold_light_shell_"))
+                cmd = [
+                    browser_exe,
+                    f"--app={url}",
+                    "--window-size=1360,860",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    f"--user-data-dir={profile_dir}",
+                ]
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+                print(f"[轻量极速桌面] 已使用系统原生窗口打开 {url}（零 PySide6 内存占用）", flush=True)
+            else:
+                webbrowser.open(url)
+                print(f"[轻量桌面] 已在系统浏览器打开 {url}，按 Ctrl+C 结束后台服务。", flush=True)
+        if proc is not None:
+            proc.wait()
+        else:
+            while srv_thread.is_alive():
+                srv_thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        _shutdown_server_safely(server, srv_thread)
+        if profile_dir is not None:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+    return 0
 
 
 def is_overlay_available() -> bool:
@@ -74,6 +141,33 @@ def is_overlay_available() -> bool:
         return bool(overlay_window.overlay_available())
     except Exception:
         return False
+
+
+def _configure_rendering(args, env, *, windows: bool) -> bool:
+    """Configure both the Chromium compositor and the Qt Quick scene before Qt loads."""
+    _is_offscreen_or_headless = args.headless or env.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+    choice = env.get("STRONGHOLD_SOFTWARE_GPU", "").strip().lower()
+    default_software = windows if not choice else choice in ("1", "true", "yes", "on")
+    software = _is_offscreen_or_headless or args.software_gpu or (default_software and not args.hardware_gpu)
+    # Qt Quick can still composite the web view on the GPU when Chromium alone
+    # uses software rendering. Set both switches together, before QApplication.
+    flags = env.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
+    if software:
+        env["QT_QUICK_BACKEND"] = "software"
+        if "--disable-gpu" not in flags.split():
+            flags = (flags + " --disable-gpu").strip()
+        env["QTWEBENGINE_CHROMIUM_FLAGS"] = flags
+    else:
+        if args.hardware_gpu and env.get("QT_QUICK_BACKEND", "").lower() == "software":
+            env.pop("QT_QUICK_BACKEND")
+        if args.hardware_gpu and "--disable-gpu" in flags.split():
+            import re
+            flags = re.sub(r"(?<!\S)--disable-gpu(?!\S)", "", flags).strip()
+        env["QTWEBENGINE_CHROMIUM_FLAGS"] = flags or (
+            "--disable-gpu-rasterization --disable-gpu-memory-buffer-video-frames"
+            " --disable-features=BackForwardCache --renderer-process-limit=1"
+        )
+    return software
 
 
 class _JobObjectExtendedLimitInformation(ctypes.Structure):
@@ -270,15 +364,23 @@ def _connect_host_for_bind(bind_host: str) -> str:
     return h
 
 
-def _run_headless_check(server: Any, host: str, actual_port: int, srv_thread: threading.Thread) -> int:
-    """执行无头自检：验证 PySide6 WebEngine 可导入、首页及 /api/meta 可达后立即停服退出。"""
-    try:
-        from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
-        from PySide6.QtWidgets import QMainWindow  # noqa: F401
-    except Exception as exc:
-        print(f"桌面图形组件 PySide6 / QtWebEngine 加载失败：{exc}", file=sys.stderr, flush=True)
-        _shutdown_server_safely(server, srv_thread)
-        return 1
+def _run_headless_check(
+    server: Any,
+    host: str,
+    actual_port: int,
+    srv_thread: threading.Thread,
+    *,
+    require_qt: bool = True,
+) -> int:
+    """执行无头自检：验证组件与首页及 /api/meta 可达后立即停服退出。"""
+    if require_qt:
+        try:
+            from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
+            from PySide6.QtWidgets import QMainWindow  # noqa: F401
+        except Exception as exc:
+            print(f"桌面图形组件 PySide6 / QtWebEngine 加载失败：{exc}", file=sys.stderr, flush=True)
+            _shutdown_server_safely(server, srv_thread)
+            return 1
 
     connect_host = _connect_host_for_bind(host)
     base_url = f"http://{connect_host}:{actual_port}"
@@ -313,6 +415,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"参数错误：端口号必须在 0 到 65535 之间，当前传入为 {args.port}", file=sys.stderr, flush=True)
         return 2
 
+    shell_mode = "edge" if getattr(args, "light", False) else str(getattr(args, "shell", "auto") or "auto")
+    software = False if shell_mode in ("edge", "browser") else _configure_rendering(args, os.environ, windows=os.name == "nt")
     from web_ui import StrongholdWebController, create_server
 
     # 重开窗口或端口被占用时保留用户纠正，重置只由启动任务时的勾选项触发。
@@ -339,7 +443,23 @@ def main(argv: list[str] | None = None) -> int:
     srv_thread.start()
 
     if args.headless:
-        return _run_headless_check(server, args.host, actual_port, srv_thread)
+        return _run_headless_check(
+            server,
+            args.host,
+            actual_port,
+            srv_thread,
+            require_qt=(shell_mode not in ("edge", "browser")),
+        )
+
+    if shell_mode in ("edge", "browser"):
+        return _run_lightweight_shell(
+            server,
+            args.host,
+            actual_port,
+            srv_thread,
+            mode=shell_mode,
+            no_auto_open=bool(args.no_auto_open),
+        )
 
     try:
         from PySide6.QtCore import QEvent, QUrl
@@ -347,6 +467,16 @@ def main(argv: list[str] | None = None) -> int:
         from PySide6.QtWebEngineWidgets import QWebEngineView
         from PySide6.QtWidgets import QApplication, QMainWindow
     except Exception as exc:
+        if shell_mode == "auto":
+            print(f"[轻量回退] 未检测到 PySide6（{exc}），自动切换为系统 Edge 轻量独立窗口。", flush=True)
+            return _run_lightweight_shell(
+                server,
+                args.host,
+                actual_port,
+                srv_thread,
+                mode="edge",
+                no_auto_open=bool(args.no_auto_open),
+            )
         print(f"无法启动桌面窗口，PySide6 初始化失败：{exc}", file=sys.stderr, flush=True)
         _shutdown_server_safely(server, srv_thread)
         return 1
@@ -363,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
             self._cleaned_up = False
             self._page_frozen = False
             self.overlay_manager = overlay_mgr
-            self.setWindowTitle("卫戍协议 · 作战台 | StrongholdMAA")
+            self.setWindowTitle("卫戍协议 · 作战台 | StrongholdMAA" + (" · 兼容渲染" if software else ""))
             self.resize(1380, 900)
             self.view = QWebEngineView(self)
             self.setCentralWidget(self.view)

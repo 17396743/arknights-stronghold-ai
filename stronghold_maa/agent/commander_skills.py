@@ -1,0 +1,427 @@
+"""九位无目标点击型指挥官主动指令的纯规则评估与状态跟踪模块。
+
+覆盖以下 9 位无目标主动指令指挥官（数据优先从本地 models/alphaark/data/bands.json 读取，
+离线精简测试环境缺失该文件时回退至内置等价规则元数据）：
+  - 增益/经济/刷店类：band_price(天空盒)、band_fund(小贾斯汀)、band_support(雅拉)、
+    band_high(渡桥)、band_equipment(Mechanist)
+  - 赠卡入整备区类：band_rich(琳琅诗怀雅)、band_closeout(拜松)、band_kazimier(焰尾)、
+    band_ursus(怒潮凛冬)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+from pathlib import Path
+from typing import Any
+
+
+GRANT_NO_TARGET_BANDS: tuple[str, ...] = (
+    "band_rich",
+    "band_closeout",
+    "band_kazimier",
+    "band_ursus",
+)
+CLICK_NO_TARGET_BANDS: tuple[str, ...] = (
+    "band_price",
+    "band_fund",
+    "band_support",
+    "band_high",
+    "band_equipment",
+    *GRANT_NO_TARGET_BANDS,
+)
+CLICK_NO_TARGET_LABELS: dict[str, str] = {
+    "band_price": "天空盒",
+    "band_fund": "小贾斯汀",
+    "band_support": "雅拉",
+    "band_high": "渡桥",
+    "band_equipment": "Mechanist",
+    "band_rich": "琳琅诗怀雅",
+    "band_closeout": "拜松",
+    "band_kazimier": "焰尾",
+    "band_ursus": "怒潮凛冬",
+}
+
+# 各商店本数对应的物理总槽位数（干员槽 + 装备槽）
+SHOP_TOTAL_SLOTS_BY_LEVEL: dict[int, int] = {
+    1: 3,
+    2: 4,
+    3: 4,
+    4: 5,
+    5: 6,
+    6: 6,
+}
+
+# 离线单测无 bands.json 时的内置等价兜底表（与官方 bands.json 保持一致）
+_FALLBACK_NO_TARGET_SPECS: dict[str, dict[str, Any]] = {
+    "band_price": {
+        "name": "天空盒",
+        "availType": "ROUND_RESET",
+        "availCount": 1,
+        "cost": 0,
+        "buffs": [{"key": "skill_next_equip_buy_discount", "bb": {}}],
+    },
+    "band_fund": {
+        "name": "小贾斯汀",
+        "availType": "COOLDOWN",
+        "availCount": 0,
+        "cost": 0,
+        "buffs": [{"key": "skill_gain_gold_cd_by_gold", "bb": {}}],
+    },
+    "band_support": {
+        "name": "雅拉",
+        "availType": "ROUND_RESET",
+        "availCount": 3,
+        "cost": 1,
+        "buffs": [{"key": "skill_refresh_shop_high_tier", "bb": {}}],
+    },
+    "band_high": {
+        "name": "渡桥",
+        "availType": "ALL_LIMIT",
+        "availCount": 1,
+        "cost": 3,
+        "buffs": [{"key": "skill_refresh_shop_board_char", "bb": {}}],
+    },
+    "band_equipment": {
+        "name": "Mechanist",
+        "availType": "ROUND_RESET",
+        "availCount": 2,
+        "cost": 0,
+        "buffs": [{"key": "skill_change_shop_equip", "bb": {}}],
+    },
+    "band_rich": {
+        "name": "琳琅诗怀雅",
+        "availType": "ROUND_RESET",
+        "availCount": 1,
+        "cost": 0,
+        "buffs": [{"key": "skill_take_shop_char", "bb": {"count": 2}}],
+        "max_take_count": 2,
+    },
+    "band_closeout": {
+        "name": "拜松",
+        "availType": "DEFAULT",
+        "availCount": 0,
+        "cost": 9,
+        "buffs": [
+            {"key": "skill_cost_round_grow_reset_on_use", "bb": {"delta": 1}},
+            {"key": "skill_gain_all_shop_char", "bb": {}},
+        ],
+    },
+    "band_kazimier": {
+        "name": "焰尾",
+        "availType": "DEFAULT",
+        "availCount": 0,
+        "cost": 6,
+        "buffs": [
+            {"key": "skill_cost_round_grow_reset_on_use", "bb": {"delta": 2}},
+            {"key": "skill_gain_bond_char", "bb": {}},
+        ],
+    },
+    "band_ursus": {
+        "name": "怒潮凛冬",
+        "availType": "DEFAULT",
+        "availCount": 0,
+        "cost": 5,
+        "buffs": [
+            {"key": "skill_gain_bond_char", "bb": {}},
+            {"key": "skill_cost_reduce_on_buy_bond", "bb": {"delta": 1}},
+        ],
+    },
+}
+
+_MAX_ATTEMPTS_PER_ROUND = 2
+
+
+@lru_cache(maxsize=4)
+def load_no_target_specs(bands_json_path: str = "") -> dict[str, dict[str, Any]]:
+    """从本地 bands.json 解析 9 位无目标主动指令规格，缺文件时使用内置兜底表。"""
+    specs = {k: dict(v) for k, v in _FALLBACK_NO_TARGET_SPECS.items()}
+    cand_paths: list[Path] = []
+    if bands_json_path:
+        cand_paths.append(Path(bands_json_path))
+    root = Path(__file__).resolve().parents[1]
+    cand_paths.append(root / "models" / "alphaark" / "data" / "bands.json")
+    for path in cand_paths:
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        for bid in CLICK_NO_TARGET_BANDS:
+            entry = raw.get(bid)
+            if not isinstance(entry, dict):
+                continue
+            skills = [
+                s for s in (entry.get("skills") or ())
+                if isinstance(s, dict) and s.get("type") == "ACTIVE" and s.get("targetType") == "NO_TARGET"
+            ]
+            if not skills:
+                continue
+            primary = skills[0]
+            max_take = 0
+            for sk in skills:
+                for bf in sk.get("buffs") or ():
+                    if isinstance(bf, dict) and bf.get("key") == "skill_take_shop_char":
+                        cnt = int((bf.get("bb") or {}).get("count") or 0)
+                        max_take = max(max_take, cnt)
+            specs[bid] = {
+                "name": str(entry.get("name") or CLICK_NO_TARGET_LABELS.get(bid, bid)),
+                "availType": str(primary.get("availType") or "ROUND_RESET"),
+                "availCount": int(primary.get("availCount") or 0),
+                "cost": int(primary.get("cost") or 0),
+                "buffs": list(primary.get("buffs") or ()),
+                **({"max_take_count": max_take} if max_take > 0 else {}),
+            }
+        break
+    return specs
+
+
+@dataclass
+class NoTargetSkillTracker:
+    """跨回合追踪单局内无目标主动技的使用次数、冷却回合、尝试预算与减费累计。"""
+
+    round_token: Any = None
+    round_uses: int = 0
+    round_attempts: int = 0
+    last_used_round: int | None = None
+    total_uses: int = 0
+    skipped_round: Any = None
+    command_discount: int = 0
+    command_swapped: bool = False
+
+    def reset(self) -> None:
+        self.round_token = None
+        self.round_uses = 0
+        self.round_attempts = 0
+        self.last_used_round = None
+        self.total_uses = 0
+        self.skipped_round = None
+        self.command_discount = 0
+        self.command_swapped = False
+
+    def sync_round(self, round_token: Any) -> None:
+        if self.round_token != round_token:
+            self.round_token = round_token
+            self.round_uses = 0
+            self.round_attempts = 0
+            if self.skipped_round != round_token:
+                self.skipped_round = None
+
+    def record_attempt(self, round_token: Any) -> None:
+        self.sync_round(round_token)
+        self.round_attempts += 1
+
+    def record_success(self, round_token: Any, round_num: int | None) -> None:
+        self.sync_round(round_token)
+        self.round_uses += 1
+        self.total_uses += 1
+        if round_num is not None:
+            self.last_used_round = int(round_num)
+        self.command_discount = 0
+
+    def mark_skipped(self, round_token: Any) -> None:
+        self.sync_round(round_token)
+        self.skipped_round = round_token
+
+    def add_bond_discount(self, delta: int = 1) -> None:
+        if delta > 0:
+            self.command_discount += int(delta)
+
+
+@dataclass(frozen=True)
+class NoTargetSkillDecision:
+    should_use: bool
+    band_id: str
+    band_name: str
+    cost: int
+    reason: str
+    expected_grants: int = 0
+    refreshes_shop: bool = False
+
+
+def compute_effective_cost(
+    spec: dict[str, Any],
+    *,
+    round_num: int,
+    tracker: NoTargetSkillTracker,
+    packet_cost: int | None = None,
+) -> int:
+    """计算当前无目标主动技的实际费用（抓包下发费用优先，否则按官方递减规则推算）。"""
+    if packet_cost is not None and packet_cost >= 0:
+        return int(packet_cost)
+    cost = int(spec.get("cost") or 0)
+    for bf in spec.get("buffs") or ():
+        if not isinstance(bf, dict):
+            continue
+        key = bf.get("key")
+        bb = bf.get("bb") or {}
+        if key == "skill_cost_round_grow_reset_on_use":
+            delta = int(bb.get("delta") or 1)
+            base_round = tracker.last_used_round if tracker.last_used_round is not None else 1
+            cost = max(0, cost - max(0, round_num - base_round) * delta)
+        elif key == "skill_cost_reduce_on_buy_bond":
+            delta = int(bb.get("delta") or 1)
+            cost = max(0, cost - max(0, tracker.command_discount) * delta)
+    return max(0, cost)
+
+
+def evaluate_no_target_command(
+    band_id: str,
+    *,
+    round_num: int | None,
+    round_token: Any,
+    funds: int | None,
+    shop_level: int | None,
+    shop_cards: dict[int, Any] | None,
+    hand_free: int,
+    board_count: int,
+    tracker: NoTargetSkillTracker,
+    hud_ready: bool | None = None,
+    packet_left: int | None = None,
+    packet_cost: int | None = None,
+    in_promo_pick: bool = False,
+    level_preview: bool = False,
+    want_refresh: bool = False,
+    specs: dict[str, dict[str, Any]] | None = None,
+) -> NoTargetSkillDecision:
+    """评估当前局面是否应点击施放无目标指挥官主动技，并给出透明判定依据。"""
+    bid = str(band_id or "").strip()
+    label = CLICK_NO_TARGET_LABELS.get(bid, bid or "未知策略")
+    if bid not in CLICK_NO_TARGET_BANDS:
+        return NoTargetSkillDecision(False, bid, label, 0, "非无目标点击型主动指令")
+
+    tracker.sync_round(round_token)
+    if tracker.command_swapped:
+        return NoTargetSkillDecision(False, bid, label, 0, "本局指令已被替换")
+    if tracker.skipped_round == round_token:
+        return NoTargetSkillDecision(False, bid, label, 0, "本回合已跳过主动指令")
+    if tracker.round_attempts >= _MAX_ATTEMPTS_PER_ROUND:
+        return NoTargetSkillDecision(False, bid, label, 0, "本回合主动指令尝试已达上限")
+    if in_promo_pick or level_preview:
+        return NoTargetSkillDecision(False, bid, label, 0, "奖励选择或升本预览期间暂不施放")
+    if round_num is None or round_num < 1:
+        return NoTargetSkillDecision(False, bid, label, 0, "回合号未就绪")
+
+    table = specs if specs is not None else load_no_target_specs()
+    spec = table.get(bid)
+    if not spec:
+        return NoTargetSkillDecision(False, bid, label, 0, "缺少指令规则配置")
+    label = str(spec.get("name") or label)
+
+    # 1) 次数与冷却校验（抓包权威剩余次数优先，否则按官方 availType 规则校验）
+    if packet_left is not None:
+        if packet_left <= 0:
+            return NoTargetSkillDecision(False, bid, label, 0, "抓包显示本回合剩余次数为 0")
+    else:
+        avail_type = str(spec.get("availType") or "ROUND_RESET")
+        avail_limit = int(spec.get("availCount") or 0)
+        if avail_type == "ROUND_RESET":
+            if avail_limit > 0 and tracker.round_uses >= avail_limit:
+                return NoTargetSkillDecision(False, bid, label, 0, f"本回合次数已用尽 ({tracker.round_uses}/{avail_limit})")
+        elif avail_type == "COOLDOWN":
+            if tracker.last_used_round == round_num:
+                return NoTargetSkillDecision(False, bid, label, 0, "冷却中（本回合已施放）")
+        elif avail_type == "ALL_LIMIT":
+            if avail_limit > 0 and tracker.total_uses >= avail_limit:
+                return NoTargetSkillDecision(False, bid, label, 0, f"全局次数已用尽 ({tracker.total_uses}/{avail_limit})")
+        elif avail_type != "DEFAULT" or avail_limit != 0:
+            return NoTargetSkillDecision(False, bid, label, 0, f"暂不支持的冷却类型 {avail_type}")
+        if hud_ready is not True:
+            return NoTargetSkillDecision(False, bid, label, 0, "右上角主动技图标未高亮就绪")
+
+    # 2) 费用校验
+    cost = compute_effective_cost(spec, round_num=round_num, tracker=tracker, packet_cost=packet_cost)
+    if funds is None or funds < cost:
+        return NoTargetSkillDecision(False, bid, label, cost, f"资金不足（需 {cost} 金，当前 {funds}）")
+
+    # 3) 商店状态统计
+    cards = shop_cards or {}
+    unbought_ops = 0
+    unbought_items = 0
+    known_slots = 0
+    for slot_val in cards.values():
+        if slot_val is None:
+            continue
+        known_slots += 1
+        if getattr(slot_val, "sold", False):
+            continue
+        kind = str(getattr(slot_val, "kind", "") or "").strip().lower()
+        name = str(getattr(slot_val, "name", "") or "").strip()
+        if kind == "equipment" or kind == "item":
+            unbought_items += 1
+        elif name:
+            unbought_ops += 1
+
+    # 4) 赠卡类指挥官的整备区空位硬保护
+    expected_grants = 0
+    if bid in ("band_closeout", "band_rich"):
+        expected_slots = SHOP_TOTAL_SLOTS_BY_LEVEL.get(int(shop_level or 0))
+        if expected_slots is None or known_slots < expected_slots:
+            return NoTargetSkillDecision(False, bid, label, cost, "商店槽位未读全，暂缓清仓/抓取以防溢出")
+        if unbought_ops <= 0:
+            return NoTargetSkillDecision(False, bid, label, cost, "商店当前无未购干员")
+        if bid == "band_rich":
+            max_take = int(spec.get("max_take_count") or 2)
+            expected_grants = min(unbought_ops, max_take)
+        else:
+            expected_grants = unbought_ops
+            if unbought_ops < 2 and cost > 3:
+                return NoTargetSkillDecision(False, bid, label, cost, f"清仓目标仅 {unbought_ops} 张且费用较高 ({cost} 金)，保留递减")
+        if hand_free < expected_grants:
+            return NoTargetSkillDecision(
+                False, bid, label, cost, f"整备区空位不足（需 {expected_grants} 格，当前 {hand_free} 格）"
+            )
+        return NoTargetSkillDecision(
+            True, bid, label, cost, f"满足费用与手牌空间，预计抓取 {expected_grants} 名干员",
+            expected_grants=expected_grants,
+        )
+
+    if bid in ("band_kazimier", "band_ursus"):
+        if hand_free < 1:
+            return NoTargetSkillDecision(False, bid, label, cost, "整备区已满，暂缓领取阵营干员")
+        return NoTargetSkillDecision(
+            True, bid, label, cost, f"费用与手牌空位就绪（花费 {cost} 金，空位 {hand_free}）",
+            expected_grants=1,
+        )
+
+    # 5) 经济与刷店类指挥官的实用时机判定
+    if bid == "band_fund":
+        return NoTargetSkillDecision(True, bid, label, cost, "小贾斯汀主动领金币已就绪")
+
+    if bid == "band_price":
+        if unbought_items <= 0:
+            return NoTargetSkillDecision(False, bid, label, cost, "商店暂无未购装备，保留折扣指令")
+        return NoTargetSkillDecision(True, bid, label, cost, f"商店存在 {unbought_items} 件装备，施放买装折价")
+
+    if bid == "band_equipment":
+        if unbought_items <= 0:
+            return NoTargetSkillDecision(False, bid, label, cost, "商店暂无可替换装备")
+        return NoTargetSkillDecision(
+            True, bid, label, cost, f"施放 Mechanist 装备变换（本回合第 {tracker.round_uses + 1} 次）",
+            refreshes_shop=True,
+        )
+
+    if bid == "band_support":
+        if not want_refresh:
+            return NoTargetSkillDecision(False, bid, label, cost, "等待刷店或结束采购时机再施放高阶刷新")
+        if int(shop_level or 0) < 3 or funds < cost + 3:
+            return NoTargetSkillDecision(False, bid, label, cost, "前期低本或余钱不足，暂不施放雅拉刷店")
+        return NoTargetSkillDecision(
+            True, bid, label, cost, f"雅拉高阶刷店（花费 {cost} 金，余 {funds - cost} 金）",
+            refreshes_shop=True,
+        )
+
+    if bid == "band_high":
+        if not want_refresh:
+            return NoTargetSkillDecision(False, bid, label, cost, "等待中后期刷牌时机再施放渡桥")
+        if round_num < 6 or board_count < 4 or funds < cost + 3:
+            return NoTargetSkillDecision(False, bid, label, cost, "阵容未成形或余钱不足，保留渡桥全局刷新")
+        return NoTargetSkillDecision(
+            True, bid, label, cost, f"渡桥刷新场上同款干员（花费 {cost} 金，场上 {board_count} 人）",
+            refreshes_shop=True,
+        )
+
+    return NoTargetSkillDecision(False, bid, label, cost, "未命中触发条件")

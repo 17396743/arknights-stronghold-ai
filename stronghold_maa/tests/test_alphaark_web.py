@@ -116,7 +116,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertTrue(bool(st["error"]))
                 models = wctrl.list_available_models()
                 self.assertNotIn(ALPHAARK_MODEL_ID, [m["id"] for m in models])
-                self.assertIn("models/solo20_junge_tiny3.onnx", [m["id"] for m in models])
+                self.assertNotIn("models/solo20_junge_tiny3.onnx", [m["id"] for m in models])
                 self.assertNotIn("models/generalist_v7_2801.onnx", [m["id"] for m in models])
                 self.assertIsNone(wctrl._resolve_allowed_model_rel(ALPHAARK_MODEL_ID))
 
@@ -164,7 +164,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         stub_ok = _stub_runtime_module(lambda: {"available": True, "error": ""})
         stub_off = _stub_runtime_module(lambda: {"available": False, "error": "未安装权重"})
 
-        # A) 本机无 portable.default：单人/联机共享通用最新模型表（含 alphaark 与最新 tiny3，不含旧 generalist）
+        # A) 本机无 portable.default：单人/联机共享通用最新模型表（含 alphaark，排除已下架和旧版模型）
         with tempfile.TemporaryDirectory() as td:
             root = _prepare_temp_root(td, with_onnx=True, portable_default=False)
             wctrl = StrongholdWebController(root_dir=root)
@@ -172,7 +172,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 meta = wctrl.get_meta()
                 ids = [m["id"] for m in meta["models"]]
                 self.assertEqual(ids[0], ALPHAARK_MODEL_ID)
-                self.assertIn("models/solo20_junge_tiny3.onnx", ids)
+                self.assertNotIn("models/solo20_junge_tiny3.onnx", ids)
                 self.assertNotIn("models/generalist_v7_2801.onnx", ids)
                 self.assertEqual([m["id"] for m in meta["coop_models"]], ids)
                 self.assertTrue(meta["alphaark"]["available"])
@@ -445,11 +445,11 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         for forbidden in ("chkCoopModelHandoff", "--no-model-handoff", "严格锁定复奏"):
             self.assertNotIn(forbidden, html, f"ui/index.html 不应再包含已移除文案或控件: {forbidden}")
 
-        # #selBrain 保持 ["onnx", "astra", "nana"]，不新增独立 brain 项
+        # #selBrain 保持 ["onnx", "astra", "nana", "mcp"]
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel)
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
 
         # 2) 红线：零 ASCII 波浪号、零 transition: all、零 aria-controls=
         for label, content in (("web_ui.py", web_py), ("ui/index.html", html), ("test_alphaark_web.py", this_py)):
@@ -610,13 +610,14 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             (root / "models" / "alphaark_bloodwolf" / "manifest.json").write_text("{}", encoding="utf-8")
             wctrl = StrongholdWebController(root_dir=root)
 
-            # 1) 联机下 solo20_* 模型必须向 _get_brain 传 difficulty_mode="mode_multi_abyss"；单人不传
+            # 1) 显式选择的 ONNX 在联机下传入对应难度，单人不传。
+            (root / "models" / "solo20_custom.onnx").write_bytes(b"local-policy")
             fake_agent = mock.MagicMock()
             fake_brain = mock.MagicMock(session=object())
             fake_agent._get_brain.return_value = fake_brain
             wctrl._resolve_predict_brain(
                 fake_agent,
-                {"brain": "onnx", "model_path": "models/solo20_junge_tiny3.onnx", "play_mode": "coop"},
+                {"brain": "onnx", "model_path": "models/solo20_custom.onnx", "play_mode": "coop"},
             )
             _, coop_kw = fake_agent._get_brain.call_args
             self.assertEqual(coop_kw.get("difficulty_mode"), "mode_multi_abyss")
@@ -624,7 +625,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             fake_agent._get_brain.reset_mock()
             wctrl._resolve_predict_brain(
                 fake_agent,
-                {"brain": "onnx", "model_path": "models/solo20_junge_tiny3.onnx", "play_mode": "solo"},
+                {"brain": "onnx", "model_path": "models/solo20_custom.onnx", "play_mode": "solo"},
             )
             _, solo_kw = fake_agent._get_brain.call_args
             self.assertNotIn("difficulty_mode", solo_kw)

@@ -31,6 +31,33 @@ def case(kind="equip"):
     return brain, seat, st, rows
 
 
+@pytest.mark.parametrize("preview", [False, True])
+def test_full_bench_blocks_recall_until_space_reopens(preview):
+    # 雷电 14 R11，账本只记得 8 格，当前识别确认 10 格占满，不能撤回。
+    brain, seat, st, rows = case()
+    for slot in (0, 2, 3, 4, 5, 6, 7):
+        seat.add("bench", dict(uid=100 + slot, slot=slot, name="陨星"))
+    rows[:] = [dict(kind="bench", uid=201, logit=3.072), dict(kind="refresh", logit=1.2)]
+    st.hand_full = True
+    assert brain.decide(seat, st, preview=preview).kind == "refresh"
+    assert brain.eligible_probabilities(rows, seat, st) == {1: 1.0}
+    st.hand_full = False
+    assert brain.decide(seat, st, preview=preview).kind == "bench"
+    seat.state["unknown_bench"] = [1, 8]
+    assert brain.decide(seat, st, preview=preview).kind == "refresh"
+
+
+def test_full_hand_does_not_allow_recall_as_end_replacement():
+    brain, seat, st, rows = case()
+    st.hand_full = True
+    rows[:] = [dict(kind="end", logit=1.), dict(kind="bench", uid=201, logit=.9)]
+    choice = brain.decide(seat, st, ready_review_pct=60, ready_review_actions={"bench"})
+    assert choice.kind == "end"
+    assert brain.eligible_probabilities(rows, seat, st) == {0: 1.0}
+    st.hand_full = False
+    assert brain.decide(seat, st, ready_review_pct=60, ready_review_actions={"bench"}).kind == "bench"
+
+
 def test_threshold_exactly_half_and_disabled_leave_order_untouched():
     b, seat, st, rows = case()
     assert b.decide(seat, st, ready_review_pct=0).kind == "end"
@@ -331,12 +358,13 @@ def test_invalid_or_unsorted_alternative_preserves_end(bad):
 
 def test_manual_control_and_old_preferences():
     def gate(**changes):
-        return live_ready_threshold(dict(ready_review_pct=50, **changes))
+        return live_ready_threshold(dict(ready_review_enabled=True, ready_review_pct=50, **changes))
     assert gate() == 50
     assert gate(paused=True) == gate(pending_commands=["stop"]) == 0
     assert gate(control_unavailable=True) == 0
-    assert normalize_ready_review_pct(0) == 0
-    for bad in (True, [], None, "60", 99):
+    assert not live_ready_threshold({"ready_review_pct": 60})
+    assert normalize_ready_review_pct(99) == 99
+    for bad in (True, [], None, "60", 0, 101):
         assert normalize_ready_review_pct(bad) == 60
 
 
@@ -378,7 +406,7 @@ def test_packet_runs_multiple_reviewed_links_and_then_readies(tmp_path, threshol
     ready = PacketEvent(seq=2, ts=2., kind="action_ack",
                         payload=dict(action="ready", is_ready=True, is_rest_phase=False))
     owner = _make_controller(tmp_path)
-    owner.read_manual_control = lambda: dict(ready_review_pct=threshold, auto_equip=True)
+    owner.read_manual_control = lambda: dict(ready_review_enabled=bool(threshold), ready_review_pct=threshold, auto_equip=True)
     b = AlphaArkBrain(data_dir=owner.data_dir, runner=Runner())
     b.enable_battle_sim_rerank = False
     actor = _DummyActor()
@@ -449,7 +477,7 @@ def test_packet_review_follows_purchase_sale_roll_upgrade_freeze_then_ready(tmp_
         event(7, "ready", is_ready=True, is_rest_phase=False),
     ])
     owner = _make_controller(tmp_path)
-    owner.read_manual_control = lambda: dict(ready_review_pct=60, auto_equip=True)
+    owner.read_manual_control = lambda: dict(ready_review_enabled=True, ready_review_pct=60, auto_equip=True)
     brain = AlphaArkBrain(data_dir=owner.data_dir, runner=Runner())
     brain.enable_battle_sim_rerank = False
     actor = _DummyActor()
@@ -464,6 +492,8 @@ def test_packet_review_follows_purchase_sale_roll_upgrade_freeze_then_ready(tmp_
     assert ranked_states == [(10, 0, 3, False), (8, 1, 3, False), (9, 0, 3, False),
                              (8, 0, 3, False), (4, 0, 4, False), (4, 0, 4, True)]
     assert len([s for s in logs if "改选" in s]) == 5
+    assert [item["kind"] for item in brain.last_decision["order"]["history"]] == [
+        "buy", "sell", "refresh", "level", "freeze", "end"]
     assert pf.state.last_seq == 7 and pf.state.is_ready
 
 
@@ -528,7 +558,7 @@ def test_packet_ready_on_final_layout_only(tmp_path, scenario):
     from test_packet_fast import _DummyActor, _ScriptedPacketSource, _make_controller
 
     rankings = []
-    control = dict(ready_review_pct=0 if scenario == "disabled" else 60, auto_equip=True)
+    control = dict(ready_review_enabled=scenario != "disabled", ready_review_pct=60, auto_equip=True)
 
     class Runner:
         def request(self, op, payload=None):
@@ -579,7 +609,19 @@ def test_packet_ready_on_final_layout_only(tmp_path, scenario):
                               ack_timeout_sec=.12, poll_interval_sec=.005)
     pf._get_advisor = Mock(return_value=None)
     logs = []
+    snapshots = []
+
+    def save(*, phase, **kwargs):
+        if phase == "抓包决策":
+            decision = owner.build_ai_memory_snapshot(phase=phase)["decision"]
+            snapshots.append((len(actor.calls), decision["action"], decision["order"]["status"]))
+        return True
+
+    owner._save_ai_memory_snapshot = save
     result = pf.execute_rest_turn_packet_fast({"auto_ready": True}, on_status=logs.append)
+    assert snapshots[0] == (0, "end", "off" if scenario == "disabled" else "only_end")
+    if scenario == "continue":
+        assert snapshots[1:] == [(1, "freeze", "substituted"), (2, "end", "only_end")]
     assert actor.calls[0] == ("move", 2, 0, 3, 0), logs
     assert brain.layout.call_count == 1
     assert rankings[0] == ([202, 204], [[202, 204]], False)
@@ -597,3 +639,77 @@ def test_packet_ready_on_final_layout_only(tmp_path, scenario):
     assert [c[0] for c in actor.calls] == (
         ["move", "toggle_freeze", "click_ready"] if scenario == "continue" else ["move", "click_ready"])
     assert sum("[摆位复核]" in line for line in logs) == int(scenario != "disabled")
+
+
+def test_opt_in_migration_and_custom_threshold():
+    from agent.alphaark_ready import apply_ready_review_patch, ready_review_settings, REVIEW_ACTIONS
+    for raw in ({}, {"ready_review_pct": 60}, {"ready_review_pct": 0},
+                {"ready_review_enabled": "true", "ready_review_pct": 60}):
+        mc = ready_review_settings(raw)
+        assert not mc["ready_review_enabled"] and live_ready_threshold(mc) == 0
+    mc = apply_ready_review_patch(mc, {"ready_review_pct": 53, "ready_review_enabled": True,
+                                       "ready_review_actions": ["sell", "equip", "equip"]})
+    assert live_ready_threshold(mc) == 53 and mc["ready_review_actions"] == ["equip", "sell"]
+    mc = apply_ready_review_patch(mc, {"ready_review_enabled": False})
+    assert not live_ready_threshold(mc) and mc["ready_review_pct"] == 53
+    assert apply_ready_review_patch(mc, {"ready_review_actions": []})["ready_review_actions"] == []
+    assert len(ready_review_settings()["ready_review_actions"]) == len(REVIEW_ACTIONS) == 9
+    assert not live_ready_threshold(ready_review_settings(dict(ready_review_enabled=True, ready_review_pct=150)))
+    for bad in [{"ready_review_actions":["skipOffer"]}, {"ready_review_actions":"sell"},
+                {"ready_review_enabled":1}, {"ready_review_pct":-1}, {"ready_review_pct":101},
+                {"ready_review_pct":True}, {"ready_review_pct":60.5}]:
+        with pytest.raises(ValueError):
+            apply_ready_review_patch(mc, bad)
+
+
+@pytest.mark.parametrize("allowed,kind,rank", [
+    (["sell"], "sell", 3), (["buy"], "end", 1), ([], "end", 1),
+    (["sell","equip"], "equip", 2), (["equip"], "equip", 2)])
+def test_replacement_checklist_only_affects_deferred_end(allowed, kind, rank):
+    b, seat, st, rows = case()
+    before = ranked_probabilities(rows)
+    c = b.decide(seat, st, ready_review_pct=60, ready_review_actions=allowed)
+    trace = b.last_decision["order"]
+    assert trace["selected_rank"] == rank and c.kind == kind
+    assert trace["model_rank"] == 1
+    assert [v["probability"] for v in trace["rows"]] == pytest.approx(before)
+    assert trace["rows"][rank-1]["outcome"] == "selected"
+    if allowed == ["sell"]:
+        assert [x["outcome"] for x in trace["rows"]] == ["deferred","excluded","selected"]
+    if rank==1:
+        assert trace["status"]=="no_allowed"
+    # Even a disabled sale category leaves an ordinary model-first sale alone.
+    rows.insert(0, dict(kind="sell", uid=109, logit=4))
+    assert b.decide(seat, st, ready_review_pct=60, ready_review_actions=[]).kind == "sell"
+    assert b.last_decision["order"]["status"] == "normal"
+
+
+def test_filtered_deployment_never_calls_layout_and_never_bypasses_guards():
+    b, seat, st, rows = case("field")
+    b.layout = Mock(side_effect=AssertionError("unselected field"))
+    picked = b.decide(seat, st, ready_review_pct=60, ready_review_actions=["sell"])
+    assert picked.kind == "sell"
+    b.layout.assert_not_called()
+    seat.pieces[300]["name"] = "投机骰子"
+    rows[1]["kind"] = "equip"
+    pick = b.decide(seat, st, ready_review_pct=99, ready_review_actions=["equip"])
+    trace = b.last_decision["order"]
+    assert pick.kind == "end" and trace["rows"][1]["outcome"] == "blocked"
+    assert "投机骰子" in trace["rows"][1]["reason"]
+    assert trace["rows"][1]["probability"] is None and trace["rows"][2]["outcome"] == "excluded"
+
+
+def test_live_order_is_bounded_round_scoped_and_preview_never_takes_over():
+    b, seat, st, rows = case()
+    for n in range(15):
+        seat.state["steps"] = n
+        b.decide(seat, st)
+    order=b.last_decision["order"]
+    assert order["selected_rank"] == 1 and order["status"] == "off"
+    assert len(order["history"]) == 12 and order["history"][0]["step"] == 4
+    assert b.decide(seat, st, ready_review_pct=80, preview=True).kind == "end"
+    assert b.last_decision["order"]["history"] == [] and b.last_decision["order"]["status"] == "preview"
+    b._new_round(13)
+    seat.state.update(round=13, steps=0)
+    b.decide(seat, st)
+    assert len(b.last_decision["order"]["history"]) == 1

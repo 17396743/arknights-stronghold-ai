@@ -184,6 +184,12 @@ class BattlePrediction:
     assumptions: tuple[str, ...] = ()
     top_leaks: tuple[EnemyLeakStat, ...] = ()
     operator_risks: tuple[OperatorDeathStat, ...] = ()
+    avg_unit_skill_casts: tuple[float, ...] = ()
+    avg_unit_kill_witness: tuple[float, ...] = ()
+    avg_unit_freeze_witness: tuple[float, ...] = ()
+    avg_unit_stun_witness: tuple[float, ...] = ()
+    avg_unit_elem_burst_witness: tuple[float, ...] = ()
+    avg_unit_ally_deploy_witness: tuple[float, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -457,6 +463,72 @@ def _wave_group_actions_signature(acts: Sequence[Mapping[str, Any]]) -> tuple[tu
         for act in acts
         if isinstance(act, Mapping)
     )
+
+
+def _append_synthesized_spawns(
+    waves: Any,
+    base_spawns: tuple[EnemySpawn, ...],
+    extra_counts: Sequence[tuple[str, int]] | None,
+    round_num: int,
+    is_boss_round: bool,
+    *,
+    live_enemy_effect_ids: Sequence[str] | None = None,
+    round_buff_override: Sequence[float] | Mapping[str, Any] | None = None,
+) -> tuple[EnemySpawn, ...]:
+    """按官方波次窗口估算，将悬赏追加敌人或联机首领动态小怪注入到基础刷怪时间轴中。"""
+    if not extra_counts:
+        return base_spawns
+    enemies_raw = getattr(waves, "enemies_raw", None)
+    if not isinstance(enemies_raw, Mapping):
+        return base_spawns
+    deadline = None if is_boss_round else round_time_limit(round_num)
+    ground_times = [s.spawn_time for s in base_spawns if not s.enemy.flying]
+    fly_times = [s.spawn_time for s in base_spawns if s.enemy.flying]
+    used_gates = sorted({s.gate for s in base_spawns if s.gate in ("lower", "upper")}) or ["lower"]
+
+    added: list[EnemySpawn] = []
+    for ek, cnt in extra_counts:
+        if cnt <= 0 or ek not in enemies_raw:
+            continue
+        try:
+            tmpl = waves._build_enemy(
+                ek,
+                round_num,
+                is_boss_round,
+                live_enemy_effect_ids=live_enemy_effect_ids,
+                round_buff_override=round_buff_override,
+            )
+        except Exception:
+            continue
+        ref_times = fly_times if tmpl.flying else ground_times
+        if not ref_times:
+            ref_times = [s.spawn_time for s in base_spawns]
+        if is_boss_round:
+            t_start = 4.0
+            t_end = 88.0
+        else:
+            safe_cap = (deadline - 14.0) if deadline is not None else 45.0
+            t_start = min(ref_times) if ref_times else 4.0
+            t_start = max(3.0, min(t_start, max(4.0, safe_cap - 6.0)))
+            t_end = max(ref_times) if ref_times else max(t_start + 8.0, safe_cap)
+            t_end = max(t_start + 4.0, min(t_end, max(t_start + 4.0, safe_cap)))
+        span = max(0.0, t_end - t_start)
+        eff_cnt = min(40, int(cnt))
+        for idx in range(eff_cnt):
+            if eff_cnt == 1:
+                st = t_start + 0.5 * span
+            else:
+                st = t_start + (idx + 0.5) * span / float(eff_cnt)
+            if deadline is not None and st > deadline - 1.0:
+                st = max(3.0, deadline - 10.0)
+            gate = used_gates[idx % len(used_gates)]
+            added.append(EnemySpawn(round(st, 3), gate, tmpl, round_num))
+    if not added:
+        return base_spawns
+    merged = list(base_spawns)
+    merged.extend(added)
+    merged.sort(key=lambda s: s.spawn_time)
+    return tuple(merged)
 
 
 def _combat_result_cleared(res: CombatResult) -> bool:
@@ -1054,6 +1126,7 @@ class BattleAdvisor:
         enemy_effects: Sequence[str] | None = None,
         enemy_buff_summary: Mapping[str, Any] | Sequence[float] | None = None,
         live_state: Any = None,
+        boss_id: str | None = None,
     ) -> BattlePrediction:
         """
         基于 combat_sim.simulate_wave_combat(..., dt=0.5) 只读推演当前棋盘战斗胜率、扣血与关键威胁。
@@ -1088,13 +1161,26 @@ class BattleAdvisor:
         buff_ov_fp = self._enemy_buff_override_fp(buff_override)
         normalized_wave = _normalize_wave_enemy_counts(wave_enemies)
         has_extras = any(isinstance(row, Mapping) and row.get("extra") for row in (wave_enemies or ()))
-        # 联机悬赏追加的敌人没有路线和时间。保留完整基础波次，不能仅凭主怪名
-        # 混入数量、兵种不同的候选。先分开再聚合，追加与普通敌人可以同名。
+        # 联机悬赏追加的敌人没有独立路线表。基础波次与追加敌人分开聚合：
+        # 先用基础波次精确命中静态模板，再把追加敌人按官方窗口估算注入时间轴，避免漏算高危悬赏怪。
         base_wave = normalized_wave
+        extra_wave = None
         if has_extras and normalized_wave:
             base_wave = _normalize_wave_enemy_counts(
                 [row for row in wave_enemies if not row.get("extra")]
             )
+            extra_wave = _normalize_wave_enemy_counts(
+                [row for row in wave_enemies if isinstance(row, Mapping) and row.get("extra")]
+            )
+        eff_boss_id = str(boss_id or "").strip() or None
+        if eff_boss_id is None and live_state is not None and r >= 14:
+            raw_bid = (
+                getattr(live_state, "hidden_boss_id", None)
+                if r >= 15
+                else getattr(live_state, "boss_id", None)
+            )
+            if isinstance(raw_bid, str) and raw_bid.strip():
+                eff_boss_id = raw_bid.strip()
         try:
             requested_seeds = self.default_seeds if seed_count is None else int(seed_count)
         except (TypeError, ValueError):
@@ -1114,7 +1200,7 @@ class BattleAdvisor:
             buff_override_fp=buff_ov_fp,
             wave_enemies_fp=normalized_wave,
             seed_count=requested_seeds,
-        ) + (has_extras, base_wave)
+        ) + (has_extras, base_wave, extra_wave, eff_boss_id)
         with self._lock:
             cached = self._pred_cache.get(fp)
             if cached is not None:
@@ -1125,47 +1211,90 @@ class BattleAdvisor:
         raw_groups = list(waves.groups_by_round.get(r) or waves.groups_by_round.get(13) or ())
         ek = str(wave_enemy_key or "").strip() or None
         wave_match = "round_ensemble"
-        count_matched = []
-        if base_wave:
-            count_matched = [
-                g for g in raw_groups if _wave_group_enemy_counts(g[1]) == base_wave
-            ]
-        if count_matched:
-            signatures = {_wave_group_actions_signature(g[1]) for g in count_matched}
-            if has_extras:
-                # 未模拟追加敌人，始终标为估算。只用匹配的基础出怪组进行加权。
-                chosen = sorted(count_matched, key=lambda g: float(g[0]), reverse=True)[:limit]
-                sim_basis = "round_forecast_ensemble"
-                wave_match = "base_counts"
-            elif len(signatures) == 1:
-                # 同数量碰撞只会是参数完全相同的重复项，取权重最高的一条即可。
-                chosen = [max(count_matched, key=lambda g: float(g[0]))]
-                sim_basis = "exact_wave"
-                wave_match = "enemy_counts"
-            else:
-                count_matched = []
-        if not count_matched:
-            matched = [
-                g for g in raw_groups if ek and any(str(a.get("enemy") or "") == ek for a in g[1])
-            ]
-            if matched:
-                sim_basis = "round_forecast_ensemble" if has_extras else "exact_wave"
-                wave_match = "primary_key"
-                chosen = sorted(matched, key=lambda g: float(g[0]), reverse=True)[:limit]
-            else:
-                sim_basis = "round_forecast_ensemble"
-                wave_match = "round_ensemble"
-                chosen = sorted(raw_groups, key=lambda g: float(g[0]), reverse=True)[:limit]
+        boss_extra_mobs: tuple[tuple[str, int], ...] | None = None
+        chosen: list[tuple[float, list[dict[str, Any]], bool]] = []
 
-        # 只有按敌人数量唯一确定的真实波次才有“随机种子意义上的通关概率”；
-        # 否则使用单种子，避免把候选波次加权误当成同一波次的概率。
-        effective_seeds = requested_seeds if (wave_match == "enemy_counts" and len(chosen) == 1) else 1
+        # 1) 首领波优先按报文中的真实 boss_id / hidden_boss_id 精确命中，绝不回退成无关首领瞎猜
+        endgame_by_boss = getattr(waves, "endgame_by_boss", None) or {}
+        if r >= 14 and eff_boss_id and (r, eff_boss_id) in endgame_by_boss:
+            boss_group = endgame_by_boss[(r, eff_boss_id)]
+            chosen = [boss_group]
+            wave_match = "boss_id"
+            sim_basis = "exact_wave"
+            if base_wave:
+                tpl_counts = dict(_wave_group_enemy_counts(boss_group[1]))
+                add_mobs = []
+                for mob_k, mob_cnt in base_wave:
+                    diff = int(mob_cnt) - int(tpl_counts.get(mob_k, 0))
+                    if diff > 0 and mob_k in getattr(waves, "enemies_raw", {}):
+                        add_mobs.append((mob_k, diff))
+                if add_mobs:
+                    boss_extra_mobs = tuple(add_mobs)
+
+        if not chosen:
+            count_matched = []
+            if base_wave:
+                count_matched = [
+                    g for g in raw_groups if _wave_group_enemy_counts(g[1]) == base_wave
+                ]
+            if count_matched:
+                # 无论是否含追加怪，先按出怪签名去重（保留最高权重），杜绝重复模拟同一波次浪费时间
+                dedup_by_sig: dict[Any, tuple[float, list[dict[str, Any]], bool]] = {}
+                for g in count_matched:
+                    sig = _wave_group_actions_signature(g[1])
+                    prev = dedup_by_sig.get(sig)
+                    if prev is None or float(g[0]) > float(prev[0]):
+                        dedup_by_sig[sig] = g
+                dedup_matched = sorted(dedup_by_sig.values(), key=lambda g: float(g[0]), reverse=True)
+                if has_extras:
+                    chosen = dedup_matched[:limit]
+                    sim_basis = "round_forecast_ensemble"
+                    wave_match = "base_counts"
+                elif len(dedup_matched) == 1:
+                    chosen = [dedup_matched[0]]
+                    sim_basis = "exact_wave"
+                    wave_match = "enemy_counts"
+                else:
+                    count_matched = []
+            if not chosen:
+                matched = [
+                    g for g in raw_groups if ek and any(str(a.get("enemy") or "") == ek for a in g[1])
+                ]
+                if matched:
+                    dedup_m: dict[Any, tuple[float, list[dict[str, Any]], bool]] = {}
+                    for g in matched:
+                        sig = _wave_group_actions_signature(g[1])
+                        prev = dedup_m.get(sig)
+                        if prev is None or float(g[0]) > float(prev[0]):
+                            dedup_m[sig] = g
+                    sim_basis = "round_forecast_ensemble" if has_extras else "exact_wave"
+                    wave_match = "primary_key"
+                    chosen = sorted(dedup_m.values(), key=lambda g: float(g[0]), reverse=True)[:limit]
+                else:
+                    sim_basis = "round_forecast_ensemble"
+                    wave_match = "round_ensemble"
+                    chosen = sorted(raw_groups, key=lambda g: float(g[0]), reverse=True)[:limit]
+
+        # 只有按敌人数量或真实首领 ID 唯一确定的波次才有“随机种子意义上的通关概率”
+        effective_seeds = (
+            requested_seeds
+            if (wave_match in ("enemy_counts", "boss_id") and len(chosen) == 1)
+            else 1
+        )
         assumptions: list[str] = []
-        if wave_match != "enemy_counts":
+        if wave_match == "boss_id":
+            if getattr(waves, "difficulty_mode", "") == "mode_multi_abyss":
+                assumptions.append("已匹配本局真实首领，联机首领为多人共享血池，此处按单席输出份额推演")
+            if boss_extra_mobs:
+                assumptions.append("已将报文中的首领波动态小怪按估算时间轴纳入推演")
+        elif wave_match != "enemy_counts":
             if wave_match == "base_counts":
-                assumptions.append("已按敌人种类和数量匹配基础波次，追加敌人缺少路线和时间，未计入推演")
+                if extra_wave:
+                    assumptions.append("已按基础波次匹配并将悬赏追加敌人按官方窗口估算纳入推演")
+                else:
+                    assumptions.append("已按敌人种类和数量匹配基础波次，追加敌人按估算处理")
             elif has_extras:
-                assumptions.append("本轮有追加敌人，静态表缺少其出场路线和时间，仅按基础波次估算")
+                assumptions.append("本轮有追加敌人，已将可识别的追加敌人按估算时间轴纳入推演")
             elif normalized_wave:
                 assumptions.append("实机波次数量与静态波次表未能唯一定位，已回退到主力敌人键或回合加权估算")
             elif ek:
@@ -1191,6 +1320,12 @@ class BattleAdvisor:
         enemy_names: dict[str, str] = {}
         death_by_slot_acc = [0.0] * len(placed)
         death_seen_by_slot_acc = [0.0] * len(placed)
+        skill_casts_acc = [0.0] * len(placed)
+        kill_witness_acc = [0.0] * len(placed)
+        freeze_witness_acc = [0.0] * len(placed)
+        stun_witness_acc = [0.0] * len(placed)
+        elem_burst_acc = [0.0] * len(placed)
+        ally_deploy_acc = [0.0] * len(placed)
 
         for idx, (weight, acts, is_boss_round) in enumerate(chosen):
             if live_eff_ids or buff_override is not None:
@@ -1207,6 +1342,19 @@ class BattleAdvisor:
                     spawns, preview = waves._build_wave(r, acts, is_boss_round, 1.0)
             else:
                 spawns, preview = waves._build_wave(r, acts, is_boss_round, 1.0)
+            extra_to_inject = extra_wave
+            if boss_extra_mobs:
+                extra_to_inject = tuple([*(extra_wave or ()), *boss_extra_mobs])
+            if extra_to_inject:
+                spawns = _append_synthesized_spawns(
+                    waves,
+                    spawns,
+                    extra_to_inject,
+                    r,
+                    is_boss_round,
+                    live_enemy_effect_ids=live_eff_ids or None,
+                    round_buff_override=buff_override,
+                )
             wave_map = base_map.for_wave(spawns)
             for spawn in spawns:
                 enemy_names[spawn.enemy.key] = spawn.enemy.name
@@ -1253,6 +1401,18 @@ class BattleAdvisor:
                         continue
                     death_by_slot_acc[slot_idx] += eff_weight * float(count) / n_runs
                     death_seen_by_slot_acc[slot_idx] += eff_weight / n_runs
+                for attr_name, acc_buf in (
+                    ("unit_skill_casts", skill_casts_acc),
+                    ("unit_kill_witness", kill_witness_acc),
+                    ("unit_freeze_witness", freeze_witness_acc),
+                    ("unit_stun_witness", stun_witness_acc),
+                    ("unit_elem_burst_witness", elem_burst_acc),
+                    ("unit_ally_deploy_witness", ally_deploy_acc),
+                ):
+                    vec = getattr(res, attr_name, ()) or ()
+                    for slot_idx, val in enumerate(vec[: len(placed)]):
+                        if val > 0:
+                            acc_buf[slot_idx] += eff_weight * float(val) / n_runs
             leak_acc += eff_weight * sum(float(res.leaks) for res in runs) / n_runs
             death_acc += eff_weight * sum(float(getattr(res, "operator_deaths", 0)) for res in runs) / n_runs
             win_acc += eff_weight * clear_rate
@@ -1276,7 +1436,7 @@ class BattleAdvisor:
         avg_kill_ratio = _clamp(kill_ratio_acc / total_w, 0.0, 1.0)
         win_ci = (
             _wilson_interval_95(cleared_samples, total_samples)
-            if wave_match == "enemy_counts" and effective_seeds > 1 and total_samples > 0
+            if wave_match in ("enemy_counts", "boss_id") and effective_seeds > 1 and total_samples > 0
             else None
         )
         leak_stats = [
@@ -1373,6 +1533,12 @@ class BattleAdvisor:
             assumptions=tuple(assumptions),
             top_leaks=top_leaks,
             operator_risks=operator_risks,
+            avg_unit_skill_casts=tuple(round(v / total_w, 4) for v in skill_casts_acc),
+            avg_unit_kill_witness=tuple(round(v / total_w, 4) for v in kill_witness_acc),
+            avg_unit_freeze_witness=tuple(round(v / total_w, 4) for v in freeze_witness_acc),
+            avg_unit_stun_witness=tuple(round(v / total_w, 4) for v in stun_witness_acc),
+            avg_unit_elem_burst_witness=tuple(round(v / total_w, 4) for v in elem_burst_acc),
+            avg_unit_ally_deploy_witness=tuple(round(v / total_w, 4) for v in ally_deploy_acc),
         )
         with self._lock:
             self._pred_cache[fp] = pred

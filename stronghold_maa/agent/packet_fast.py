@@ -36,10 +36,11 @@ from .board_swap import select_next_board_reposition_move
 from .coop_support import CoopPrepBudget
 from .alphaark_policy import AlphaArkOfferFull, AlphaArkPriceMismatch, equip_capacity
 from .alphaark_ready import live_ready_threshold
-from .alphaark_sim_rerank import format_layout_rerank_note
+from .alphaark_sim_rerank import format_layout_rerank_note, normalize_battle_sim_preference
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt
+from . import muelsyse
 from .packet_layout import LayoutProbe, independent_step, late_layout_matches
 from .stronghold_proto import is_coupon_offer
 from .packet_capture import (
@@ -211,6 +212,8 @@ class PacketMatchState:
     shop_capacity: int | None = None
 
     map_id: str = ""
+    boss_id: str | None = None
+    hidden_boss_id: str | None = None
     strategy_id: str = ""
     banned_core: set[str] = field(default_factory=set)
     banned_add: set[str] = field(default_factory=set)
@@ -251,10 +254,58 @@ class PacketMatchState:
     round_started_mono: float | None = field(default=None, repr=False, compare=False)
     prep_budget: CoopPrepBudget | None = field(default=None, repr=False, compare=False)
     is_spectating: bool = False
+    strategy_command_id: str = ""
+    strategy_command_strategy_id: str = ""
+    strategy_command_left: int | None = None
+    strategy_command_used: int | None = None
+    strategy_command_limit: int | None = None
+    strategy_command_cost: int = 0
+    strategy_command_round: int | None = None
+    strategy_skill_ready: bool | None = None
+
+    def _clear_strategy_command(self) -> None:
+        self.strategy_command_id = ""
+        self.strategy_command_strategy_id = ""
+        self.strategy_command_left = None
+        self.strategy_command_used = None
+        self.strategy_command_limit = None
+        self.strategy_command_cost = 0
+        self.strategy_command_round = None
+        self.strategy_skill_ready = None
+
+    def _is_draggable_band_gain_command(self) -> bool:
+        """仅放行铃兰『御守之力』可拖拽主动技，防止误拖拜松等点击型主动策略。"""
+        cmd_sid = self.strategy_command_strategy_id
+        cmd_id = self.strategy_command_id
+        return (
+            cmd_sid == "band_gain"
+            or cmd_id == "aceffect_band_97"
+            or (not cmd_sid and self.strategy_id == "band_gain")
+        )
 
     @property
     def is_coop_mode(self) -> bool:
         return bool(self.mode_id and str(self.mode_id).startswith("mode_multi_"))
+
+    @property
+    def can_review_full_offer(self) -> bool:
+        """只允许确认的满整备区转交现有画面复核，不在抓包侧发出售指令。"""
+        if not self.in_promo_pick or set(self.bench_units) != set(range(10)):
+            return False
+        if self.is_coop_mode:
+            return True
+        # 单人没有联机倒计时。只在能用本人下一条 306 逐格核对的场景提前复核。
+        ids = self.bench_entity_ids
+        return bool(
+            str(self.mode_id or "").startswith("mode_single_") and self.my_seat is not None
+            and self.roster_known and self.is_rest_phase and not self.is_ready
+            and not self.is_battle and not self.is_spectating and not self.decision_active
+            and self.money is not None and self.level is not None
+            and ids.keys() == self.bench_units.keys() and all(ids.values()) and len(set(ids.values())) == 10
+            and 1 <= len(self.shop_cards) <= 3
+            and all(c.get("kind") == "operator" and c.get("name") and c.get("price") == 0
+                    and not c.get("bought") and not c.get("uncertain") for c in self.shop_cards.values())
+        )
 
     @property
     def current_prep(self) -> CoopPrepBudget | None:
@@ -349,6 +400,8 @@ class PacketMatchState:
         self.hand_full = False
         self.shop_capacity = None
         self.map_id = ""
+        self.boss_id = None
+        self.hidden_boss_id = None
         self.strategy_explicit_in_match = False
         self.banned_core.clear()
         self.banned_add.clear()
@@ -375,6 +428,7 @@ class PacketMatchState:
         self.last_battle_result = None
         self.last_reward_info = None
         self.reward_prep = None
+        self._clear_strategy_command()
 
     def _apply_shop_list(self, cards: list[dict[str, Any]], *, replace: bool = True) -> None:
         if replace:
@@ -571,6 +625,8 @@ class PacketMatchState:
                     if allow_round_regress or self.round_num is None or clamped_r >= self.round_num:
                         if clamped_r != self.round_num:
                             self.round_started_mono = time.monotonic()
+                            if self.round_num is not None and clamped_r > self.round_num:
+                                self._clear_strategy_command()
                         self.round_num = clamped_r
                     break
         for bname, attr in (
@@ -636,6 +692,10 @@ class PacketMatchState:
             self.shop_capacity = scv
         if "map_id" in p and p["map_id"]:
             self.map_id = str(p["map_id"]).strip()
+        if "boss_id" in p and p["boss_id"]:
+            self.boss_id = str(p["boss_id"]).strip() or None
+        if "hidden_boss_id" in p and p["hidden_boss_id"]:
+            self.hidden_boss_id = str(p["hidden_boss_id"]).strip() or None
         if "strategy_id" in p and p["strategy_id"]:
             sid = str(p["strategy_id"]).strip()
             if sid:
@@ -694,6 +754,44 @@ class PacketMatchState:
                 sum_effs = [str(x).strip() for x in raw_enemy_sum["effect_ids"] if str(x).strip()]
                 if sum_effs:
                     self.enemy_effects = sum_effs
+        raw_cmd = p.get("command")
+        if isinstance(raw_cmd, dict):
+            is_stale_cmd_round = (
+                self.strategy_command_round is not None
+                and self.round_num is not None
+                and self.round_num < self.strategy_command_round
+            )
+            cmd_limit = _safe_int(raw_cmd.get("limit"))
+            if not is_stale_cmd_round and cmd_limit is not None and cmd_limit > 0:
+                cmd_used = _safe_int(raw_cmd.get("used"))
+                cmd_left = _safe_int(raw_cmd.get("left"))
+                if cmd_left is None and cmd_used is not None:
+                    cmd_left = max(0, cmd_limit - cmd_used)
+                cmd_cost = _safe_int(raw_cmd.get("cost"))
+                cost_val = max(0, cmd_cost) if cmd_cost is not None else 0
+                self.strategy_command_id = str(raw_cmd.get("id") or "").strip()
+                self.strategy_command_strategy_id = str(raw_cmd.get("strategy_id") or "").strip()
+                self.strategy_command_limit = cmd_limit
+                self.strategy_command_used = max(0, cmd_used) if cmd_used is not None else None
+                self.strategy_command_left = max(0, cmd_left) if cmd_left is not None else 0
+                self.strategy_command_cost = cost_val
+                self.strategy_command_round = self.round_num
+                self.strategy_skill_ready = bool(
+                    self._is_draggable_band_gain_command()
+                    and self.strategy_command_left > 0
+                    and (self.money is None or self.money >= cost_val)
+                )
+        elif (
+            "money" in p
+            and self.strategy_command_limit
+            and self.strategy_command_left is not None
+            and self.strategy_command_round == self.round_num
+        ):
+            self.strategy_skill_ready = bool(
+                self._is_draggable_band_gain_command()
+                and self.strategy_command_left > 0
+                and (self.money is None or self.money >= self.strategy_command_cost)
+            )
 
     def apply_event(self, ev: PacketEvent) -> None:
         self.last_seq = max(self.last_seq, int(ev.seq))
@@ -779,6 +877,8 @@ class PacketMatchState:
             self.wave_enemies.clear()
             self.enemy_effects.clear()
             self.enemy_buff_summary.clear()
+            if clamped_incoming > prev_round:
+                self._clear_strategy_command()
 
         # 310 is often only a teammate's change. Absence of our state in
         # that delta cannot cancel a confirmed 307 for the same seat and turn.
@@ -1122,6 +1222,7 @@ class PacketMatchState:
             refresh_button_center=refresh_center,
             freeze_button_center=freeze_center,
             shop_capacity=self.shop_capacity,
+            strategy_skill_ready=self.strategy_skill_ready,
         )
 
 
@@ -1575,6 +1676,11 @@ class PacketFastController:
             try:
                 env, placed = formation if formation is not None else self._advisor_formation(brain)
                 if placed:
+                    eff_boss_id = (
+                        self.state.hidden_boss_id
+                        if (st.round_num or 0) >= 15
+                        else self.state.boss_id
+                    )
                     self.last_prediction = advisor.predict_battle(
                         env,
                         placed,
@@ -1583,6 +1689,7 @@ class PacketFastController:
                         enemy_effects=list(self.state.enemy_effects) if self.state.enemy_effects else None,
                         enemy_buff_summary=dict(self.state.enemy_buff_summary) if self.state.enemy_buff_summary else None,
                         live_state=self.state,
+                        boss_id=eff_boss_id,
                     )
                     updated = updated or (self.last_prediction is not None)
                 else:
@@ -1913,6 +2020,8 @@ class PacketFastController:
                 eff_owner.match_layers = dict(self.state.covenant_layers)
             eff_owner.enemy_effects = list(self.state.enemy_effects)
             eff_owner.enemy_buff_summary = dict(self.state.enemy_buff_summary)
+            eff_owner.match_boss_id = self.state.boss_id
+            eff_owner.match_hidden_boss_id = self.state.hidden_boss_id
             eff_owner._last_live_state = st
             if st.round_num is not None:
                 eff_owner._last_turn_round = int(st.round_num)
@@ -2260,7 +2369,8 @@ class PacketFastController:
                 return dict(self.owner.read_manual_control())
             except Exception:
                 pass
-        return {"paused": False, "pause_before_ready": False, "pending_commands": [], "auto_equip": True}
+        return {"paused": False, "pause_before_ready": False, "pending_commands": [], "auto_equip": True,
+                "auto_sell_muelsyse": False}
 
     def _force_continue_enabled(self) -> bool:
         return self._read_manual_control_safe().get("force_continue") is True
@@ -2942,11 +3052,23 @@ class PacketFastController:
                 slot = ident.get("slot") if ident.get("slot") is not None else raw.get("slot")
             pl = getattr(choice, "placement", None) or {}
             cell = pl.get("cell") or raw.get("cell")
-            if cell is None and self.brain is not None and hasattr(self.brain, "layout") and seat is not None and raw.get("uid") is not None:
+            if cell is None and self.brain is not None and seat is not None and raw.get("uid") is not None:
                 try:
-                    plan = self.brain.layout(seat, raw["uid"])["plan"][0]
-                    cell = plan["cell"]
-                    pl = plan
+                    ctl = getattr(seat, "layout_control", None)
+                    if (
+                        ctl is not None
+                        and hasattr(ctl, "defer_placement_enabled")
+                        and ctl.defer_placement_enabled()
+                        and hasattr(self.brain, "_quick_field_placement")
+                    ):
+                        plan = self.brain._quick_field_placement(seat, raw["uid"])
+                    elif hasattr(self.brain, "layout"):
+                        plan = self.brain.layout(seat, raw["uid"])["plan"][0]
+                    else:
+                        plan = None
+                    if isinstance(plan, dict):
+                        cell = plan["cell"]
+                        pl = plan
                 except Exception:
                     cell = None
             if slot is None or cell is None:
@@ -2980,6 +3102,104 @@ class PacketFastController:
 
         return False, None
 
+
+    def _sell_new_muelsyse(self, purchase, st, actions, *, stop_event, on_status, pause_on_timeout):
+        """一次已确认的购买只跟随一次出售，不经过下一次模型排序。"""
+        if (purchase.kind != "buy" or purchase.rejected or purchase.auto_sale_attempted
+                or self.actor is None or self.actor.dry_run):
+            return None
+        card = purchase.shop.get(purchase.slot) or {}
+        name = card.get("name")
+        if card.get("kind") != "operator" or not muelsyse.matches(name, card, self.state.stand_in_map):
+            return None
+
+        def allowed():
+            if self._retry_interrupted(stop_event):
+                return False
+            control = self._read_manual_control_safe()
+            return muelsyse.enabled(control) and not (
+                {"bench", "money"} & set(getattr(self.brain, "_override_locked_fields", ()) or ())
+            )
+
+        if not allowed():
+            return None
+        if self.state.bench_units == purchase.bench and not purchase.interrupted(self.state):
+            # 部分来源先发成交 ACK，随后才发整备区增量。仅等待这张牌的库存，绝不重买。
+            self._wait_for_ack_or_delta(self.state.last_seq, purchase, stop_event=stop_event, timeout=.45)
+            if not allowed() or purchase.interrupted(self.state):
+                return None
+            st = self.project_to_controller(phase="买后即卖核对新增格", save_snapshot=True, refresh_advisor=True)
+        target = muelsyse.packet_target(purchase, self.state)
+        if target is None:
+            if on_status:
+                on_status(f"[买后即卖] 「{name}」未确认唯一新增的普通整备干员，保留原阵容")
+            return None
+        slot, name, _ = target
+        # 收起商店可能同时收到合成或换回合消息，切镜后再次核对原位和实体编号。
+        if (not self._prepare_live_action_view(st, on_status=on_status, stop_event=stop_event)
+                or not allowed() or muelsyse.packet_target(purchase, self.state) != target):
+            if on_status:
+                on_status("[买后即卖] 画面、整备格或托管设置已变化，未卖出")
+            return None
+        label = muelsyse.label(slot, name)
+        receipt = PendingReceipt(self.state, "sell", slot=slot, name=name)
+        prev_seq = self.state.last_seq
+        if on_status:
+            on_status(f"[抓包动作] R{st.round_num} {label}")
+        purchase.auto_sale_attempted = True
+        self.actor.sell_bench_unit(slot, shop_expanded=bool(st.shop_expanded))
+        actions.append(label)
+        self.trace.actions_executed += 1
+        ok, paused = self._wait_ack_with_retry(
+            prev_seq, label, None, retries=0, pause_on_timeout=pause_on_timeout,
+            on_status=on_status, stop_event=stop_event, live_state=st, receipt=receipt,
+        )
+        if ok and self.state.bench_units == receipt.bench:
+            self._wait_for_ack_or_delta(self.state.last_seq, receipt, stop_event=stop_event, timeout=.45)
+        if ok and (slot in self.state.bench_units or receipt.rejected or receipt.interrupted(self.state)):
+            # 裸 ACK、跨回合或出售被拒均不能替代离场证据。
+            self.trace.degraded_reason = self.trace.degraded_reason or "ack_timeout"
+            ok = False
+        if ok:
+            self._record_boss_animation(receipt)
+            if getattr(self.brain, "is_alphaark", False):
+                self.brain.record("sell", uid=100 + slot)
+            if on_status:
+                on_status(f"[买后即卖确认] 整备 #{slot}「{name}」已离场")
+        return ok, paused
+
+    def _sell_reviewed_muelsyse(self, purchase, actions, *, stop_event, on_status):
+        """回执缺失但同一笔购物已查名。沿用该详情，真实账本仍由后续抓包或识图刷新。"""
+        from .packet_ocr_review import shop_snapshot_current
+
+        target, detail = purchase.ocr_arrival
+        purchase.ocr_arrival = None
+        card = purchase.shop.get(purchase.slot) or {}
+        if (purchase.kind != "buy" or purchase.auto_sale_attempted or card.get("kind") != "operator"
+                or not isinstance(target.position, int) or target.name != card.get("name")
+                or not muelsyse.matches(target.name, card, self.state.stand_in_map)
+                or muelsyse.pending_merge(purchase, target.name)
+                or {"bench", "money"} & set(getattr(self.brain, "_override_locked_fields", ()) or ())):
+            return
+
+        def current():
+            return (not (stop_event and stop_event.is_set()) and not self.state.is_spectating
+                    and not self.state.decision_active and self.state.my_seat == purchase.seat
+                    and shop_snapshot_current(purchase, self.state))
+
+        def capture():
+            job = self.actor.ctrl.post_screencap().wait()
+            self.trace.ocr_calls += 1
+            return job.get() if job.succeeded else None
+
+        purchase.auto_sale_attempted = True
+        count = len(actions)
+        muelsyse.sell_from_screen(
+            self.owner, self._receipt_context, self.actor, capture, name=target.name,
+            slot=target.position, before=purchase.bench, money=target.money, turn=purchase.round,
+            actions=actions, log=on_status or (lambda _: None), can_touch=current, verified_detail=detail,
+        )
+        self.trace.actions_executed += len(actions) - count
 
     def _record_alphaark_receipt(self, choice: Any, receipt: PendingReceipt) -> None:
         """Commit one logical action, even if a second gesture was necessary."""
@@ -3920,7 +4140,9 @@ class PacketFastController:
             if seen.target is not None:
                 if on_status:
                     on_status(f"[抓包复核] 发现新增{seen.target.label}，点开详情查名")
-                if not inspect_target(seen.target, **args, round_num=receipt.round, before_click=current):
+                verified = []
+                if not inspect_target(seen.target, **args, round_num=receipt.round, before_click=current,
+                                      on_verified=verified.append):
                     return late_ack
             else:
                 # A shop refresh, freeze or upgrade has no operator to inspect.
@@ -3963,6 +4185,8 @@ class PacketFastController:
                     on_status(f"[抓包复核] 两帧商店与余额 {seen.money} 金均未变，跳过此次操作，继续抓包托管")
             return False
 
+        if seen.target is not None and verified and seen.target.name in (muelsyse.MUELSYSE, muelsyse.STAND_IN):
+            receipt.ocr_arrival = (seen.target, verified[0])
         self.trace.ocr_receipts_confirmed += 1
         self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
         if on_status:
@@ -4590,7 +4814,12 @@ class PacketFastController:
 
         try:
             seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
-            board_sig = self._alphaark_board_signature(seat)
+            mc_now = self._read_manual_control_safe()
+            board_sig = (
+                self._alphaark_board_signature(seat),
+                bool(mc_now.get("battle_sim_rerank", True)),
+                normalize_battle_sim_preference(mc_now.get("battle_sim_preference")),
+            )
             turn = (self.state.match_epoch, int(seat.state.get("round") or st.round_num or 0))
             seen = self._alphaark_layout_seen
             if self._alphaark_layout_turn != turn:
@@ -6473,12 +6702,14 @@ class PacketFastController:
                         auto_equip=bool(mc.get("auto_equip", True)),
                         rejected_equips=rejected_now,
                         ready_review_pct=0 if dry_run else live_ready_threshold(mc),
+                        ready_review_actions=mc.get("ready_review_actions"),
+                        preview=dry_run,
                     )
                 except AlphaArkOfferFull as exc:
                     # There is no other legal offer while all ten slots are occupied.
                     # Let the existing OCR turn inspect one model-selected slot now.
                     observe_aborted = True
-                    if (self._receipt_context is not None and self.state.is_coop_mode
+                    if (self._receipt_context is not None and self.state.can_review_full_offer
                             and cfg.get("mode", "auto") == "auto" and not dry_run and auto_ready
                             and st.in_promo_pick and st.hand_full and not held and not held_equips
                             and mc.get("force_continue") and mc.get("click_inspect_uncertain")
@@ -6571,11 +6802,22 @@ class PacketFastController:
                         observe_aborted = True
                         break
                     redirected = True
+                # Publish the executor's actual choice before layout, gestures or
+                # receipt waits. The next packet snapshot may already be a new round.
+                decision = getattr(self.brain, "last_decision", None)
+                publish = getattr(self.owner, "_save_ai_memory_snapshot", None)
+                if isinstance(decision, dict) and decision.get("order") and callable(publish):
+                    publish(phase="抓包决策预览" if dry_run else "抓包决策", min_interval=0.0)
                 review = getattr(choice, "ready_review", "")
                 if review and on_status and not dry_run:
                     on_status(f"[准备复核] R{st.round_num} {review}")
                 if c_kind == "end":
-                    if not dry_run and live_ready_threshold(mc) and layout_result is None:
+                    if (
+                        not dry_run
+                        and live_ready_threshold(mc)
+                        and layout_result is None
+                        and mc.get("defer_placement_after_econ", True) is False
+                    ):
                         # An end decision covers the board the model saw. Once
                         # pieces have moved, rank the confirmed board before Ready.
                         turn = (self.state.match_epoch, st.round_num, self.state.my_seat)
@@ -6705,6 +6947,11 @@ class PacketFastController:
                         receipt=receipt,
                     )
                     if not ack_ok:
+                        if (not paused_manual and receipt.ocr_arrival is not None
+                                and self.trace.degraded_reason == "ocr_confirmed_waiting_sync"):
+                            self._sell_reviewed_muelsyse(
+                                receipt, actions_log, stop_event=stop_event, on_status=on_status,
+                            )
                         if self._pending_move is receipt and getattr(self.brain, "is_alphaark", False):
                             self._pending_move_choice = choice
                         if (self._verified_move is not None and self._verified_move.receipt is receipt
@@ -6783,6 +7030,20 @@ class PacketFastController:
                                 self._consume_events(ev_p)
                             time.sleep(min(self.poll_interval_sec, max(0.01, promo_end - time.monotonic())))
                         st = self.project_to_controller(phase="抓包三连入场同步", save_snapshot=True, refresh_advisor=True)
+                    followup = self._sell_new_muelsyse(
+                        receipt, st, actions_log, stop_event=stop_event, on_status=on_status,
+                        pause_on_timeout=pause_on_timeout,
+                    )
+                    if followup is not None:
+                        sold, paused = followup
+                        if not sold:
+                            return {
+                                "ok": bool(paused), "paused": bool(paused), "failed_kind": "sell",
+                                "degraded": True, "degraded_reason": self.trace.degraded_reason or "ack_timeout",
+                                "actions": actions_log, "ready_clicked": False,
+                                "packet_status": asdict(self.source.status()), "trace": asdict(self.trace),
+                            }
+                        st = self.project_to_controller(phase="买后即卖确认", save_snapshot=True, refresh_advisor=True)
                     if getattr(self.brain, "is_alphaark", False):
                         aa_blocked.clear()
                     else:
@@ -7198,6 +7459,7 @@ class BackgroundPacketBridge:
         self._recovery_sync_at: float | None = None
         self._ocr_refresh: _OcrRefresh | None = None
         self._full_offer: PendingReceipt | None = None
+        self._full_offer_mode: str | None = None
         self._claimed_sale_offer = False
         self._ocr_position: PendingReceipt | None = None
         self._layout_synced = False
@@ -7324,6 +7586,7 @@ class BackgroundPacketBridge:
         self._recovery_seq = 0
         self._recovery_sync_at = None
         self._full_offer = None
+        self._full_offer_mode = None
         self._claimed_sale_offer = False
         self._ocr_position = None
         self._layout_synced = False
@@ -7346,8 +7609,8 @@ class BackgroundPacketBridge:
             self._recovery_seq = st.last_seq
             self._recovery_sync_at = None
             self._full_offer = (PendingReceipt(st, "sell") if reason == "promo_full"
-                                and st.is_coop_mode and st.roster_known and st.in_promo_pick
-                                and set(st.bench_units) == set(range(10)) and st.is_rest_phase else None)
+                                and st.can_review_full_offer and st.roster_known and st.is_rest_phase else None)
+            self._full_offer_mode = st.mode_id if self._full_offer is not None else None
         if self._recovery_turn != turn and self.on_status is not None:
             self.on_status(f"[抓包恢复] R{st.round_num} {reason}，本回合不重放操作，转入画面复核")
         self._recovery_turn, self._recovery_reason = turn, reason
@@ -7484,7 +7747,7 @@ class BackgroundPacketBridge:
         """Only release a verified, single bench sale, never an outstanding sale attempt."""
         before, st = self._full_offer, self.pf.state
         if (before is None or sale is None or self._recovery_reason != "promo_full"
-                or not st.is_coop_mode or not st.in_promo_pick or not screen.in_promo_pick
+                or st.mode_id != self._full_offer_mode or not st.in_promo_pick or not screen.in_promo_pick
                 or st.hand_full or screen.hand_full or screen.promo_picked
                 or st.level != before.level or st.shop_cards != before.shop
                 or st.board_units != before.board or st.equip_bag != before.bag

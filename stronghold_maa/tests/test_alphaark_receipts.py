@@ -224,6 +224,37 @@ def test_sale_waits_for_a_late_second_frame_but_never_sells_again(demo, monkeypa
     turn.actor.sell_board_unit.assert_called_once()
 
 
+@pytest.mark.parametrize("credits,confirm_at", [
+    ([6, 5, 5, 5, 5, 6, 6], 7),     # earlier valid frame interrupted by stale gold
+    ([5, 6, 5, 6, 5, 6, 7, 7], 8),  # changed observation resets the consecutive pair
+    ([5, 6, 5, 6, 5, 6, 7, 6], 0),  # still unstable at the hard limit
+    ([6, 5, 5, 6, 5, 5], 0),         # nothing pending at the normal limit
+    ([5, 6, 6], 3),                   # no extra frames on an ordinary success
+])
+def test_sale_stability_tracks_current_pair_not_lifetime_hits(demo, monkeypatch, credits, confirm_at):
+    from agent.vision import BoardScan
+
+    owner, brain, _, st, _ = demo
+    turn = make_turn(demo, monkeypatch)
+    turn._confirm = Mock()
+    turn._hand = Mock(return_value=set())
+    turn.deployment = Mock()
+    before = BoardScan((), {}, {(3, 3): .9, (4, 3): .9})
+    after = BoardScan((), {}, {(4, 3): .9})
+    turn.deployment._grid_frame.side_effect = [before] + [after] * len(credits)
+    owner.vision.read_money = Mock(side_effect=credits)
+    piece = brain.observe(owner, st).identity(224)
+    if confirm_at:
+        turn._remove(piece, sale=True)
+        assert (3, 3) not in owner.board_unit_records
+    else:
+        with pytest.raises(AlphaArkError, match="离场结果无法确认"):
+            turn._remove(piece, sale=True)
+        assert owner.board_unit_records[(3, 3)] == "拜松"
+    assert owner.vision.read_money.call_count == (confirm_at or len(credits))
+    turn.actor.sell_board_unit.assert_called_once()
+
+
 @pytest.mark.parametrize("fault", ["", "name", "price", "balance", "missing", "selected", "changed"])
 def test_animated_card_face_requires_an_exact_fresh_match_before_touch(game, monkeypatch, fault):
     from agent.main import _CardChangedBeforeTouch

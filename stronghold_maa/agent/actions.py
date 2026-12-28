@@ -375,7 +375,7 @@ class NativeMaaActions:
         if self.dry_run:
             self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
             return True
-        if self.ctrl is None or not self._hotkeys_supported:
+        if self.ctrl is None or not self._hotkeys_supported or self.is_win32_background:
             return False
 
         self._check_input()
@@ -438,18 +438,36 @@ class NativeMaaActions:
         return pt
 
     @cached_property
-    def win32_seize(self) -> bool:
-        """Tasker 返回通用 Controller，ADB 也有 post_touch_move，必须核对实际通道。"""
+    def win32_input_mode(self) -> str:
+        """返回当前 Win32 控制器实际启用的输入模式（seize / anchored_touch / window_pos / 空串）。"""
         if self.dry_run or self.ctrl is None:
-            return False
+            return ""
         try:
             info = self.ctrl.info
         except (AttributeError, RuntimeError, ValueError, OSError):
-            return False
+            return ""
         if not isinstance(info, dict) or info.get("type") != "win32":
-            return False
+            return ""
         from maa.controller import MaaWin32InputMethodEnum
-        return info.get("mouse_method") == MaaWin32InputMethodEnum.Seize
+
+        method = info.get("mouse_method")
+        if method == MaaWin32InputMethodEnum.Seize:
+            return "seize"
+        if method == MaaWin32InputMethodEnum.AnchoredTouch:
+            return "anchored_touch"
+        if method == MaaWin32InputMethodEnum.PostMessageWithWindowPos:
+            return "window_pos"
+        return ""
+
+    @cached_property
+    def is_win32_background(self) -> bool:
+        """当前是否为 Win32 后台触控模式（不占用鼠标、禁用键盘快捷键）。"""
+        return self.win32_input_mode in ("anchored_touch", "window_pos")
+
+    @cached_property
+    def win32_seize(self) -> bool:
+        """Tasker 返回通用 Controller，ADB 也有 post_touch_move，必须核对实际通道。"""
+        return self.win32_input_mode == "seize"
 
     def move_cursor_off_shop(self) -> bool:
         """只移动 Win32 Seize 光标，不点击空白处，也不发送拖动手势。"""
@@ -881,6 +899,59 @@ class NativeMaaActions:
             self.click(PixelPoint(*confirm_point), f"确认主动策略:{label}")
             self._sleep(420)
         return pt
+
+    @_board_drag
+    def drag_active_strategy_to_board_cell(
+        self,
+        to_col: int,
+        to_row: int,
+        *,
+        shop_expanded: bool,
+        label: str = "御守之力",
+    ) -> None:
+        """将右上角主动策略技能图标拖放至指定棋盘格（自动收起商店防遮挡并使用收起态镜头坐标）。"""
+        self.ensure_shop_closed(shop_expanded)
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        dst = self.geo.board_cell_point(to_col, to_row, self.w, self.h, shop_expanded=False)
+        self.drag_with_hold(
+            origin,
+            dst,
+            hold_start_ms=110,
+            move_ms=340,
+            hold_end_ms=110,
+            steps=12,
+            label=f"{label}->({to_col},{to_row})",
+        )
+        self._sleep(260)
+
+    @_board_drag
+    def drag_active_strategy_to_bench_slot(
+        self,
+        slot_idx: int,
+        *,
+        shop_expanded: bool,
+        label: str = "御守之力",
+    ) -> None:
+        """将右上角主动策略技能图标拖放至指定整备区槽位（自动收起商店防遮挡并使用收起态镜头坐标）。"""
+        self.ensure_shop_closed(shop_expanded)
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        dst = self.geo.bench_slot_point(slot_idx, self.w, self.h, shop_expanded=False, k=self.k)
+        self.drag_with_hold(
+            origin,
+            dst,
+            hold_start_ms=110,
+            move_ms=340,
+            hold_end_ms=110,
+            steps=12,
+            label=f"{label}->整备#{slot_idx}",
+        )
+        self._sleep(260)
+
+    def click_active_strategy(self, *, label: str = "主动指令") -> None:
+        """点击右上角无目标主动策略图标施放指令（无需收起商店，支持 9 位无目标点击型指挥官）。"""
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        self.click(origin, f"点击{label}")
+        self._sleep(420)
 
     def dismiss_detail(self) -> None:
         self.click(self.geo.blank_dismiss_point(self.w, self.h), "点击空白关闭详情")

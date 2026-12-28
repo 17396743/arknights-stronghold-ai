@@ -218,39 +218,38 @@ class TestVisionFixes(unittest.TestCase):
         self.geo = StrongholdGeometry(self.data_dir, roi_config_path=None)
         self.vision = StrongholdVision(self.geo, self.data_dir)
 
-    def test_free_promotion_clearance_warning_requires_text_and_visible_space(self):
+    def test_dark_bench_units_need_individual_edges_and_uncovered_slots(self):
+        from unittest.mock import patch
+
+        img = np.full((720, 1280, 3), (40, 50, 90), np.uint8)
+        row = self.geo.roi_hand_area(1280, 720)
+        for slot in range(10):
+            left = row.x + int(slot * row.w / 10)
+            right = row.x + int((slot + 1) * row.w / 10)
+            tile = img[row.y:row.y + row.h, left:right]
+            tile[:, np.arange(tile.shape[1]) % 12 < 6] += 55 if slot < 2 else 150
+        self.assertTrue(self.vision.is_hand_full(img))
+        with patch.object(self.vision, "_covered_bench_slots", return_value={0}):
+            self.assertFalse(self.vision.is_hand_full(img))
+        # 只剩地砖横向纹理时，不能按旁边九个格子的占用推断为满。
+        empty = img[row.y:row.y + row.h, row.x:row.x + row.w // 10]
+        empty[:] = (40, 50, 90)
+        empty[::4] = (190, 200, 240)
+        self.assertFalse(self.vision.is_hand_full(img))
+
+    def test_bench_capacity_uses_ten_distinct_slots_without_reading_banners(self):
         from unittest.mock import Mock
 
-        img = np.zeros((720, 1280, 3), dtype=np.uint8)
-        state = LiveScreenState(1280, 720, round_num=13, is_rest_phase=True, shop_expanded=True,
-                                hand_full=True, in_promo_pick=True,
-                                shop_cards={4: ShopSlotReading(4, "蕾缪安", "operator", price=0)})
-        notice = [OcrBox("在休整期结束时将被清空", 620, 490, 180, 20),
-                  OcrBox("当前存在无法放置的单位", 451, 490, 166, 20)]
-        self.vision._run_ocr = Mock(return_value=notice)
-        self.vision.detect_occupied_bench_slots = Mock(return_value=[9, 8, 7, 6, 5, 3, 1, 0])
-        check = self.vision._is_promo_overflow_notice
-        self.assertTrue(check(None, img, state, 1.0))
-        for text in ("", "当前存在无法放置的单位", "干员已满，无法继续调度干员",
-                     "满员，当前存在无法放置的单位，在休整期结束时将被清空"):
-            self.vision._run_ocr.return_value = [OcrBox(text, 450, 490, 380, 20)]
-            self.assertFalse(check(None, img, state, 1.0))
-        self.vision._run_ocr.return_value = notice
-        for slots in (list(range(10)), [], [-1, 3]):
+        img = np.full((720, 1280, 3), 58, np.uint8)
+        warning = self.geo.roi_hand_full_banner(1280, 720)
+        img[warning.y:warning.y + warning.h, warning.x:warning.x + warning.w] = (12, 133, 248)
+        self.vision._run_ocr = Mock(side_effect=AssertionError("容量判断不应该读取横幅文字"))
+        self.vision.detect_occupied_bench_slots = Mock()
+        for slots in ([], [9, 8, 6, 5, 4], list(range(9)), [0] * 10, [*range(9), 10], [*range(9), -1]):
             self.vision.detect_occupied_bench_slots.return_value = slots
-            self.assertFalse(check(None, img, state, 1.0))
-        self.vision._run_ocr.reset_mock()
-        for key in ("is_ready", "is_battle", "hand_full", "shop_expanded", "in_promo_pick", "is_rest_phase"):
-            setattr(state, key, not getattr(state, key))
-            self.assertFalse(check(None, img, state, 1.0))
-            setattr(state, key, not getattr(state, key))
-        for field, value in (("kind", "equipment"), ("price", 1), ("price", None), ("name", ""),
-                             ("uncertain", True), ("bought", True)):
-            card = state.shop_cards[4]
-            original = getattr(card, field)
-            setattr(card, field, value)
-            self.assertFalse(check(None, img, state, 1.0))
-            setattr(card, field, original)
+            self.assertFalse(self.vision.is_hand_full(img), slots)
+        self.vision.detect_occupied_bench_slots.return_value = list(reversed(range(10)))
+        self.assertTrue(self.vision.is_hand_full(img))
         self.vision._run_ocr.assert_not_called()
 
     def test_recognize_board_map_widescreen_and_blank_reject(self) -> None:
@@ -1304,7 +1303,7 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
             self.assertEqual(c_buy.live_bench_slots, [])
 
     def test_full_bench_scan_and_banner_no_blindness(self) -> None:
-        """回归 02-17-41 实机事故：10/10 满整备区不自抬门限失明 + 半透明橙底白字满手牌横幅检出 + 攻击范围斜条纹零误报。"""
+        """10 格都有干员才算满员，半透明橙底白字和攻击范围斜纹不能单独触发。"""
         data_dir = resolve_data_dir()
         geo = StrongholdGeometry(data_dir)
         vis = StrongholdVision(geo, data_dir)
@@ -1321,14 +1320,16 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
                 img_full[hand_r.y + 8 : hand_r.y + hand_r.h - 8, min(oxe, col_x + 2) : min(oxe, col_x + 4)] = (25, 30, 35)
         self.assertEqual(vis.detect_occupied_bench_slots(img_full, k=1.0), [9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
 
-        # 2) 实机半透明橙底 + 居中白字横幅（均值 V ≈ 125 < 旧门限 140，但横向橙带占比 > 65%）-> 必须判 True
+        self.assertTrue(vis.is_hand_full(img_full))
+
+        # 同一条橙色提示也可能是装备袋已满。
         banner = geo.roi_hand_full_banner(1280, 720, 1.0)
         img_banner = np.full((720, 1280, 3), 30, dtype=np.uint8)
         # 涂实机测得暗橙 BGR=(35, 100, 145)（HSV≈[17, 193, 145]），中间叠白字拉低平均亮度与饱和度
         img_banner[banner.y + 4 : banner.y + banner.h - 2, banner.x + 12 : banner.x + banner.w - 12] = (35, 100, 145)
         mid_y = banner.y + banner.h // 2
         img_banner[mid_y - 3 : mid_y + 3, banner.x + 60 : banner.x + banner.w - 60 : 3] = (230, 230, 230)
-        self.assertTrue(vis.is_hand_full(img_banner, k=1.0))
+        self.assertFalse(vis.is_hand_full(img_banner, k=1.0))
 
         # 3) 攻击范围橙色斜条纹（仅约 35% 零散像素且非实心横带）-> 严禁误报满手牌
         img_stripe = np.full((720, 1280, 3), 30, dtype=np.uint8)
@@ -1338,22 +1339,19 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
                     img_stripe[yy, xx] = (35, 105, 155)
         self.assertFalse(vis.is_hand_full(img_stripe, k=1.0))
 
-        # 4) 右上角『整备区已满，无法从调度中心购买』浮窗 OCR 识别
-        vis_toast = StrongholdVision(
-            geo,
-            data_dir,
-            ocr_fn=lambda _im, _r: [OcrBox("整备区已满，无法从调度中心购买", 860, 110, 240, 42)],
-        )
-        self.assertTrue(vis_toast.is_bench_full_toast(None, img_banner))
-        vis_other = StrongholdVision(
-            geo,
-            data_dir,
-            ocr_fn=lambda _im, _r: [OcrBox("准备就绪", 1120, 80, 90, 28)],
-        )
-        self.assertFalse(vis_other.is_bench_full_toast(None, img_banner))
+        # 九格加橙条不能算满。移除任意一格都应恢复可用。
+        for slot in range(10):
+            partial = img_full.copy()
+            xs = hand_r.x + int(slot * slot_w)
+            xe = hand_r.x + int((slot + 1) * slot_w)
+            partial[:, xs:xe] = 55
+            ys = slice(banner.y, banner.y + banner.h)
+            xs_bar = slice(banner.x, banner.x + banner.w)
+            partial[ys, xs_bar] = img_banner[ys, xs_bar]
+            self.assertFalse(vis.is_hand_full(partial), slot)
 
-    def test_paid_buy_unchanged_money_with_overlay_triggers_full_bench_recovery(self) -> None:
-        """回归 R11 异客/仇白无限空买：弹出详情栏导致卡面 ROI 变化，但资金未扣且命中满手牌提示 -> 取消记账+关遮罩+主动卖最弱卡破锁。"""
+    def test_failed_buy_and_notice_do_not_sell_when_reserve_has_space(self) -> None:
+        """未扣钱、详情弹出且只有两个整备格被占用，不能据提示售出任何干员。"""
         from agent.vision import ShopSlotReading
         from env import ACT_BUY_START
 
@@ -1425,24 +1423,28 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
             c.vision.detect_occupied_equip_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
             c.vision.find_hand_change_slot = lambda *_a, **_kw: None  # type: ignore[method-assign]
             c.vision.is_hand_full = lambda *_a, **_kw: False  # type: ignore[method-assign]
-            c.vision.is_bench_full_toast = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c.vision._custom_ocr_fn = lambda *_a: [OcrBox("装备已满，无法从调度中心购买", 860, 110, 260, 42)]
             c.vision.recognize_board_map = lambda *_a, **_kw: ("m10", 0.1, 10.0)  # type: ignore[method-assign]
 
             br = c._get_brain("rule", "rule:auto")
             br.predict_action = lambda: (ACT_BUY_START + 0, 1.0)  # type: ignore[method-assign]
+            from unittest.mock import patch
+            from agent.actions import NativeMaaActions
+
             fc = _PopupCtrl()
-            c.execute_rest_turn(
-                None,
-                fc,
-                {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1},
-            )
+            with patch.object(NativeMaaActions, "sell_bench_unit", autospec=True) as sell:
+                c.execute_rest_turn(
+                    None,
+                    fc,
+                    {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1},
+                )
             # 1) 未扣钱被精准拦截：绝不把 t4_op 塞进影子或整备区；
             self.assertEqual(len(br.env.bench), 0)
             self.assertNotIn((0, t4_op.name), c.live_bench_slots)
-            # 2) 自动卖掉最弱的 #2 (t1_op) 破除满手牌死锁（sell_bench_unit 触发拖拽或点击），且关闭了详情遮罩！
-            self.assertFalse(any(bs == 2 for bs, _ in c.live_bench_slots))
-            self.assertGreaterEqual(len(fc.swipes), 1)
-            self.assertTrue(st_7g.hand_full)
+            self.assertIn((2, t1_op.name), c.live_bench_slots)
+            self.assertIn((9, t4_op.name), c.live_bench_slots)
+            sell.assert_not_called()
+            self.assertFalse(st_7g.hand_full)
 
     def test_post_verify_active_repair_redeploy_reswap_and_wrong_unit(self) -> None:
         """回归主诉求：实机回核检出空位/撤卖失败/上错干员后，自动执行补部署/补换人/错人纠正并闭环复核。"""

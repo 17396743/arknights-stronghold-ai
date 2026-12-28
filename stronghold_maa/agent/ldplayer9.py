@@ -1,4 +1,4 @@
-"""雷电 9 的截图和分段触控。实例身份、安装路径和进程号只取自本次 Maa 探测。"""
+"""雷电 9 / 14 共用的截图与分段触控。只使用本次探测到的实例信息。"""
 from __future__ import annotations
 
 import os
@@ -20,6 +20,10 @@ def is_ldplayer(device: Any) -> bool:
     return isinstance(extras, dict) and isinstance(extras.get("ld"), dict)
 
 
+def version(device: Any) -> int:
+    return 14 if device.config.get("ldplayer_version") == 14 else 9
+
+
 def scan(devices: list[Any], requested: str = "") -> tuple[list[Any], str]:
     """只列出具备雷电实例信息且本机 ADB 在线的设备，不猜端口、不主动连接。"""
     if os.environ.get("STRONGHOLD_TEST_NO_DEVICES") == "1":
@@ -34,17 +38,17 @@ def scan(devices: list[Any], requested: str = "") -> tuple[list[Any], str]:
         if (ld.get("enable") is not True or not ld.get("path") or not device.adb_path
                 or type(index) is not int or index < 0 or type(pid) is not int or pid <= 0):
             continue
-        # MaaToolkit 由 ldconsole list2 的 index 生成序列号。截图进程与触控实例必须一致。
+        # 序列号由 ldconsole list2 的 index 确定。截图进程与触控实例必须一致。
         serial = device.address
         if serial != f"emulator-{5554 + 2 * index}" or (address and serial != address):
             continue
         if serial in candidates and candidates[serial].config != device.config:
-            return [], f"雷电 9 实例 {serial} 对应多个进程，请关闭冲突实例后重新扫描。"
+            return [], f"雷电实例 {serial} 对应多个进程，请关闭冲突实例后重新扫描。"
         candidates[serial] = device
     if not candidates:
         if address:
-            return [], f"未识别到指定雷电 9 实例 {address}，请重新扫描并使用列表中的 emulator-序列号。"
-        return [], "未识别到雷电 9，请启动模拟器并开启本地 ADB 调试，或改用「通用 ADB」。"
+            return [], f"未识别到指定雷电实例 {address}，请重新扫描并使用列表中的 emulator-序列号。"
+        return [], "未识别到雷电 9 / 14，请启动模拟器并开启本地 ADB 调试，或改用「通用 ADB」。"
 
     online = []
     states = {}
@@ -55,7 +59,7 @@ def scan(devices: list[Any], requested: str = "") -> tuple[list[Any], str]:
         if states[binary].get(serial, ("", ""))[1] == "device":
             online.append(device)
     if not online:
-        return [], "雷电 9 实例未在线或未授权，请开启本地 ADB 调试并确认授权后重新扫描。"
+        return [], "雷电实例未在线或未授权，请开启本地 ADB 调试并确认授权后重新扫描。"
     return online, ""
 
 
@@ -87,7 +91,7 @@ def _frame_status(controller: Any, device: Any, native: bool) -> str:
         if reference is None or not reference.max():
             if attempt:
                 return "mismatch"
-            print("[雷电 9] 无法取得 ADB 对照帧，请在画面自检中核对目标实例和方向。", flush=True)
+            print(f"[雷电 {version(device)}] 无法取得 ADB 对照帧，请在画面自检中核对目标实例和方向。", flush=True)
             return "ok"
         shot = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
         adb = cv2.resize(reference, (32, 18), interpolation=cv2.INTER_AREA)
@@ -106,6 +110,7 @@ def connect(device: Any, touch: str = "auto"):
     from maa.controller import AdbController, MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Shot
 
     ld = device.config["extras"]["ld"]
+    brand = f"雷电 {version(device)}"
     inputs = {
         "minitouch": ("Minitouch", Input.MinitouchAndAdbKey),
         "maatouch": ("MaaTouch", Input.Maatouch),
@@ -116,7 +121,7 @@ def connect(device: Any, touch: str = "auto"):
     if device.screencap_methods & Shot.EmulatorExtras:
         shots.append(("雷电增强截图", Shot.EmulatorExtras))
     shots.append(("ADB 无损截图", Shot.RawWithGzip | Shot.Encode | Shot.EncodeToFileAndPull))
-    print(f"[雷电 9] 实例 #{ld['index']} · {device.address}", flush=True)
+    print(f"[{brand}] 实例 #{ld['index']} · {device.address}", flush=True)
     for shot_name, shot in shots:
         for input_name, method in modes:
             label = f"{shot_name} + {input_name}"
@@ -127,21 +132,21 @@ def connect(device: Any, touch: str = "auto"):
                     config={**generic_adb.instance_config(), "extras": {"ld": ld}},
                 )
                 if not controller.post_connection().wait().succeeded:
-                    print(f"[雷电 9] {label} 初始化失败。", flush=True)
+                    print(f"[{brand}] {label} 初始化失败。", flush=True)
                     continue
                 status = _frame_status(controller, device, shot == Shot.EmulatorExtras)
                 if status == "ok":
-                    print(f"[雷电 9] 已连接 · {label}。分段触控将在实际拖拽时验证。", flush=True)
+                    print(f"[{brand}] 已连接 · {label}。分段触控将在实际拖拽时验证。", flush=True)
                     return controller
                 if status == "mismatch":
-                    print("[雷电 9] 增强截图和 ADB 画面不一致，已停止连接。请检查实例冲突，画面稳定后重试。", flush=True)
+                    print(f"[{brand}] 增强截图和 ADB 画面不一致，已停止连接。请检查实例冲突，画面稳定后重试。", flush=True)
                     return None
                 reason = "与 ADB 画面方向相反" if status == "inverted" else "未取得有效画面"
-                print(f"[雷电 9] {shot_name}{reason}。", flush=True)
+                print(f"[{brand}] {shot_name}{reason}。", flush=True)
                 # 连接已成功，保留已初始化的触控方法，只换截图方法。
                 modes = [(input_name, method)]
                 break
             except Exception as exc:
-                print(f"[雷电 9] {label} 连接异常（{type(exc).__name__}）。", flush=True)
-    print("[雷电 9] 未能建立分段触控和截图连接，请切换触控方式或改用「通用 ADB」。", flush=True)
+                print(f"[{brand}] {label} 连接异常（{type(exc).__name__}）。", flush=True)
+    print(f"[{brand}] 未能建立分段触控和截图连接，请切换触控方式或改用「通用 ADB」。", flush=True)
     return None

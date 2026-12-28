@@ -116,10 +116,12 @@ def test_t2_f1_05_corrupt_zero_byte_onnx_safe_degradation(
     live_server_factory: Callable[..., dict[str, Any]],
 ) -> None:
     """T2-F1-05: 存在 0 字节损坏白名单 .onnx 时不导致模型扫描或服务闪退，且默认启动自动跳过损坏模型选中另一健康通用模型。"""
-    corrupt_name = "solo20_junge_tiny3.onnx"
-    healthy_name = "solo20_tiny3_facing.onnx"
+    from .harness import register_test_policy
+    corrupt_name = "local_corrupt.onnx"
+    healthy_name = "local_healthy.onnx"
 
-    corrupt_root = make_isolated_root(models_mode="corrupt", corrupt_filename=corrupt_name, corrupt_bytes=b"")
+    corrupt_root = make_isolated_root(models_mode="empty")
+    register_test_policy(corrupt_root, "corrupt").write_bytes(b"")
     srv = live_server_factory(corrupt_root)
     meta = srv["client"].get("/api/meta").json()
     broken = next((m for m in meta["models"] if m["name"] == corrupt_name), None)
@@ -127,8 +129,9 @@ def test_t2_f1_05_corrupt_zero_byte_onnx_safe_degradation(
     assert broken["obs_dim"] == 0
     assert broken["num_actions"] == 0
 
-    mixed_root = make_isolated_root(models_mode="subset", subset_models=(healthy_name,))
-    (mixed_root / "models" / corrupt_name).write_bytes(b"")
+    mixed_root = make_isolated_root(models_mode="empty")
+    register_test_policy(mixed_root, "corrupt").write_bytes(b"")
+    register_test_policy(mixed_root, "healthy")
     mixed_srv = live_server_factory(mixed_root)
     mixed_cli = mixed_srv["client"]
     mixed_meta = mixed_cli.get("/api/meta").json()
@@ -380,17 +383,21 @@ def test_t2_f4_04_switching_kjerag_to_kjerag2_has_no_stale_state() -> None:
 def test_t2_f4_05_mixed_v6_and_v7_models_distinguished_by_dim(live_server: dict[str, Any]) -> None:
     """T2-F4-05: 默认列表仅暴露通用 V8 与支持的 AlphaArk，且真实 inspect_model 准确区分磁盘 V6 (879/28)、V7 (1227/56) 与 V8 (2119/56) 维度。"""
     ensure_maa_import_paths()
-    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
 
+    from policy_fixture import policy_bytes
+
+    models_dir = live_server["root_dir"] / "models"
+    (models_dir / "best.onnx").write_bytes(policy_bytes(879, 28))
+    (models_dir / "ursus_v7_grid.onnx").write_bytes(policy_bytes(1227, 56))
     meta = live_server["client"].get("/api/meta").json()
     for m in meta["models"]:
         if m.get("virtual"):
             assert m["id"] in UNIVERSAL_ALPHAARK_IDS and (m["obs_dim"], m["num_actions"]) == (0, 0)
         else:
-            assert m["name"] in UNIVERSAL_ONNX_FILENAMES and (m["obs_dim"], m["num_actions"]) == (2119, 56)
+            assert m["name"] == "local_e2e.onnx" and (m["obs_dim"], m["num_actions"]) == (2119, 56)
 
     wctrl = live_server["controller"]
-    models_dir = live_server["root_dir"] / "models"
     inspected = [wctrl.inspect_model(fp) for fp in sorted(models_dir.glob("*.onnx"))]
     dims = {(m["obs_dim"], m["num_actions"]) for m in inspected if m.get("exists")}
     assert (879, 28) in dims
@@ -558,15 +565,22 @@ def test_t2_f6_04_coop_noise_text_skipped_in_covenant_bar() -> None:
 
 
 def test_t2_f6_05_hand_full_orange_banner_and_shop_change_guard() -> None:
-    """T2-F6-05: 满手牌橙红警示条亮起时 is_hand_full 为 True 且结合刷新检测拦截假刷新。"""
+    """T2-F6-05: 相同横幅下辨别整备区和装备区，保留商店刷新检查。"""
     ensure_maa_import_paths()
     from agent.geometry import StrongholdGeometry
     from agent.vision import ShopChangeDetector, StrongholdVision
 
-    img, boxes = build_scene_frame_and_boxes(SceneSpec(hand_full=True))
-    vision = StrongholdVision(StrongholdGeometry(RL_DATA_DIR), RL_DATA_DIR, ocr_fn=make_roi_ocr_fn(boxes))
-    st = vision.read_state(None, img, read_shop=True)
-    assert st.hand_full is True
+    for slots, banner, expected in [
+        ([4, 5, 6, 8, 9], True, False),  # R10 装备满，干员仍有五个空位
+        (list(range(9)), True, False),
+        (list(range(10)), False, True),
+        (list(range(10)), True, True),
+    ]:
+        img, boxes = build_scene_frame_and_boxes(SceneSpec(
+            hand_full=banner, bench_occupied=slots, equip_occupied=list(range(5))))
+        vision = StrongholdVision(StrongholdGeometry(RL_DATA_DIR), RL_DATA_DIR, ocr_fn=make_roi_ocr_fn(boxes))
+        st = vision.read_state(None, img, read_shop=True)
+        assert st.hand_full is expected, (slots, banner)
     refreshed, _, _ = ShopChangeDetector.eval_shop_refresh(
         vision.crop_shop_display(img),
         vision.crop_shop_display(img),

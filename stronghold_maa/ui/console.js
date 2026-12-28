@@ -61,9 +61,59 @@ function selectMode(mode) {
   });
 }
 
+// 开局前保存表单，托管中把变更交给当前任务。轮询及旧窗口不能覆盖刚提交的值。
+let matchLoop = null;
+let savingLoop = false;
+
+function displayMatchLoop(cfg) {
+  matchLoop = cfg?.loop_id ? cfg : null;
+  if (typeof cfg?.auto_next !== "boolean") return;
+  byId("chkAutoNext").checked = cfg.auto_next;
+  const farm = byId("chkFarmBadges");
+  if (farm) farm.checked = cfg.farm_badges === true;
+}
+
+async function changeMatchLoop(key, checked) {
+  const previous = matchLoop;
+  if (!previous || savingLoop || pendingTask || lastTaskMode !== "auto") return;
+  savingLoop = true;
+  statusEpoch++;
+  syncControls();
+  try {
+    const res = await fetch("/api/match-loop", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({loop_id: previous.loop_id, [key]: checked}),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok || data.config?.loop_id !== previous.loop_id) {
+      throw new Error(data.message || data.error || "任务已变化");
+    }
+    displayMatchLoop(data.config);
+    if (key === "farm_badges" && checked) byId("chkAutoPickStrategy").checked = true;
+    launchSaved = "";
+    showToast(data.message);
+  } catch (error) {
+    displayMatchLoop(previous);
+    showToast("正在核对连打设置 · " + error.message);
+  } finally {
+    savingLoop = false;
+    syncControls();
+    pollStatus();
+  }
+}
+
+function onAutoNextChange() {
+  const checked = byId("chkAutoNext").checked;
+  if (lastTaskStatus === "running") return changeMatchLoop("auto_next", checked);
+  if (!checked) byId("chkFarmBadges").checked = false;
+  syncControls();
+}
+
 async function onFarmBadgesChange() {
   const farm = byId("chkFarmBadges");
   if (!farm) return;
+  if (lastTaskStatus === "running") return changeMatchLoop("farm_badges", farm.checked);
   if (farm.checked) {
     byId("chkAutoNext").checked = true;
     if (!byId("chkAutoPickStrategy").checked) {
@@ -123,10 +173,11 @@ function syncControls() {
   }
   const repeat = byId("chkAutoNext");
   const mode = running ? lastTaskMode : currentMode;
-  repeat.disabled = running || stopping || Boolean(pendingTask);
+  repeat.disabled = stopping || savingLoop || Boolean(pendingTask)
+    || (running && (!connected || !metadataReady || mode !== "auto" || !matchLoop));
   const farm = byId("chkFarmBadges");
   if (farm) {
-    const locked = !running && !stopping && isStrategyLockActive();
+    const locked = running ? Boolean(matchLoop?.lock_strategy) : !stopping && isStrategyLockActive();
     if (locked) farm.checked = false;
     farm.disabled = repeat.disabled || locked || mode !== "auto";
     const farmHint = byId("badgeFarmHint");
@@ -134,11 +185,18 @@ function syncControls() {
       farmHint.textContent = locked ? "请先取消手选锁定" :
         mode !== "auto" ? "自动托管时生效" :
         farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
-        "彩标跳过，金标继续";
+        running && !farm.checked ? "已关闭" : "彩标跳过，金标继续";
     }
   }
-  byId("repeatHint").textContent = mode !== "auto" ? "自动托管时生效" :
-    !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" : "优先沿用上局策略";
+  const repeatHint = byId("repeatHint");
+  const coop = brainZone === "coop";
+  repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
+    savingLoop ? "正在更新…" : !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
+    coop ? "自动搜寻队友" : "优先沿用上局策略";
+  repeatHint.title = repeat.title = (coop
+    ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。"
+    : "自动选策优先沿用上局实选。手选和锁定策略优先。")
+    + "关闭时同时关闭刷角标，打完本局停在战报页。";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
@@ -169,7 +227,10 @@ async function submitTask(kind, payload) {
     if (!res.ok || !data.ok) throw new Error(data.message || data.error || "操作失败");
     if (start && payload.reset_memory) clearAiMemoryView(true);
     lastTaskStatus = start ? "running" : "stopping";
-    if (start) lastTaskMode = payload.mode;
+    if (start) {
+      lastTaskMode = payload.mode;
+      matchLoop = null;
+    }
     syncPacketTask({ status: lastTaskStatus, config: payload });
     showToast(data.message || (start ? "任务已启动" : "正在停止"));
   } catch (e) {
@@ -201,6 +262,12 @@ async function startTask() {
     return;
   }
   const brainCfg = selectedBrainConfig();
+  if (currentMode !== "check" && document.body.classList.contains("models-on-demand")
+      && brainCfg.brain === "onnx" && !brainCfg.model_path) {
+    switchDockTab("model");
+    showToast("请先安装并选用模型，或在单人模式下选择规则脚本");
+    return;
+  }
   const farmEl = byId("chkFarmBadges");
   const farmBadges = currentMode === "auto" && Boolean(farmEl && farmEl.checked);
   if (farmBadges && !byId("chkAutoPickStrategy").checked) {
@@ -324,11 +391,14 @@ function launchSnapshot() {
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
+    targetBond: byId("selTargetBond")?.value || "",
+    routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
     autoNext: byId("chkAutoNext").checked, farmBadges: Boolean(byId("chkFarmBadges")?.checked),
     scale: byId("selScale").value, device,
     ...(device === "ldplayer9" ? { ldTouch: byId("selLdTouch").value, ldAddress: lastLdAddress || "" } : {}),
+    ...(device === "auto" || device === "win32" ? { win32Input: selectedWin32Input } : {}),
     ...(usesAdbAddress(device) ? { adbAddress: byId("adbAddress").value.trim() } : {}),
   };
 }
@@ -348,12 +418,16 @@ function launchRestore(p) {
   choose("selRuleFocus", p.ruleFocus);
   choose("selScale", p.scale);
   choose("selMap", p.mapId);
+  if (typeof p.targetBond === "string") choose("selTargetBond", p.targetBond);
+  if (typeof p.routeFallbackModel === "string") choose("selRouteFallbackModel", p.routeFallbackModel);
   if (Array.isArray(p.avoid)) {
     avoidSet = new Set(p.avoid.filter(name => coreCovenants.includes(name)));
     renderAvoidChips(coreCovenants);
   }
   for (const [key, id] of [["hotkeys", "chkHotkeys"], ["resetMemory", "chkResetMemoryOnStart"],
                             ["autoNext", "chkAutoNext"], ["farmBadges", "chkFarmBadges"]]) {
+    // 刷新页面时，对局状态可能先于启动偏好返回。只恢复本局没有接管的开关。
+    if (matchLoop && (key === "autoNext" || key === "farmBadges")) continue;
     const el = byId(id);
     if (el && typeof p[key] === "boolean") el.checked = p[key];
   }
@@ -363,8 +437,11 @@ function launchRestore(p) {
       choose("selLdTouch", p.ldTouch);
       lastLdAddress = p.ldAddress || "";
     }
+    if (typeof p.win32Input === "string") selectWin32Input(p.win32Input, { skipSave: true });
     if (usesAdbAddress(p.device)) byId("adbAddress").value = p.adbAddress || "";
     scanDevices();
+  } else if (typeof p.win32Input === "string") {
+    selectWin32Input(p.win32Input, { skipSave: true });
   }
   if (p.perceptionMode) {
     loadPerceptionPrefs(p);
@@ -402,9 +479,10 @@ function watchLaunchChoices() {
   if (launchLoaded) return;
   launchLoaded = true;
   const fields = new Set(["selBrain", "selModel", "selRuleFocus", "selDecisionMode", "selStrategy",
-    "selMap", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
+    "selMap", "selTargetBond", "selRouteFallbackModel", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
     "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "selCoopExtraFallback"]);
   document.addEventListener("change", e => {
+    if (lastTaskStatus === "running" && ["chkAutoNext", "chkFarmBadges"].includes(e.target.id)) return;
     if (fields.has(e.target.id)) setTimeout(saveLaunchChoices, 0);
   }, true);
   document.addEventListener("click", e => {
@@ -508,6 +586,9 @@ async function loadMeta() {
   }
 
   availableModels = data.models || [];
+  coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
+  if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
+  document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
   coopModels = data.coop_models || availableModels;
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
     defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS, ...data.default_coop_fallbacks };
@@ -542,6 +623,11 @@ async function loadMeta() {
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };
 
+  for (const key of CARRY_V4.keys()) {
+    alphaArkMeta[key + "_available"] = Boolean(aa[key + "_available"]);
+    alphaArkMeta[key + "_error"] = String(aa[key + "_error"] || "");
+  }
+
   const selModel = byId("selModel");
   launchRestore(data.launch_preferences);
   const oldModel = selModel ? selModel.value : "";
@@ -567,6 +653,7 @@ async function loadMeta() {
   }
   initialModelSelectionApplied = true;
   setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
   renderCoopModels();
 
   if (data.presets_state) {
@@ -597,6 +684,248 @@ async function loadConfiguration() {
   syncControls();
 }
 
+const WIN32_INPUT_HINTS = {
+  seize: "前台独占（FramePool + Seize）：支持 D/F/X 快捷键，运行时会接管鼠标。",
+  anchored_touch: "后台触控（PrintWindow + AnchoredTouch）：不抢鼠标，窗口被遮挡时短暂置顶；自动改用纯坐标点击与拖拽。",
+  window_pos: "后台实验（PrintWindow + WindowPos）：不占鼠标，点击时游戏窗口会短暂微移；自动改用纯坐标点击与拖拽。",
+};
+let selectedWin32Input = "seize";
+let mcpCopyResetTimer = null;
+
+function legacyCopyText(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+async function refreshMcpStatus() {
+  try {
+    const res = await fetch("/api/mcp/status", { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = byId("mcpStatusBadge");
+    if (badge) {
+      const stMap = {
+        idle: "待启动",
+        waiting_agent: "等待 Agent 连接",
+        connected: "Agent 已在线",
+        waiting_decision: `等待决策 · 余 ${Number(data.remaining_sec || 0).toFixed(0)}s`,
+      };
+      badge.textContent = stMap[data.state] || "待启动";
+    }
+    const tag = byId("mcpGuideCountTag");
+    if (tag && data.guides) {
+      const imp = Number(data.guides.imported_docs || 0);
+      const tot = Number(data.guides.total_docs || 0);
+      const lastAct = data.last_action ? ` · 上步：${data.last_action}` : "";
+      tag.textContent = `图鉴与 BM25 索引共 ${tot} 条（自定义攻略 ${imp} 条）${lastAct}`;
+    }
+  } catch (_) {}
+}
+
+async function copyMcpAgentPrompt() {
+  const statusEl = byId("mcpCopyStatus");
+  const fallbackEl = byId("mcpPromptFallback");
+  try {
+    const res = await fetch("/api/mcp/prompt", { signal: AbortSignal.timeout(5000) });
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.prompt) throw new Error(data.error || "生成提示词失败");
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(data.prompt);
+        copied = true;
+      } catch (_) {
+        copied = legacyCopyText(data.prompt);
+      }
+    } else {
+      copied = legacyCopyText(data.prompt);
+    }
+    if (copied) {
+      if (fallbackEl) fallbackEl.hidden = true;
+      if (statusEl) {
+        statusEl.textContent = "已复制 Agent 提示词";
+        clearTimeout(mcpCopyResetTimer);
+        mcpCopyResetTimer = setTimeout(() => { statusEl.textContent = ""; }, 2600);
+      }
+      showToast("已复制 MCP 接入提示词，直接发给 Claude / Codex / Antigravity 即可");
+    } else {
+      if (fallbackEl) {
+        fallbackEl.value = data.prompt;
+        fallbackEl.hidden = false;
+        fallbackEl.focus();
+        fallbackEl.select();
+      }
+      if (statusEl) statusEl.textContent = "剪贴板受限，请按 Ctrl+C 复制下方文本框";
+      showToast("请在下方文本框按 Ctrl+C 手动复制提示词");
+    }
+    refreshMcpStatus();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "获取提示词失败";
+    showToast("复制 MCP 提示词失败 · " + e.message);
+  }
+}
+
+async function refreshVisionAiStatus() {
+  try {
+    const res = await fetch("/api/vision-ai/status", { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return;
+    const d = await res.json();
+    const setPill = (id, label, ready, extra = "") => {
+      const el = byId(id);
+      if (!el) return;
+      el.textContent = `${label}: ${ready ? "已就绪" : "未安装"}${extra}`;
+      el.className = "info-pill " + (ready ? "is-ok" : "is-amber");
+    };
+    setPill("vaiShopBadge", "商店卡面", Boolean(d.shop_faces?.ready));
+    setPill("vaiFieldBadge", "棋盘小人", Boolean(d.field?.ready));
+    setPill("vaiEquipBadge", "装备栏", Boolean(d.equipment?.ready), d.equipment?.gold_ready ? "·含金装" : "");
+    const ocrReady = Boolean(d.ocr_ai?.digits_ready || d.ocr_ai?.ppocr_v6_small);
+    const ocrHint = d.ocr_ai?.ppocr_v6_small ? "PP-OCRv6" : (d.ocr_ai?.ocr_rec_mb ? `${d.ocr_ai.ocr_rec_mb}MB` : "");
+    setPill("vaiOcrBadge", "轻量 OCR", ocrReady, ocrHint ? ` (${ocrHint})` : "");
+
+    const job = d.job || {};
+    const statusEl = byId("vaiInstallStatus");
+    const btnAll = byId("btnInstallVisionAi");
+    const btnOcr = byId("btnInstallOcrV6");
+    if (btnAll) btnAll.disabled = Boolean(job.running);
+    if (btnOcr) btnOcr.disabled = Boolean(job.running);
+    if (statusEl) {
+      statusEl.textContent = job.running
+        ? (job.message || "正在后台下载与校验...")
+        : (job.error ? `失败：${job.error}` : (job.message || ""));
+    }
+    if (job.running) setTimeout(refreshVisionAiStatus, 1200);
+  } catch (_) {}
+}
+
+async function installVisionAiPack(pack) {
+  const statusEl = byId("vaiInstallStatus");
+  try {
+    if (statusEl) statusEl.textContent = "正在提交安装任务...";
+    const res = await fetch("/api/vision-ai/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pack: pack || "all" }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "安装请求失败");
+    showToast(d.message || "已开始后台下载视觉模型");
+    refreshVisionAiStatus();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "安装失败：" + e.message;
+    showToast("视觉 AI 模型安装失败 · " + e.message);
+  }
+}
+
+async function analyzeWorkbenchSlim() {
+  const box = byId("slimMetricsBox");
+  const st = byId("slimActionStatus");
+  if (st) st.textContent = "正在扫描磁盘真实占用...";
+  try {
+    const res = await fetch("/api/slim/analyze", { signal: AbortSignal.timeout(20000) });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "体检失败");
+    if (box) {
+      box.innerHTML =
+        `<div>当前总占盘：<b>${d.total_mb} MB</b>（PySide6 <b>${d.pyside6_mb} MB</b> · 模型重复副本浪费 <b>${d.duplicate_waste_mb} MB</b> · Qt 调试包 <b>${d.qt_debug_pak_mb} MB</b> · 截图缓存 <b>${d.debug_cache_mb} MB</b>）</div>` +
+        `<div style="margin-top:4px">无损瘦身后预估：<b>${d.projected_after_safe_slim_mb} MB</b>；改用 Edge 轻量外壳（免 PySide6）可压至约 <b>${d.projected_lite_no_pyside_mb} MB</b>。</div>`;
+    }
+    if (st) st.textContent = `体检完成（发现 ${d.duplicate_groups} 组重复模型文件）`;
+  } catch (e) {
+    if (st) st.textContent = "体检失败：" + e.message;
+  }
+}
+
+async function runModelHardlinkDedup() {
+  const st = byId("slimActionStatus");
+  if (st) st.textContent = "正在通过 SHA-256 校验并合并硬链接...";
+  try {
+    const res = await fetch("/api/slim/dedup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: false }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "去重失败");
+    const msg = d.linked_files > 0
+      ? `已合并 ${d.linked_files} 个重复副本，实省 ${d.saved_mb} MB`
+      : "当前无可去重的重复模型副本";
+    if (st) st.textContent = msg;
+    showToast(msg);
+    analyzeWorkbenchSlim();
+  } catch (e) {
+    if (st) st.textContent = "去重失败：" + e.message;
+    showToast("模型去重失败 · " + e.message);
+  }
+}
+
+async function runCleanQtDebug() {
+  const st = byId("slimActionStatus");
+  if (st) st.textContent = "正在清理无用 Qt 调试包...";
+  try {
+    const res = await fetch("/api/slim/clean-debug", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: false }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || "清理失败");
+    const msg = (d.removed && d.removed.length)
+      ? `已清理 ${d.removed.length} 个调试包，释放 ${d.saved_mb} MB`
+      : "未检测到冗余 Qt 调试包";
+    if (st) st.textContent = msg;
+    showToast(msg);
+    analyzeWorkbenchSlim();
+  } catch (e) {
+    if (st) st.textContent = "清理失败：" + e.message;
+    showToast("清理 Qt 调试包失败 · " + e.message);
+  }
+}
+
+async function onMcpGuideFilePicked(ev) {
+  const input = ev?.target;
+  const file = input?.files?.[0];
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const res = await fetch("/api/mcp/guides/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, content }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "导入失败");
+    showToast(`已导入 ${data.imported_count} 条攻略，当前索引共 ${data.total_docs} 条`);
+    refreshMcpStatus();
+  } catch (e) {
+    showToast("攻略导入失败 · " + e.message);
+  } finally {
+    input.value = "";
+  }
+}
+
+function selectWin32Input(mode, opts = {}) {
+  const val = Object.hasOwn(WIN32_INPUT_HINTS, mode) ? mode : "seize";
+  selectedWin32Input = val;
+  document.querySelectorAll('#win32InputSwitch [data-win32-input]').forEach(btn => {
+    const active = btn.dataset.win32Input === val;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+  const help = byId("win32InputHelp");
+  if (help) help.textContent = WIN32_INPUT_HINTS[val];
+  if (!opts.skipSave) setTimeout(saveLaunchChoices, 0);
+}
+
 function usesAdbAddress(device) {
   return device === "adb-native" || device === "adb-generic";
 }
@@ -605,8 +934,11 @@ function selectedDevice() {
   const device = byId("selDevice").value;
   if (device === "ldplayer9") {
     const choice = byId("deviceList").querySelector('.adb-instance[aria-pressed="true"]');
-    if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电 9 实例");
+    if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电实例");
     return { device, adb_address: choice.value, ld_touch: byId("selLdTouch").value };
+  }
+  if (device === "auto" || device === "win32") {
+    return { device, win32_input: selectedWin32Input };
   }
   return usesAdbAddress(device) ? { device, adb_address: byId("adbAddress").value.trim() } : { device };
 }
@@ -621,6 +953,8 @@ async function scanDevices() {
   const ld = device === "ldplayer9";
   byId("genericAdbField").hidden = !generic;
   byId("ldTouchField").hidden = !ld;
+  const win32Field = byId("win32InputField");
+  if (win32Field) win32Field.hidden = !(device === "win32" || device === "auto");
   if (!ld) {
     lastLdAddress = "";
     byId("selLdTouch").value = "auto";
@@ -649,7 +983,7 @@ async function scanDevices() {
     summary(total ? `已发现 ${total} 台` : "未检测到", total > 0);
     if (generic || ld) {
       box.replaceChildren();
-      if (!adbs.length) box.textContent = d.message || (ld ? "未发现雷电 9 实例" : "未发现在线的本机模拟器");
+      if (!adbs.length) box.textContent = d.message || (ld ? "未发现雷电实例" : "未发现在线的本机模拟器");
       if (ld && !lastLdAddress && adbs.length === 1) lastLdAddress = adbs[0].detail;
 
       function syncChoice() {
@@ -658,9 +992,10 @@ async function scanDevices() {
           button.setAttribute("aria-pressed", String(button.value === selected));
         }
         if (ld && adbs.length) {
-          const found = adbs.some(x => x.detail === selected);
+          const found = adbs.find(x => x.detail === selected);
           const prompt = selected ? "原实例离线，请重选" : "请选择雷电实例";
-          summary(found ? "雷电 9 · " + selected : prompt, found);
+          const label = found?.ldVersion === 14 ? "雷电 14" : "雷电 9";
+          summary(found ? label + " · " + selected : prompt, !!found);
         }
       }
 
@@ -791,16 +1126,15 @@ function applyManualState(mc) {
   setC("chkForceContinue", mc.force_continue !== false);
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
+  setC("chkAutoCommanderSkill", mc.auto_commander_skill !== false);
+  setC("chkVisionAiEnabled", mc.vision_ai_enabled !== false);
+  setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
   setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
-  const readyReview = byId("selReadyReviewPct");
-  const threshold = String(mc.ready_review_pct ?? 60);
-  if (readyReview && readyReview.value !== threshold) {
-    readyReview.value = threshold;
-    syncCustomSelect(readyReview);
-  }
+  setC("chkDeferPlacement", mc.defer_placement_after_econ !== false);
+  window.ReadyReview?.sync(mc);
   const simLevel = byId("selBattleSimLevel");
   if (simLevel) {
     const level = mc.battle_sim_level || "auto";
@@ -809,6 +1143,16 @@ function applyManualState(mc) {
       simLevel.value = level;
       simLevel.disabled = disabled;
       syncCustomSelect(simLevel);
+    }
+  }
+  const simPref = byId("selBattleSimPreference");
+  if (simPref) {
+    const pref = mc.battle_sim_preference || "balanced";
+    const disabled = mc.battle_sim_rerank === false;
+    if (simPref.value !== pref || simPref.disabled !== disabled) {
+      simPref.value = pref;
+      simPref.disabled = disabled;
+      syncCustomSelect(simPref);
     }
   }
   setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");
@@ -903,7 +1247,7 @@ function onShotBoxClick(ev) {
 
 // 日志、游标和计数由同一份状态快照驱动，旧请求不能覆盖刚提交的任务。
 async function pollStatus() {
-  if (pollingInFlight || pendingTask) return;
+  if (pollingInFlight || pendingTask || savingLoop) return;
   const epoch = statusEpoch;
   pollingInFlight = true;
   const controller = new AbortController();
@@ -922,18 +1266,23 @@ async function pollStatus() {
     syncPacketTask(d);
     const running = d.status === "running";
     const stopping = d.status === "stopping";
-    if ((running || stopping) && lastTaskMode === "auto" && typeof d.config?.auto_next === "boolean") {
-      byId("chkAutoNext").checked = d.config.auto_next;
-      const farm = byId("chkFarmBadges");
-      if (farm) farm.checked = d.config.farm_badges === true;
-    }
+    if ((running || stopping) && lastTaskMode === "auto") displayMatchLoop(d.config);
+    else matchLoop = null;
     if (d.config && typeof syncCoopConfigFromStatus === "function") {
       syncCoopConfigFromStatus(d.config, running || stopping);
     }
+    const phase = d.ai_memory?.phase;
+    // 切换单人或重新启动托管时，旧对局快照仍然可供复盘。
+    const phaseTime = Number(d.ai_memory?.ts);
+    const phaseAge = Date.now() / 1000 - phaseTime;
+    const coopNotice = running && lastTaskMode === "auto" && d.config?.play_mode === "coop"
+      && Number.isFinite(d.task_started_at) && phaseTime >= d.task_started_at
+      && ["联机重连中", "联机限制提示"].includes(phase)
+      && phaseAge >= -1 && phaseAge < 20;
     const dot = byId("statusDot");
-    if (dot) dot.className = "dot" + (running ? " running" : (stopping ? " stopping" : ""));
+    if (dot) dot.className = "dot" + (coopNotice ? " warning" : running ? " running" : stopping ? " stopping" : "");
     const stTxt = byId("statusText");
-    if (stTxt) stTxt.textContent = running ? "运行中" : (stopping ? "停止中…" : "待命中");
+    if (stTxt) stTxt.textContent = coopNotice ? phase : running ? "运行中" : (stopping ? "停止中…" : "待命中");
     const cacheEl = byId("cacheSizeTxt");
     if (cacheEl && d.cache_mb !== undefined && d.cache_mb !== null) {
       cacheEl.textContent = `${Number(d.cache_mb).toFixed(1)}\u00a0MB`;
@@ -962,7 +1311,8 @@ async function pollStatus() {
     if (d.ai_memory && !d.ai_memory.empty) {
       const sig = (d.ai_memory.ts !== undefined && d.ai_memory.ts !== null)
         ? String(d.ai_memory.ts)
-        : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop]);
+        : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop,
+            d.ai_memory.battle_prediction, d.ai_memory.hand_advice]);
       if (sig !== lastMemSig) {
         lastMemSig = sig;
         renderAiMemory(d.ai_memory, true);
@@ -975,6 +1325,7 @@ async function pollStatus() {
     if (typeof syncAdvisorWithMemory === "function" && (!d.ai_memory || d.ai_memory.empty)) {
       syncAdvisorWithMemory(null);
     }
+    window.ReadyReview?.render(d);
     const tick = statusPollTick++;
     if (typeof pollOverlayState === "function" && (running || (tick % 3 === 0 && (!d.ai_memory || d.ai_memory.empty || !d.ai_memory.battle_prediction)))) {
       pollOverlayState();
@@ -982,11 +1333,15 @@ async function pollStatus() {
     if (typeof pollOverlayStatus === "function" && (tick % 4 === 0)) {
       pollOverlayStatus();
     }
+    if (typeof refreshMcpStatus === "function" && byId("selBrain")?.value === "mcp" && (tick % 2 === 0)) {
+      refreshMcpStatus();
+    }
     syncScreenshot(d.screenshot_ts, d.screenshot_time);
   } catch (e) {
     if (epoch === statusEpoch) {
       connected = false;
       Workbench.disconnect();
+      window.ReadyReview?.render(null);
       syncPacketTask(null);
       const dot = byId("statusDot");
       const stTxt = byId("statusText");
@@ -1052,6 +1407,7 @@ renderEmptySlotsPlaceholders();
 selectMode("check");
 loadConfiguration();
 scanDevices();
+refreshVisionAiStatus();
 pollStatus();
 setInterval(() => {
   if (!document.hidden) pollStatus();
