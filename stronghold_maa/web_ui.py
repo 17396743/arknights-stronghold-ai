@@ -416,6 +416,7 @@ from agent.model_router import (  # noqa: E402
     normalize_bond_key,
 )
 from agent.solo20_adapter import import_solo20_onnx, solo20_summary  # noqa: E402
+from agent.mcp_bridge import McpDecisionBridge  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -730,6 +731,7 @@ class StrongholdWebController:
             "self_check": None,
         }
         self._meta_cache = self._load_static_meta()
+        self._mcp_bridge: McpDecisionBridge | None = None
         self._ensure_manual_control_file()
         init_clean = cleanup_debug_cache(self.debug_dir)
         if init_clean["freed_mb"] >= 0.5:
@@ -744,6 +746,83 @@ class StrongholdWebController:
             "system",
             f"作战台已就绪。本工具免费，无需付费激活。许可与源码见设置。{_RELEASE_HINT}",
         )
+
+    def get_mcp_bridge(self, *, start: bool = False) -> McpDecisionBridge:
+        if self._mcp_bridge is None:
+            self._mcp_bridge = McpDecisionBridge(self.root_dir)
+        if start:
+            self._mcp_bridge.ensure_started()
+        return self._mcp_bridge
+
+    def _read_session_bridge_url(self, session_file: Path) -> str:
+        try:
+            if session_file.is_file():
+                doc = json.loads(session_file.read_text(encoding="utf-8"))
+                if isinstance(doc, dict):
+                    return str(doc.get("url") or "").strip()
+        except (OSError, ValueError):
+            pass
+        return ""
+
+    def _post_local_bridge(self, base_url: str, endpoint: str, payload: dict[str, Any], timeout: float = 1.5) -> dict[str, Any] | None:
+        if not base_url.startswith("http://127.0.0.1:"):
+            return None
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(
+                base_url.rstrip("/") + endpoint,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def get_mcp_status(self) -> dict[str, Any]:
+        bridge = self.get_mcp_bridge(start=False)
+        own_url = f"{bridge._base_url}{bridge._prefix}" if bridge._base_url else ""
+        sess_url = self._read_session_bridge_url(bridge.session_file)
+        if sess_url and sess_url != own_url and self._proc is not None and self._proc.poll() is None:
+            remote = self._post_local_bridge(sess_url, "/status", {}, timeout=1.2)
+            if remote is not None:
+                return remote
+        return bridge.status_snapshot()
+
+    def get_mcp_prompt(self) -> dict[str, Any]:
+        bridge = self.get_mcp_bridge(start=True)
+        return {
+            "ok": True,
+            "prompt": bridge.connection_prompt(),
+            "status": bridge.status_snapshot(),
+        }
+
+    def import_mcp_guides(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        if not isinstance(raw_payload, dict):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "请求体必须为 JSON 对象"}
+        bridge = self.get_mcp_bridge(start=False)
+        try:
+            if "content" in raw_payload and isinstance(raw_payload["content"], str):
+                fname = str(raw_payload.get("filename") or "guides.json").strip() or "guides.json"
+                raw_bytes = raw_payload["content"].encode("utf-8")
+                if len(raw_bytes) > 16 * 1024 * 1024:
+                    raise ValueError("攻略文件超过 16 MB 限制")
+                stats = bridge.guides.import_bytes(raw_bytes, fname)
+            elif "path" in raw_payload and str(raw_payload["path"]).strip():
+                src = Path(str(raw_payload["path"]).strip())
+                if not src.is_file():
+                    raise ValueError(f"未找到本地攻略文件：{src}")
+                if src.stat().st_size > 16 * 1024 * 1024:
+                    raise ValueError("攻略文件超过 16 MB 限制")
+                stats = bridge.guides.import_bytes(src.read_bytes(), src.name)
+            else:
+                raise ValueError("请提供攻略内容 content 或本机文件路径 path")
+        except (ValueError, OSError) as exc:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
+        self.append_log("ok", f"📚 已导入本地攻略 {stats['imported_count']} 条，当前索引共 {stats['total_docs']} 条")
+        return True, int(HTTPStatus.OK), {"ok": True, **stats}
 
     def _default_manual_control(self) -> dict[str, Any]:
         return {
@@ -3106,7 +3185,7 @@ class StrongholdWebController:
                 if model_sel not in NATIVE_IDS:
                     model_sel = ALPHAARK_MODEL_ID
             try:
-                selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
+                selected_mode = "assisted" if brain == "mcp" else route_decision_mode(brain, model_sel, payload.get("decision_mode"))
             except ValueError as exc:
                 return False, str(exc)
             if brain == "onnx" and not is_alphaark_req and not is_virtual_route:
@@ -3135,6 +3214,8 @@ class StrongholdWebController:
                         self.library.check_play_mode(model_sel, play_mode)
                     except ModelError as exc:
                         return False, str(exc)
+            elif brain == "mcp":
+                model_sel = "mcp:agent"
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
             selectable = brain == "onnx" and model_sel not in NATIVE_IDS and not is_virtual_route
@@ -3231,6 +3312,11 @@ class StrongholdWebController:
             env = os.environ.copy()
             env["PYTHONUTF8"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
+            if brain == "mcp":
+                bridge = self.get_mcp_bridge(start=True)
+                bridge.mark_session_active()
+                bridge.handoff()
+                env["STRONGHOLD_MCP_SESSION"] = str(bridge.session_file)
             # 只有工作台起的实时自动托管读取本次开关。离线回放和命令行保留自身参数。
             replay = (perception_mode == "packet_fast" and packet_engine == "native"
                       and not packet_source.lower().startswith("live://"))
@@ -3401,6 +3487,12 @@ class StrongholdWebController:
                 pass
             return True, "当前没有运行中的任务。"
         self.append_log("warn", "🛑 正在紧急停止实机任务...")
+        if self._mcp_bridge is not None:
+            own_url = f"{self._mcp_bridge._base_url}{self._mcp_bridge._prefix}" if self._mcp_bridge._base_url else ""
+            sess_url = self._read_session_bridge_url(self._mcp_bridge.session_file)
+            if sess_url and sess_url != own_url:
+                self._post_local_bridge(sess_url, "/end", {"reason": "用户已停止任务"}, timeout=1.0)
+            self._mcp_bridge.end("用户已停止任务")
         try:
             from agent.packet_capture import signal_active_live_capture_stop
 
@@ -5506,6 +5598,12 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             if path == "/api/meta":
                 self._send_json(ctrl.get_meta())
                 return
+            if path == "/api/mcp/status":
+                self._send_json(ctrl.get_mcp_status())
+                return
+            if path == "/api/mcp/prompt":
+                self._send_json(ctrl.get_mcp_prompt())
+                return
             if path == "/api/devices":
                 device = parse_qs(parsed.query).get("device")
                 if device == ["ldplayer9"]:
@@ -5652,6 +5750,18 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         return
                     ok, msg = ctrl.request_program_update(body)
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
+                    return
+                if path == "/api/mcp/guides/import":
+                    valid, message = self._check_local_origin()
+                    if not valid or self.headers.get_content_type() != "application/json":
+                        self._send_json({"ok": False, "error": message or "需要 JSON 请求"}, HTTPStatus.FORBIDDEN)
+                        return
+                    body, err = self._read_json_strict()
+                    if err:
+                        self._send_json({"ok": False, "error": err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, code, res = ctrl.import_mcp_guides(body)
+                    self._send_json(res, code)
                     return
                 if path == "/api/solo20/import":
                     valid, message = self._check_local_origin()

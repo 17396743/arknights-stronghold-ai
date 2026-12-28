@@ -2473,6 +2473,153 @@ class StrongholdAgentController:
         self._exusiai_mood: str = "idle"
         self._battle_advisor: Any = None
         self._advisor_advice_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+        self._mcp_bridge: Any = None
+
+    def _get_mcp_bridge(self) -> Any:
+        if self._mcp_bridge is None:
+            from agent.mcp_bridge import McpDecisionBridge
+
+            env_sess = os.environ.get("STRONGHOLD_MCP_SESSION", "").strip()
+            sess_path = Path(env_sess) if env_sess else None
+            self._mcp_bridge = McpDecisionBridge(self.root_dir, session_file=sess_path)
+            self._mcp_bridge.mark_session_active()
+        return self._mcp_bridge
+
+    def _build_mcp_decision_payload(
+        self,
+        brain: Any,
+        st: Any,
+        step_mask: set[int],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """构造发给外部大模型 MCP 桥接的精简局面与合法动作列表。"""
+        env = brain.env
+        board_rows = [
+            {
+                "cell": [int(cell[0]), int(cell[1])],
+                "name": str(nm),
+                "elite": bool((self.board_unit_meta.get(cell) or {}).get("elite", False)),
+                "facing": str((self.board_unit_meta.get(cell) or {}).get("facing") or "right"),
+            }
+            for cell, nm in sorted(self.board_unit_records.items())
+            if nm
+        ]
+        bench_rows = [
+            {"slot": int(s), "name": str(nm)}
+            for s, nm in sorted(self.live_bench_slots)
+            if nm
+        ]
+        shop_rows = []
+        for s, card in sorted((getattr(st, "shop_cards", None) or {}).items()):
+            shop_rows.append({
+                "slot": int(s),
+                "name": str(getattr(card, "name", "") or ""),
+                "kind": str(getattr(card, "kind", "") or "operator"),
+                "price": getattr(card, "price", None),
+                "sold": bool(getattr(card, "bought", False)),
+            })
+        bonds_rows = []
+        try:
+            cov_counts = env._count_covenants() if hasattr(env, "_count_covenants") else {}
+            for k, v in sorted(cov_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                if v > 0:
+                    bonds_rows.append({"name": str(k), "count": int(v)})
+        except Exception:
+            pass
+        state_dict = {
+            "round": int(getattr(st, "round_num", None) or getattr(env, "round_num", 1) or 1),
+            "hp": int(getattr(env, "hp", 25) or 0),
+            "money": getattr(st, "money", None) if getattr(st, "money", None) is not None else getattr(env, "money", 0),
+            "level": getattr(st, "level", None) if getattr(st, "level", None) is not None else getattr(env, "level", 1),
+            "strategy_id": str(getattr(env, "strategy_id", "") or ""),
+            "map_id": str(getattr(env, "map_id", "") or self.match_map_id or ""),
+            "banned_core": sorted(self.match_banned_core) if self.match_banned_core else [],
+            "board": board_rows,
+            "bench": bench_rows,
+            "bag": list(getattr(env, "equip_bag", ()) or ()),
+            "shop": shop_rows,
+            "bonds": bonds_rows,
+        }
+        legal_actions: list[dict[str, Any]] = []
+        try:
+            mask = env.action_mask()
+            for a_idx, allowed in enumerate(mask):
+                if allowed and a_idx not in step_mask:
+                    legal_actions.append({
+                        "id": int(a_idx),
+                        "act": int(a_idx),
+                        "name": str(brain.action_name(a_idx)),
+                    })
+        except Exception:
+            pass
+        if not any(item["act"] in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE) for item in legal_actions):
+            legal_actions.append({"id": int(ACT_END_TURTLE), "act": int(ACT_END_TURTLE), "name": "结束休整(开打)"})
+        return state_dict, legal_actions
+
+    def _build_mcp_lineup_evaluator(self, brain: Any, st: Any) -> Callable[[list[list[int]]], dict[str, Any]] | None:
+        """用本地 BattleAdvisor / combat_sim 对比推演现状与最多 3 组采购方案的预计扣血与漏怪。"""
+        advisor = self._get_battle_advisor()
+        if advisor is None:
+            return None
+        board_map = self._build_board_advisor_mapping()
+
+        def _summarize(pred: Any) -> dict[str, Any]:
+            d = pred.to_dict() if hasattr(pred, "to_dict") else {}
+            return {
+                "clearRate": d.get("clear_rate"),
+                "avgHpLoss": d.get("avg_hp_loss"),
+                "avgLeaks": d.get("avg_leaks"),
+                "threats": [t.get("label") for t in (d.get("threats") or ())[:3] if isinstance(t, dict)],
+            }
+
+        def _eval(plans: list[list[int]]) -> dict[str, Any]:
+            import copy
+
+            base_pred = advisor.predict_battle(brain.env, board_map, live_state=st, seed_count=6)
+            out_plans: list[dict[str, Any]] = []
+            for idx, act_seq in enumerate(plans[:3]):
+                sim_env = copy.deepcopy(brain.env)
+                applied: list[str] = []
+                for raw_act in act_seq or ():
+                    a = int(raw_act)
+                    try:
+                        mask = sim_env.action_mask()
+                        if 0 <= a < len(mask) and mask[a]:
+                            sim_env.step(a)
+                            applied.append(str(brain.action_name(a)))
+                    except Exception:
+                        break
+                pred = advisor.predict_battle(sim_env, board_map, live_state=st, seed_count=6)
+                out_plans.append({
+                    "planIndex": idx,
+                    "appliedActions": applied,
+                    **_summarize(pred),
+                })
+            return {"baseline": _summarize(base_pred), "plans": out_plans}
+
+        return _eval
+
+    def _choose_action_via_mcp(
+        self,
+        brain: Any,
+        st: Any,
+        step_mask: set[int],
+    ) -> tuple[int, float]:
+        """挂起等待外部大模型通过 MCP 提交单步合法动作，并映射为标准动作编号。"""
+        bridge = self._get_mcp_bridge()
+        state_dict, legal_actions = self._build_mcp_decision_payload(brain, st, step_mask)
+        evaluator = self._build_mcp_lineup_evaluator(brain, st)
+        _safe_print(
+            f"  [MCP 接管] R{self._round_log_tag(st)} 等待外部大模型决策（合法动作 {len(legal_actions)} 个）..."
+        )
+        ans = bridge.request_decision(state_dict, legal_actions, evaluator=evaluator)
+        if isinstance(ans, dict):
+            if ans.get("name") == "ready":
+                return ACT_END_TURTLE, 0.0
+            if ans.get("act") is not None:
+                return int(ans["act"]), 0.0
+            if ans.get("id") is not None:
+                return int(ans["id"]), 0.0
+        return ACT_END_TURTLE, 0.0
 
     def _get_battle_advisor(self) -> Any:
         if self._battle_advisor is None:
@@ -2643,6 +2790,8 @@ class StrongholdAgentController:
         raw = str(mode or "onnx").strip().lower()
         if raw == "teacher":
             return "rule"
+        if raw == "mcp":
+            return "mcp"
         return raw if raw in RULE_BRAIN_MODES else "onnx"
 
     @staticmethod
@@ -16870,7 +17019,9 @@ class StrongholdAgentController:
                 if not auto_equip_step:
                     step_mask.update(equip_actions)
             predict_at = time.perf_counter()
-            if getattr(brain, "uses_model_items", lambda: False)() is True:
+            if brain_mode == "mcp":
+                act, val = self._choose_action_via_mcp(brain, st, step_mask)
+            elif getattr(brain, "uses_model_items", lambda: False)() is True:
                 item_enabled, item_units, item_blocked_slots = self._prepare_live_item_head_context(
                     brain,
                     st,

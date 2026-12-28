@@ -124,6 +124,7 @@
                 <option value="onnx">通用 AI 模型（AlphaArk / ONNX）</option>
                 <option value="astra">gpt6.3Astra规则脚本</option>
                 <option value="nana">奈奈纯规则脚本</option>
+                <option value="mcp">外部大模型 MCP 接管（Claude / Codex / Antigravity）</option>
               </select>
             </div>
 
@@ -152,6 +153,21 @@
               <select id="selRuleFocus" onchange="renderSelectedModelInfo()">
                 <option value="">通才全自动</option>
               </select>
+            </div>
+
+            <div id="mcpInlineCard" class="alphaark-inline-card" hidden>
+              <div class="alphaark-inline-head">
+                <span>MCP 外部大模型接管</span>
+                <span id="mcpStatusBadge" class="alphaark-inline-state tnum">待启动</span>
+              </div>
+              <div id="mcpGuideCountTag" class="alphaark-inline-meta">内置图鉴与本地 BM25 攻略索引已就绪</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
+                <button type="button" id="btnCopyMcpPrompt" class="btn btn-xs btn-primary" onclick="copyMcpAgentPrompt()">复制 Agent 提示词</button>
+                <button type="button" id="btnImportMcpGuides" class="btn btn-xs" onclick="byId('mcpGuideFileInput').click()">导入攻略 (JSON/MD)</button>
+                <input type="file" id="mcpGuideFileInput" accept=".json,.md,.txt" hidden onchange="onMcpGuideFilePicked(event)" />
+                <span id="mcpCopyStatus" class="field-hint" role="status" aria-live="polite"></span>
+              </div>
+              <textarea id="mcpPromptFallback" readonly hidden rows="4" aria-label="Agent 提示词手动复制框" style="width:100%;margin-top:6px;font-size:12px"></textarea>
             </div>
 
             <div id="alphaArkInlineCard" class="alphaark-inline-card" style="display:none">

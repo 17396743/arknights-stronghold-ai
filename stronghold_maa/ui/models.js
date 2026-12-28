@@ -15,6 +15,10 @@ function isRuleEngine(brain) {
   return brain === "astra" || brain === "nana";
 }
 
+function isMcpEngine(brain) {
+  return brain === "mcp";
+}
+
 function isValidCoopModelId(id) {
   return Boolean(id && coopModels.some(x => x.id === id));
 }
@@ -798,7 +802,8 @@ function setBrainZone(zone, preferredModelId, opts) {
   if (engine) {
     if (brainZone === "solo") engine.dataset.solo = engine.value;
     if (brainZone === "coop" && next === "solo") {
-      engine.value = isRuleEngine(engine.dataset.solo) ? engine.dataset.solo : "onnx";
+      const savedSolo = engine.dataset.solo;
+      engine.value = (isRuleEngine(savedSolo) || isMcpEngine(savedSolo)) ? savedSolo : "onnx";
       syncCustomSelect(engine);
     }
   }
@@ -1082,13 +1087,20 @@ function onBrainChange() {
     saveCoopUiPrefs();
   }
   const isRule = isRuleEngine(brain);
-  const isCoop = brainZone === "coop" && !isRule;
+  const isMcp = isMcpEngine(brain);
+  const isCoop = brainZone === "coop" && !isRule && !isMcp;
   const engField = byId("fieldBrainEngine");
   if (engField) engField.style.display = isCoop ? "none" : "";
   const modelField = byId("fieldModel");
-  if (modelField) modelField.style.display = isRule ? "none" : "";
+  if (modelField) modelField.style.display = (isRule || isMcp) ? "none" : "";
   const focusField = byId("fieldRuleFocus");
   if (focusField) focusField.style.display = isRule ? "" : "none";
+  const mcpCard = byId("mcpInlineCard");
+  if (mcpCard) {
+    mcpCard.hidden = !isMcp;
+    if (isMcp && typeof refreshMcpStatus === "function") refreshMcpStatus();
+  }
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
   renderSelectedModelInfo();
 }
 
@@ -1108,6 +1120,15 @@ function renderSelectedModelInfo() {
   const dmPill = `<span class="info-pill ${dm === "assisted" ? "is-amber" : "is-accent"}">${escHtml(dmMeta.label)}</span>`;
   const dmLine = `<div class="model-info-status ${dm === "assisted" ? "is-amber" : "is-ok"}">● ${escHtml(dmMeta.detail)}</div>`;
 
+  if (isMcpEngine(brain)) {
+    renderCoopInlineCard(null);
+    renderAlphaArkInlineCard();
+    renderStrategyOptions([]);
+    box.innerHTML = `<div>当前大脑：<b>外部大模型 MCP 接管</b><span class="info-pill is-accent">stdio JSON-RPC 2.0</span></div>
+      <div>接入方式：支持 <b>Claude Code / Codex / Antigravity</b> 通过本机私密桥接长轮询决策</div>
+      <div class="model-info-status is-ok">● 内置干员/盟约/敌怪/装备图鉴、本地 BM25 攻略检索与实战模拟器方案推演（evaluate_lineup）。</div>`;
+    return;
+  }
   if (isRuleEngine(brain)) {
     renderCoopInlineCard(null);
     renderAlphaArkInlineCard();
@@ -1300,6 +1321,15 @@ function renderCoopModels() {
 function selectedBrainConfig() {
   const brain = byId("selBrain").value;
   const playMode = brainZone === "coop" ? "coop" : "solo";
+  if (isMcpEngine(brain)) {
+    renderCoopInlineCard(null);
+    renderAlphaArkInlineCard();
+    renderStrategyOptions([]);
+    box.innerHTML = `<div>当前大脑：<b>外部大模型 MCP 接管</b><span class="info-pill is-accent">stdio JSON-RPC 2.0</span></div>
+      <div>接入方式：支持 <b>Claude Code / Codex / Antigravity</b> 通过本机私密桥接长轮询决策</div>
+      <div class="model-info-status is-ok">● 内置干员/盟约/敌怪/装备图鉴、本地 BM25 攻略检索与实战模拟器方案推演（evaluate_lineup）。</div>`;
+    return;
+  }
   if (isRuleEngine(brain)) {
     const focus = byId("selRuleFocus").value;
     return {

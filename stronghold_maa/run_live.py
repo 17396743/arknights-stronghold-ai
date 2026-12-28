@@ -787,7 +787,9 @@ def run_task(
             model_path if model_path.lower().startswith(prefix) else "", focus_faction,
         )
         model_path = f"{brain_mode}:{focus_faction or 'auto'}"
-    selected_mode = route_decision_mode(brain_mode, model_path, decision_mode)
+    elif brain_mode == "mcp":
+        model_path = "mcp:agent"
+    selected_mode = "assisted" if brain_mode == "mcp" else route_decision_mode(brain_mode, model_path, decision_mode)
     if selected_mode == MODEL:
         avoid_list = []
     if mode not in ("check", "advisor"):
@@ -818,12 +820,14 @@ def run_task(
             print(f"模型库检查未通过，未连接设备。{exc}", flush=True)
             return 4
     brain = core._get_brain(
-        brain_mode,
-        preview_model_path,
+        ("nana" if brain_mode == "mcp" else brain_mode),
+        ("nana:auto" if brain_mode == "mcp" else preview_model_path),
         focus_faction=focus_faction,
         decision_mode=selected_mode,
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
+    if brain_mode == "mcp":
+        print("🤖 [MCP 接管] 已启用外部大模型 MCP 决策模式，请将作战台复制的提示词发给 Agent 接入。", flush=True)
     if (mode != "check" and brain_mode == "onnx" and (_ROOT / "models.on-demand").is_file()
             and str(preview_model_path).lower().endswith(".onnx") and brain.session is None):
         print("按需版未加载决策模型，未连接设备。请先在模型库安装，并用 --model 指定模型。", flush=True)
@@ -1287,10 +1291,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--brain",
-        choices=["onnx"] if only_alphaark else ["onnx", *RULE_BRAIN_MODES, "teacher"],
+        choices=["onnx"] if only_alphaark else ["onnx", *RULE_BRAIN_MODES, "teacher", "mcp"],
         default="onnx",
         help=argparse.SUPPRESS if only_alphaark else
-             f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL}，teacher 为 rule 兼容别名）",
+             f"决策引擎（onnx / rule 纯规则 / astra {ASTRA_LABEL} / nana {NANA_LABEL} / mcp 外部大模型接管，teacher 为 rule 兼容别名）",
     )
     parser.add_argument(
         "--model",

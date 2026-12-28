@@ -10,7 +10,7 @@ from .runtime import control_lock, write_control
 _CHOICES = {
     "mode": ("check", "dry", "single", "auto", "advisor"),
     "brainZone": ("solo", "coop"),
-    "soloBrain": ("onnx", "astra", "nana"),
+    "soloBrain": ("onnx", "astra", "nana", "mcp"),
     "decisionMode": ("model", "assisted"),
     "perceptionMode": ("ocr", "packet_fast"),
     "packetEngine": ("native", "node"),

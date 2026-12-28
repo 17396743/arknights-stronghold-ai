@@ -690,6 +690,111 @@ const WIN32_INPUT_HINTS = {
   window_pos: "后台实验（PrintWindow + WindowPos）：不占鼠标，点击时游戏窗口会短暂微移；自动改用纯坐标点击与拖拽。",
 };
 let selectedWin32Input = "seize";
+let mcpCopyResetTimer = null;
+
+function legacyCopyText(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+async function refreshMcpStatus() {
+  try {
+    const res = await fetch("/api/mcp/status", { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = byId("mcpStatusBadge");
+    if (badge) {
+      const stMap = {
+        idle: "待启动",
+        waiting_agent: "等待 Agent 连接",
+        connected: "Agent 已在线",
+        waiting_decision: `等待决策 · 余 ${Number(data.remaining_sec || 0).toFixed(0)}s`,
+      };
+      badge.textContent = stMap[data.state] || "待启动";
+    }
+    const tag = byId("mcpGuideCountTag");
+    if (tag && data.guides) {
+      const imp = Number(data.guides.imported_docs || 0);
+      const tot = Number(data.guides.total_docs || 0);
+      const lastAct = data.last_action ? ` · 上步：${data.last_action}` : "";
+      tag.textContent = `图鉴与 BM25 索引共 ${tot} 条（自定义攻略 ${imp} 条）${lastAct}`;
+    }
+  } catch (_) {}
+}
+
+async function copyMcpAgentPrompt() {
+  const statusEl = byId("mcpCopyStatus");
+  const fallbackEl = byId("mcpPromptFallback");
+  try {
+    const res = await fetch("/api/mcp/prompt", { signal: AbortSignal.timeout(5000) });
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.prompt) throw new Error(data.error || "生成提示词失败");
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(data.prompt);
+        copied = true;
+      } catch (_) {
+        copied = legacyCopyText(data.prompt);
+      }
+    } else {
+      copied = legacyCopyText(data.prompt);
+    }
+    if (copied) {
+      if (fallbackEl) fallbackEl.hidden = true;
+      if (statusEl) {
+        statusEl.textContent = "已复制 Agent 提示词";
+        clearTimeout(mcpCopyResetTimer);
+        mcpCopyResetTimer = setTimeout(() => { statusEl.textContent = ""; }, 2600);
+      }
+      showToast("已复制 MCP 接入提示词，直接发给 Claude / Codex / Antigravity 即可");
+    } else {
+      if (fallbackEl) {
+        fallbackEl.value = data.prompt;
+        fallbackEl.hidden = false;
+        fallbackEl.focus();
+        fallbackEl.select();
+      }
+      if (statusEl) statusEl.textContent = "剪贴板受限，请按 Ctrl+C 复制下方文本框";
+      showToast("请在下方文本框按 Ctrl+C 手动复制提示词");
+    }
+    refreshMcpStatus();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "获取提示词失败";
+    showToast("复制 MCP 提示词失败 · " + e.message);
+  }
+}
+
+async function onMcpGuideFilePicked(ev) {
+  const input = ev?.target;
+  const file = input?.files?.[0];
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const res = await fetch("/api/mcp/guides/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, content }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "导入失败");
+    showToast(`已导入 ${data.imported_count} 条攻略，当前索引共 ${data.total_docs} 条`);
+    refreshMcpStatus();
+  } catch (e) {
+    showToast("攻略导入失败 · " + e.message);
+  } finally {
+    input.value = "";
+  }
+}
 
 function selectWin32Input(mode, opts = {}) {
   const val = Object.hasOwn(WIN32_INPUT_HINTS, mode) ? mode : "seize";
@@ -1109,6 +1214,9 @@ async function pollStatus() {
     }
     if (typeof pollOverlayStatus === "function" && (tick % 4 === 0)) {
       pollOverlayStatus();
+    }
+    if (typeof refreshMcpStatus === "function" && byId("selBrain")?.value === "mcp" && (tick % 2 === 0)) {
+      refreshMcpStatus();
     }
     syncScreenshot(d.screenshot_ts, d.screenshot_time);
   } catch (e) {
