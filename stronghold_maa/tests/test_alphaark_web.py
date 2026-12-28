@@ -445,11 +445,11 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         for forbidden in ("chkCoopModelHandoff", "--no-model-handoff", "严格锁定复奏"):
             self.assertNotIn(forbidden, html, f"ui/index.html 不应再包含已移除文案或控件: {forbidden}")
 
-        # #selBrain 保持 ["onnx", "astra", "nana"]，不新增独立 brain 项
+        # #selBrain 保持 ["onnx", "astra", "nana", "mcp"]
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel)
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
 
         # 2) 红线：零 ASCII 波浪号、零 transition: all、零 aria-controls=
         for label, content in (("web_ui.py", web_py), ("ui/index.html", html), ("test_alphaark_web.py", this_py)):

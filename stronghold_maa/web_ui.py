@@ -910,7 +910,7 @@ class StrongholdWebController:
             "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
             "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
             **ready_review_settings(),
-            "board_verify_mode": "high_risk",
+            "board_verify_mode": "full",
             "equip_priority_ops": [],
             "pending_commands": [],
         }
@@ -943,8 +943,8 @@ class StrongholdWebController:
                     state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
                     state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
                     state.update(ready_review_settings(raw))
-                    bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()
-                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"
+                    bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
+                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
                     pri = raw.get("equip_priority_ops")
                     if isinstance(pri, list):
                         state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]
@@ -1330,7 +1330,12 @@ class StrongholdWebController:
                     self._tap_controller_sig = None
 
             if maa_ctrl is None:
-                _kind, maa_ctrl, conn_err = self._connect_tap_controller(device, adb_address, ld_touch, win32_input)
+                if win32_input != "seize":
+                    _kind, maa_ctrl, conn_err = self._connect_tap_controller(
+                        device, adb_address, ld_touch, win32_input=win32_input,
+                    )
+                else:
+                    _kind, maa_ctrl, conn_err = self._connect_tap_controller(device, adb_address, ld_touch)
                 if maa_ctrl is None:
                     return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
                         "ok": False,
@@ -1743,6 +1748,7 @@ class StrongholdWebController:
         return res_info
 
     _VIRTUAL_PIVOT_LABELS: dict[str, str] = {
+        "pivot_coop": "动态转型接力（先规则等核 → 4人叠层AI）",
         "pivot_solo": "动态转型接力（先规则等核 → 单人V7 AI）",
     }
 
@@ -2344,7 +2350,8 @@ class StrongholdWebController:
             sub_dir = "models"
             fname = parts[1]
         elif len(parts) == 3 and parts[0] == "models" and parts[1] == "coop":
-            return None
+            sub_dir = "models/coop"
+            fname = parts[2]
         else:
             return None
         if not fname.endswith(".onnx") or fname.startswith("."):
