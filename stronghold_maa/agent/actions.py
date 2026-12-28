@@ -947,6 +947,12 @@ class NativeMaaActions:
         )
         self._sleep(260)
 
+    def click_active_strategy(self, *, label: str = "主动指令") -> None:
+        """点击右上角无目标主动策略图标施放指令（无需收起商店，支持 9 位无目标点击型指挥官）。"""
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        self.click(origin, f"点击{label}")
+        self._sleep(420)
+
     def dismiss_detail(self) -> None:
         self.click(self.geo.blank_dismiss_point(self.w, self.h), "点击空白关闭详情")
         self._sleep(200)

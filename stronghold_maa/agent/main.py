@@ -2259,6 +2259,7 @@ class StrongholdAgentController:
         "pause_before_ready": False,
         "force_continue": DEFAULT_FORCE_CONTINUE,
         "auto_equip": True,
+        "auto_commander_skill": True,
         "auto_sell_muelsyse": True,
         "auto_pick_reward": True,
         "auto_pick_strategy": True,
@@ -7649,6 +7650,7 @@ class StrongholdAgentController:
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
+                    state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -11525,6 +11527,8 @@ class StrongholdAgentController:
         self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""
         self._alpha_same_exc_heals = 0
+        if getattr(self, "_no_target_skill_tracker", None) is not None:
+            self._no_target_skill_tracker.reset()
         self._board_empty_fail_rounds.clear()
         self.unit_equipped_items.clear()
         self._swaps_done_by_round.clear()
@@ -13323,6 +13327,8 @@ class StrongholdAgentController:
     def _clear_same_exc_reconcile(self) -> None:
         self._alpha_same_exc_msg = ""
         self._alpha_same_exc_heals = 0
+        if getattr(self, "_no_target_skill_tracker", None) is not None:
+            self._no_target_skill_tracker.reset()
 
     def _coop_prep_for_ocr(self, cfg, round_num, entered_mono):
         """优先使用本人休整帧。纯 OCR 在同一局的首次有效休整画面上固定起点。"""

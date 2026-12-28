@@ -11,6 +11,11 @@ from .alphaark_policy import (
     NEEDS_FREE_SLOT_ON_USE, AlphaArkBrain, AlphaArkOfferFull, AlphaArkPriceMismatch, Choice, Seat, equip_capacity,
 )
 from .alphaark_ready import live_ready_threshold
+from .commander_skills import (
+    CLICK_NO_TARGET_BANDS,
+    NoTargetSkillTracker,
+    evaluate_no_target_command,
+)
 from .drag_shop import OcrDragShop
 from .alphaark_runtime import AlphaArkError
 from .board_swap import select_next_board_reposition_move
@@ -113,6 +118,103 @@ class AlphaArkTurn:
         self._strategy_skill_attempts: int = 0
         self._strategy_skill_spent_round: Any = None
         self.local_review = True
+
+    def _no_target_tracker(self) -> NoTargetSkillTracker:
+        tracker = getattr(self.owner, "_no_target_skill_tracker", None)
+        if not isinstance(tracker, NoTargetSkillTracker):
+            tracker = NoTargetSkillTracker()
+            self.owner._no_target_skill_tracker = tracker
+        return tracker
+
+    def _active_strategy_id(self) -> str:
+        o, brain = self.owner, self.brain
+        for raw in (
+            getattr(getattr(brain, "env", None), "strategy_id", ""),
+            getattr(o, "match_strategy_id", ""),
+            getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_command_strategy_id", ""),
+            getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_id", ""),
+        ):
+            val = str(raw or "").strip()
+            if val:
+                return val
+        return ""
+
+    def _try_click_no_target_skill(
+        self,
+        seat: Any,
+        st: Any,
+        *,
+        img: Any,
+        want_refresh: bool = False,
+        preview: bool = False,
+    ) -> bool:
+        """尝试评估并点击施放 9 位无目标主动指令，命中执行返回 True。"""
+        if preview:
+            return False
+        o = self.owner
+        control = o.read_manual_control()
+        if not control.get("auto_commander_skill", True):
+            return False
+        band_id = self._active_strategy_id()
+        if band_id not in CLICK_NO_TARGET_BANDS:
+            return False
+
+        round_token = o._state_round_token(st)
+        round_num = 15 if getattr(st, "is_question_round", False) else getattr(st, "round_num", None)
+        tracker = self._no_target_tracker()
+
+        packet_left: int | None = None
+        packet_cost: int | None = None
+        bridge = getattr(o, "_packet_bridge", None)
+        bstate = getattr(bridge, "state", None) if bridge is not None else None
+        if bstate is not None and getattr(o, "info_source", "vision") != "vision":
+            if getattr(bstate, "strategy_command_round", None) == getattr(st, "round_num", None):
+                if getattr(bstate, "strategy_command_left", None) is not None:
+                    packet_left = int(bstate.strategy_command_left)
+                if getattr(bstate, "strategy_command_cost", None) is not None:
+                    packet_cost = int(bstate.strategy_command_cost)
+
+        hud_ready: bool | None = None
+        if packet_left is None and img is not None and hasattr(o.vision, "detect_active_strategy_ready"):
+            hud_ready = o.vision.detect_active_strategy_ready(img, ui_scale=self.k)
+
+        bench_occ = len(getattr(o, "live_bench_slots", ()) or ())
+        hand_free = max(0, 10 - bench_occ)
+        board_cnt = len(seat.state.get("board") or ()) if seat is not None else len(getattr(o, "board_unit_records", {}) or {})
+        dec = evaluate_no_target_command(
+            band_id,
+            round_num=round_num,
+            round_token=round_token,
+            funds=getattr(st, "money", None),
+            shop_level=getattr(st, "level", None),
+            shop_cards=getattr(st, "shop_cards", None),
+            hand_free=hand_free,
+            board_count=board_cnt,
+            tracker=tracker,
+            hud_ready=hud_ready,
+            packet_left=packet_left,
+            packet_cost=packet_cost,
+            in_promo_pick=bool(getattr(st, "in_promo_pick", False)),
+            level_preview=bool(getattr(st, "upgrade_pending", False)),
+            want_refresh=want_refresh,
+        )
+        if not dec.should_use:
+            return False
+
+        self.check()
+        tracker.record_attempt(round_token)
+        self.actor.click_active_strategy(label=f"{dec.band_name}主动指令")
+        tracker.record_success(round_token, round_num)
+        self._verified_details.clear()
+        self._reviewed_slots.clear()
+        if dec.refreshes_shop:
+            o._shop_inspect_cache.clear()
+            o._shop_inspect_status.clear()
+        label = f"主动指令·{dec.band_name}"
+        self.actions.append(label)
+        _safe_print(f"  [主动指令] {dec.band_name} 已施放（花费 {dec.cost} 金 · {dec.reason}）")
+        self._snapshot(f"主动指令 · {dec.band_name}")
+        return True
 
     def result(self):
         out = dict(engine=self.brain.active_engine_name, posture="alphaark",
@@ -1311,6 +1413,8 @@ class AlphaArkTurn:
                 raise _UnconfirmedShopAction("卖牌后免费晋升未通过核对或已处理，不重复点击")
             # Keep the original locks for observation, purchase, verification and later steps.
             decision_locks = self.locked - {"bench"}
+        if not preview and self._try_click_no_target_skill(seat, st, img=img, want_refresh=False, preview=preview):
+            return Step()
         try:
             control = o.read_manual_control()
             threshold = 0 if preview else live_ready_threshold(control)
@@ -1356,6 +1460,9 @@ class AlphaArkTurn:
                     or not guard() or offer_bridge.review_sale_offer(st, occupied, claim=True) is not True):
                 raise _UnconfirmedShopAction("卖牌复核期间仅允许已核实的免费晋升，不执行其他操作")
             _safe_print("  [抓包复核] 免费三选一、余额和整备空位一致，仅领取一次，保留卖牌保护")
+        if choice.kind in ("end", "refresh"):
+            if self._try_click_no_target_skill(seat, st, img=img, want_refresh=True, preview=preview):
+                return Step()
         if choice.kind == "end":
             self._finish_purchase(seat, choice.label, review=bool(threshold))
             return Step()

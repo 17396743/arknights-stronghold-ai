@@ -743,6 +743,7 @@ class StrongholdWebController:
             "pause_before_ready": False,
             "force_continue": DEFAULT_FORCE_CONTINUE,
             "auto_equip": True,
+            "auto_commander_skill": True,
             "auto_sell_muelsyse": True,
             "auto_pick_reward": True,
             "auto_pick_strategy": True,
@@ -772,6 +773,7 @@ class StrongholdWebController:
                     state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
+                    state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -869,6 +871,7 @@ class StrongholdWebController:
                 "pause_before_ready",
                 "force_continue",
                 "auto_equip",
+                "auto_commander_skill",
                 "auto_pick_reward",
                 "auto_pick_strategy",
                 "click_inspect_uncertain",
@@ -919,6 +922,8 @@ class StrongholdWebController:
                             if st["auto_sell_muelsyse"] else "缪尔赛思买后即卖已关闭，按原策略决策")
         elif "auto_equip" in patch:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
+        elif "auto_commander_skill" in patch:
+            self.append_log("info", f"⚡ 自动施放无目标指挥官主动技（9位）：{'已开启' if st['auto_commander_skill'] else '已关闭'}")
         elif "auto_pick_reward" in patch:
             self.append_log("info", f"🎁 自动选择奖励道具与悬赏：{'已开启' if st['auto_pick_reward'] else '已关闭（改为手选）'}")
         elif "auto_pick_strategy" in patch:

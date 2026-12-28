@@ -388,6 +388,7 @@
           <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停等我纠正</label>
           <label title="开启后，抓包和 OCR 遇到异常均不会自动暂停。无法确认的交易会跳过，待画面恢复后继续。手动暂停、停止和就绪前暂停仍有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
           <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
+          <label title="自动判断费用、冷却与整备区空位，点击施放天空盒、小贾斯汀、雅拉、渡桥、Mechanist、琳琅诗怀雅、拜松、焰尾、怒潮凛冬共 9 位无目标主动指令。"><input type="checkbox" id="chkAutoCommanderSkill" checked onchange="updateManualSetting({auto_commander_skill: this.checked})" /> 自动施放无目标指挥官主动技 (9位)</label>
           <label><input type="checkbox" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" /> 自动选奖励与悬赏</label>
           <label><input type="checkbox" id="chkAutoPickStrategy" checked onchange="updateManualSetting({auto_pick_strategy: this.checked})" /> 自动识图选开局策略 (2/3)</label>
           <label title="原生抓包回执超时后，自动检查画面。有明确干员时点开详情查名，核实成功后继续抓包。"><input type="checkbox" id="chkClickInspect" checked onchange="updateManualSetting({click_inspect_uncertain: this.checked})" /> 识别不清时点详情栏查名</label>
