@@ -41,6 +41,7 @@ from agent.stronghold_proto import (
     parse_ports_spec,
     proto_dir_to_facing,
     proto_xy_to_col_row,
+    resolve_room_bans,
 )
 
 
@@ -666,6 +667,58 @@ def test_local_proxy_router_ooo_partial_overlap_and_stale_pending_cleanup() -> N
     assert conn.half_b.pending == {} and conn.half_b.pending_bytes == 0
 
 
+@pytest.mark.parametrize("room_state", [6, 10])
+def test_prematch_options_publish_only_agreed_bans(room_state):
+    decoder = StrongholdBinaryDecoder(catalog=StrongholdChessCatalog())
+    groups = [
+        {"siracusaShip": [], "preciShip": [0], "swiftShip": [1]},
+        {"egirShip": [], "swiftShip": [1], "preciShip": [0]},
+    ]
+    data = _build_802_payload(state=room_state, mode_id="mode_single_20", sets=groups)
+    event, = decoder.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=802, data=data, role="room"))
+    kind, payload, ts = event
+    assert "banned_core" not in payload and "banned_bond_ids" not in payload
+    assert set(payload["banned_add"]) == {"精准", "迅捷"}
+    state = PacketMatchState()
+    state.apply_event(PacketEvent(1, ts, kind, payload))
+    assert not state.banned_core_known and state.banned_core_seq == 0
+    assert state.banned_add_known and state.banned_add == {"精准", "迅捷"}
+    state.apply_event(PacketEvent(2, ts, kind, payload), briefing_core={"阿戈尔"})
+    assert state.banned_core_known and state.banned_core == {"阿戈尔"}
+    assert "banned_core" not in payload
+
+
+def test_prematch_fields_are_matched_by_set_not_first_row_or_partial_overlap():
+    groups = [
+        {"banned_core": ["炎", "叙拉古"], "banned_add": ["精准"]},
+        {"banned_core": ["阿戈尔", "炎"], "banned_add": ["迅捷"]},
+    ]
+    for options in (groups, groups[::-1]):
+        room = {"ban_sets": options, "banned_core": ["叙拉古"], "banned_add": ["精准"]}
+        for core in (None, {"炎"}, {"乌萨斯"}):
+            assert resolve_room_bans(room, briefing_core=core) == {"ban_sets": options}
+        resolved = resolve_room_bans(room, briefing_core={"炎", "阿戈尔"})
+        assert set(resolved["banned_core"]) == {"炎", "阿戈尔"}
+        assert resolved["banned_add"] == ["迅捷"]
+    same = {"ban_sets": [groups[1], {"banned_core": ["炎", "阿戈尔"], "banned_add": []}]}
+    assert "banned_add" not in resolve_room_bans(same, briefing_core={"炎", "阿戈尔"})
+    assert set(resolve_room_bans(same)["banned_core"]) == {"炎", "阿戈尔"}
+
+
+def test_single_room_pool_explicit_clear_and_authoritative_battle_bans():
+    state = PacketMatchState()
+    event = {"source_msg": 802, "ban_sets": [{"banned_core": ["炎"], "banned_add": []}]}
+    state.apply_event(PacketEvent(1, 1, "ban_sync", event))
+    assert state.banned_core == {"炎"} and state.banned_add_known and not state.banned_add
+    old = dict(source="prematch", banned_core=["叙拉古"], banned_add=["精准"],
+               ban_sets=[{"banned_core": ["叙拉古"]}, {"banned_core": ["乌萨斯"]}])
+    state.apply_event(PacketEvent(2, 2, "ban_sync", old))
+    assert state.banned_core == {"炎"} and not state.banned_add
+    state.apply_event(PacketEvent(3, 3, "ban_sync", dict(
+        source_msg=300, banned_core=["叙拉古"], banned_add=["迅捷"])))
+    assert state.banned_core == {"叙拉古"} and state.banned_add == {"迅捷"}
+
+
 def test_full_binary_protocol_decode_coords_facing_and_packet_match_state() -> None:
     cat = StrongholdChessCatalog()
     mapper = StrongholdCatalogMapper()
@@ -689,12 +742,15 @@ def test_full_binary_protocol_decode_coords_facing_and_packet_match_state() -> N
     ev802 = dec.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=802, data=p802, role="room"))
     assert len(ev802) == 1
     assert ev802[0][0] == "ban_sync"
-    assert ev802[0][1]["banned_core"] == ["炎"]
-    assert ev802[0][1]["banned_add"] == ["精准"]
-    assert len(ev802[0][1]["ban_sets"]) == 2
+    room = ev802[0][1]
+    assert [(s["banned_core"], s["banned_add"]) for s in room["ban_sets"]] == [
+        (["炎"], ["精准"]), (["阿戈尔"], []),
+    ]
+    assert {"banned_core", "banned_add", "banned_bond_ids"}.isdisjoint(room)
     assert dec.battle_addr == "203.0.113.10:6101"
     _apply_all(ev802)
-    assert "炎" in state.banned_core and "精准" in state.banned_add
+    assert not state.banned_core_known and not state.banned_add_known
+    assert not state.banned_core and not state.banned_add
 
     # 2) 开局 s2c:300（含地图/Boss/Ban池/DIY映射/玩家档案 + 重连尾部内嵌 s2c:302）
     diy_chess_id = cat.key_to_identifier["chess_char_5_diy1_a"]

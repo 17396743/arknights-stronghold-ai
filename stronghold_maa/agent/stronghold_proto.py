@@ -3018,6 +3018,39 @@ def _read_bond_ban_map_at(buf: bytes, off: int) -> tuple[list[str], dict[str, li
     return bonds, bmap, p
 
 
+def resolve_room_bans(
+    payload: dict[str, Any], *, briefing_core: set[str] | None = None,
+) -> dict[str, Any]:
+    """802 lists candidates, including after confirmation. Their order does not identify the pick.
+
+    A verified briefing can identify a group by its exact core bans. Without one,
+    publish a field only if every possible group agrees on the entire set.
+    Omitted fields mean unknown, while an empty list explicitly clears a ban.
+    """
+    keys = ("banned_core", "banned_add", "banned_bond_ids")
+    # Older replay records also copied the first candidate into the top level.
+    result = {k: v for k, v in payload.items() if k not in keys}
+    groups = payload.get("ban_sets")
+    if not isinstance(groups, (list, tuple)) or not groups or not all(isinstance(g, dict) for g in groups):
+        return result
+
+    def members(group: dict[str, Any], key: str) -> frozenset[str] | None:
+        values = group.get(key)
+        if isinstance(values, (list, tuple)) and all(isinstance(v, str) and v for v in values):
+            return frozenset(values)
+        return None
+
+    if briefing_core and len(groups) > 1:
+        matches = [g for g in groups if members(g, "banned_core") == briefing_core]
+        if matches:
+            groups = matches
+    for key in keys:
+        agreed = members(groups[0], key)
+        if agreed is not None and all(members(g, key) == agreed for g in groups[1:]):
+            result[key] = list(groups[0][key])
+    return result
+
+
 def parse_room_ban_pool(payload: bytes) -> RoomBanPoolData | None:
     """解析房间服 s2c:802（端口 6000-6009）赛前 Ban 池与房间态。"""
     if len(payload) < 18:
@@ -5171,7 +5204,6 @@ class StrongholdBinaryDecoder:
             self.phase = "prematch"
         if not parsed.sets:
             return
-        banned_core, banned_add = self._split_banned_bonds(parsed.sets[0].banned_bonds)
         unk_bonds: list[int | str] = []
         ban_sets_payload = []
         for s in parsed.sets:
@@ -5192,9 +5224,6 @@ class StrongholdBinaryDecoder:
             "room_state": parsed.state,
             "mode_id": parsed.mode_id,
             "battle_addr": parsed.battle_addr,
-            "banned_core": banned_core,
-            "banned_add": banned_add,
-            "banned_bond_ids": list(parsed.sets[0].banned_bonds),
             "ban_sets": ban_sets_payload,
             "source_msg": 802,
         }
@@ -5203,7 +5232,7 @@ class StrongholdBinaryDecoder:
         frame_unk = self._record_unknown_ids(bond_ids=unk_bonds)
         if frame_unk:
             payload["unknown_ids"] = frame_unk
-        out.append(("ban_sync", payload, ts_sec))
+        out.append(("ban_sync", resolve_room_bans(payload), ts_sec))
 
     def _on_300(self, frame: ProtoFrame, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         data = frame.data
@@ -6452,6 +6481,7 @@ __all__ = [
     "parse_shop",
     "parse_diy_map",
     "parse_room_ban_pool",
+    "resolve_room_bans",
     "parse_chess_header",
     "parse_chess_ban_pool",
     "parse_chess_players",

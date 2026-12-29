@@ -43,7 +43,7 @@ from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt, sale_entity
 from . import muelsyse
 from .packet_layout import LayoutProbe, independent_step, late_layout_matches
-from .stronghold_proto import is_coupon_offer
+from .stronghold_proto import is_coupon_offer, resolve_room_bans
 from .packet_capture import (
     operator_identity,
     PacketEvent,
@@ -844,11 +844,14 @@ class PacketMatchState:
                 and (self.money is None or self.money >= self.strategy_command_cost)
             )
 
-    def apply_event(self, ev: PacketEvent) -> None:
+    def apply_event(self, ev: PacketEvent, *, briefing_core: set[str] | None = None) -> None:
         self.last_seq = max(self.last_seq, int(ev.seq))
         self.last_ts = float(ev.ts)
         p = ev.payload or {}
         kind = str(ev.kind or "").strip()
+        if (kind == "ban_sync" and "ban_sets" in p
+                and (p.get("source_msg") == 802 or p.get("source") == "prematch")):
+            p = resolve_room_bans(p, briefing_core=briefing_core)
         prev_round = self.round_num
         prev_seat = self.my_seat
 
@@ -1493,6 +1496,15 @@ class PacketFastController:
                 pass
         return float(self.state.ui_scale or 1.0)
 
+    def _confirmed_briefing_core(self) -> set[str] | None:
+        """Use the current confirmed 1/3 selection, never a model preference or last round."""
+        owner = self.owner
+        router = getattr(owner, "_model_router", None)
+        if (getattr(owner, "_last_turn_round", 0) or not getattr(owner, "_ban_hit_once", False)
+                or not getattr(router, "briefing_resolved", False)):
+            return None
+        return set(getattr(owner, "match_banned_core", ()) or ())
+
     def _consume_events(self, events: list[PacketEvent]) -> int:
         for ev in events:
             prev_epoch = self.state.match_epoch
@@ -1509,6 +1521,8 @@ class PacketFastController:
             ))
             if live_wait and (preview or invalid_layout):
                 self.state.last_seq = max(self.state.last_seq, ev.seq)
+            elif ev.kind == "ban_sync" and "ban_sets" in data:
+                self.state.apply_event(ev, briefing_core=self._confirmed_briefing_core())
             else:
                 self.state.apply_event(ev)
             # 同一批可能包含开战、战报和多份血量同步。逐条处理才能保留中间状态。

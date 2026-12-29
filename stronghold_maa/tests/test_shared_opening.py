@@ -201,6 +201,74 @@ def _pick_case(tmp_path, monkeypatch, mode, model, sid, *, enable=True, dry=True
     return core, cfg, pick, device
 
 
+@pytest.mark.parametrize("resolved,hit,last_round", [(False, True, 0), (True, False, 0), (True, True, 12)])
+def test_unverified_or_previous_briefing_cannot_resolve_room_options(resolved, hit, last_round):
+    from agent.packet_capture import PacketEvent
+    from agent.packet_fast import PacketFastController
+
+    owner = NS(_model_router=NS(briefing_resolved=resolved), _ban_hit_once=hit,
+               _last_turn_round=last_round, match_banned_core={"炎"})
+    controller = PacketFastController(NS(), owner=owner)
+    options = [{"banned_core": ["叙拉古"]}, {"banned_core": ["炎"]}]
+    controller._consume_events([PacketEvent(1, 1, "ban_sync", dict(
+        source_msg=802, ban_sets=options, banned_core=["叙拉古"]))])
+    assert not controller.state.banned_core_known
+
+
+@pytest.mark.parametrize("model,bond,sid", PAIRS)
+@pytest.mark.parametrize("selected", [0, 1])
+@pytest.mark.parametrize("timing", ["before", "around", "after", "rematch"])
+def test_briefing_choice_survives_prematch_options(tmp_path, monkeypatch, model, bond, sid, selected, timing):
+    """Replay both room notifications. The legacy event also advertised group 0 as final."""
+    from agent.model_router import CORE_BOND_ID_TO_NAME
+    from agent.packet_capture import PacketEvent, PacketIngestStatus
+    from agent.packet_fast import PacketFastController
+
+    core, cfg, pick, device = _pick_case(tmp_path, monkeypatch, "solo", model, sid, dry=False)
+    cfg["strategy_fallbacks"] = list(default_coop_fallbacks_for_model(model))
+    wanted = {"乌萨斯", "伊比利亚", "阿戈尔", "炎", "谢拉格"}
+    other = set(CORE_BOND_ID_TO_NAME.values()) - wanted
+    banned = (other, wanted) if selected else (wanted, other)
+    groups = (banned[1], banned[0])
+    core.vision.read_briefing_groups_screen = lambda *_: {
+        "complete": True, "is_briefing": True, "groups": groups,
+        "highlighted_idx": int(bool(device.clicks)), "group_points": [(215, 313), (672, 313)],
+        "confirm_point": (1110, 646),
+    }
+    core.vision.read_ban_screen = Mock(return_value=(True, wanted, {"迅捷"}))
+    source = NS(status=lambda: PacketIngestStatus("active_plaintext", "replay_jsonl"))
+    fast = PacketFastController(source, owner=core)
+    options = [{"index": i, "banned_core": sorted(bc), "banned_add": ["迅捷"]}
+               for i, bc in enumerate(banned)]
+
+    def sync(seq):
+        payload = dict(source_msg=802, source="prematch", room_state=6 if seq == 1 else 10,
+                       mode_id="mode_single_20", ban_sets=options, banned_core=options[0]["banned_core"])
+        fast._consume_events([PacketEvent(seq, float(seq), "ban_sync", payload)])
+        fast.project_to_controller(save_snapshot=False, refresh_advisor=False)
+        assert payload["banned_core"] == sorted(banned[0])
+
+    if timing == "rematch":
+        fast.state.round_num = 12
+    if timing in ("before", "around"):
+        sync(1)
+    if timing == "before":
+        sync(2)
+    choice = core.execute_pick_briefing(None, device, cfg)
+    assert choice["group_idx"] == selected and choice["selected_bond"] == bond
+    assert core.match_banned_core == wanted
+    if timing in ("after", "rematch"):
+        sync(1)
+    if timing != "before":
+        sync(2)
+    assert core.match_banned_core == wanted
+    assert core.match_banned_add == {"迅捷"}
+    device.clicks.clear()
+    result = pick("band_bonus", sid, source="portrait", detail=sid)
+    assert result["confirmed"] and result["picked"] == sid and result["runtime_model"] == model
+    assert device.clicks[0] == (480, 320) and (360, 320) not in device.clicks
+
+
 @pytest.mark.parametrize("model,bond,sid", PAIRS)
 @pytest.mark.parametrize("mode", ["solo", "coop"])
 def test_specialist_overrides_old_order_and_repeat(tmp_path, monkeypatch, mode, model, bond, sid):
