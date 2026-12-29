@@ -2396,13 +2396,33 @@ def _resolve_capture_registry_path(debug_dir: str | Path | None = None) -> Path:
         return _ROOT_MAA / "debug" / _ACTIVE_CAPTURE_REGISTRY_NAME
 
 
+def _grant_capture_file_read(session: Path) -> None:
+    """Let only the requesting Windows account read files written by the UAC child.
+
+    The whole installation can inherit OWNER RIGHTS from a private staging
+    directory. The elevated writer then owns both the data file and each
+    replacement of the status file. An inherit-only ACE on the new directory
+    covers those replacements without changing the install or granting write.
+    """
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                  timeout=5, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = subprocess.run([str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"], **kwargs)
+    match = re.search(rb',"(S-1-\d+(?:-\d+)+)"\s*\Z', result.stdout)
+    if not match:
+        raise OSError("未能确认当前 Windows 账户")
+    sid = match[1].decode("ascii")
+    subprocess.run([str(system / "icacls.exe"), str(session.absolute()), "/grant",
+                    f"*{sid}:(OI)(IO)(R)", "/L", "/Q"], **kwargs)
+
+
 def _create_live_capture_session_dir(debug_dir: str | Path | None = None) -> Path:
     """
     创建实机抓包会话目录（禁止使用 tempfile.mkdtemp 的 0o700 模式）。
     Windows 上 Python 3.13+ 对 0o700 会写入仅含 SYSTEM / Administrators / OWNER RIGHTS 的显式 DACL，
     导致 UAC 提权后的 stronghold_cap.exe（文件属主为 Administrators）写出的 live-status.json 与
     battle.pcapng 无法被普通权限的 run_live.py 读取（Errno 13 Access denied）。
-    使用常规 mkdir(parents=True, exist_ok=True) 继承父目录 ACL，确保提权写端与普通读端共享读写权限。
+    先继承父目录 ACL。若父目录本身受限，启动提权写端前还要为当前用户补充文件读取权限。
     """
     reg_path = _resolve_capture_registry_path(debug_dir)
     base = reg_path.parent / "live_capture"
@@ -2435,11 +2455,11 @@ def _create_live_capture_session_dir(debug_dir: str | Path | None = None) -> Pat
 
     try:
         sdir = base / session_name
-        sdir.mkdir(parents=True, exist_ok=True)
+        sdir.mkdir(parents=True, exist_ok=False)
         return sdir
     except OSError:
         fallback = Path(tempfile.gettempdir()) / "stronghold_maa_live_capture" / session_name
-        fallback.mkdir(parents=True, exist_ok=True)
+        fallback.mkdir(parents=True, exist_ok=False)
         return fallback
 
 
@@ -3446,9 +3466,11 @@ class PassiveSocketSnifferSource(PacketSource):
             and (self._clock_fn() - self._perm_error_first_mono) > 3.0
         ):
             self._state = "error"
-            self._last_error = f"{self._last_permission_error}（请检查目录 ACL 权限或以管理员身份运行，亦可切换 OCR 模式）"
+            self._last_error = f"{self._last_permission_error}（请检查本次抓包目录的读取权限，亦可切换 AI 识图）"
             self._fallback_recommended = True
-            self._unregister()
+            # A permission error does not mean the elevated writer exited.
+            if self._stop_path is not None and _signal_stop_file(self._stop_path, session_token=self._session_token):
+                self._unregister()
             return
 
         proc = self._proc
@@ -3598,6 +3620,16 @@ class PassiveSocketSnifferSource(PacketSource):
             self._last_error = f"抓包参数校验失败: {exc}"
             self._fallback_recommended = True
             return
+
+        if os.name == "nt" and not direct_mode and self._custom_session_dir is None:
+            # Never modify a caller-supplied directory, nor a shared parent.
+            try:
+                _grant_capture_file_read(sdir)
+            except (OSError, KeyError, subprocess.SubprocessError) as exc:
+                self._state = "error"
+                self._last_error = f"无法为本次抓包准备只读权限（{type(exc).__name__}），未启动抓包器。可先使用 AI 识图"
+                self._fallback_recommended = True
+                return
 
         self._direct_mode = direct_mode
         self._closing = False

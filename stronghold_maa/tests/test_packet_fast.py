@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -1961,6 +1964,53 @@ def test_live_capture_default_session_dir_avoids_mkdtemp_owner_only_acl(tmp_path
     assert not sdir.exists()
 
 
+def test_capture_session_reader_identity_and_inheritance_only(monkeypatch, tmp_path):
+    """No shell, no recursive changes, no grants to groups or to the install."""
+    from agent.packet_capture import _grant_capture_file_read
+
+    folder = tmp_path / "文件夹 with spaces"
+    calls = []
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        assert kw["check"] and kw["timeout"] and not kw.get("shell")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b'"domain\\name","S-1-5-21-1-2-3-1005"\r\n')
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _grant_capture_file_read(folder)
+    assert calls == [
+        [str(tmp_path / "System32/whoami.exe"), "/user", "/fo", "csv", "/nh"],
+        [str(tmp_path / "System32/icacls.exe"), str(folder), "/grant",
+         "*S-1-5-21-1-2-3-1005:(OI)(IO)(R)", "/L", "/Q"],
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows session file permissions")
+def test_restricted_capture_root_grants_inherited_read_on_replaced_status_only(tmp_path):
+    """In a private installation the UAC writer owns its status and data files."""
+    from agent.packet_capture import _create_live_capture_session_dir, _grant_capture_file_read
+
+    if sys.version_info < (3, 13):
+        pytest.skip("Python 3.13+ maps 0700 to Windows owner-only access")
+    private = tmp_path / "私有目录"
+    private.mkdir(mode=0o700)
+    session = _create_live_capture_session_dir(private)
+    tool = str(Path(os.environ["SystemRoot"]) / "System32/icacls.exe")
+
+    def acl(path):
+        return subprocess.check_output([tool, str(path)], creationflags=subprocess.CREATE_NO_WINDOW)
+
+    before = acl(session.parent)
+    _grant_capture_file_read(session)
+    assert acl(session.parent) == before
+    assert b"(OI)(IO)(R)" in acl(session)
+    for name in ("battle.pcapng", "live-status.json", "live-status.json"):
+        scratch = session / "status.tmp"
+        scratch.write_bytes(b"test")
+        scratch.replace(session / name)
+        assert b"(I)(R)" in acl(session / name)
+
+
 def test_live_capture_status_file_permission_error_reports_acl_diagnosis(tmp_path: Path) -> None:
     """回归测试：若读取 live-status.json 持续遭遇 PermissionError，必须诚实报告权限诊断而非误报未写出状态文件。"""
     import io
@@ -2021,6 +2071,7 @@ def test_live_capture_status_file_permission_error_reports_acl_diagnosis(tmp_pat
             assert st.fallback_recommended is True
             assert "无权读取" in st.last_error
             assert "未写出状态文件" not in st.last_error
+            assert (sess_dir / "live.stop").is_file()
     finally:
         src.close()
 
