@@ -264,6 +264,8 @@ class PacketMatchState:
     strategy_command_cost: int = 0
     strategy_command_cost_known: bool = False
     strategy_command_round: int | None = None
+    strategy_command_seat: int | None = None
+    strategy_command_seq: int = 0
     strategy_skill_ready: bool | None = None
 
     def _clear_strategy_command(self) -> None:
@@ -275,17 +277,23 @@ class PacketMatchState:
         self.strategy_command_cost = 0
         self.strategy_command_cost_known = False
         self.strategy_command_round = None
+        self.strategy_command_seat = None
+        self.strategy_command_seq = 0
         self.strategy_skill_ready = None
 
     def _is_draggable_band_gain_command(self) -> bool:
         """仅放行铃兰『御守之力』可拖拽主动技，防止误拖拜松等点击型主动策略。"""
         cmd_sid = self.strategy_command_strategy_id
         cmd_id = self.strategy_command_id
-        if cmd_sid:
-            return cmd_sid == "band_gain"
-        if cmd_id:
-            return cmd_id == "aceffect_band_97"
-        return self.strategy_id == "band_gain"
+        if any(sid and sid != "band_gain" for sid in (self.strategy_id, cmd_sid)):
+            return False
+        return cmd_id == "aceffect_band_97" if cmd_id else (cmd_sid or self.strategy_id) == "band_gain"
+
+    def own_command(self) -> bool:
+        return not self.is_coop_mode or (
+            type(self.my_seat) is int and 1 <= self.my_seat <= 4
+            and self.strategy_command_seat == self.my_seat
+        )
 
     @property
     def is_coop_mode(self) -> bool:
@@ -622,6 +630,7 @@ class PacketMatchState:
         seat_v = _safe_int(p.get("my_seat"))
         if seat_v is not None and 1 <= seat_v <= 4:
             if self.my_seat != seat_v and self.my_seat is not None:
+                self._clear_strategy_command()
                 self.stand_in_map.clear()
                 self.stand_in_variants.clear()
                 self._seat_hp = None
@@ -777,7 +786,11 @@ class PacketMatchState:
                 if sum_effs:
                     self.enemy_effects = sum_effs
         raw_cmd = p.get("command")
-        if isinstance(raw_cmd, dict):
+        own = (not self.is_coop_mode or (
+            self.my_seat is not None and seat_v == self.my_seat
+            and p.get("seat", seat_v) == self.my_seat and not p.get("is_spectating")
+        ))
+        if isinstance(raw_cmd, dict) and own:
             is_stale_cmd_round = (
                 self.strategy_command_round is not None
                 and self.round_num is not None
@@ -795,13 +808,15 @@ class PacketMatchState:
                 self.strategy_command_strategy_id = str(raw_cmd.get("strategy_id") or "").strip()
                 self.strategy_command_limit = cmd_limit
                 self.strategy_command_used = max(0, cmd_used) if cmd_used is not None else None
-                self.strategy_command_left = max(0, cmd_left) if cmd_left is not None else 0
+                self.strategy_command_left = cmd_left if cmd_left is not None and 0 <= cmd_left <= cmd_limit else None
                 self.strategy_command_cost = cost_val
                 self.strategy_command_cost_known = cmd_cost is not None and cmd_cost >= 0
                 self.strategy_command_round = self.round_num
+                self.strategy_command_seat = self.my_seat
+                self.strategy_command_seq = self.last_seq
                 self.strategy_skill_ready = bool(
                     self._is_draggable_band_gain_command()
-                    and self.strategy_command_left > 0
+                    and self.strategy_command_left is not None and self.strategy_command_left > 0
                     and (self.money is None or self.money >= cost_val)
                 )
         elif (
@@ -3003,10 +3018,10 @@ class PacketFastController:
         return None
 
     def _can_review_command(self, st, cfg, control) -> bool:
-        """Only a live, personal rest turn may hand a command to the OCR executor."""
+        """Re-evaluate in OCR only for this player's live preparation turn."""
         p = self.state
         if (self._receipt_context is None or cfg.get("mode", "auto") != "auto" or cfg.get("dry_run")
-                or p.is_coop_mode or not p.roster_known or not p.is_rest_phase or p.is_spectating
+                or not p.own_command() or not p.roster_known or not p.is_rest_phase or p.is_spectating
                 or p.is_ready or p.is_battle or p.decision_active or p.is_question_round or p.in_promo_pick
                 or not p.round_num or p.round_num != st.round_num or p.strategy_command_round != p.round_num
                 or not p.strategy_command_left or control.get("paused") or control.get("pending_commands")
@@ -3021,7 +3036,8 @@ class PacketFastController:
         if match and match != sid:
             return False
         if sid == "band_gain":
-            return p.strategy_skill_ready is True
+            from .strategy_skills import usable
+            return p.strategy_skill_ready is True and usable(p)
         from .commander_skills import CLICK_NO_TARGET_BANDS
         return bool(sid in CLICK_NO_TARGET_BANDS and control.get("auto_commander_skill", True))
 
@@ -7821,12 +7837,12 @@ class BackgroundPacketBridge:
                     and budget.reserve_heal(time.monotonic()))
 
     def command_snapshot(self, round_num: int | None) -> PacketMatchState | None:
-        """Keep command observations bound to the current personal OCR recovery."""
+        """Keep command observations bound to this seat and OCR recovery turn."""
         with self._lock:
             st = self.pf.state
             if (not self._projection_suspended or not round_num or st.round_num != round_num
                     or not self.recovery_current((st.match_epoch, round_num))
-                    or st.strategy_command_round != round_num or not st.roster_known):
+                    or st.strategy_command_round != round_num or not st.roster_known or not st.own_command()):
                 return None
             snapshot = copy(st)
             snapshot.bench_units = deepcopy(st.bench_units)

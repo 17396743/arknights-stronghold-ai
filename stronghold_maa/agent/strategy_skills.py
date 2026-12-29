@@ -91,11 +91,79 @@ class CommandToken:
             return False
         if self.cmd_id and other.cmd_id and self.cmd_id != other.cmd_id:
             return False
+        for token in (self, other):
+            if (token.left is not None and token.used is not None
+                    and token.left + token.used != token.limit):
+                return False
         if self.left is not None and other.left is not None:
             if not (0 <= other.left < self.left <= self.limit):
                 return False
             return self.used is None or other.used is None or self.used < other.used <= self.limit
         return self.used is not None and other.used is not None and 0 <= self.used < other.used <= self.limit
+
+
+@dataclass(frozen=True)
+class GainIcon:
+    """Compare the very same portrait across a drag, even on the shifted co-op HUD."""
+    rect: tuple[int, int, int, int]
+    gray: Any
+    saturation: float
+    brightness: float
+
+    @staticmethod
+    def _sample(img, rect):
+        import cv2
+        import numpy as np
+
+        x, y, w, h = rect
+        patch = img[y:y+h, x:x+w, :3]
+        if x < 0 or y < 0 or not w or patch.shape[:2] != (h, w):
+            return None
+        patch = cv2.resize(patch, (65, 65), interpolation=cv2.INTER_AREA)
+        yy, xx = np.ogrid[-32:33, -32:33]
+        dist = xx**2 + yy**2
+        mask = dist < 24**2
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        rim = hsv[(dist >= 27**2) & (dist <= 32**2)]
+        turquoise = ((rim[:, 0] >= 74) & (rim[:, 0] <= 99)
+                     & (rim[:, 1] >= 115) & (rim[:, 2] >= 160))
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)[mask].astype(np.float32)
+        gray -= gray.mean()
+        norm = float(np.linalg.norm(gray))
+        if norm < 150:
+            return None
+        _, sat, value = hsv[mask].mean(axis=0)
+        return gray / norm, sat, value, float(turquoise.mean())
+
+    @classmethod
+    def ready(cls, vision, frame, scale: float):
+        if frame is None or not hasattr(vision, "geo") or not vision.has_ready_button_fast(frame, scale):
+            return None
+        h, w = frame.shape[:2]
+        geo = vision.geo
+        vx, vy, vw, vh = geo.resolve_viewport(w, h)
+        unit = geo.base_scale(vw, vh)
+        pt = geo.active_strategy_btn(w, h, scale)
+        # The co-op portrait is lower than the top of its valid drag area.
+        for x, y in ((vx + vw - 76 * unit, vy + 350 * unit), (pt.x, pt.y)):
+            side = round(130 * unit)
+            rect = (round(x - 64 * unit), round(y - 64 * unit), side, side)
+            sample = cls._sample(frame, rect)
+            if sample is not None:
+                gray, sat, value, rim = sample
+                if rim >= .18 and sat >= 58 and value >= 95:
+                    return cls(rect, gray, sat, value)
+        return None
+
+    def cooled(self, vision, frame, scale: float) -> bool:
+        if not vision.has_ready_button_fast(frame, scale):
+            return False
+        sample = self._sample(frame, self.rect)
+        if sample is None:
+            return False
+        gray, sat, value, rim = sample
+        return bool(self.gray @ gray > .8 and rim < .035 and sat < 50
+                    and self.saturation - sat >= 24 and 45 <= value <= self.brightness - 10)
 
 
 def describe(state, current: int | None) -> dict | None:

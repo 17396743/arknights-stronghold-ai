@@ -623,3 +623,89 @@ def test_stale_previous_round_packet_preserves_current_strategy_skill_ready() ->
     assert st_pm.strategy_command_round is None
     assert st_pm.strategy_command_left is None
     assert st_pm.strategy_skill_ready is None
+
+
+def _sync_gain(state, seq, left=1, *, seat=2, player=2, rnd=6):
+    state.apply_event(PacketEvent(
+        seq=seq, ts=float(seq), kind="round_sync",
+        payload=dict(round_num=rnd, is_rest_phase=True, is_ready=False, mode_id="mode_multi_1",
+                     my_seat=player, seat=seat, strategy_id="band_gain", money=10,
+                     command=dict(id="aceffect_band_97", strategy_id="band_gain", limit=1,
+                                  cost=0, used=1-left, left=left))))
+
+
+def test_gain_confirm_requires_same_player_command_consumption():
+    from agent.strategy_skills import CommandToken
+    state = PacketMatchState()
+    _sync_gain(state, 1)
+    before = CommandToken.read(state, 6)
+    assert before and before.left == 1 and state.own_command()
+    state.money = 9
+    state.bench_units[2] = {"name": "奥斯塔"}
+    state.equip_bag[3] = {"name": "盟约之币"}
+    state.strategy_skill_ready = False
+    assert not before.confirmed(state)
+    _sync_gain(state, 2, left=0, seat=1)
+    assert not before.confirmed(state) and state.strategy_command_left == 1
+    assert state.strategy_command_seq == 1
+    _sync_gain(state, 3, left=0)
+    assert before.confirmed(state)
+    for key, value in (("round_num", 7), ("my_seat", 3), ("strategy_command_used", 0),
+                       ("match_epoch", 2 + state.match_epoch), ("strategy_command_id", "aceffect_band_75")):
+        different = copy.copy(state)
+        setattr(different, key, value)
+        assert not before.confirmed(different), key
+
+
+def test_gain_late_counter_consumption_does_not_repeat_drag(demo, monkeypatch, capsys):
+    o, b, runner, st, device = demo
+    o.info_source = "packet"
+    b.set_strategy("band_gain")
+    o.match_strategy_id = "band_gain"
+    state = PacketMatchState()
+    _sync_gain(state, 1)
+    o._packet_bridge = SimpleNamespace(state=state)
+    st.round_num = 6
+    st.strategy_skill_ready = True
+    turn = AlphaArkTurn(o, b, None, device, 1., [])
+    actor = NativeMaaActions(device, o.geo, 1280, 720)
+    drag = Mock()
+    monkeypatch.setattr(actor, "drag_active_strategy_to_board_cell", drag)
+    monkeypatch.setattr(actor, "_sleep", lambda ms: None)
+    monkeypatch.setattr(AlphaArkTurn, "_reposition", lambda self, seat: None)
+    board = b.observe(o, st, (), map_id="m10").state["board"][0]
+    runner.rows = [{"kind": "strategy_skill", "target_uid": board["uid"], "logit": 9.0},
+                   {"kind": "end", "logit": 1.0}]
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    turn.step(actor, st, frame, set(), set(), "m10", lambda _s: True)
+    assert turn._strategy_skill_spent_round is None and drag.call_count == 1
+    _sync_gain(state, 2, left=0, seat=3)
+    assert not turn._gain_confirmed(st, frame)
+    _sync_gain(state, 3, left=0)
+    turn.step(actor, st, frame, set(), set(), "m10", lambda _s: True)
+    assert turn._strategy_skill_spent_round == 6 and drag.call_count == 1
+    assert "本人剩余次数 1 → 0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+def test_gain_shifted_portrait_needs_same_face_lost_ring_and_active_rest(width):
+    from agent.strategy_skills import GainIcon
+    v = SimpleNamespace(geo=StrongholdGeometry(resolve_data_dir()), has_ready_button_fast=Mock(return_value=True))
+    y, x = np.ogrid[:540, :960]
+    radius = (x - 922)**2 + (y - 175)**2
+    def render(sat, value, rim=False, flipped=False):
+        hsv = np.zeros((540, 960, 3), np.uint8)
+        hsv[:, :, 0] = 87
+        hsv[:, :, 1] = sat
+        hsv[:, :, 2] = value + 20 * ((x > 922) ^ flipped)
+        if rim:
+            hsv[(radius >= 29**2) & (radius <= 31**2)] = (86, 245, 235)
+        return cv2.resize(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR), (width, width * 9 // 16))
+    lit = render(81, 162, rim=True)
+    dim = render(38, 131)
+    icon = GainIcon.ready(v, lit, 1.)
+    assert icon is not None and icon.cooled(v, dim, 1.)
+    for other in (lit, render(38, 131, rim=True), render(38, 131, flipped=True), np.zeros_like(dim)):
+        assert not icon.cooled(v, other, 1.)
+    v.has_ready_button_fast.return_value = False
+    assert not icon.cooled(v, dim, 1.)
