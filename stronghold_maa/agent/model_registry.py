@@ -55,10 +55,21 @@ COMMUNITY_DESCRIPTIONS = {
     SIRACUSA_V23_ID: "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），支持单人与联机。",
     VICTORIA_V1_ID: "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），支持单人与联机。原作者仅完成模拟器评测，实机运行请留意观察。",
 }
-COMMUNITY_NATIVE_PREFERRED = {
-    SIRACUSA_V23_ID: ("band_gain",),
-    VICTORIA_V1_ID: ("band_damaztic",),
+
+
+@dataclass(frozen=True)
+class FixedOpening:
+    """Only explicit joint specializations belong here. A preference is not a constraint."""
+
+    bond_id: str
+    strategy_id: str
+
+
+FIXED_OPENINGS = {
+    SIRACUSA_V23_ID: FixedOpening("siracusaShip", "band_gain"),
+    VICTORIA_V1_ID: FixedOpening("victoriaShip", "band_damaztic"),
 }
+COMMUNITY_NATIVE_PREFERRED = {key: (pair.strategy_id,) for key, pair in FIXED_OPENINGS.items()}
 
 
 @dataclass(frozen=True)

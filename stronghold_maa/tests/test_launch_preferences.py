@@ -14,6 +14,7 @@ def test_restore_inactive_choices_only(tmp_path):
                  packetEngine="node", perceptionMode="packet_fast",
                  device="adb-native", adbAddress="127.0.0.1:16384",
                  preferredManualStrategy="band_jesica", manualLockStrategy=False,
+                 targetBond="sargonShip", generalBond="siracusaShip",
                  coopCustomFallbacks={"unified_metav3": ["band_jesica", "band_ioleta"]})
     save_launch_choices(path, dict(prefs, paused=True, ready=True, password="private",
                                    pending_commands=[{"command": "sell"}],
@@ -39,7 +40,7 @@ def test_launch_choices_restrict_types_and_paths(tmp_path):
         save_launch_choices(path, {"mode": "exec", "adbAddress": "192.0.2.9:81",
                                    "lastSoloModelId": "models/../../foo.onnx",
                                    "packetLiveSource": "https://example.com", "hotkeys": "true",
-                                   "lastCoopModelId": "xx/unknown"})
+                                   "lastCoopModelId": "xx/unknown", "generalBond": "../invalid"})
     assert not path.exists()
     assert save_launch_choices(path, {"farmBadges": True, "autoNext": False,
                                       "ldAddress": "127.0.0.1:5555"}) == {

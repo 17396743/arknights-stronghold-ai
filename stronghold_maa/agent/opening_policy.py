@@ -6,8 +6,11 @@ from functools import lru_cache
 
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V2_ID, CARRY_V4_PREFERRED,
-    COMMUNITY_NATIVE_PREFERRED, METAV3_SPLIT_D2_ID, SIRACUSA_V23_ID,
-    UNIVERSAL_ALPHAARK_IDS, VICTORIA_V1_ID,
+    COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS, METAV3_SPLIT_D2_ID,
+    UNIVERSAL_ALPHAARK_IDS,
+)
+from .model_router import (
+    CORE_BOND_ID_TO_NAME, BriefingDecision, bond_display_name, choose_briefing_group, normalize_bond_key,
 )
 
 
@@ -34,7 +37,12 @@ def preferred(model: str) -> tuple[str, ...]:
     return COMMUNITY_NATIVE_PREFERRED.get(model) or CARRY_V4_PREFERRED.get(model, ("band_bonus",))
 
 
-SPECIALIZATION = {SIRACUSA_V23_ID: "叙拉古", VICTORIA_V1_ID: "维多利亚"}
+SPECIALIZATION = {k: CORE_BOND_ID_TO_NAME[v.bond_id] for k, v in FIXED_OPENINGS.items()}
+
+
+def excludes_specialist(model: str, banned: Iterable[str], avoid: Iterable[str] = ()) -> bool:
+    pair = FIXED_OPENINGS.get(model)
+    return bool(pair and any(normalize_bond_key(k) == pair.bond_id for k in (*banned, *avoid)))
 
 
 def blocked_openings(banned: Iterable[str], *, coop: bool) -> set[str]:
@@ -102,3 +110,33 @@ def replacement(model: str, available: Iterable[str], unavailable: set[str], ban
         if check(candidate):
             return candidate, sid
     return None
+
+
+def fallback_briefing(model: str, groups, *, highlighted_idx: int, coop: bool,
+                      enabled, priority, avoid) -> BriefingDecision | None:
+    """Keep a compatible fallback faction. Only the later verified pick commits a handoff."""
+    pair = FIXED_OPENINGS.get(model)
+    if not pair:
+        return None
+    preferred_models = parse_priority(priority)
+    positions = {key: i for i, key in enumerate(preferred_models)}
+    avoid_ids = {normalize_bond_key(k) for k in avoid}
+    ready = lru_cache(maxsize=None)(installed)
+    choices = []
+    for idx in (highlighted_idx, 1 - highlighted_idx):
+        dec = choose_briefing_group(groups, highlighted_idx=idx)
+        disabled = set(dec.disabled_bonds)
+        if pair.bond_id not in disabled | avoid_ids:
+            continue
+        unavailable = blocked_openings(disabled, coop=coop) | {pair.strategy_id}
+        candidate = replacement(model, enabled, unavailable, disabled, allowed=True,
+                                priority=preferred_models, avoid=avoid, check=ready, confirmed=True)
+        if not candidate:
+            continue
+        other, sid = candidate
+        other_pair = FIXED_OPENINGS.get(other)
+        target = other_pair.bond_id if other_pair else ""
+        rank = (positions.get(other, 0), enabled.index(sid), len(avoid_ids.intersection(dec.kept_bonds)))
+        reason = f"固定主盟约「{bond_display_name(pair.bond_id)}」不可用，选第 {idx + 1} 组，核实策略后换模"
+        choices.append((rank, BriefingDecision(idx, target, dec.kept_bonds, dec.disabled_bonds, "", "", reason)))
+    return min(choices, key=lambda entry: entry[0])[1] if choices else None

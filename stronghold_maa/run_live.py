@@ -667,11 +667,15 @@ def run_task(
     route_fallback_model: str = "",
     on_tasker_created: Any = None,
 ) -> int:
-    from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, normalize_bond_key
+    from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, resolve_opening
 
     global _CLEANUP_EXIT_REGISTERED
     eff_win32_input = normalize_win32_input(win32_input)
-    eff_target_bond = normalize_bond_key(target_bond)
+    eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
+    eff_target_bond, strategy_id = resolve_opening(
+        model_path if brain_mode == "onnx" else "", target_bond, strategy_id, farm_badges=farm_badges,
+        enabled=() if lock_strategy else eff_fallbacks,
+    )
     eff_fallback_model = str(route_fallback_model or "").strip() or "metav3_split_d2"
     eff_perception_mode = str(perception_mode or "ocr").strip().lower()
     if eff_perception_mode not in ("ocr", "packet_fast"):
@@ -704,7 +708,6 @@ def run_task(
     eff_play_mode = normalize_play_mode(play_mode)
     if brain_mode != "onnx" or model_path == AUTO_ROUTE_ID:
         eff_target_bond = ""
-    eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
     if (Path(__file__).parent / "alphaark.only").is_file() and (
             model_path != "alphaark" or brain_mode != "onnx" or focus_faction):
         raise ValueError("此便携版本仅支持 AlphaArk 模式")

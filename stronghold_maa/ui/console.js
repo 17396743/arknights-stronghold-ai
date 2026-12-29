@@ -176,13 +176,15 @@ function syncControls() {
   repeat.disabled = stopping || savingLoop || Boolean(pendingTask)
     || (running && (!connected || !metadataReady || mode !== "auto" || !matchLoop));
   const farm = byId("chkFarmBadges");
+  const model = running ? matchLoop?.model_path : currentOpeningModel();
+  const paired = Boolean(fixedOpenings[model]) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID;
   if (farm) {
     const locked = running ? Boolean(matchLoop?.lock_strategy) : !stopping && isStrategyLockActive();
-    if (locked) farm.checked = false;
-    farm.disabled = repeat.disabled || locked || mode !== "auto";
+    if (locked || paired) farm.checked = false;
+    farm.disabled = repeat.disabled || locked || paired || mode !== "auto";
     const farmHint = byId("badgeFarmHint");
     if (farmHint) {
-      farmHint.textContent = locked ? "请先取消手选锁定" :
+      farmHint.textContent = paired ? "专属搭配不轮换策略" : locked ? "请先取消手选锁定" :
         mode !== "auto" ? "自动托管时生效" :
         farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
         running && !farm.checked ? "已关闭" : "彩标跳过，金标继续";
@@ -192,9 +194,10 @@ function syncControls() {
   const coop = brainZone === "coop";
   repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
     savingLoop ? "正在更新…" : !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
-    coop ? "自动搜寻队友" : "优先沿用上局策略";
+    coop ? "自动搜寻队友" : paired ? "每局重新核对搭配" : "优先沿用上局策略";
   repeatHint.title = repeat.title = (coop
     ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。"
+    : paired ? "每局重新核对主盟约和指挥官，临时换模只影响当局。"
     : "自动选策优先沿用上局实选。手选和锁定策略优先。")
     + "关闭时同时关闭刷角标，打完本局停在战报页。";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
@@ -389,6 +392,8 @@ function launchSnapshot() {
   const engine = byId("selBrain");
   const device = byId("selDevice").value;
   const selected = byId("selModel").value;
+  const bond = byId("selTargetBond");
+  const generalBond = bond?.dataset.routeScope === "general" ? bond.value : (bond?.dataset.generalBond || "");
   return {
     mode: currentMode, brainZone,
     soloBrain: engine.value, directApi: externalProvider === "api",
@@ -399,7 +404,8 @@ function launchSnapshot() {
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
-    targetBond: selected === AUTO_ROUTE_ID ? "" : (byId("selTargetBond")?.value || ""),
+    generalBond,
+    targetBond: selected === AUTO_ROUTE_ID ? "" : fixedOpenings[selected] ? generalBond : (bond?.value || ""),
     routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
@@ -601,6 +607,7 @@ async function loadMeta() {
 
   availableModels = data.models || [];
   coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
+  fixedOpenings = data.fixed_openings || {};
   if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
   const solo20Summary = byId("solo20InstallSummary");
   if (solo20Summary) {
@@ -678,6 +685,15 @@ async function loadMeta() {
   if (!launchLoaded && data.launch_preferences) {
     for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
       const el = byId(id), value = data.launch_preferences[key];
+      if (id === "selTargetBond" && el && el.dataset.routeScope !== "general") {
+        const model = currentOpeningModel();
+        const fixed = fixedOpenings[model];
+        // Before separate preferences, only V23 saved its forced faction as targetBond.
+        const legacy = fixed && !(model === SIRACUSA_V23_ID && value === fixed.bond_id) ? value : "";
+        const remembered = data.launch_preferences.generalBond ?? legacy;
+        el.dataset.generalBond = coreBondCatalog.some(b => b.id === remembered) ? remembered : "";
+        if (fixed) continue;
+      }
       if (el && value && Array.from(el.options).some(opt => opt.value === value)) {
         el.value = value;
         syncCustomSelect(el);

@@ -469,6 +469,21 @@ def test_community_native_shared_in_coop_but_blocked_in_alphaark_only(tmp_path, 
             cmd = popen_mock.call_args.args[0]
             assert cmd[cmd.index("--model") + 1] == key
             assert cmd[cmd.index("--play-mode") + 1] == "coop"
+            if key != "alphaark_cond_v031":
+                bond, sid = {"siracusa_v23": ("siracusaShip", "band_gain"),
+                             "victoria_v1": ("victoriaShip", "band_damaztic")}[key]
+                assert cmd[cmd.index("--target-bond") + 1] == bond
+                assert cmd[cmd.index("--strategy") + 1] == sid
+                assert "--lock-strategy" not in cmd
+            else:
+                assert "--target-bond" not in cmd and "--strategy" not in cmd
+
+    for mode in ("coop", "solo"):
+        for conflict in ({"target_bond": "炎"}, {"strategy_id": "band_amiya"}, {"farm_badges": True},
+                         {"strategy_fallbacks": ["band_bonus"]}):
+            ok, msg = ctrl.start_task(dict(mode="auto", brain="onnx", play_mode=mode,
+                                           model_path="victoria_v1", **conflict))
+            assert not ok and ("固定" in msg or "角标" in msg), msg
 
     # alphaark.only 精简版隐藏全部社区原生模型、拒绝 start_task 启动并拦截安装与校验
     (app_root / "alphaark.only").touch()

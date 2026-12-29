@@ -52,7 +52,7 @@ from agent.model_registry import (
     ALPHAARK_BLOODWOLF_ID,
     ALPHAARK_DAMAZTIC_ID,
     CARRY_V4_PREFERRED,
-    COMMUNITY_NATIVE_PREFERRED,
+    COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
     NATIVE_IDS,
     reserved_onnx_name,
 )
@@ -10290,10 +10290,22 @@ class StrongholdAgentController:
             fallback_strategy=cfg.get("strategy_id") or "band_bonus", target_bond=cfg.get("target_bond"),
             siracusa_available=bool(cfg.get("siracusa_available")),
         )
+        avoid = (self.avoid_covenants if "avoid_covenants" in self._override_locked_fields
+                 else cfg.get("avoid_covenants") or ())
+        hi = 1 if reading.get("highlighted_idx") == 1 else 0
         dec = router.preview_briefing(
-            reading["groups"], highlighted_idx=reading.get("highlighted_idx") or 0,
-            avoid_bonds=cfg.get("avoid_covenants") or (), require_target_bond=model_path == SOLO20_MODEL_ID,
+            reading["groups"], highlighted_idx=hi,
+            avoid_bonds=avoid, require_target_bond=model_path == SOLO20_MODEL_ID,
         )
+        if dec.blocked and self._handoff_allowed(cfg):
+            from agent.opening_policy import fallback_briefing
+
+            source = router.fallback_model if router.is_auto_route else model_path
+            dec = fallback_briefing(
+                source, reading["groups"], highlighted_idx=hi, coop=self._resolve_play_mode(cfg) == PLAY_MODE_COOP,
+                enabled=build_coop_strategy_priority(source, user_fallbacks=cfg.get("strategy_fallbacks")),
+                priority=cfg.get("model_priority"), avoid=avoid,
+            ) or dec
         blocked = dec.block_message if dec.blocked else ""
         if (dec.routed_strategy and cfg.get("lock_strategy") and cfg.get("strategy_id")
                 and dec.routed_strategy != cfg["strategy_id"]):
@@ -10364,6 +10376,9 @@ class StrongholdAgentController:
 
     def _opening_strategy(self, cfg: dict[str, Any]) -> str:
         requested = str(cfg.get("strategy_id") or "").strip()
+        fixed = FIXED_OPENINGS.get(cfg.get("model_path"))
+        if fixed and not cfg.get("lock_strategy"):
+            return fixed.strategy_id
         if cfg.get("model_path") == SOLO20_MODEL_ID:
             from agent.solo20_adapter import SOLO20_SPECS
 
@@ -10411,7 +10426,8 @@ class StrongholdAgentController:
         router = self._model_router
         if router is not None:
             router.resolved_model, router.resolved_strategy = model, sid
-            router.resolved_bond = ""
+            fixed = FIXED_OPENINGS.get(model)
+            router.resolved_bond = fixed.bond_id if fixed else ""
             router.route_reason = reason
             router.briefing_resolved = True
         _safe_print(f"[偏好策略换模] {reason}")
@@ -10511,6 +10527,8 @@ class StrongholdAgentController:
             self._ban_hit_once = saved_ban_hit
             _safe_print("[新局兜底重置] 检测到新一局选策页，已自动清空上局残留状态（保留本局 Ban）")
 
+        avoid = (self.avoid_covenants if "avoid_covenants" in self._override_locked_fields
+                 else cfg.get("avoid_covenants") or ())
         coop_route = None
         router = self._model_router
         if is_coop and brain_mode == "onnx" and model_path == AUTO_ROUTE_ID and router and router.is_auto_route:
@@ -10518,7 +10536,9 @@ class StrongholdAgentController:
             confirmed = (getattr(packet, "banned_core_known", False) is True
                          and getattr(packet, "is_coop_mode", False) is True
                          and set(packet.banned_core) == self.match_banned_core)
-            coop_route = router.preview_coop_route(self.match_banned_core, confirmed=confirmed)
+            coop_route = router.preview_coop_route(self.match_banned_core, confirmed=confirmed, avoid_bonds=avoid)
+            if not coop_route[0]:
+                return {"picked": None, "confirmed": False, "reason": coop_route[2]}
             model_path = coop_route[0]
         else:
             model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
@@ -10547,18 +10567,22 @@ class StrongholdAgentController:
         if model_path in UNIVERSAL_ALPHAARK_IDS:
             native_opening = opening_policy.preferred(model_path)
         blocked = opening_policy.blocked_openings(self.match_banned_core, coop=is_coop)
-        avoid = (self.avoid_covenants if "avoid_covenants" in self._override_locked_fields
-                 else cfg.get("avoid_covenants") or ())
-        specialist_banned = opening_policy.SPECIALIZATION.get(model_path) in (self.match_banned_core | set(avoid))
+        fixed = FIXED_OPENINGS.get(model_path)
+        if fixed:
+            # A pinned launch argument is automatic. Only a manual lock vetoes a handoff.
+            if not lock_strategy:
+                cfg_strategy = fixed.strategy_id
+            if (opening_policy.excludes_specialist(model_path, self.match_banned_core, avoid)
+                    or (custom_fallbacks and not lock_strategy and fixed.strategy_id not in custom_fallbacks)):
+                blocked.add(fixed.strategy_id)
         configured_priority = opening_policy.parse_priority(cfg.get("model_priority"))
         packet_state = getattr(getattr(self._packet_bridge, "pf", None), "state", None)
-        bans_known = (getattr(packet_state, "banned_core_known", False) is True
-                      and set(getattr(packet_state, "banned_core", ())) == self.match_banned_core)
+        bans_known = ((getattr(packet_state, "banned_core_known", False) is True
+                       and set(getattr(packet_state, "banned_core", ())) == self.match_banned_core)
+                      or bool(router and router.briefing_resolved and self._ban_hit_once))
         can_switch = (brain_mode == "onnx" and self._handoff_allowed(cfg)
                       and not (lock_strategy or farm_badges) and model_path in UNIVERSAL_ALPHAARK_IDS)
-        if can_switch and specialist_banned and not cfg.get("strategy_id"):
-            blocked.update(opening_policy.preferred(model_path))
-        if can_switch and cfg.get("model_path") == AUTO_ROUTE_ID and not cfg.get("strategy_id"):
+        if not fixed and can_switch and cfg.get("model_path") == AUTO_ROUTE_ID and not cfg.get("strategy_id"):
             if cfg_strategy in blocked:
                 cfg_strategy = ""
         coop_priority: tuple[str, ...] = (
@@ -10573,7 +10597,7 @@ class StrongholdAgentController:
         )
         coop_priority = tuple(sid for sid in coop_priority if sid not in blocked)
 
-        restrict_coop = (is_coop and lock_strategy) or bool(custom_fallbacks)
+        restrict_coop = bool(fixed) or (is_coop and lock_strategy) or bool(custom_fallbacks)
         if (farm_badges and not lock_strategy
                 and custom_fallbacks == default_coop_fallbacks_for_model(model_path)):
             # The UI also sends the default ranking. Once those are complete,
@@ -10598,6 +10622,11 @@ class StrongholdAgentController:
                 raise ValueError(reason)
             self._pause_for_verification(reason, require_takeover=True)
 
+        if fixed and (farm_badges or (lock_strategy and cfg_strategy != fixed.strategy_id)):
+            missing_alphaark_strategy("固定搭配与本次刷角标或手选锁定冲突，已停止选策")
+        if fixed and fixed.strategy_id in blocked and not can_switch:
+            missing_alphaark_strategy("固定阵营或策略已禁用，当前不允许换模，请手动复核")
+
         def _verify_coop_detail(sid: str | None) -> None:
             """详情图文冲突时识别结果为 None，不能仅凭确认键亮起放行。"""
             if not restrict_coop:
@@ -10608,18 +10637,39 @@ class StrongholdAgentController:
                 self._pause_for_verification(f"联机详情「{sid}」未启用、不兼容或已被占用，未点击确认", require_takeover=True)
 
         def _replacement(ids) -> tuple[str, str] | None:
-            # Merely scrolling past a portrait never makes it unavailable.
+            # A missed portrait or a failed tap is not proof of a ban.
+            excluded = blocked | self._taken_strategies
+            if not can_switch or not set(native_opening).issubset(excluded):
+                return None
             return opening_policy.replacement(
-                model_path, ids, blocked | self._taken_strategies | self._unavailable_strategies,
+                model_path, ids, excluded | self._unavailable_strategies,
                 self.match_banned_core, allowed=can_switch, priority=configured_priority,
                 avoid=avoid, confirmed=bans_known,
             )
 
+        def _specialist_scan_target(eligible) -> str:
+            assert fixed is not None
+            if fixed.strategy_id not in blocked and fixed.strategy_id not in self._taken_strategies:
+                return fixed.strategy_id
+            # Seek the first compatible model's preferred portrait before accepting a lower rank.
+            compatible = _replacement(eligible)
+            return compatible[1] if compatible else ""
+
+        def _fixed_allows(sid: str | None) -> bool:
+            if not fixed:
+                return True
+            if (not sid or sid not in coop_priority or sid in self._taken_strategies
+                    or sid in self._unavailable_strategies):
+                return False
+            return sid == fixed.strategy_id or _replacement((sid,)) is not None
+
         def _commit_selected_strategy(sid: str, cname: str, active_brain: Any) -> Any:
             """Commit only the verified strategy. Cancellation and previews never change a live runner."""
+            new = _replacement((sid,))
+            if fixed and sid != fixed.strategy_id and not new:
+                missing_alphaark_strategy("固定策略不可用且未找到兼容的备选模型，请手动复核")
             self.match_strategy_id = sid
             self._match_strategy_committed = True
-            new = _replacement((sid,))
             if new and not dry_run:
                 reason = f"{model_path} 的偏好不可用，按实选「{cname}」切换到 {new[0]}"
                 try:
@@ -10702,7 +10752,7 @@ class StrongholdAgentController:
         # 上局实选仅作为自动选策的优先项，缺席或被占用时仍走正常备选。
         repeat_sid = ""
         previous = self._next_opening_strategy
-        if previous and previous[0] == play_mode and is_auto_strategy:
+        if previous and previous[0] == play_mode and is_auto_strategy and not fixed:
             if use_priority:
                 # 桌面端即使没有自定义顺位，也会传递完整默认列表。手排顺位和停用项优先。
                 use_defaults = not custom_fallbacks or custom_fallbacks == default_coop_fallbacks_for_model(model_path)
@@ -10749,6 +10799,16 @@ class StrongholdAgentController:
             picked = None
             score_v = 0.0
             pool = [c for c in pool if c.strategy_id not in blocked and not getattr(c, "taken", False)]
+            if fixed:
+                visible = {c.strategy_id: c for c in pool}
+                if fixed.strategy_id in visible and _fixed_allows(fixed.strategy_id):
+                    return visible[fixed.strategy_id], 0.0
+                new = _replacement(sid for sid in coop_priority if sid in visible)
+                if new:
+                    return visible[new[1]], 0.0
+                if fixed.strategy_id in blocked or fixed.strategy_id in self._taken_strategies:
+                    missing_alphaark_strategy("固定搭配已被禁用或占用，没有可用的兼容备选，请手动复核")
+                missing_alphaark_strategy("未核实固定策略，未改选其他策略，请检查是否已解锁或重新识别")
             if not pool and (is_alphaark or restrict_coop):
                 missing_alphaark_strategy("没有确认可用的开局策略，请手动复核")
             if badges:
@@ -10880,6 +10940,9 @@ class StrongholdAgentController:
 
         def _preselected_expected_sids() -> tuple[str, ...]:
             """返回允许在列表滚回时直接按右侧详情确认的唯一最高顺位目标策略集合。"""
+            if fixed:
+                sid = _specialist_scan_target(coop_priority)
+                return (sid,) if sid else ()
             if explicit_strategy:
                 return (explicit_strategy,)
             if is_alphaark_dm:
@@ -10931,7 +10994,8 @@ class StrongholdAgentController:
                 if is_coop:
                     self._taken_strategies.add(detail_sid)
                 return False, None
-            if detail_sid not in expected_sids or (restrict_coop and detail_sid not in coop_priority):
+            if (detail_sid not in expected_sids or (restrict_coop and detail_sid not in coop_priority)
+                    or not _fixed_allows(detail_sid)):
                 return False, None
             d_name, _d_init, _d_hp = self.vision.strategies_meta.get(detail_sid, (detail_sid, "", 25))
             _safe_print(
@@ -11029,7 +11093,10 @@ class StrongholdAgentController:
             from agent.vision import ShopChangeDetector
 
             # 计算快停目标集合：人工锁定 / 显式指定 / 联机最高顺位 / 专精盟约 T0 / 通才首屏 T0
-            if lock_strategy and explicit_strategy:
+            if fixed:
+                fast_targets = {_specialist_scan_target(coop_priority)}
+                min_fast_hits = 1
+            elif lock_strategy and explicit_strategy:
                 fast_targets = {explicit_strategy}
                 min_fast_hits = 1
             elif use_priority and coop_priority:
@@ -11293,7 +11360,8 @@ class StrongholdAgentController:
                             sid for sid in coop_priority
                             if sid not in self._unavailable_strategies and sid not in tried_in_call
                         ]
-                        top_need = rem_prio_now[0] if rem_prio_now else ""
+                        top_need = (_specialist_scan_target(rem_prio_now) if fixed
+                                    else rem_prio_now[0] if rem_prio_now else "")
                         if top_need and top_need not in avail_ids_now:
                             need_more_scan = True
                     elif not is_coop:
@@ -11614,6 +11682,9 @@ class StrongholdAgentController:
                         all_pool = [item[1] for item in all_by_id.values()]
                     continue
 
+                if fixed and (detail_sid != chosen_cand.strategy_id or not _fixed_allows(detail_sid)
+                              or not detail_confirm_pt or not confirm_lit):
+                    missing_alphaark_strategy("固定搭配与策略详情不符或确认键未亮，未点击确认")
                 _verify_coop_detail(detail_sid)
                 if detail_sid and detail_sid != chosen_cand.strategy_id:
                     d_name, d_init, d_hp = self.vision.strategies_meta.get(detail_sid, (detail_sid, "", 25))
@@ -11827,6 +11898,8 @@ class StrongholdAgentController:
                 )
                 if is_alphaark or restrict_coop or (lock_strategy and explicit_strategy):
                     detail_sid, point, lit = self.vision.read_strategy_detail_panel(context, after_img)
+                    if fixed and (detail_sid != eff_sid_ocr or not _fixed_allows(detail_sid) or not point or not lit):
+                        missing_alphaark_strategy("固定搭配与策略详情不符或确认键未亮，未点击确认")
                     if lock_strategy and explicit_strategy and (
                         not detail_sid
                         or detail_sid != explicit_strategy

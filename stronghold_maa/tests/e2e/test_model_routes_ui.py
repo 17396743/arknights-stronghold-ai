@@ -141,6 +141,7 @@ def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
     assert page.eval_js("selectedBrainConfig().model_path") == "solo20"
     page.eval_js("(() => { byId('selTargetBond').value = 'sargonShip'; onTargetBondChange(); })()")
     assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
+    assert page.eval_js("byId('selStrategy').value === 'band_sargon' && byId('selStrategy').disabled")
     assert page.eval_js("!supportsDecisionMode()")
     assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
     assert page.click("#btnZoneCoop")
@@ -151,6 +152,12 @@ def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
     assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
     assert page.click("#btnZoneSolo")
     assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
+    page.eval_js("""(() => {
+      const other = solo20Meta.bonds.find(b => b.installed && b.commanders.length > 1);
+      if (other) { byId('selTargetBond').value = other.bond_id; onTargetBondChange(); }
+    })()""")
+    assert page.eval_js("""byId('selTargetBond').value === 'sargonShip' ||
+      (!byId('selStrategy').disabled && byId('selStrategy').options.length > 2)""")
     assert not page.console_errors
 
 
@@ -201,4 +208,100 @@ def test_migrate_split_preferences_keeps_one_existing_selection(
     assert page.eval_js("selectedBrainConfig().model_path") == expected
     assert page.click("#btnZoneSolo" if active == "coop" else "#btnZoneCoop")
     assert page.eval_js("selectedBrainConfig().model_path") == expected
+    assert not page.console_errors
+
+
+def _opening_root(make_isolated_root, *specialists):
+    root = make_isolated_root(models_mode="junction")
+    for key in (*specialists, "metav3_split_d2"):
+        if not (root / "models" / key / "manifest.json").exists():
+            pytest.skip(f"Optional {key} package not installed")
+    return root
+
+
+def test_fixed_pair_and_manual_choice_are_independent(make_isolated_root, live_server_factory, qt_browser):
+    root = _opening_root(make_isolated_root, "siracusa_v23", "victoria_v1")
+    page = qt_browser
+    assert page.open(live_server_factory(root)["base_url"] + "/")
+    page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    page.eval_js("selectMode('auto')")
+    assert page.set_value("#chkAutoNext", True)
+    page.eval_js("""(() => {
+      setBrainZone('solo', 'metav3_split_d2');
+      byId('selTargetBond').value = 'yanShip'; onTargetBondChange();
+      byId('selStrategy').value = 'band_amiya'; onStrategyChange();
+      byId('chkLockStrategy').checked = true; onLockStrategyChange();
+    })()""")
+    assert page.eval_js("isStrategyLockActive()")
+    for key, bond, sid, label in (("victoria_v1", "victoriaShip", "band_damaztic", "变形者集群"),
+                                  ("siracusa_v23", "siracusaShip", "band_gain", "铃兰")):
+        for mode in ("solo", "coop"):
+            page.eval_js(f"setBrainZone('{mode}', '{key}')")
+            cfg = page.eval_js("selectedBrainConfig()")
+            assert (cfg["target_bond"], cfg["strategy_fallbacks"][0]) == (bond, sid)
+            assert len(cfg["strategy_fallbacks"]) == 61
+            assert page.eval_js("byId('selStrategy').value") == sid
+            assert label in page.eval_js("byId('selStrategy').selectedOptions[0].textContent")
+            card = page.eval_js(f"""document.querySelector('#coopModelGrid [data-model-id="{key}"] .coop-strats').textContent""")
+            assert "固定搭配" in card and label in card
+            assert page.eval_js("byId('selTargetBond').disabled && byId('selStrategy').disabled")
+            if mode == "solo":
+                assert page.eval_js("byId('repeatHint').textContent") == "每局重新核对搭配"
+            assert page.eval_js("""['selTargetBond', 'selStrategy'].every(id =>
+                getComputedStyle(byId(id)._cselect.trigger.querySelector('.cselect-arrow')).display === 'none')""")
+            assert page.eval_js("byId('chkFarmBadges').disabled && byId('lockStrategyWrap').hidden")
+            assert page.eval_js("!isStrategyLockActive() && !byId('chkModelHandoff').disabled")
+            assert page.eval_js("launchSnapshot().preferredManualStrategy") == "band_amiya"
+            assert page.eval_js("launchSnapshot().manualLockStrategy")
+    page.eval_js("setBrainZone('coop', 'metav3_split_d2')")
+    assert page.eval_js("!byId('selTargetBond').disabled && !byId('selStrategy').disabled")
+    assert page.eval_js("byId('selTargetBond').value") == "yanShip"
+    assert page.eval_js("byId('selStrategy').value") == "band_amiya"
+    assert page.eval_js("isStrategyLockActive() && !byId('lockStrategyWrap').hidden")
+    assert not page.console_errors
+
+
+@pytest.mark.parametrize("model,bond", [("siracusa_v23", "siracusaShip"), ("victoria_v1", "victoriaShip")])
+def test_manual_bond_survives_restart_on_same_faction_specialist(
+    make_isolated_root, live_server_factory, qt_browser, model, bond,
+):
+    from agent.launch_preferences import load_launch_choices
+
+    root = _opening_root(make_isolated_root, model)
+    page = qt_browser
+    url = live_server_factory(root)["base_url"] + "/"
+    ready = "typeof metadataReady !== 'undefined' && metadataReady && launchLoaded"
+    assert page.open(url)
+    page.wait_for(ready)
+    page.eval_js("setBrainZone('solo','metav3_split_d2')")
+    assert page.set_value("#selTargetBond", bond)
+    page.eval_js(f"setBrainZone('coop','{model}')")
+    page.eval_js("void saveLaunchChoices()")
+    page.wait_for("!launchSaving && !launchPending && !launchWarned")
+    saved = load_launch_choices(root / "presets" / "workbench_preferences.json")
+    assert saved["lastModelId"] == model
+    assert page.open(url + "?reopened=1")
+    page.wait_for(ready)
+    assert page.eval_js("byId('selTargetBond').disabled && byId('selTargetBond').value") == bond
+    page.eval_js("setBrainZone('coop','metav3_split_d2')")
+    assert page.eval_js("byId('selTargetBond').value") == bond
+    assert not page.console_errors
+
+
+@pytest.mark.parametrize("model,bond,manual", [
+    ("siracusa_v23", "siracusaShip", ""),  # Older V23 always saved its forced bond.
+    ("victoria_v1", "victoriaShip", "victoriaShip"),  # Previously a manual pick.
+])
+def test_migrate_legacy_faction_choices(make_isolated_root, live_server_factory, qt_browser, model, bond, manual):
+    from agent.launch_preferences import save_launch_choices
+
+    root = _opening_root(make_isolated_root, model)
+    save_launch_choices(root / "presets" / "workbench_preferences.json",
+                        {"soloBrain": "onnx", "lastModelId": model, "targetBond": bond})
+    page = qt_browser
+    assert page.open(live_server_factory(root)["base_url"] + "/")
+    page.wait_for("typeof metadataReady !== 'undefined' && metadataReady && launchLoaded")
+    assert page.eval_js("byId('selTargetBond').disabled && byId('selTargetBond').value") == bond
+    page.eval_js("setBrainZone('solo','metav3_split_d2')")
+    assert page.eval_js("byId('selTargetBond').value") == manual
     assert not page.console_errors
