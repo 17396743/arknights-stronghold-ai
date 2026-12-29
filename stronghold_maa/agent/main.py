@@ -2105,6 +2105,7 @@ class StrongholdAgentController:
         self._map_vote_counts: dict[str, int] = {}
         # Before the first known boundary we may resume a snapshot from a previous process.
         self._match_snapshot_id: str | None = None
+        self._startup_map_consumed = False
         self.enemy_effects: list[str] = []
         self.enemy_buff_summary: dict[str, Any] = {}
         self._initial_snapshot_map: tuple[str, int | str] | None = self._read_locked_snapshot_map()
@@ -10404,7 +10405,7 @@ class StrongholdAgentController:
         if getattr(job, "succeeded", True) is False:
             return {"ok": False, "reason": "confirmation_failed"}
         if self._last_turn_round or self._match_strategy_committed:
-            self.reset_match_state()
+            self.reset_match_state(next_match=True)
         self._model_router = router
         router.commit_briefing(dec)
         self.match_banned_core = {CORE_BOND_ID_TO_NAME[b] for b in dec.disabled_bonds}
@@ -10568,7 +10569,7 @@ class StrongholdAgentController:
             saved_banned_core = set(self.match_banned_core)
             saved_banned_add = set(self.match_banned_add)
             saved_ban_hit = bool(self._ban_hit_once)
-            self.reset_match_state()
+            self.reset_match_state(next_match=True)
             self.match_banned_core = saved_banned_core
             self.match_banned_add = saved_banned_add
             self._ban_hit_once = saved_ban_hit
@@ -12032,8 +12033,10 @@ class StrongholdAgentController:
             "attempt": attempt,
         }
 
-    def reset_match_state(self) -> None:
-        """一局结算后清空控制器跨回合缓存，并重置所有已初始化的大脑影子环境，准备自动连开下一局。"""
+    def reset_match_state(self, *, next_match: bool = False) -> None:
+        """清除局内缓存。只有实际进入下一局才消耗本次启动指定的地图。"""
+        if next_match:
+            self._startup_map_consumed = True
         self._emotes = EmoteTracker()
         self.match_banned_core = set()
         self.match_banned_add = set()
@@ -12206,7 +12209,7 @@ class StrongholdAgentController:
             + ("，保留报告并结束任务" if hold_report else "，返回主页准备下一局")
         )
         # 连打只传递已打过的上一局策略。棋盘、禁选、旧纠错锁与本局实选均由重置清空。
-        self.reset_match_state()
+        self.reset_match_state(next_match=True)
         if played and not hold_report and sid and sid in VALID_STRATEGY_IDS:
             self._next_opening_strategy = (play_mode, sid)
         self._match_settled = True
@@ -12468,7 +12471,7 @@ class StrongholdAgentController:
             self._coop_search_retry_after[label] = time.monotonic() + 15.0
         if step in ("enter_solo", "search_coop") and not dry_run and self._last_turn_round > 0 and not self._match_settled:
             # 结算动画被跳过时也可能直接回到首页，避免旧地图、禁选和阵容带进下一局。
-            self.reset_match_state()
+            self.reset_match_state(next_match=True)
 
         if self._flow_repeat >= 6 and self._flow_repeat % 6 == 0:
             dump_p = self._dump_debug_image(image, f"flow_stuck_{step}")
@@ -15931,7 +15934,7 @@ class StrongholdAgentController:
         self.load_pending_memory_override()
         self._reset_match_flow_guards()
         locked_init = set(getattr(brain, "_override_locked_fields", ()) or ()) | set(self._override_locked_fields)
-        startup_map = cfg.get("map_id") if self._match_snapshot_id is None else None
+        startup_map = None if self._matches_finished or self._startup_map_consumed else cfg.get("map_id")
         cfg_map = self._manual_map_id or startup_map or self.match_map_id
         if "avoid_covenants" not in locked_init:
             brain.set_avoid_covenants(cfg_avoid)

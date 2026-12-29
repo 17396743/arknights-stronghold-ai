@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from agent.actions import NativeMaaActions
+from agent.geometry import PixelPoint
 from agent.vision import OcrBox
 from test_packet_match_flow import SETTLEMENT_BOX, _FakeController, _FakePacketBridge, _make_controller
 
@@ -107,10 +108,14 @@ def test_modal_takes_precedence_over_readable_shop_and_packet(game, packet, noti
     assert core.check_rest_phase(object(), device.image)[0]
 
 
-@pytest.mark.parametrize("reset", [True, False])
-def test_initial_map_does_not_override_next_match_after_missed_settlement(game, reset):
+@pytest.mark.parametrize("phase", ["startup", "initial_reset", "skipped", "skipped_and_reset"])
+def test_initial_map_does_not_override_next_match_after_missed_settlement(game, phase):
     core, device = game
-    if reset:
+    if phase.startswith("skipped"):
+        core.vision.solo_opening_point = Mock(return_value=PixelPoint(1000, 647))
+        assert core.execute_match_flow(None, device, dict(step="enter_solo", auto_next=True))["clicked"]
+        assert not core._last_turn_round
+    if phase.endswith("reset"):
         core.reset_match_state()
     assert core._matches_finished == 0
     core.match_map_id = "m05"
@@ -121,7 +126,7 @@ def test_initial_map_does_not_override_next_match_after_missed_settlement(game, 
     with pytest.raises(StopIteration):
         core._run_rest_turn(None, device, dict(map_id="m02", play_mode="solo", brain="onnx",
                                                model_path="models/best.onnx"))
-    brain.set_map.assert_called_once_with("m05" if reset else "m02")
+    brain.set_map.assert_called_once_with("m05" if phase.startswith("skipped") else "m02")
 
 
 @pytest.mark.parametrize("search,allowed", [
