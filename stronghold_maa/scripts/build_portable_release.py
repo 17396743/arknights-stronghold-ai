@@ -1694,8 +1694,8 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
     src = repo / "stronghold_maa"
     for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", *ADAPTERS.values()):
         _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
-    for name in ("build_stronghold_engine.py", "build_community_runners.py", "verify_stronghold_engine.py"):
-        _copy_file(src / "scripts" / name, maa / "scripts" / name)
+    for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py"):
+        _copy_file(src / "scripts" / name, maa / "engine_build" / name)
     inputs = inputs or src / "alphaark" / "sources"
     if not inputs.is_dir():
         print("[本地开发构建] 缺少 --engine-sources，分发前需附齐三个上游源码包。", flush=True)
@@ -1727,9 +1727,9 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
         "在 Windows x64 上准备 Rust 的 x86_64-pc-windows-gnu 工具链和 MinGW GCC。"
         "从 stronghold_maa 目录执行下列命令，按实际位置修改变量，使用独立的工作目录。\n\n"
         "```powershell\n"
-        "python scripts/build_stronghold_engine.py --inputs alphaark/sources --work $work --toolchain $rust --gcc $gcc --dist $dist\n"
+        "python engine_build/build_stronghold_engine.py --inputs alphaark/sources --work $work --toolchain $rust --gcc $gcc --dist $dist\n"
         "```\n\n"
-        "构建脚本验证输入摘要并离线编译。使用本地构建时请先运行随附的 verify_stronghold_engine.py，"
+        "构建脚本验证输入摘要并离线编译。使用本地构建时请先运行随附的 engine_build/verify_stronghold_engine.py，"
         "核对结果及 agent/engine_profiles.py 中的受信任引擎摘要。\n", encoding="utf8",
     )
 

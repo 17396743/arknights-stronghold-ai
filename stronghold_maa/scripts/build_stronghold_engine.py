@@ -202,12 +202,22 @@ impl Remote {
     return text
 
 
-def validate_offline_binary(exe: Path) -> None:
+def validate_offline_binary(exe: Path, local_paths: tuple[Path, ...] = ()) -> None:
     raw = exe.read_bytes().lower()
     for key in (b"ws2_32.dll", b"wsock32.dll", b"winhttp.dll", b"wininet.dll",
-                b"nvcuda.dll", b"cublas64_", b"cudart64_"):
+                b"nvcuda.dll", b"nvrtc64_", b"cublas64_", b"cudart64_"):
         if key in raw:
             raise ValueError(f"实机引擎仍引用网络或显卡依赖 {key.decode()}")
+
+    # Rebuilds from the distribution must work offline, without the older
+    # community runner builder and its separate download/patch workflow.
+    forbidden = {"runner-build", "sh-model-library-", "community-bridge", "nvcuda.dll", "nvrtc64_"}
+    for path in (Path.home(), *local_paths):
+        forbidden.update((str(path.resolve()), path.resolve().as_posix()))
+    for token in forbidden:
+        for codec in ("utf-8", "utf-16-le"):
+            if token.encode(codec).lower() in raw:
+                raise ValueError(f"{exe.name} 含本机构建路径或禁用依赖 ({codec})")
 
 
 def prepare(work: Path, archives: dict[str, Path]) -> None:
@@ -311,9 +321,10 @@ def main() -> None:
     exe = compile_engine(work, args.toolchain.resolve(), args.gcc.resolve(), check_only=args.check)
     if args.check:
         return
-    from build_community_runners import verify_binary_sanitized
-    verify_binary_sanitized(exe, work, (args.toolchain, args.gcc.parent))
-    validate_offline_binary(exe)
+    validate_offline_binary(exe, (work, args.toolchain, args.gcc.parent))
+    if Path(__file__).with_name("build_community_runners.py").is_file():
+        from build_community_runners import verify_binary_sanitized
+        verify_binary_sanitized(exe, work, (args.toolchain, args.gcc.parent))
     dist = args.dist or work / "dist"
     dist.mkdir(exist_ok=True, parents=True)
     shutil.copyfile(exe, dist / OUT)

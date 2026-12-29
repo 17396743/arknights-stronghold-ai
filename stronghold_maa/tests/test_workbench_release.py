@@ -107,3 +107,15 @@ def test_qt_pruning_keeps_desktop_overlay_webengine_and_chinese():
     for rel in ("qml", "Qt6SerialPort.dll", "translations/qtwebengine_locales/nl.pak",
                 "plugins/sqldrivers", "resources/qtwebengine_devtools_resources.debug.pak"):
         assert release._skip_desktop_asset(root / rel, root), rel
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le"])
+def test_standalone_engine_rebuild_rejects_embedded_local_path(tmp_path, encoding):
+    from scripts.build_stronghold_engine import validate_offline_binary
+
+    exe = tmp_path / "fixture.exe"
+    exe.write_bytes(b"offline engine")
+    validate_offline_binary(exe, (tmp_path,))
+    exe.write_bytes(str(tmp_path).encode(encoding))
+    with pytest.raises(ValueError, match="本机构建路径"):
+        validate_offline_binary(exe, (tmp_path,))
