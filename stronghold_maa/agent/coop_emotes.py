@@ -17,6 +17,39 @@ def emote_settings(value: Any = None, *, strict: bool = False) -> dict[str, int]
     return dict.fromkeys(EVENTS, 0)
 
 
+def _same_digits(gold, left, white, right) -> bool:
+    """Match separate glyphs. A shared tens digit must not hide a different final stroke."""
+    import cv2
+    import numpy as np
+
+    def digits(image, columns):
+        spans = np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1)
+        return [image[:, run[0]:run[-1]+1] for run in spans]
+
+    def scale(glyph):
+        # Keep horizontal subpixel alignment for thin digits in scaled captures.
+        return cv2.resize(glyph / glyph.max(), None, fx=4, fy=1, interpolation=cv2.INTER_LINEAR)
+
+    current, total = digits(gold, left), digits(white, right)
+    if len(current) != len(total):
+        return False
+    for a, b in zip(current, total):
+        if min(a.shape[1], b.shape[1]) < 2 or abs(a.shape[1] - b.shape[1]) > 1:
+            return False
+        glyph = scale(a)
+        target = scale(np.pad(b, ((0, 0), (2, 2))))
+        scores = cv2.matchTemplate(target, glyph, cv2.TM_CCORR_NORMED)
+        if scores.max() < .962:
+            return False
+        # One missing stroke (e.g. 6/8) can still give high correlation. Reject
+        # a sustained local difference over roughly two source pixels per axis.
+        x = int(scores.argmax())
+        residual = np.abs(target[:, x:x+glyph.shape[1]] - glyph)
+        if cv2.boxFilter(residual, -1, (8, 2), borderType=cv2.BORDER_CONSTANT).max() > .5:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class BattlePanel:
     """Only the small HUD regions are normalized to the 960 × 540 preview."""
@@ -117,15 +150,9 @@ class BattlePanel:
         if (len(left) < 4 or len(right) < 4 or left[-1] >= x or right[0] < x+w
                 or (gold > 50).sum() < 15 or (white > 67).sum() < 15):
             return None
-        # Subpixel alignment matters even at 1280 × 720, especially for thin 1s.
+        if _same_digits(gold, left, white, right):
+            return "complete"
         a = gold[:, left[0]:left[-1]+1]
-        width = right[-1] - right[0] + 1
-        if abs(a.shape[1] - width) <= 1:
-            target = white[:, right[0]-2:right[-1]+3]
-            scale = lambda m: cv2.resize(m, None, fx=4, fy=1, interpolation=cv2.INTER_LINEAR)
-            score = cv2.matchTemplate(scale(target), scale(a), cv2.TM_CCORR_NORMED)
-            if score.max() >= .962:
-                return "complete"
         if 8 <= a.shape[1] <= 11:
             # Only 0/N can trigger the greeting, never a late takeover of R1.
             digit = cv2.resize(a, (10, 12)) > 49

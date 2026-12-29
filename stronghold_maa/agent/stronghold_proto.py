@@ -2950,6 +2950,7 @@ def parse_shop(payload: bytes, offset: int = 19) -> list[Offer] | None:
 def parse_diy_map(payload: bytes) -> dict[str, str]:
     """从 s2c:300 提取自选编队槽位 `tier:slot -> charId` 映射。"""
     out: dict[str, str] = {}
+    conflicts: set[str] = set()
     text = payload.decode("latin-1")
     for m in _RE_DIY_KEY.finditer(text):
         after = m.end()
@@ -2962,12 +2963,30 @@ def parse_diy_map(payload: bytes) -> dict[str, str]:
         if not _RE_CHAR_ID.match(char_id):
             continue
         key = f"{m.group(1)}:{m.group(2)}"
+        if key in conflicts:
+            continue
         prev = out.get(key)
         if prev is not None and prev != char_id:
             out.pop(key, None)
+            conflicts.add(key)
         else:
             out[key] = char_id
     return out
+
+
+def _loadout_diy_slots(group: ChessPlayerLoadouts) -> dict[str, str] | None:
+    """None means no DIY rows. Conflicting or invalid rows prohibit a loose-map fallback."""
+    slots: dict[str, str] = {}
+    for entry in group.entries:
+        if "_diy" not in entry.chess_id:
+            continue
+        m = re.fullmatch(r"chess_char_([56])_diy([1-9]\d*)_[ab]", entry.chess_id)
+        if not m or entry.char_type != 3 or not _RE_CHAR_ID.fullmatch(entry.char_id):
+            return {}
+        key = f"{m[1]}:{m[2]}"
+        if slots.setdefault(key, entry.char_id) != entry.char_id:
+            return {}
+    return slots or None
 
 
 def _read_bond_ban_map_at(buf: bytes, off: int) -> tuple[list[str], dict[str, list[int]], int] | None:
@@ -3821,6 +3840,7 @@ class StrongholdBinaryDecoder:
         self._roster_buy: tuple[str, int, int] | None = None
         self._hydrated_flow_key: str = ""
         self._diy_map_cache: dict[str, str] = {}
+        self._diy_by_seat: dict[int, dict[str, str]] = {}
         # Only the local seat may change the model vocabulary. Keep the chess key
         # even if more than one slot shares a backup operator's display name.
         self._stand_in_ids: dict[str, str] = {}
@@ -3944,6 +3964,8 @@ class StrongholdBinaryDecoder:
         self.enemy_buff_summary = {}
         self._clear_decision_state()
         self._diy_map_cache.clear()
+        self._diy_by_seat.clear()
+        self.catalog.set_diy_map({})
         self._stand_in_ids.clear()
         self.stand_in_map.clear()
         self.stand_in_variants.clear()
@@ -4127,6 +4149,7 @@ class StrongholdBinaryDecoder:
             "banned_core": list(self._banned_core_cache),
             "banned_add": list(self._banned_add_cache),
             "diy_map": dict(self._diy_map_cache),
+            "diy_seat": self.my_seat if self._diy_by_seat.get(self.my_seat) else None,
             "stand_in_map": dict(self.stand_in_map),
             "stand_in_ids": dict(self._stand_in_ids),
             "entity_names": {str(k): v for k, v in self._entity_names.items()},
@@ -4164,11 +4187,11 @@ class StrongholdBinaryDecoder:
         exported = self._export_flow_context()
         prev_entry = doc["flows"].get(flow_key)
         if isinstance(prev_entry, dict):
-            # 中途重启时未见过开局 s2c:300，绝不能用空字段覆写同局缓存中已保存的地图/策略/禁池/DIY 配置
+            # 保留地图/策略/禁池。自选配置绑定本局本人，不能沿用相同连接的旧值。
             for keep_k in ("map_id", "strategy_id", "mode_id", "boss_id", "hidden_boss_id"):
                 if not exported.get(keep_k) and prev_entry.get(keep_k):
                     exported[keep_k] = prev_entry[keep_k]
-            for keep_col in ("banned_core", "banned_add", "diy_map"):
+            for keep_col in ("banned_core", "banned_add"):
                 if not exported.get(keep_col) and prev_entry.get(keep_col):
                     exported[keep_col] = prev_entry[keep_col]
         doc["flows"][flow_key] = exported
@@ -4227,7 +4250,9 @@ class StrongholdBinaryDecoder:
         self._banned_core_cache = [str(x) for x in (entry.get("banned_core") or ()) if str(x)]
         self._banned_add_cache = [str(x) for x in (entry.get("banned_add") or ()) if str(x)]
         diy_raw = entry.get("diy_map")
-        if isinstance(diy_raw, dict) and diy_raw:
+        # Recovered labels help the UI but are never promoted to fresh 300 evidence.
+        if (isinstance(diy_raw, dict) and diy_raw and self.my_seat is not None
+                and entry.get("diy_seat") == self.my_seat):
             self._diy_map_cache = {str(k): str(v) for k, v in diy_raw.items()}
             self.catalog.set_diy_map(self._diy_map_cache)
         # These slots were collected only from type-1 rows on our own seat.
@@ -4565,6 +4590,16 @@ class StrongholdBinaryDecoder:
                 payload.update(self._stand_in_payload())
                 if self.my_seat is not None:
                     payload.setdefault("my_seat", self.my_seat)
+            if (payload.get("source_msg") in (300, 302) and self.my_seat is not None
+                    and (self._seat_confirmed or self.mode_id.startswith("mode_single"))
+                    and self.phase != "spectator" and not payload.get("is_spectating")
+                    and self.view_seat in (None, self.my_seat)
+                    and payload.get("seat", self.my_seat) == self.my_seat
+                    and payload.get("my_seat", self.my_seat) == self.my_seat):
+                slots = self._diy_by_seat.get(self.my_seat)
+                if slots:
+                    payload["my_seat"] = self.my_seat
+                    payload["local_diy_slots"] = dict(slots)
         self.events_emitted += len(out)
         return out
 
@@ -4626,6 +4661,10 @@ class StrongholdBinaryDecoder:
             if (eff_seat is not None and base_key)
             else None
         )
+        # A direct per-key lookup would otherwise bypass the validated DIY map
+        # (e.g. the last of several contradictory rows would win).
+        if "_diy" in base_key and not self._diy_by_seat.get(eff_seat):
+            loadout = None
         name = self.catalog.chess_name(
             chess,
             loadout_char_id=loadout.char_id if loadout else None,
@@ -4656,12 +4695,13 @@ class StrongholdBinaryDecoder:
         entries = self.player_loadouts.get(self.my_seat)
         if entries:
             self._set_stand_ins({self.catalog.upgrade_of.get(e.chess_id, e.chess_id): e.char_id
-                                 for e in entries if e.char_type == 1})
-            for e in entries:
-                if e.char_type == 3 and e.char_id:
-                    m = _RE_DIY_ANY.search(e.chess_id)
-                    if m:
-                        self.catalog.update_diy_slot(m.group(1), m.group(2), e.char_id)
+                                 for e in entries if e.char_type == 1 and "_diy" not in e.chess_id})
+        if self._diy_by_seat and (self._seat_confirmed or self.mode_id.startswith("mode_single")):
+            self._diy_map_cache = dict(self._diy_by_seat.get(self.my_seat, {}))
+            self.catalog.set_diy_map(self._diy_map_cache)
+        elif self.player_profiles and self.my_seat not in self.player_profiles:
+            # The sole roster used to label a legacy packet belonged to a teammate.
+            self.catalog.set_diy_map({})
         prof = self.player_profiles.get(self.my_seat)
         if prof and prof.initial_band_id and not self.strategy_id:
             self.strategy_id = self._norm_strategy(prof.initial_band_id)
@@ -5119,7 +5159,9 @@ class StrongholdBinaryDecoder:
         parsed = parse_room_ban_pool(data)
         if parsed is None:
             return
-        if self.phase == "spectator" and parsed.sets:
+        # Mirror PacketMatchState's prematch boundary. Missing the next 300 and R1
+        # must not cause a later 302 to publish the previous match's roster again.
+        if parsed.sets and (self.phase == "spectator" or (self.round_num or 0) >= 2):
             self._reset_match_state()
         self.room_state = parsed.state
         self.mode_id = parsed.mode_id
@@ -5197,8 +5239,6 @@ class StrongholdBinaryDecoder:
             self.map_id = self._norm_map(header.map_id)
             self.boss_id = header.boss_id
             self.hidden_boss_id = header.hidden_boss_id
-        self.catalog.set_diy_map(diy_map)
-        self._diy_map_cache = dict(diy_map)
         unk_bands: list[str] = []
         for p in players:
             self.player_profiles[p.seat] = p
@@ -5207,6 +5247,18 @@ class StrongholdBinaryDecoder:
         for group in loadouts:
             self.player_loadouts[group.seat] = group.entries
             self.player_loadout_by_key[group.seat] = {e.chess_id: e for e in group.entries}
+            profile = self.player_profiles.get(group.seat)
+            if not profile or profile.uid != group.uid:
+                continue
+            slots = _loadout_diy_slots(group)
+            if slots is None and len(players) == len(loadouts) == 1:
+                # Legacy single-roster packets can have a detached DIY table. In
+                # co-op it can label the roster, but has no verifiable owner.
+                self.catalog.set_diy_map(diy_map)
+                if self.mode_id.startswith("mode_single"):
+                    slots = diy_map
+            if slots:
+                self._diy_by_seat[group.seat] = slots
         if (len(players) == 1 and not same_match and len(loadouts) <= 1
                 and (not loadouts or loadouts[0].seat == players[0].seat)):
             self.my_seat = players[0].seat

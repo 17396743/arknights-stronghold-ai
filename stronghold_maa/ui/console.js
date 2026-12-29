@@ -130,11 +130,19 @@ async function onFarmBadgesChange() {
 function syncControls() {
   const running = lastTaskStatus === "running";
   const stopping = lastTaskStatus === "stopping";
+  renderTaskModel();
+  window.ReadyReview?.refreshScope();
+  const modelIssue = launchModelIssue();
+  const modelWarning = byId("modelSelectionIssue");
+  if (modelWarning && modelWarning.textContent !== modelIssue) {
+    modelWarning.textContent = modelIssue;
+    modelWarning.hidden = !modelIssue;
+  }
   const unavailable = document.body.classList.contains("alphaark-only") && !alphaArkMeta.available;
   const startBtn = byId("btnStart");
   const stopBtn = byId("btnStop");
   const topStop = byId("topStop");
-  const channelIssue = typeof packetStartIssue === "function" ? packetStartIssue() : "";
+  const channelIssue = startIssue();
   if (startBtn) {
     startBtn.disabled = !connected || !metadataReady || running || stopping || Boolean(pendingTask)
       || unavailable || Boolean(channelIssue);
@@ -151,25 +159,33 @@ function syncControls() {
     startLabel.textContent = pendingTask === "start" ? "正在启动" : (running ? "任务运行中" : modes[currentMode][0]);
   }
   const modeHint = byId("modeHint");
+  const forceContinue = byId("chkForceContinue")?.checked;
+  const [manualLabel, color] = manualBadgeState(lastTaskStatus, lastTaskMode, {
+    paused: manualPaused,
+    pause_confirmed: manualPauseConfirmed,
+    control_unavailable: manualControlUnavailable,
+    pause_before_ready: byId("chkPauseBeforeReady")?.checked,
+    force_continue: forceContinue,
+  });
+  const badge = byId("manualBadge");
+  if (badge) {
+    badge.textContent = manualLabel;
+    badge.style.color = color;
+  }
   if (modeHint) {
-    const forceContinue = byId("chkForceContinue")?.checked;
     const autoModel = isOnnxPureModelMode() || document.body.classList.contains("use-alphaark");
-    const idleHint = currentMode === "auto" && autoModel
-      ? (forceContinue ? "遇障自动复核，跳过存疑操作，不自动暂停" : "按模型指令操作，无法确认时暂停")
-      : modes[currentMode][1];
+    const idleHint = currentMode === "auto" && byId("chkPauseBeforeReady").checked
+      ? "每回合摆完暂停，等你确认就绪"
+      : currentMode === "auto" && autoModel
+        ? (forceContinue ? "遇障自动复核，跳过存疑操作，不自动暂停" : "按模型指令操作，无法确认时暂停")
+        : modes[currentMode][1];
     modeHint.textContent = !connected
       ? "等待本地服务连接"
       : !metadataReady
         ? "正在读取配置"
         : unavailable
           ? "引擎不可用，请检查压缩包是否完整解压"
-          : running
-            ? manualBadgeState(lastTaskStatus, lastTaskMode, {
-                paused: manualPaused,
-                pause_before_ready: byId("chkPauseBeforeReady")?.checked,
-                force_continue: forceContinue,
-              })[0]
-            : channelIssue || idleHint;
+          : running ? manualLabel : channelIssue || idleHint;
   }
   const repeat = byId("chkAutoNext");
   const mode = running ? lastTaskMode : currentMode;
@@ -191,7 +207,7 @@ function syncControls() {
     }
   }
   const repeatHint = byId("repeatHint");
-  const coop = brainZone === "coop";
+  const coop = (running ? activeTaskConfig?.play_mode : brainZone) === "coop";
   repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
     savingLoop ? "正在更新…" : !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
     coop ? "自动搜寻队友" : paired ? "每局重新核对搭配" : "优先沿用上局策略";
@@ -200,7 +216,7 @@ function syncControls() {
     : paired ? "每局重新核对主盟约和指挥官，临时换模只影响当局。"
     : "自动选策优先沿用上局实选。手选和锁定策略优先。")
     + "关闭时同时关闭刷角标，打完本局停在战报页。";
-  byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
+  byId("setupSummary").textContent = (coop ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
   if (qPause) qPause.style.display = running && ["auto", "single"].includes(lastTaskMode) ? "" : "none";
@@ -232,6 +248,7 @@ async function submitTask(kind, payload) {
     lastTaskStatus = start ? "running" : "stopping";
     if (start) {
       lastTaskMode = payload.mode;
+      syncCoopConfigFromStatus(payload, true);
       matchLoop = null;
     }
     syncPacketTask({ status: lastTaskStatus, config: payload });
@@ -251,8 +268,17 @@ async function submitTask(kind, payload) {
   }
 }
 
+function startIssue() {
+  if (manualWritesPending || pauseSaving) return "正在保存操作偏好…";
+  if (byId("selDevice").value === "ldplayer9" && lastLdAddress && !onlineLdAddresses.has(lastLdAddress)) {
+    return "请核对雷电实例 " + lastLdAddress + " 是否在线，或重新选择雷电实例";
+  }
+  const issue = currentMode !== "check" && launchModelIssue();
+  return issue || (typeof packetStartIssue === "function" ? packetStartIssue() : "");
+}
+
 async function startTask() {
-  const issue = typeof packetStartIssue === "function" ? packetStartIssue() : "";
+  const issue = startIssue();
   if (issue) {
     showToast(issue);
     return;
@@ -317,26 +343,37 @@ async function stopTask() {
   await submitTask("stop");
 }
 
+// 运行中沿用任务的连接。切换下次启动的设备不能影响本局抓帧。
+function captureTarget() {
+  const cfg = activeTaskConfig;
+  if (!cfg?.device) return { ...selectedDevice(), play_mode: brainZone };
+  const { device, adb_address, ld_touch, win32_input, play_mode } = cfg;
+  return { device, adb_address, ld_touch, win32_input, play_mode };
+}
+
+async function requestCapture(signal) {
+  const before = latestAvailableShotTs;
+  const res = await fetch("/api/capture-frame", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(captureTarget()),
+    signal,
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) throw Error(data.message || data.error || "请确认模拟器或游戏窗口已连接");
+  pollStatus();
+  return { message: data.message, previous: Math.max(before, Number(data.previous_screenshot_ts) || 0) };
+}
+
 async function captureFrame() {
   const btn = byId("btnCapture");
   if (!btn || btn.disabled) return;
   btn.disabled = true;
   try {
-    const res = await fetch("/api/capture-frame", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...selectedDevice(),
-        play_mode: brainZone === "coop" ? "coop" : "solo",
-      }),
-    });
-    const data = await res.json();
-    showToast(data.message || "正在抓取实机画面…");
-    if (res.ok && data.ok) {
-      capturePending = true;
-      if (!screenshotVisible()) switchDockTab("shot");
-    }
-    pollStatus();
+    const {message} = await requestCapture(AbortSignal.timeout(8000));
+    showToast(message || "正在抓取实机画面…");
+    capturePending = true;
+    if (!screenshotVisible()) switchDockTab("shot");
   } catch (e) {
     showToast("抓屏请求失败 · " + e.message);
   } finally {
@@ -466,7 +503,7 @@ function launchRestore(p) {
     loadPerceptionPrefs(p);
     if (p.perceptionMode === "ocr") setPerceptionMode("ocr", { skipSave: true, silent: true });
   }
-  if (p.mode && !["running", "stopping"].includes(lastTaskStatus)) selectMode(p.mode);
+  if (p.mode) selectMode(p.mode);
 }
 
 async function saveLaunchChoices() {
@@ -505,7 +542,7 @@ function watchLaunchChoices() {
     if (fields.has(e.target.id)) setTimeout(saveLaunchChoices, 0);
   }, true);
   document.addEventListener("click", e => {
-    if (e.target.closest?.(".mode-opt, .brain-zone-btn, .perception-btn, .packet-preset-btn, #avoidChips, .adb-instance, #coopFallbackChips")) {
+    if (e.target.closest?.(".mode-opt, .brain-zone-btn, .perception-btn, .packet-preset-btn, #avoidChips, #coopFallbackChips")) {
       setTimeout(saveLaunchChoices, 0);
     }
   }, true);
@@ -629,8 +666,6 @@ async function loadMeta() {
     error: String(aa.error || ""),
     stable_available: Boolean(aa.stable_available),
     stable_error: String(aa.stable_error || ""),
-    stable_economy_version: String(aa.stable_economy_version || "v0.3.0"),
-    stable_placement_version: String(aa.stable_placement_version || "v0.1.0-stable"),
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
     unified_metav3_available: Boolean(aa.unified_metav3_available),
@@ -644,8 +679,6 @@ async function loadMeta() {
     alphaark_carry_v23_available: Boolean(aa.alphaark_carry_v23_available),
     alphaark_carry_v23_error: String(aa.alphaark_carry_v23_error || ""),
     portable_default: Boolean(aa.portable_default),
-    economy_version: String(aa.economy_version || "v0.3.2"),
-    placement_version: String(aa.placement_version || "v0.2.0"),
     preferred_strategy_id: String(aa.preferred_strategy_id || "band_bonus"),
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };
@@ -668,7 +701,7 @@ async function loadMeta() {
     !initialModelSelectionApplied &&
     !userExplicitModelSelection &&
     !oldModel &&
-    !isValidModelId(lastModelId) &&
+    !lastModelId &&
     (!selBrainEl || selBrainEl.value === "onnx") &&
     alphaArkMeta.available &&
     alphaArkMeta.portable_default &&
@@ -676,11 +709,11 @@ async function loadMeta() {
   ) {
     lastModelId = ALPHAARK_MODEL_ID;
   }
-  if (!initialModelSelectionApplied && !isValidModelId(lastModelId) && isValidModelId(data.default_model_id)) {
+  if (!initialModelSelectionApplied && !lastModelId && isValidModelId(data.default_model_id)) {
     lastModelId = data.default_model_id;
   }
   initialModelSelectionApplied = true;
-  setBrainZone(brainZone, lastModelId, { fromSync: true, skipSave: true });
+  setBrainZone(brainZone, lastModelId, { skipSave: true });
   if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
   if (!launchLoaded && data.launch_preferences) {
     for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
@@ -720,11 +753,6 @@ async function loadConfiguration() {
     await loadMeta();
     metadataReady = true;
     watchLaunchChoices();
-    if (pendingStatusConfig && typeof syncCoopConfigFromStatus === "function") {
-      const pending = pendingStatusConfig;
-      pendingStatusConfig = null;
-      syncCoopConfigFromStatus(pending.cfg, pending.isRunning);
-    }
   } catch (_e) {
     showToast("读取配置失败，正在重试");
     setTimeout(loadConfiguration, 4000);
@@ -997,9 +1025,10 @@ function usesAdbAddress(device) {
 function selectedDevice() {
   const device = byId("selDevice").value;
   if (device === "ldplayer9") {
-    const choice = byId("deviceList").querySelector('.adb-instance[aria-pressed="true"]');
-    if (!choice?.value) throw Error("请在「设备连接」中扫描并选择雷电实例");
-    return { device, adb_address: choice.value, ld_touch: byId("selLdTouch").value };
+    if (!lastLdAddress || !onlineLdAddresses.has(lastLdAddress)) {
+      throw Error("请在「设备连接」中扫描并选择雷电实例");
+    }
+    return { device, adb_address: lastLdAddress, ld_touch: byId("selLdTouch").value };
   }
   if (device === "auto" || device === "win32") {
     return { device, win32_input: selectedWin32Input };
@@ -1010,6 +1039,7 @@ function selectedDevice() {
 async function scanDevices() {
   const sequence = ++scanSequence;
   const device = byId("selDevice").value;
+  onlineLdAddresses.clear();
   const generic = usesAdbAddress(device);
   byId("adbHelp").textContent = device === "adb-native"
     ? "截图和触控都走原生 ADB。请开启本地 ADB 调试，多开时点选实例或填写端口。"
@@ -1036,6 +1066,7 @@ async function scanDevices() {
 
   box.textContent = "正在扫描设备…";
   summary("扫描中…", false);
+  syncControls();
   try {
     const res = await fetch(generic || ld ? "/api/devices?device=" + device : "/api/devices");
     const d = await res.json();
@@ -1048,18 +1079,21 @@ async function scanDevices() {
     if (generic || ld) {
       box.replaceChildren();
       if (!adbs.length) box.textContent = d.message || (ld ? "未发现雷电实例" : "未发现在线的本机模拟器");
-      if (ld && !lastLdAddress && adbs.length === 1) lastLdAddress = adbs[0].detail;
+      const autoSelect = ld && !lastLdAddress && adbs.length === 1;
+      if (ld) onlineLdAddresses = new Set(adbs.map(x => x.detail));
+      if (autoSelect) lastLdAddress = adbs[0].detail;
 
       function syncChoice() {
         const selected = ld ? lastLdAddress : address.value.trim();
         for (const button of box.querySelectorAll(".adb-instance")) {
           button.setAttribute("aria-pressed", String(button.value === selected));
         }
-        if (ld && adbs.length) {
+        if (ld && (adbs.length || selected)) {
           const found = adbs.find(x => x.detail === selected);
-          const prompt = selected ? "原实例离线，请重选" : "请选择雷电实例";
+          const prompt = selected ? "原实例离线，请重选 · " + selected : "请选择雷电实例";
           const label = found?.ldVersion === 14 ? "雷电 14" : "雷电 9";
           summary(found ? label + " · " + selected : prompt, !!found);
+          if (!found && selected) sum.style.color = "var(--danger)";
         }
       }
 
@@ -1073,11 +1107,14 @@ async function scanDevices() {
           if (ld) lastLdAddress = x.detail;
           else address.value = x.detail;
           syncChoice();
+          syncControls();
+          saveLaunchChoices();
         };
         box.appendChild(button);
       }
       if (generic) address.oninput = syncChoice;
       syncChoice();
+      if (autoSelect) saveLaunchChoices();
     } else {
       const lines = [];
       adbs.forEach(x => lines.push(`<div class="device-item"><span class="device-badge">ADB</span>${escHtml(x.name)} (${escHtml(x.detail)})</div>`));
@@ -1090,6 +1127,8 @@ async function scanDevices() {
     if (sequence !== scanSequence) return;
     box.innerHTML = '<span class="device-empty-err">扫描设备失败，请确认后台服务仍在运行</span>';
     summary("扫描失败", false);
+  } finally {
+    if (sequence === scanSequence) syncControls();
   }
 }
 
@@ -1158,7 +1197,7 @@ function manualBadgeState(status, mode, mc) {
   if (status !== "running") return ["待命中", "var(--ink-dim)"];
   if (mode === "check") return ["画面自检中", "var(--ink-dim)"];
   if (mode === "dry") return ["演练预览中", "var(--ink-dim)"];
-  if (mc.paused) return ["人工接管暂停中", "var(--amber)"];
+  if (mc.paused) return [mc.pause_confirmed === false ? "已请求暂停" : "人工接管暂停中", "var(--amber)"];
   if (mc.control_unavailable) return ["正在重读控制设置", "var(--amber)"];
   if (mc.pause_before_ready) return ["摆完暂停等纠正", "var(--accent)"];
   if (mode === "single") return ["单回合辅助中", "var(--ok)"];
@@ -1167,25 +1206,25 @@ function manualBadgeState(status, mode, mc) {
   return ["运行中", "var(--ink-dim)"];
 }
 
-function applyManualState(mc) {
-  if (!mc) return;
+function applyPauseState(mc) {
   manualPaused = Boolean(mc.paused);
+  // 旧版没有执行器回执，保留原有的显示方式。
+  manualPauseConfirmed = manualPaused && mc.pause_confirmed !== false;
+  const release = manualPauseConfirmed ? "交还 AI" : "取消暂停";
   const btn = byId("btnPauseToggle");
   const qBtn = byId("btnQuickPause");
-  const badge = byId("manualBadge");
   if (btn) {
-    btn.textContent = manualPaused ? "交还 AI" : "暂停接管（我来手操）";
+    btn.textContent = manualPaused ? release : "暂停接管（我来手操）";
     btn.className = manualPaused ? "btn btn-ok" : "btn btn-warn";
   }
   if (qBtn) {
-    qBtn.textContent = manualPaused ? "交还 AI" : "暂停接管";
+    qBtn.textContent = manualPaused ? release : "暂停接管";
     qBtn.className = manualPaused ? "btn btn-xs btn-ok" : "btn btn-xs btn-warn";
   }
-  if (badge) {
-    const [label, color] = manualBadgeState(lastTaskStatus, lastTaskMode, mc);
-    badge.textContent = label;
-    badge.style.color = color;
-  }
+}
+
+function applyManualPreferences(mc) {
+  manualControlUnavailable = Boolean(mc.control_unavailable);
   const setC = (id, val) => { const el = byId(id); if (el) el.checked = val; };
   setC("chkPauseBeforeReady", Boolean(mc.pause_before_ready));
   setC("chkForceContinue", mc.force_continue !== false);
@@ -1219,24 +1258,69 @@ function applyManualState(mc) {
   }
 }
 
+async function postManualSettings(patch) {
+  const res = await fetch("/api/manual/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok || !data.manual) {
+    throw new Error(data.message || data.error || "更新操作偏好失败");
+  }
+  statusEpoch++;
+  return data;
+}
+
+// 普通偏好依次写入。队列排空后才回显服务器快照，避免旧回执覆盖后续勾选。
+function saveManualSettings(patch) {
+  manualWritesPending++;
+  syncControls();
+  const write = manualWriteQueue.then(async () => {
+    try {
+      const data = await postManualSettings(patch);
+      if (manualWritesPending === 1) applyManualPreferences(data.manual);
+      return data;
+    } finally {
+      manualWritesPending--;
+      syncControls();
+    }
+  });
+  manualWriteQueue = write.catch(() => {});
+  return write;
+}
+
 async function updateManualSetting(patch) {
   try {
-    const res = await fetch("/api/manual/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const data = await res.json();
-    applyManualState(data.manual);
-    syncControls();
+    const data = await saveManualSettings(patch);
     showToast(data.message || "已更新操作偏好");
-  } catch (_e) {
-    showToast("更新操作偏好失败");
+  } catch (error) {
+    showToast(error.message || "更新操作偏好失败");
+    pollStatus();
   }
 }
 
-function toggleManualPause() {
-  updateManualSetting({ paused: !manualPaused });
+async function toggleManualPause() {
+  const quick = byId("btnQuickPause");
+  const full = byId("btnPauseToggle");
+  if (pauseSaving || quick.disabled || full.disabled) return;
+  // 暂停与取消不等其他设置。两类回执只更新各自负责的字段。
+  pauseSaving = true;
+  quick.disabled = full.disabled = true;
+  syncControls();
+  try {
+    const data = await postManualSettings({ paused: !manualPaused });
+    applyPauseState(data.manual);
+    showToast(data.message || "已更新暂停设置");
+  } catch (error) {
+    showToast(error.message || "暂停设置更新失败");
+    pollStatus();
+  } finally {
+    pauseSaving = false;
+    quick.disabled = full.disabled = false;
+    syncControls();
+  }
 }
 
 function saveEquipPriority() {
@@ -1324,9 +1408,7 @@ async function pollStatus() {
     const stopping = d.status === "stopping";
     if ((running || stopping) && lastTaskMode === "auto") displayMatchLoop(d.config);
     else matchLoop = null;
-    if (d.config && typeof syncCoopConfigFromStatus === "function") {
-      syncCoopConfigFromStatus(d.config, running || stopping);
-    }
+    syncCoopConfigFromStatus(d.config, running || stopping);
     const phase = d.ai_memory?.phase;
     // 切换单人或重新启动托管时，旧对局快照仍然可供复盘。
     const phaseTime = Number(d.ai_memory?.ts);
@@ -1362,7 +1444,8 @@ async function pollStatus() {
       }
     }
 
-    if (d.manual) applyManualState(d.manual);
+    if (d.manual && !pauseSaving) applyPauseState(d.manual);
+    if (d.manual && !manualWritesPending) applyManualPreferences(d.manual);
 
     if (d.ai_memory && !d.ai_memory.empty) {
       const sig = (d.ai_memory.ts !== undefined && d.ai_memory.ts !== null)

@@ -16,6 +16,7 @@ import unicodedata
 from typing import Any, Sequence
 
 from .alphaark_ready import REVIEW_ACTIONS, ranked_probabilities
+from .diy_slots import DiyPickOrder
 from .model_catalog import shared_data
 from .model_registry import (
     ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID,
@@ -754,11 +755,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         describe = getattr(BUNDLED_POLICIES.get(self.variant), "diy_overrides", None)
         overrides = describe() if describe is not None else {}
         missing = (self.ops - self.env.catalog.operators.keys()) | (self.ops & overrides.keys())
-        if not missing:
+        self._diy_order = None
+        bundled = self.variant in BUNDLED_POLICIES
+        if not missing and not bundled:
             return ()
-        from env import OperatorSpec
 
         diy_path = self._asset_root / "diy_v3_1_1.json"
+        if not missing and not diy_path.is_file():
+            return ()
         if self.variant in COMMUNITY_NATIVE_IDS:
             profile_path = self._asset_root / "runner_profile.json"
             if profile_path.is_file():
@@ -770,6 +774,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 except (OSError, ValueError):
                     pass
         table = json.loads(diy_path.read_bytes())
+        if bundled:
+            self._diy_order = DiyPickOrder(table)
+        if not missing:
+            return ()
+        from env import OperatorSpec
+
         bond_map = {
             "yanShip": "炎", "sargonShip": "萨尔贡", "victoriaShip": "维多利亚",
             "kjeragShip": "谢拉格", "egirShip": "阿戈尔", "siracusaShip": "叙拉古",
@@ -1992,6 +2002,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         )
         self._read_roster(seat, owner, locked)
         self._read_shop(seat, st)
+        if getattr(self, "_diy_order", None) is not None:
+            self._diy_order.apply(q, getattr(st, "local_diy_slots", None), seat.notes)
         skill_blocked = (
             getattr(self, "_strategy_skill_blocked_round", None) == rnd
             or getattr(owner, "_strategy_skill_blocked_round", None) == rnd

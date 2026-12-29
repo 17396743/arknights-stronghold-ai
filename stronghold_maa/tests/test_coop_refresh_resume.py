@@ -1,5 +1,6 @@
 """A confirmed refresh may close a co-op observation fallback, never a pending sale/move."""
 from dataclasses import replace
+import struct
 from unittest.mock import Mock
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from agent.alphaark_live import AlphaArkTurn, Step
 from agent.packet_capture import PacketEvent, PacketIngestStatus
 from agent.packet_receipts import PendingReceipt
+from agent.stronghold_proto import ProtoFrame, Roster, StrongholdBinaryDecoder
 from test_alphaark_live import demo, game
 from test_coop_prep_budget import bridge_for_round, clock, recovering, setup_live
 
@@ -50,6 +52,17 @@ def remember(b, free=0):
     return pending
 
 
+def local_status(seq, **changes):
+    decoder = StrongholdBinaryDecoder()
+    decoder.my_seat, decoder.round_num, decoder.phase = 2, 10, "prep"
+    decoder.mode_id, decoder.roster = "mode_multi_abyss", Roster((), (), 0, 0)
+    data = struct.pack("!HBBBBHBBBB4s", 1, 2, 0, 0, 1, 18, 2, 0, 0, 0, bytes(4))
+    [(kind, payload, ts)] = decoder.feed_frame(
+        ProtoFrame(ts_ms=seq * 1000, dir="s2c", msg=310, data=data, role="battle"))
+    assert (payload["level"], payload["shop_capacity"]) == (1, 4)
+    return PacketEvent(seq=seq, ts=ts, kind=kind, payload={**payload, **changes})
+
+
 @pytest.mark.parametrize("free", [0, 1])
 def test_first_matching_own_inventory_releases_once_even_with_status_in_batch(clock, free):
     b = bridge_for_round()
@@ -57,8 +70,7 @@ def test_first_matching_own_inventory_releases_once_even_with_status_in_batch(cl
     turn = recovering(b)
     with b.suspend_projection_for_ocr():
         pending = remember(b, free)
-        push(b, inventory(3, balance=2 + free),
-             PacketEvent(seq=4, ts=4, kind="round_sync", payload={"source_msg": 310, "my_seat": 2}))
+        push(b, local_status(3), inventory(4, balance=2 + free), local_status(5))
         frame = view(b)
         clock.now += 6.2
         assert b.resume_from_ocr(turn, frame, refresh=pending)
@@ -67,12 +79,55 @@ def test_first_matching_own_inventory_releases_once_even_with_status_in_batch(cl
         b.pf.project_to_controller.assert_called_once()
 
 
+@pytest.mark.parametrize("timeout", [False, True])
+@pytest.mark.parametrize("case", [
+    "same", "same_next_poll", "conflict", "reverted", "capacity", "other_view",
+    "other_seat", "unrelated", "status_only", "free", "frozen", "wrong_round",
+])
+def test_status_can_only_preserve_an_existing_refresh_receipt(clock, timeout, case):
+    from agent.packet_fast import ACT_REFRESH
+
+    b = bridge_for_round()
+    prime(b)
+    turn = b.pf.state.match_epoch, 10
+    if timeout:
+        b.pf._held_shop_actions[ACT_REFRESH] = turn
+        b._recover_turn(turn, "ack_timeout", {"failed_kind": "refresh"})
+    else:
+        recovering(b)
+    with b.suspend_projection_for_ocr():
+        pending = None if timeout else remember(b)
+        events = [] if case == "status_only" else [inventory(3, in_promo_pick=False)]
+        patch = {
+            "conflict": dict(level=2, shop_capacity=5), "reverted": dict(level=2, shop_capacity=5),
+            "capacity": dict(shop_capacity=5), "other_view": dict(view_seat=3), "other_seat": dict(seat=3),
+            "free": dict(free_refreshes=0), "frozen": dict(frozen=False), "wrong_round": dict(round_num=9),
+        }.get(case, {})
+        if case == "same_next_poll":
+            push(b, *events)
+            events = []
+        if case == "unrelated":
+            events.append(PacketEvent(seq=4, ts=4, kind="round_sync",
+                                      payload=dict(source_msg=310, team_states=[dict(seat=3, level=4)])))
+        else:
+            events.append(local_status(4, **patch))
+        if case == "reverted":
+            events.append(local_status(5))
+        push(b, *events)
+        expected = case in ("same", "same_next_poll", "unrelated")
+        assert b.resume_from_ocr(turn, view(b), refresh=pending) == expected
+        if timeout:
+            assert (ACT_REFRESH not in b.pf._held_shop_actions) == expected
+        assert not b.pf.trace.actions_executed
+
+
 @pytest.mark.parametrize("case", [
     "stale", "old_seq", "no_response", "seat", "teammate", "different_round", "battle", "promo", "ready",
     "no_force", "pause", "override", "blocked_equip", "blocked_shop", "source", "no_inspect", "before_ready",
     "identity", "incomplete", "ambiguous", "bad_price", "no_price", "bad_kind", "wrong_name", "wrong_level",
     "wallet", "packet_money", "unchanged", "unknown", "partial", "other_action", "short_shelf", "inventory",
     "second_response", "different_then_matching", "packet_only", "delta_before_full", "new_sale", "no_token",
+    "credits", "capacity", "freeze_conflict", "missing_freeze",
 ])
 def test_ambiguous_result_never_authorizes_handoff(clock, case):
     b = bridge_for_round()
@@ -145,6 +200,12 @@ def test_ambiguous_result_never_authorizes_handoff(clock, case):
             out.level = 2
         elif case == "wallet":
             out.money = 10
+        elif case == "credits":
+            out.free_refreshes = 2
+        elif case == "capacity":
+            out.shop_capacity = 6
+        elif case in ("freeze_conflict", "missing_freeze"):
+            out.frozen = True if case == "freeze_conflict" else None
         assert not b.resume_from_ocr(turn, out, refresh=pending), case
         b.pf.project_to_controller.assert_not_called()
     assert b._ocr_refresh is None
@@ -322,8 +383,12 @@ def test_ambiguous_prestate_cannot_arm_a_future_receipt(clock, case):
             assert b._ocr_refresh is None
 
 
-@pytest.mark.parametrize("case", ["ok", "balance", "name", "other", "partial", "other-mode", "failed",
-                                  "stale", "promo", "freeze", "paused", "bad-ack"])
+@pytest.mark.parametrize("case", [
+    "ok", "free", "balance", "name", "other", "partial", "other-mode", "failed",
+    "stale", "promo", "freeze", "paused", "bad-ack", "control_unavailable", "free_conflict",
+    "packet_free", "frozen_conflict", "capacity_conflict", "unknown_frozen", "unknown_free",
+    "unknown_capacity", "unknown_price", "hidden_shop", "short_shop", "duplicate", "uncertain",
+])
 def test_timeout_restores_only_new_refresh_decisions(clock, case):
     from agent.packet_fast import ACT_REFRESH, ACT_FREEZE
 
@@ -334,7 +399,11 @@ def test_timeout_restores_only_new_refresh_decisions(clock, case):
     b._recover_turn(turn, "ack_timeout", {"failed_kind": "freeze" if case == "freeze" else "refresh"})
     patch = {"other": dict(seat=3), "partial": dict(inventory_observed=False),
              "other-mode": dict(mode_id="mode_multi_other"), "failed": dict(ok=False),
-             "bad-ack": dict(success=False)}.get(case, {})
+             "bad-ack": dict(success=False), "free": dict(free_refreshes=2),
+             "packet_free": dict(free_refreshes=2), "hidden_shop": dict(shop_expanded=False),
+             "short_shop": dict(shop_cards=cards("寒檀")[:1]),
+             "duplicate": dict(shop_cards=cards("寒檀") + cards("寒檀")[:1]),
+             "uncertain": dict(shop_cards=[dict(c, uncertain=True) for c in cards("寒檀")])}.get(case, {})
     push(b, inventory(3, in_promo_pick=False, **patch))
     screen = view(b)
     if case == "balance":
@@ -345,11 +414,39 @@ def test_timeout_restores_only_new_refresh_decisions(clock, case):
         clock.now += 10
     if case == "paused":
         control["paused"] = True
+    if case == "control_unavailable":
+        control["control_unavailable"] = True
+    if case in ("free_conflict", "packet_free", "unknown_free"):
+        screen.free_refreshes = {"free_conflict": 2, "packet_free": 0, "unknown_free": None}[case]
+    if case in ("capacity_conflict", "unknown_capacity"):
+        screen.shop_capacity = 6 if case == "capacity_conflict" else None
+    if case in ("frozen_conflict", "unknown_frozen"):
+        screen.frozen = True if case == "frozen_conflict" else None
+    if case == "unknown_price":
+        screen.shop_cards[2].price = None
     if case == "promo":
         screen.in_promo_pick = True
     b.resume_from_ocr(turn, screen)
-    assert (ACT_REFRESH in b.pf._held_shop_actions) == (case != "ok")
+    assert (ACT_REFRESH in b.pf._held_shop_actions) == (case not in ("ok", "free"))
     assert b.pf._held_shop_actions[ACT_FREEZE] == turn
+    assert not b.pf.trace.actions_executed
+
+
+def test_refresh_timeout_can_wait_for_a_complete_matching_frame(clock):
+    from agent.packet_fast import ACT_REFRESH
+
+    b = bridge_for_round()
+    prime(b)
+    turn = b.pf.state.match_epoch, 10
+    b.pf._held_shop_actions[ACT_REFRESH] = turn
+    b._recover_turn(turn, "ack_timeout", {"failed_kind": "refresh"})
+    push(b, inventory(3, in_promo_pick=False))
+    assert not b.resume_from_ocr(turn, replace(view(b), frozen=True))
+    assert b.pf._held_shop_actions[ACT_REFRESH] == turn
+    b.pf.project_to_controller.assert_not_called()
+    push(b, inventory(4, in_promo_pick=False))
+    assert b.resume_from_ocr(turn, view(b))
+    assert ACT_REFRESH not in b.pf._held_shop_actions
     assert not b.pf.trace.actions_executed
 
 

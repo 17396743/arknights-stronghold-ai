@@ -76,6 +76,46 @@ def test_shared_downloads_offline_and_legacy_adoption(sandbox):
     assert old.stat().st_ino == stamp
 
 
+@pytest.mark.parametrize("missing", ["demo.onnx", "demo.facing.npz", "demo.item.npz"])
+def test_partial_model_is_unavailable_and_recoverable_from_local_cache(sandbox, missing):
+    lib, src = sandbox
+    lib.install("demo", src)
+    file = lib.models / missing
+    original = file.read_bytes()
+    file.unlink()
+    entry = lib.list()["models"][0]
+    assert entry["incomplete"] and not entry["present"]
+    assert entry["installed"] is None and entry["interface"] is None
+    assert entry["active_version"] == "1"
+    with pytest.raises(ModelError, match="缺失"):
+        lib.verify("demo")
+    lib.use("demo", entry["active_version"])
+    assert file.read_bytes() == original
+    assert not lib.list()["models"][0]["incomplete"]
+    lib.verify("demo")
+
+
+def test_repair_rejects_modified_sidecar_and_damaged_cache(sandbox):
+    lib, src = sandbox
+    lib.install("demo", src)
+    main = lib.models / "demo.onnx"
+    blob = lib.objects / digest(main)
+    main.unlink()
+    sidecar = lib.models / "demo.facing.npz"
+    saved = sidecar.read_bytes()
+    sidecar.write_bytes(b"personal")
+    with pytest.raises(ModelError, match="保护"):
+        lib.use("demo", "1")
+    assert not main.exists() and sidecar.read_bytes() == b"personal"
+    sidecar.write_bytes(saved)
+    blob.write_bytes(b"bad cache")
+    with pytest.raises(ModelError, match="损坏"):
+        lib.use("demo", "1")
+    assert not main.exists() and sidecar.read_bytes() == saved
+    lib.install("demo", src)
+    lib.verify("demo")
+
+
 def test_mismatched_existing_files_are_never_overwritten(sandbox):
     lib, src = sandbox
     lib.models.mkdir(parents=True)
@@ -486,3 +526,17 @@ def test_cli_and_library_community_install_and_verify(tmp_path, monkeypatch, cap
         lib.community_install("demo_pack")
     with pytest.raises(ModelError, match="精简版"):
         lib.community_verify("demo_pack")
+
+
+def test_native_cache_repair_allows_only_empty_directories_in_the_manifest(tmp_path):
+    from agent.model_store import _matches
+
+    root = tmp_path / "demo"
+    (root / "tables").mkdir(parents=True)
+    (root / "model").write_bytes(b"same")
+    item = dict(adapter="alphaark", files={"demo/model": digest(root / "model"),
+        "demo/tables/choices.json": hashlib.sha256(b"table").hexdigest()})
+    assert not _matches(tmp_path, "demo", item)
+    assert _matches(tmp_path, "demo", item, allow_missing=True)
+    (root / "unrelated").mkdir()
+    assert not _matches(tmp_path, "demo", item, allow_missing=True)

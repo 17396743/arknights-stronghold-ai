@@ -34,6 +34,13 @@
   flex:1 1 auto; min-height:0; overflow:auto; padding:20px 22px 24px;
   scrollbar-width:thin; scrollbar-color:var(--line-hi) transparent; overscroll-behavior:contain;
 }
+.task-context {
+  margin:0 0 14px; padding:8px 12px; border-left:3px solid var(--ok);
+  color:var(--ink-sub); background:var(--surface-2); overflow-wrap:anywhere;
+  font-size:13px; line-height:1.5;
+}
+.task-context.warning { color:var(--amber); border-color:currentColor; }
+#bondDialog #prefCandidateHint { margin:0 0 14px; }
 .setting-line { justify-content:space-between; margin:0 0 14px; min-height:24px; flex-wrap:wrap; }
 .setting-line h3, .config-content h3 { color:var(--ink); font-size:15px; margin:0; font-weight:650; }
 .setting-line .link { color:var(--ink-sub); font-weight:500; font-size:13px; }
@@ -233,7 +240,7 @@
 #buildInfoDialog dt { font-weight: 700; }
 #buildInfoDialog dd { color: var(--ink-sub); margin: 2px 0 13px; }
 #buildInfoDialog .build-shortcuts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-#buildHealth.build-warning, #btnBuildInfo.build-warning { color: #ffad68; }
+#buildHealth.build-warning, #btnBuildInfo.build-warning, #settingsBuildInfo.build-warning { color: #ffad68; }
 
 /* Keep the same two-by-three layout as the in-game communication panel. */
 #openEmotes.configured { color:var(--accent-hi); border-color:var(--accent-line); }

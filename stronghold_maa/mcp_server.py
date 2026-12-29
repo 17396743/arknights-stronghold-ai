@@ -11,15 +11,13 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
-import urllib.error
-import urllib.request
 
 _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from agent.guide_rag import LocalGuideIndex  # noqa: E402
-from agent.mcp_bridge import read_session_url  # noqa: E402
+from agent.mcp_bridge import post_bridge as _post_bridge, read_session_url  # noqa: E402
 
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -201,26 +199,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 _session_url = read_session_url
-
-
-def _post_bridge(base_url: str, endpoint: str, payload: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    req = urllib.request.Request(
-        base_url.rstrip("/") + endpoint,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        try:
-            return json.loads(exc.read().decode("utf-8"))
-        except Exception:
-            return {"ok": False, "error": f"HTTP {exc.code}: {exc.reason}"}
-    except OSError as exc:
-        return {"ok": False, "error": f"无法连接本地作战台 MCP 桥接：{exc}"}
 
 
 class StdioMcpServer:

@@ -722,37 +722,14 @@ def _stage_alphaark_variant(
 
 def _enable_portable_high_risk_verification(stage_root: Path) -> None:
     """便携版只调整棋盘回核范围。遇障强制继续沿用控制台与执行器的共同默认值。"""
-    p_web = stage_root / "stronghold_maa" / "web_ui.py"
-    txt_web = p_web.read_text(encoding="utf-8")
-    txt_web = _replace_or_verify(
-        txt_web,
-        '"board_verify_mode": "full",',
-        '"board_verify_mode": "high_risk",',
-        "便携版 web_ui 默认开启仅高危格回核(默认值)",
+    module = stage_root / "stronghold_maa" / "web_ui.py"
+    text = _replace_or_verify(
+        module.read_text(encoding="utf-8"),
+        'WORKBENCH_BOARD_DEFAULT = "full"',
+        'WORKBENCH_BOARD_DEFAULT = "high_risk"',
+        "便携版工作台缺省仅高危格回核",
     )
-    txt_web = _replace_or_verify(
-        txt_web,
-        'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
-        'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
-        "便携版 web_ui 默认开启仅高危格回核(缺省读值)",
-    )
-    p_web.write_text(txt_web, encoding="utf-8", newline="\n")
-
-    p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
-    txt_main = p_main.read_text(encoding="utf-8")
-    txt_main = _replace_or_verify(
-        txt_main,
-        '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
-        '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
-        "便携版 main 默认开启仅高危格回核(默认值)",
-    )
-    txt_main = _replace_or_verify(
-        txt_main,
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
-        "便携版 main 默认开启仅高危格回核(缺省读值)",
-    )
-    p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+    module.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _customize_complete(stage_root: Path) -> None:

@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -26,6 +28,25 @@ from .guide_rag import LocalGuideIndex
 
 
 DEFAULT_DECISION_TIMEOUT_SEC = 180.0
+_BRIDGE_URL = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})(/mcp/[A-Za-z0-9_-]{32})")
+
+
+def post_bridge(base_url: str, endpoint: str, payload: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+    """本地 stdio 客户端和工作台共用直连方式，不经代理或 HTTP 重定向。"""
+    match = _BRIDGE_URL.fullmatch(base_url)
+    if not match or int(match[1]) > 65535:
+        return {"ok": False, "error": "本地 MCP 会话地址无效"}
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        with closing(HTTPConnection("127.0.0.1", int(match[1]), timeout=timeout)) as conn:
+            conn.request("POST", match[2] + endpoint, body, {"Content-Type": "application/json"})
+            with conn.getresponse() as resp:
+                result = json.loads(resp.read())
+                if isinstance(result, dict) and (resp.status == 200 or result.get("ok") is False):
+                    return result
+                return {"ok": False, "error": f"本地 MCP 会话响应异常（HTTP {resp.status}）"}
+    except (OSError, HTTPException, ValueError) as exc:
+        return {"ok": False, "error": f"无法连接本地作战台 MCP 桥接：{type(exc).__name__}"}
 
 
 def read_session_url(path: Path) -> str:
@@ -37,7 +58,7 @@ def read_session_url(path: Path) -> str:
     url = data.get("url") if isinstance(data, dict) else None
     if not isinstance(url, str):
         return ""
-    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/mcp/[A-Za-z0-9_-]{32}", url)
+    match = _BRIDGE_URL.fullmatch(url)
     return url if match and int(match[1]) <= 65535 else ""
 
 

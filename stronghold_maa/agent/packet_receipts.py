@@ -68,6 +68,38 @@ def _inventory_count(payload: dict, uid: int, deployed_owner: str = "") -> int:
                and (key == "equip_bag" or not _owner_summon(row, uid, deployed_owner)))
 
 
+def operator_ids(bench, bench_ids, board, board_ids) -> set[int] | None:
+    """只统计干员。整备区的召唤物可以引用棋盘上本体的编号。"""
+    ids = [bench_ids.get(slot) for slot, unit in bench.items() if not unit.get("is_summon")]
+    ids.extend(board_ids.get(cell) for cell in board)
+    if any(type(uid) is not int or uid <= 0 for uid in ids):
+        return None
+    unique = set(ids)
+    return unique if len(unique) == len(ids) else None
+
+
+def sale_entity(state: PacketMatchState, *, slot: int | None = None, origin: Cell | None = None,
+                name: str | None = None) -> int | None:
+    """物理位置必须有唯一可识别的本体。召唤物自身不可卖，但允许它引用场上本体编号。"""
+    if (slot is None) == (origin is None) or type(state.money) is not int:
+        return None
+    if origin is not None:
+        unit, uid = state.board_units.get(origin), state.board_entity_ids.get(origin)
+    else:
+        unit, uid = state.bench_units.get(slot), state.bench_entity_ids.get(slot)
+    if (not unit or not unit.get("name") or unit.get("uncertain") or unit.get("is_summon")
+            or (name and unit["name"] != name) or type(uid) is not int or uid <= 0
+            or uid in state.overflow_entity_ids or uid in state.equip_entity_ids.values()):
+        return None
+    if any(pos != origin and other == uid for pos, other in state.board_entity_ids.items()):
+        return None
+    for pos, other in state.bench_entity_ids.items():
+        if pos != slot and other == uid and not (origin is not None and _owner_summon(
+                state.bench_units.get(pos, {}), uid, unit["name"])):
+            return None
+    return uid
+
+
 class PendingReceipt:
     def __init__(self, state: PacketMatchState, kind: str, *, slot: int | None = None,
                  origin: Cell | None = None, target: Cell | None = None,
@@ -90,14 +122,17 @@ class PendingReceipt:
         self.bench_entity_ids = (getattr(state, "bench_entity_ids", {}).copy()
                                  if moving or self.kind in ("buy", "sell", "equip") else {})
         # 伊桑离场可能补回一名干员并立即合成赠品。保留出手前的编号，防止误认同名替换。
-        self.overflow_before = {row["entity_id"]: dict(row) for row in getattr(state, "overflow_bench", ())
-                                if isinstance(row, dict) and type(row.get("entity_id")) is int} if self.kind == "sell" else {}
+        self.overflow_before = {
+            row["entity_id"]: dict(row) for row in getattr(state, "overflow_bench", ())
+            if isinstance(row, dict) and type(row.get("entity_id")) is int
+        } if self.kind in ("buy", "sell") else {}
         ethan = (self.kind == "sell" and slot is not None and origin is None
                  and _rule_name(self.bench.get(slot) or {}) == "伊桑")
         self._ethan_mode = (state.mode_id if ethan and state.roster_known and state.is_rest_phase
                             and not (state.is_spectating or state.decision_active or state.is_battle
                                      or state.is_ready or state.is_question_round) else None)
-        self.board_entity_ids = (getattr(state, "board_entity_ids", {}).copy() if moving or ethan else {})
+        self.board_entity_ids = (getattr(state, "board_entity_ids", {}).copy()
+                                 if moving or self.kind in ("buy", "sell") else {})
         self.summons = getattr(state, "summon_board_cells", {}).copy() if moving else {}
         self.client_layout_seen = False
         self.client_positions: dict[str, list] = {}
@@ -130,6 +165,32 @@ class PendingReceipt:
             return True
         return self.kind != "ready" and (state.is_battle or state.is_ready or
                                          not (state.is_rest_phase or state.in_promo_pick))
+
+    def sale_departed(self, state: PacketMatchState) -> bool:
+        """原实体已从本席全部库存离场且确实回款。空槽、换位和裸 ACK 都不算成交。"""
+        if (self.kind != "sell" or self.rejected or self.interrupted(state)
+                or state.is_spectating or state.decision_active
+                or type(self.money) is not int or type(state.money) is not int or state.money <= self.money):
+            return False
+        if self.origin is not None:
+            old, uid = self.board.get(self.origin), self.board_entity_ids.get(self.origin)
+        else:
+            old, uid = self.bench.get(self.slot), self.bench_entity_ids.get(self.slot)
+        if (not old or old.get("is_summon") or (self.name and old.get("name") != self.name)
+                or type(uid) is not int or uid <= 0 or uid in state.overflow_entity_ids
+                or uid in state.bench_entity_ids.values()):
+            return False
+        board_ids = state.board_entity_ids
+        # Some full snapshots omit IDs of unchanged, unrelated board occupants.
+        # This only rules out a bench-to-board move. Never repair the live ledger
+        # or use this evidence to authorize an equip, a retry, or a purchase.
+        missing = state.board_units.keys() - board_ids.keys()
+        if (missing and self.origin is None and self.board == state.board_units
+                and all(self.board[cell]["name"] != old.get("name") and not self.board[cell].get("uncertain")
+                        for cell in missing)):
+            board_ids = {**self.board_entity_ids, **board_ids}
+        remaining = operator_ids(state.bench_units, state.bench_entity_ids, state.board_units, board_ids)
+        return remaining is not None and uid not in remaining
 
     def matches(self, event: PacketEvent, state: PacketMatchState) -> bool:
         p = event.payload or {}
@@ -297,15 +358,21 @@ class PendingReceipt:
             if "level" in p:
                 return self.level is not None and state.level is not None and state.level > self.level
             return typed
-        if self.kind == "sell" and self.origin is not None:
-            return (self.origin in self.board and self.origin not in state.board_units) if "units" in p else typed
         if self.kind == "sell":
-            if "bench" not in p:
-                return typed
-            if self.slot in self.bench and self.slot not in state.bench_units:
-                return True
+            if (p.get("incremental") or p.get("unknown_ids") or p.get("error")
+                    or p.get("ok") is False or p.get("success") is False
+                    or p.get("round_num", self.round) != self.round
+                    or not isinstance(p.get("bench"), list) or not isinstance(p.get("units"), list)
+                    or type(p.get("money")) is not int or p["money"] != state.money):
+                return False
+            if self.origin is not None:
+                return self.origin not in state.board_units and self.sale_departed(state)
+            if self.slot not in state.bench_units:
+                return self.sale_departed(state)
             # 伊桑的离场奖励可以在同一帧填回原位。只接受完整的本席快照、
             # 金币恰好 +1，且所有库存变动都能由原位回填或这次回填引发的合成解释。
+            # 旧回放可能没有无关棋盘干员的编号，已知编号必须稳定且原实体不可换位。
+            sold_id = self.bench_entity_ids.get(self.slot)
             if (event.kind != "round_sync" or p.get("source_msg") != 306
                     or self.seat is None or self.seat != state.my_seat or p.get("seat") != self.seat
                     or self.round is None or p.get("round_num") != self.round
@@ -316,7 +383,9 @@ class PendingReceipt:
                     or not state.roster_known or self.money is None or state.money is None
                     or state.money != self.money + 1 or p.get("money") != state.money
                     or self.level != state.level or self.frozen != state.frozen
-                    or self.board != state.board_units):
+                    or self.board != state.board_units or self.board_entity_ids != state.board_entity_ids
+                    or sold_id in state.board_entity_ids.values() or sold_id in state.bench_entity_ids.values()
+                    or sold_id in state.overflow_entity_ids):
                 return False
             if state.in_promo_pick:
                 return self.bag == state.equip_bag and self._ethan_promotion_confirmed(event, state)
@@ -789,6 +858,10 @@ class PendingReceipt:
             return False  # 已有移动提交或第二步结果未明，禁止重复拖原来的格子。
         if self.kind in ("freeze", "refresh"):
             # Replaying a toggle can undo it. A second roll can spend gold twice.
+            return False
+        if self.kind == "sell" and (self.bench_entity_ids != state.bench_entity_ids
+                                   or self.board_entity_ids != state.board_entity_ids
+                                   or self.overflow_before.keys() != state.overflow_entity_ids):
             return False
         if self.kind == "layout":
             if self.origin is not None or self.slot is not None:

@@ -24,6 +24,7 @@ let roiDragState = null;
 let roiPreviewTimer = null;
 let roiRequestId = 0;
 let roiVisitId = 0;
+let roiCapture = null;
 
 function _clampRoiRect(rc, minSpan) {
   const ms = minSpan || 0.015;
@@ -119,36 +120,39 @@ function _updateRoiStageAspect() {
   }
 }
 
-function _loadRoiSnapshotImage() {
+async function _loadRoiSnapshotImage() {
   const img = document.getElementById("roiStageImg");
   const empty = document.getElementById("roiStageEmpty");
-  if (!img || !empty) return;
+  if (!img || !empty) return false;
   if (!roiState.hasScreenshot) {
     img.style.display = "none";
     img.removeAttribute("src");
     empty.style.display = "flex";
     _updateRoiStageAspect();
-    return;
+    return false;
   }
   const frame = roiState.frameId;
+  const visit = roiVisitId;
   img.style.display = "none";
   img.dataset.frame = "";
-  img.onload = () => {
-    if (frame !== roiState.frameId) return;
-    img.dataset.frame = frame;
-    img.style.display = "block";
-    empty.style.display = "none";
-    renderRoiGuides();
-    _updateRoiStageAspect();
-    centerRoiSelection();
-  };
-  img.onerror = () => {
-    if (frame !== roiState.frameId) return;
-    img.style.display = "none";
+  img.src = "/api/roi-frame?id=" + encodeURIComponent(frame);
+  try {
+    await img.decode();
+  } catch (_) {
+    if (visit !== roiVisitId || frame !== roiState.frameId) return false;
+    roiState.hasScreenshot = false;
     empty.style.display = "flex";
     _updateRoiStageAspect();
-  };
-  img.src = "/api/roi-frame?id=" + encodeURIComponent(frame);
+    return false;
+  }
+  if (visit !== roiVisitId || frame !== roiState.frameId) return false;
+  img.dataset.frame = frame;
+  img.style.display = "block";
+  empty.style.display = "none";
+  renderRoiGuides();
+  _updateRoiStageAspect();
+  centerRoiSelection();
+  return true;
 }
 
 function _applyRoiPayload(data, keepDraft) {
@@ -467,11 +471,14 @@ async function _fetchRoiConfig(aspectPreview, keepDraft, refresh = false) {
   const data = await r.json();
   if (id !== roiRequestId || roiDragState) return;
   if (!r.ok || !data.ok) throw new Error(data.error || "HTTP " + r.status);
+  if (refresh && (!data.frame?.has_screenshot || !data.frame.id)) throw new Error("新画面暂不可读，请重试");
   _applyRoiPayload(data, keepDraft);
   return data;
 }
 
 function _resetRoiVisit(dlg) {
+  roiCapture?.abort();
+  roiCapture = null;
   roiVisitId++;
   roiRequestId++;
   clearTimeout(roiPreviewTimer);
@@ -481,6 +488,7 @@ function _resetRoiVisit(dlg) {
   roiState.frameId = "";
   roiState.hasScreenshot = false;
   dlg.returnValue = "";
+  byId("btnRoiGrab").textContent = "重新抓一帧";
   for (const id of ["btnRoiGrab", "btnRoiSave"]) {
     const button = document.getElementById(id);
     if (button) button.disabled = false;
@@ -591,27 +599,33 @@ async function captureFreshRoiFrame() {
   const visit = roiVisitId;
   const dlg = document.getElementById("roiEditorDialog");
   const btn = document.getElementById("btnRoiGrab");
-  if (btn) btn.disabled = true;
+  if (!dlg?.open || !btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "正在抓帧…";
+  roiCapture = new AbortController();
+  const signal = AbortSignal.any([roiCapture.signal, AbortSignal.timeout(6500)]);
   try {
-    const r = await fetch("/api/capture-frame", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(selectedDevice()),
-    });
-    const data = await r.json();
-    if (visit !== roiVisitId || !dlg?.open) return;
-    if (!r.ok || !data.ok) {
-      showToast(data.message || data.error || "抓帧失败，请确认模拟器或游戏窗口已连接");
-      return;
-    }
+    const {previous} = await requestCapture(signal);
+    if (visit !== roiVisitId || !dlg.open) return;
+    showToast("已请求抓帧，等待新画面…");
+    const time = await waitForNewScreenshot(previous, signal);
+    if (visit !== roiVisitId || !dlg.open) return;
     const frame = await _fetchRoiConfig(roiState.aspectMode, true, true);
     if (!frame || visit !== roiVisitId || !dlg.open) return;
-    _loadRoiSnapshotImage();
-    showToast("已抓取最新静帧");
+    const loaded = await _loadRoiSnapshotImage();
+    if (visit !== roiVisitId || !dlg.open) return;
+    if (!loaded) throw new Error("无法读取新静帧，请重试");
+    showToast(time ? "已抓取新静帧 · " + time : "已抓取新静帧");
   } catch (e) {
-    if (visit === roiVisitId && dlg?.open) showToast(`抓帧失败：${e.message || e}`);
+    if (visit === roiVisitId && dlg.open) {
+      showToast(e.name === "TimeoutError" ? "未收到新画面，请检查连接后重试" : `抓帧失败：${e.message || e}`);
+    }
   } finally {
-    if (visit === roiVisitId && btn) btn.disabled = false;
+    if (visit === roiVisitId) {
+      roiCapture = null;
+      btn.disabled = false;
+      btn.textContent = "重新抓一帧";
+    }
   }
 }
 

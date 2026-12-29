@@ -76,12 +76,8 @@
     updateButtons();
     error.hidden = true;
     try {
-      const response = await fetch("/api/manual/settings", {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({coop_emotes: slots})
-      });
-      const data = await response.json();
-      if (!response.ok || !data.ok || !data.manual?.coop_emotes) {
+      const data = await saveManualSettings({coop_emotes: slots});
+      if (!data.manual.coop_emotes) {
         throw new Error(data.message || "未能保存自动表情");
       }
       busy = false;

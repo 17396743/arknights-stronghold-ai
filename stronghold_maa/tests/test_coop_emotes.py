@@ -87,6 +87,30 @@ def frame(event="win", *, panel=False):
     return a
 
 
+@pytest.mark.parametrize("resolution", [(960, 540), (1280, 720), (1920, 1080)])
+@pytest.mark.parametrize("two_digits", [False, True])
+def test_incomplete_fraction_cannot_consume_the_result(controls, resolution, two_digits):
+    web, core = controls
+    enable(web, core)
+    original = frame()
+    if two_digits:
+        original[17:28, 475:477] = (31, 177, 222)
+        original[17:28, 498:512] = np.roll(original[17:28, 498:512], 4, axis=1)
+        original[17:28, 498:500] = 210
+    complete = cv2.resize(original, resolution)
+    assert BattlePanel.read(complete, core.vision).event() == "win"
+    # Remove just one stroke. 6/8, 16/18 and 9/8 must not look like 8/8.
+    for x, y in [(487, 19), (479, 24)]:
+        incomplete = original.copy()
+        incomplete[y:y+2, x:x+2] = 0
+        device = Recorder(cv2.resize(incomplete, resolution), complete)
+        assert core.check_coop_emote(device.image) is None
+        assert not core.execute_coop_emote(context(device))
+        assert not device.clicks
+    original[34:40, 476:484] = (27, 67, 226)
+    assert core.check_coop_emote(cv2.resize(original, resolution)) == Emote(1, "loss", 6)
+
+
 def test_teammate_green_eye_needs_both_label_and_background(controls):
     web, core = controls
     enable(web, core)

@@ -22,26 +22,20 @@ const COMMUNITY_NATIVE_META = new Map([
   [ALPHAARK_COND_V031_ID, {
     name: "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）",
     tag: "条件单网 · v0.3.1-cond",
-    note: "社区 3000 条件单网络 + 原版摆位 v0.2.0 / 评分 v0.1.0",
+    note: "社区 3000 条件单网络 + 原版摆位",
     bands: ["band_bonus"],
-    econ: "0.3.1-cond",
-    placement: "0.2.0",
   }],
   [SIRACUSA_V23_ID, {
     name: "Siracusa AI · 叙拉古 V23（铃兰）",
     tag: "叙拉古 V23",
     note: "ops15_env 双网 · 含铃兰主动技头",
     bands: ["band_gain"],
-    econ: "siracusa-v23",
-    placement: "gen3",
   }],
   [VICTORIA_V1_ID, {
     name: "Siracusa AI · 维多利亚 V1（变形者集群）",
     tag: "维多利亚 V1",
     note: "原作者仅完成模拟器评测，实机运行请留意观察",
     bands: ["band_damaztic"],
-    econ: "victoria-v1",
-    placement: "vic1",
   }],
 ]);
 const CARRY_V4 = new Map([
@@ -194,6 +188,7 @@ let statusEpoch = 0;
 let metadataReady = false;
 let scanSequence = 0;
 let lastLdAddress = "";
+let onlineLdAddresses = new Set();
 
 let activeMainTab = "main";
 let activeDockTab = "shadow";
@@ -208,10 +203,8 @@ let defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS };
 let coopCustomFallbacks = {}; // 按模型 ID 分桶保存联机备选策略列表，切模型不串味
 let manualLockStrategy = false; // 是否锁定人工指定的开局策略刷（优先级高于 AI）
 let preferredManualStrategy = ""; // 最近一次人工选定的具体开局策略 ID
-let statusConfigSynced = false;
-let lastSyncedStatusCfgSig = "";
-let pendingStatusConfig = null;
-let userExplicitCoopConfigChange = false;
+// 任务状态只描述本局。启动表单由保存的偏好和用户操作维护。
+let activeTaskConfig = null;
 let alphaArkMeta = {
   id: ALPHAARK_MODEL_ID,
   display_name: ALPHAARK_DISPLAY_NAME,
@@ -219,8 +212,6 @@ let alphaArkMeta = {
   error: "",
   stable_available: false,
   stable_error: "",
-  stable_economy_version: "",
-  stable_placement_version: "",
   bloodwolf_available: false,
   bloodwolf_error: "",
   alphaark_carry_v2_available: false,
@@ -234,8 +225,6 @@ let alphaArkMeta = {
   victoria_v1_available: false,
   victoria_v1_error: "",
   portable_default: false,
-  economy_version: "v0.3.2",
-  placement_version: "v0.2.0",
   preferred_strategy_id: "band_bonus",
   preferred_strategy_label: "二重奏(复奏)",
 };
@@ -255,6 +244,11 @@ let allCovenants = [];
 let covThresholds = {};
 
 let manualPaused = false;
+let manualPauseConfirmed = false;
+let pauseSaving = false;
+let manualControlUnavailable = false;
+let manualWritesPending = 0;
+let manualWriteQueue = Promise.resolve();
 let lastTaskStatus = "idle";
 let lastTaskMode = "";
 let aimEquipMode = false;

@@ -45,7 +45,7 @@ from agent.runtime import (
     DEFAULT_FORCE_CONTINUE, control_lock, control_preferences, debug_dir as runtime_debug_dir,
     live_task_running, write_control,
 )
-from agent.geometry import StrongholdGeometry
+from agent.geometry import PixelPoint, StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
 from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, VIRTUAL_ROUTE_IDS, CORE_BOND_ID_TO_NAME, MatchModelRouter
 from agent.model_registry import (
@@ -79,15 +79,8 @@ from agent.onnx_brain import (
 from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
-from agent.coop_emotes import EVENTS as EMOTE_EVENTS, BattlePanel, Emote, EmoteTracker, emote_settings
-from agent.alphaark_ready import ready_review_settings
-from agent.alphaark_sim_rerank import (
-    DEFAULT_BATTLE_SIM_PREFERENCE,
-    DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
-    normalize_battle_sim_level,
-    normalize_battle_sim_preference,
-    normalize_defer_placement,
-)
+from agent.coop_emotes import EVENTS as EMOTE_EVENTS, BattlePanel, Emote, EmoteTracker
+from agent.manual_control import RESUME_COMMANDS, manual_settings, pause_automation, read_control
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_MAX_AUTO_HEALS,
@@ -2032,26 +2025,7 @@ class _BoardDeployment:
 class StrongholdAgentController:
     """将识别、ONNX 大脑与原生 MAA 触控串联的纯 Python 核心调度器（与 MaaFramework 解耦，便于单测）。"""
 
-    DEFAULT_MANUAL_CONTROL: dict[str, Any] = {
-        "paused": False,
-        "pause_before_ready": False,
-        "force_continue": DEFAULT_FORCE_CONTINUE,
-        "auto_equip": True,
-        "auto_commander_skill": True,
-        "vision_ai_enabled": True,
-        "auto_sell_muelsyse": True,
-        "auto_pick_reward": True,
-        "auto_pick_strategy": True,
-        "click_inspect_uncertain": True,
-        "battle_sim_rerank": True,
-        "battle_sim_level": "auto",
-        "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
-        "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
-        **ready_review_settings(),
-        "board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,
-        "equip_priority_ops": [],
-        "pending_commands": [],
-    }
+    DEFAULT_MANUAL_CONTROL = manual_settings({}, board_default=BOARD_VERIFY_MODE_HIGH_RISK)
     # 开局策略选择页 8 个网格探针点与开局/结算各步兜底点击坐标（1280x720 基准）
     FLOW_STRATEGY_CELLS = (
         (1000, 387),
@@ -2064,7 +2038,6 @@ class StrongholdAgentController:
         (580, 250),
     )
     FLOW_FALLBACK_TAPS = {
-        "settlement": (1111, 655),
         "reconnect": (1135, 660),
         "data_sync": (640, 491),
         "daily_supply": (640, 640),
@@ -2130,6 +2103,10 @@ class StrongholdAgentController:
         self.match_map_id: str | None = None
         self._manual_map_id: str | None = None
         self._map_vote_counts: dict[str, int] = {}
+        # Before the first known boundary we may resume a snapshot from a previous process.
+        self._match_snapshot_id: str | None = None
+        self.enemy_effects: list[str] = []
+        self.enemy_buff_summary: dict[str, Any] = {}
         self._initial_snapshot_map: tuple[str, int | str] | None = self._read_locked_snapshot_map()
         self.match_layers: dict[str, int] = {}
         self.avoid_covenants: set[str] = set(DEFAULT_AVOID_COVENANTS)
@@ -3749,6 +3726,7 @@ class StrongholdAgentController:
                 "map_id": map_data.map_id if map_locked else "",
                 "map_name": map_data.name if map_locked else "",
                 "map_locked": map_locked,
+                "snapshot_id": self._match_snapshot_id,
                 "posture": self._last_posture,
                 "banned_core": banned_core,
                 "banned_add": banned_add,
@@ -7685,6 +7663,8 @@ class StrongholdAgentController:
                 return None
             m_info = snap.get("match") or {}
             o_info = snap.get("ocr") or {}
+            if self._match_snapshot_id is not None and m_info.get("snapshot_id") != self._match_snapshot_id:
+                return None
             cand_mid = str(m_info.get("map_id") or "").strip()
             if not cand_mid or not bool(m_info.get("map_locked")):
                 return None
@@ -7705,7 +7685,7 @@ class StrongholdAgentController:
                 return True
             if not manual and (state.get("control_unavailable") or state.get("force_continue", DEFAULT_FORCE_CONTINUE)):
                 return False
-            state["paused"] = True
+            pause_automation(state)
             self._write_manual_control(state)
             # Only an actual takeover, not automatic error recovery, can retire
             # an unchanged paid refresh after a fresh, stable recheck.
@@ -7768,48 +7748,9 @@ class StrongholdAgentController:
         return settings
 
     def read_manual_control(self) -> dict[str, Any]:
-        """读取前端控制台写入的实时热控制配置（人工暂停接管 / 摆完暂停纠正 / 自动穿装 / 详情查名 / 装备优先主力 / 热指令队列）。"""
-        state = {
-            **self.DEFAULT_MANUAL_CONTROL,
-            "coop_emotes": emote_settings(),
-            "equip_priority_ops": [],
-            "pending_commands": [],
-        }
-        try:
-            if self._control_path.is_file():
-                raw = json.loads(self._control_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    state["paused"] = bool(raw.get("paused", False))
-                    state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
-                    state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
-                    state["auto_equip"] = bool(raw.get("auto_equip", True))
-                    state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
-                    state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
-                    if isinstance(raw.get("match_loop"), dict):
-                        state["match_loop"] = raw["match_loop"]
-                    state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
-                    state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
-                    state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
-                    state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
-                    state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
-                    state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
-                    state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
-                    state["coop_emotes"] = emote_settings(raw.get("coop_emotes"))
-                    state.update(ready_review_settings(raw))
-                    state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))
-                    pri = raw.get("equip_priority_ops")
-                    if isinstance(pri, list):
-                        state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]
-                    cmds = raw.get("pending_commands")
-                    if isinstance(cmds, list):
-                        state["pending_commands"] = [c for c in cmds if isinstance(c, dict)]
-                else:
-                    raise ValueError("控制设置必须是对象")
-        except (OSError, ValueError):
-            # A broken read is not a request for takeover. Never replay a queued
-            # command or send input before the next successful control read.
-            return {**state, **self._last_control_preferences, "pending_commands": [], "control_unavailable": True}
-        self._last_control_preferences = control_preferences(state)
+        state = read_control(self._control_path, self._last_control_preferences, board_default=BOARD_VERIFY_MODE_HIGH_RISK)
+        if not state.get("control_unavailable"):
+            self._last_control_preferences = control_preferences(state)
         return state
 
     def read_active_preset(self) -> dict[str, Any] | None:
@@ -8186,8 +8127,8 @@ class StrongholdAgentController:
                 if cmds:
                     st["pending_commands"] = []
                     # 仅恢复取出确认指令或强制继续指令时的暂停，保留稍后到达的人工接管。
-                    if any(c.get("cmd") in ("click_ready", "force_continue_now") for c in cmds):
-                        st["paused"] = False
+                    if any(c.get("cmd") in RESUME_COMMANDS for c in cmds):
+                        st.update(paused=False, pause_confirmed=False)
                     self._write_manual_control(st)
                 return cmds
         except OSError as exc:
@@ -8276,10 +8217,28 @@ class StrongholdAgentController:
             return False
         return False
 
+    def _confirm_idle_pause(self, mc: dict) -> dict:
+        """仅在框架回到控制轮询、没有决策或待办操作时确认。写入时再次读取，避免覆盖新指令。"""
+        if (not mc["paused"] or mc.get("pause_confirmed") or mc.get("control_unavailable")
+                or mc["pending_commands"]):
+            return mc
+        busy = getattr(self._packet_bridge, "is_decision_active", None)
+        if callable(busy) and busy():
+            return mc
+        try:
+            with control_lock(self._control_path):
+                current = self.read_manual_control()
+                if current["paused"] and not current.get("control_unavailable") and not current["pending_commands"]:
+                    current["pause_confirmed"] = True
+                    self._write_manual_control(current)
+                return current
+        except OSError:
+            return mc
+
     def check_manual_control(self, image: Any, context: Any = None) -> tuple[bool, dict[str, Any]]:
         """供主循环高频检测：若当前处于人工接管暂停态或存在待执行热指令，立刻接管并阻断自动买牌/选奖。"""
         self._save_live_preview(image, min_interval=1.0)
-        mc = self.read_manual_control()
+        mc = self._confirm_idle_pause(self.read_manual_control())
         if mc["paused"] or mc["pending_commands"]:
             return True, {"paused": mc["paused"], "pending": len(mc["pending_commands"])}
         if self.match_loop_id and context is not None and self._play_mode == PLAY_MODE_SOLO:
@@ -9834,10 +9793,26 @@ class StrongholdAgentController:
                     self._save_live_preview(fresh, min_interval=0.0)
                     _safe_print("[手动纠正 · 关闭详情] 已安全点击空白格关闭残留详情栏")
                     executed.append("dismiss_detail")
-                elif cname == "force_continue_now":
-                    cleared = self._clear_screen_overlays_for_force_continue(
-                        context, controller, actor, image, ui_scale
-                    )
+                elif cname in RESUME_COMMANDS:
+                    # 取出指令后，查名、穿装或清理遮罩期间仍可能收到人工暂停。
+                    actor.before_input = self._check_auto_input
+                    try:
+                        self._check_auto_input()
+                        if cname == "click_ready":
+                            if not clicked_ready:
+                                actor.click_ready()
+                                clicked_ready = True
+                                executed.append(cname)
+                                _safe_print("[手动纠正 · 确认开打] 已发送「准备就绪」")
+                            continue
+                        cleared = self._clear_screen_overlays_for_force_continue(
+                            context, controller, actor, image, ui_scale
+                        )
+                        self._check_auto_input()
+                    except _AutoInputStopped:
+                        continue
+                    finally:
+                        actor.before_input = None
                     self._finish_only_round = None
                     self._alpha_ready_retry_round = None
                     self._force_continue_hits = 0
@@ -9857,20 +9832,6 @@ class StrongholdAgentController:
                         f"{'已强制发送就绪' if clicked_ready else '交还 AI 继续执行'}）"
                     )
                     executed.append("force_continue_now")
-                elif cname == "click_ready":
-                    if clicked_ready or self.read_manual_control()["paused"]:
-                        continue
-                    # 取出指令后，查名或穿装期间可能收到新的暂停。
-                    actor.before_input = self._check_auto_input
-                    try:
-                        actor.click_ready()
-                    except _AutoInputStopped:
-                        continue
-                    finally:
-                        actor.before_input = None
-                    _safe_print("[手动纠正 · 确认开打] 已发送「准备就绪」")
-                    clicked_ready = True
-                    executed.append("click_ready")
 
         if cmds:
             self._save_ai_memory_snapshot(phase="手动纠正", ui_scale=ui_scale, min_interval=0.0)
@@ -12085,6 +12046,11 @@ class StrongholdAgentController:
         self._match_alphaark_handoff_reason = ""
         self._unavailable_strategies.clear()
         self._taken_strategies.clear()
+        # Never reuse a pre-settlement snapshot, even if writing the cleared one fails.
+        self._match_snapshot_id = str(time.time_ns())
+        self._initial_snapshot_map = None
+        self.enemy_effects = []
+        self.enemy_buff_summary = {}
         self.match_map_id = None
         self._manual_map_id = None
         self._map_vote_counts.clear()
@@ -12204,26 +12170,83 @@ class StrongholdAgentController:
             pass
         return None
 
-    def _read_settlement_result(self, context: Any, image: Any, *, exact: bool = False) -> str:
-        """读取结算页左侧胜负标题（模拟完成 / 模拟中断）。"""
-        from agent.geometry import PixelRect
+    def _read_settlement_result(self, context: Any, image: Any) -> str:
+        """只承认本帧左侧明确的本人结算标题，不能把「操作完成」算作通关。"""
+        labels = self.vision.settlement_labels(context, image, "title")
+        titles = ("模拟完成", "模拟中断")
+        hits = [(text, b) for text, b in labels if text in titles]
+        if hits:
+            return hits[0][0] if len(hits) == 1 and hits[0][1].score >= .85 else ""
+        # OCR may have split a single title across adjacent boxes.
+        joined = "".join(text for text, _ in labels)
+        if (joined in titles and all(b.score >= .85 for _, b in labels)
+                and self.vision._opening_button(labels, joined)):
+            return joined
+        return ""
 
-        h, w = image.shape[:2]
-        roi = PixelRect(int(65 * w / 1280), int(156 * h / 720), int(450 * w / 1280), int(160 * h / 720))
-        try:
-            boxes = self.vision._run_ocr(context, image, roi)
-        except Exception:
-            return "未识别"
-        if exact:
-            hits = [b.text.replace(" ", "") for b in boxes if b.score >= 0.85
-                    and b.text.replace(" ", "") in ("模拟完成", "模拟中断")]
-            return hits[0] if len(hits) == 1 else "未识别"
-        text = "".join(b.text.replace(" ", "") for b in boxes)
-        if "中断" in text:
-            return "模拟中断"
-        if "模拟完" in text or "完成" in text:
-            return "模拟完成"
-        return "未识别"
+    def _record_settlement(self, res_label: str, play_mode: str, hold_report: bool) -> None:
+        """一局只记一次，战报按钮晚到时允许下一帧重试。"""
+        self._matches_finished += 1
+        self._match_results.append(res_label)
+        wins = sum(1 for r in self._match_results if r == "模拟完成")
+        losses = sum(1 for r in self._match_results if r == "模拟中断")
+        sid = self.match_strategy_id
+        played = (self._last_turn_round or 0) > 0
+        # 中途接管可能没有经过选策页。引擎记录只用于展示，不冒充实选传给下一局。
+        report_sid = sid or "未知"
+        source_note = ""
+        if played and not sid and "strategy_id" not in self._override_locked_fields:
+            engine_sid = str(getattr(getattr(self._active_brain, "env", None), "strategy_id", "") or "")
+            if engine_sid in VALID_STRATEGY_IDS:
+                report_sid = engine_sid
+                source_note = " | 策略来源=引擎记录，未核实开局选择"
+        _safe_print(
+            f"[对局结算] 第 {self._matches_finished} 局结束：{res_label} | 最后休整回合 R{self._last_turn_round} | "
+            f"策略={report_sid} | 本次累计 通关 {wins} / 中断 {losses}{source_note}"
+            + ("，保留报告并结束任务" if hold_report else "，返回主页准备下一局")
+        )
+        # 连打只传递已打过的上一局策略。棋盘、禁选、旧纠错锁与本局实选均由重置清空。
+        self.reset_match_state()
+        if played and not hold_report and sid and sid in VALID_STRATEGY_IDS:
+            self._next_opening_strategy = (play_mode, sid)
+        self._match_settled = True
+        cleanup_debug_cache(self._preview_path.parent)
+        self._save_ai_memory_snapshot(phase=f"对局结算({res_label})", min_interval=0.0)
+
+    def _settlement_action(
+        self, context: Any, image: Any, cfg: dict, auto_next: bool, loop: dict,
+    ) -> tuple[str, PixelPoint | None, str]:
+        """返回已确认的本人结果、本帧按钮和停止或等待原因。"""
+        mode = self._resolve_play_mode(cfg)
+        personal, team = bool(cfg.get("personal_report")), bool(cfg.get("team_report"))
+        if (personal or team) and mode != PLAY_MODE_COOP:
+            return "", None, "not_coop"
+        # After the personal report the team screen has no reliable personal title.
+        team_page = team and self._match_settled
+        if team_page:
+            result = self._match_results[-1] if self._match_results else ""
+        else:
+            result = self._read_settlement_result(context, image)
+        if not team_page and not result:
+            return "", None, "personal_report_unconfirmed" if personal else "settlement_unconfirmed"
+        button = None
+        if auto_next or team_page:
+            label = "下一步" if personal else "返回主页"
+            button = self.vision.settlement_button(context, image, label)
+            if button is None and (personal or team):
+                return "", None, "personal_report_unconfirmed" if personal else "team_report_unconfirmed"
+        # The player can pause or turn off repeat while OCR is running.
+        current = self.read_manual_control()
+        if current.get("paused") or current.get("pending_commands") or current.get("control_unavailable"):
+            return "", None, "manual_control"
+        if loop and self.match_loop_settings(current)["auto_next"] != auto_next:
+            return "", None, "repeat_changed"
+        if not self._match_settled:
+            self._record_settlement(result, mode, not auto_next)
+        if not auto_next:
+            self._next_opening_strategy = None
+            return result, None, "report_kept"
+        return result, button, "" if button is not None else "wait_for_return"
 
     @_guarded_action
     def execute_match_flow(
@@ -12283,7 +12306,6 @@ class StrongholdAgentController:
 
         res_label = ""
         tap: tuple[int, int] | None = None
-        hold_report = step == "settlement" and not auto_next
         if step == "search_coop":
             # 大厅和难度页共用右下角，不能复用上一次的按钮名或点击框。
             # The relay may keep the previous team's spectator flag until
@@ -12302,36 +12324,12 @@ class StrongholdAgentController:
             if mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable"):
                 return {"step": step, "clicked": False, "reason": "manual_control"}
             tap = (point.x, point.y)
-        if step == "settlement" and (cfg.get("personal_report") or cfg.get("team_report")) and not hold_report:
-            # 联机个人战报的匹配框是标题，不能盲点标题。只在同一新帧同时确认
-            # 胜负标题和右下角「下一步」时记账并翻页，后续队伍页继续沿用结算去重。
-            from agent.geometry import PixelRect
-
-            if self._resolve_play_mode(cfg) != PLAY_MODE_COOP:
-                return {"step": step, "clicked": False, "reason": "not_coop"}
-            personal = bool(cfg.get("personal_report"))
-            if personal:
-                res_label = self._read_settlement_result(context, image, exact=True)
-            label = "下一步" if personal else "返回主页"
-            # 队伍页可能同时有「继续搜寻」。只点最新一帧精确匹配的返回按钮。
-            x, y, rw, rh = (988, 607, 289, 103) if personal else (735, 576, 545, 144)
-            roi = PixelRect(round(x * w / 1280), round(y * h / 720),
-                            round(rw * w / 1280), round(rh * h / 720))
-            try:
-                labels = self.vision._opening_labels(context, image, roi)
-                if not personal:
-                    labels = [item for item in labels if item[0] == label]
-            except Exception:
-                labels = []
-            if (res_label == "未识别" or len(labels) != 1 or labels[0][0] != label
-                    or labels[0][1].score < 0.85):
-                return {"step": step, "clicked": False,
-                        "reason": "personal_report_unconfirmed" if personal else "team_report_unconfirmed"}
-            mc = self.read_manual_control()
-            if mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable"):
-                return {"step": step, "clicked": False, "reason": "manual_control"}
-            b = labels[0][1]
-            box = (b.x, b.y, b.w, b.h)
+        if step == "settlement":
+            res_label, button, reason = self._settlement_action(context, image, cfg, auto_next, loop)
+            if reason:
+                return {"step": step, "clicked": False, "result": res_label, "reason": reason}
+            label = "下一步" if cfg.get("personal_report") else "返回主页"
+            tap = (button.x, button.y)
         # 过场期间的未确认读帧没有点击，不应计入卡住重试次数。
         flow_step = label if step == "search_coop" else step
         if flow_step == self._flow_last_step:
@@ -12339,45 +12337,6 @@ class StrongholdAgentController:
         else:
             self._flow_last_step = flow_step
             self._flow_repeat = 1
-
-        if step == "settlement" and not self._match_settled:
-            res_label = res_label or self._read_settlement_result(context, image)
-            if loop:
-                current = self.read_manual_control()
-                if current["paused"] or current["pending_commands"]:
-                    return {"step": step, "clicked": False, "reason": "manual_control"}
-                if self.match_loop_settings(current)["auto_next"] != auto_next:
-                    return {"step": step, "clicked": False, "reason": "repeat_changed"}
-            self._matches_finished += 1
-            self._match_results.append(res_label)
-            wins = sum(1 for r in self._match_results if r == "模拟完成")
-            losses = sum(1 for r in self._match_results if r == "模拟中断")
-            sid = self.match_strategy_id
-            played = (self._last_turn_round or 0) > 0
-            # 中途接管可能没有经过选策页。引擎记录只用于展示，不冒充实选传给下一局。
-            report_sid = sid or "未知"
-            source_note = ""
-            if played and not sid and "strategy_id" not in self._override_locked_fields:
-                engine_sid = str(getattr(getattr(self._active_brain, "env", None), "strategy_id", "") or "")
-                if engine_sid in VALID_STRATEGY_IDS:
-                    report_sid = engine_sid
-                    source_note = " | 策略来源=引擎记录，未核实开局选择"
-            _safe_print(
-                f"[对局结算] 第 {self._matches_finished} 局结束：{res_label} | 最后休整回合 R{self._last_turn_round} | "
-                f"策略={report_sid} | 本次累计 通关 {wins} / 中断 {losses}{source_note}"
-                + ("，保留报告并结束任务" if hold_report else "，返回主页准备下一局")
-            )
-            # 连打只传递已打过的上一局策略。棋盘、禁选、旧纠错锁与本局实选均由重置清空。
-            self.reset_match_state()
-            if played and not hold_report and sid and sid in VALID_STRATEGY_IDS:
-                self._next_opening_strategy = (self._resolve_play_mode(cfg), sid)
-            self._match_settled = True
-            cleanup_debug_cache(self._preview_path.parent)
-            self._save_ai_memory_snapshot(phase=f"对局结算({res_label})", min_interval=0.0)
-
-        if hold_report:
-            self._next_opening_strategy = None
-            return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
         if step == "confirm_info":
             if (self._model_router and (self._model_router.target_bond or self._model_router.is_auto_route)
@@ -14593,6 +14552,20 @@ class StrongholdAgentController:
         self._save_live_preview(image, min_interval=COOP_PREVIEW_MIN_INTERVAL_SEC if is_coop else 1.2)
         if self._watching_teammate(image):
             return False, {"is_rest_phase": False, "is_ready": False, "source": "spectator"}
+        # A visible modal overrides both the underlying HUD and a packet that arrived early.
+        notice = self.vision.coop_wait_notice(context, image) if is_coop and context is not None else None
+        if notice in ("coop_reconnecting", "coop_restriction"):
+            if notice == "coop_restriction":
+                phase, message = "联机限制提示", "游戏提示将限制联合模拟，请查看游戏内通知"
+            else:
+                phase, message = "联机重连中", "游戏显示「等待重新连接中」，正在等待客户端恢复连接"
+            now = time.monotonic()
+            changed = self._last_phase_tag != phase
+            if changed or now - self._last_wait_log_ts >= 30.0:
+                self._last_wait_log_ts = now
+                _safe_print(f"[{phase}] {message}")
+            self._save_ai_memory_snapshot(phase=phase, min_interval=0.0 if changed else 0.8)
+            return False, {"round": self._last_turn_round or None, "is_rest_phase": False, "is_ready": False, "source": notice}
         self.load_pending_memory_override()
         bridge = getattr(self, "_packet_bridge", None)
         if bridge is not None:
@@ -14687,19 +14660,6 @@ class StrongholdAgentController:
                 self._maybe_unlock_override_on_round(st.round_num, None)
             self._reconcile_live_state_with_locks(st, None)
         self._last_live_state = st
-        notice = self.vision.coop_wait_notice(context, image) if not hit and is_coop and context is not None else None
-        if notice in ("coop_reconnecting", "coop_restriction"):
-            if notice == "coop_restriction":
-                phase, message = "联机限制提示", "游戏提示将限制联合模拟，请查看游戏内通知"
-            else:
-                phase, message = "联机重连中", "游戏显示「等待重新连接中」，正在等待客户端恢复连接"
-            now = time.monotonic()
-            changed = self._last_phase_tag != phase
-            if changed or now - self._last_wait_log_ts >= 30.0:
-                self._last_wait_log_ts = now
-                _safe_print(f"[{phase}] {message}")
-            self._save_ai_memory_snapshot(phase=phase, min_interval=0.0 if changed else 0.8)
-            return False, {"round": st.round_num, "is_rest_phase": False, "is_ready": False, "source": notice}
         self._save_ai_memory_snapshot(phase="发现休整期" if hit else "等待休整期", min_interval=0.8 if is_coop else 1.5)
         if not hit and context is not None:
             now = time.monotonic()
@@ -15971,7 +15931,7 @@ class StrongholdAgentController:
         self.load_pending_memory_override()
         self._reset_match_flow_guards()
         locked_init = set(getattr(brain, "_override_locked_fields", ()) or ()) | set(self._override_locked_fields)
-        startup_map = None if self._matches_finished > 0 else cfg.get("map_id")
+        startup_map = cfg.get("map_id") if self._match_snapshot_id is None else None
         cfg_map = self._manual_map_id or startup_map or self.match_map_id
         if "avoid_covenants" not in locked_init:
             brain.set_avoid_covenants(cfg_avoid)

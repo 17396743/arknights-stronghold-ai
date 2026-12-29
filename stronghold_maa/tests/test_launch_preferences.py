@@ -2,7 +2,19 @@ import json
 
 import pytest
 
-from agent.launch_preferences import load_launch_choices, save_launch_choices
+from agent.launch_preferences import launch_choices, load_launch_choices, save_launch_choices
+
+
+@pytest.mark.parametrize("field", ["adbAddress", "ldAddress"])
+def test_emulator_identity_round_trip(tmp_path, field):
+    path = tmp_path / "prefs.json"
+    prefs = {field: "emulator-5556", "ldTouch": "maatouch"}
+    save_launch_choices(path, prefs)
+    assert load_launch_choices(path) == prefs
+    for bad in ("emulator-0", "emulator-65536", "emulator-5556/2", "203.0.113.2:5555", 5556):
+        assert launch_choices({field: bad}) == {}
+    assert launch_choices({field: " EMULATOR-05556 "}) == {field: "emulator-5556"}
+    assert save_launch_choices(path, {field: ""})[field] == ""
 
 
 def test_restore_inactive_choices_only(tmp_path):

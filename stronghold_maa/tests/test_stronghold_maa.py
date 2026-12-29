@@ -1668,7 +1668,8 @@ class StrongholdMaaTests(unittest.TestCase):
             core.vision = StrongholdVision(
                 self.geo,
                 self.data_dir,
-                ocr_fn=lambda _im, _rect: [OcrBox("模拟中断", 100, 200, 200, 60)],
+                ocr_fn=lambda _im, _rect: [OcrBox("模拟中断", 100, 200, 200, 60),
+                                           OcrBox("返回主页", 1061, 635, 100, 40)],
             )
             brain = core._get_brain("rule", "")
             core._last_turn_round = 11

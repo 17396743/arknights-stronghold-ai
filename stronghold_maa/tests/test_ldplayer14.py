@@ -10,11 +10,12 @@ from maa.controller import MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethod
 from maa.toolkit import AdbDevice, Toolkit
 
 import run_live
-from agent import generic_adb, ldplayer9, ldplayer14
+from agent import generic_adb, ldplayer9, ldplayer14, mumu_nx
 from web_ui import StrongholdWebController
 
 LIST2 = "0,自定义,中文名,333,444,1,59140,61532,1920,1080,280\n"
 LISTEN = " TCP    0.0.0.0:5555   0.0.0.0:0   LISTENING   61532\n"
+STOPPED = "0,自定义,中文名,0,0,0,-1,-1,1920,1080,280\n"
 
 
 @pytest.fixture
@@ -23,6 +24,7 @@ def local(monkeypatch, tmp_path):
     root.mkdir()
     (root / "ldopengl64.dll").touch()
     mock = SimpleNamespace(root=root, rows=LIST2, ports=LISTEN, devices="emulator-5554\tdevice\n")
+    monkeypatch.setattr(mumu_nx, "_install_dir", lambda: None)
     monkeypatch.setattr(ldplayer14, "_install_dir", lambda: root)
     monkeypatch.setattr(ldplayer14, "_output", lambda exe, *args: {
         ("ldconsole.exe", "list2"): mock.rows,
@@ -199,6 +201,85 @@ def test_toolkit_native_admin_scan_keeps_capabilities_and_labels_v14(local, monk
     assert device.adb_path == native.adb_path
     assert ldplayer14.supplement(devices) == devices
     assert "ldplayer_version" not in native.config
+
+
+@pytest.mark.parametrize("pid,enabled", [(77777, True), (61532, False)])
+def test_rebuilds_stale_native_from_current_inventory(local, pid, enabled):
+    ld = {"enable": enabled, "index": 0, "path": str(local.root), "pid": pid}
+    stale = AdbDevice("雷电14", local.root / "adb.exe", "emulator-5554", Shot.EmulatorExtras,
+                      Input.Maatouch, {"extras": {"ld": ld}})
+    fresh, = ldplayer14.supplement([stale])
+    assert fresh.config["extras"]["ld"] == {**ld, "pid": 61532, "enable": True}
+    assert fresh.address == stale.address and fresh is not stale
+    # The old controller must not be reused when rematching is inconclusive.
+    local.ports = LISTEN.replace("61532", "77777")
+    assert not ldplayer14.supplement([fresh, stale])
+    local.ports = ""
+    assert not ldplayer14.supplement([stale])
+
+
+@pytest.mark.parametrize("rows", [
+    STOPPED, LIST2.replace(",1,59140", ",0,59140"), LIST2.replace("61532", "0"),
+    LIST2.replace("61532", "invalid"),
+    LIST2 + STOPPED, STOPPED + LIST2, LIST2 + LIST2.replace("61532", "77777") + LIST2,
+], ids=["stopped", "stopping", "zero_pid", "invalid_pid", "later_stop", "later_start", "pid_conflict"])
+def test_rejected_index_retires_native_even_if_previous_pid_still_listens(local, rows):
+    cached, = ldplayer14.supplement([])
+    local.rows = rows
+    assert ldplayer14.supplement([cached]) == []
+    local.ports = LISTEN.replace("61532", "77777")
+    assert ldplayer14.supplement([cached]) == []
+
+
+@pytest.mark.parametrize("rows", ["", "unexpected command output"])
+def test_missing_inventory_requires_independent_native_confirmation(local, rows):
+    cached, = ldplayer14.supplement([])
+    local.rows = rows
+    assert ldplayer14.supplement([cached]) == [cached]
+    assert not ldplayer14.supplement([])  # A listener alone cannot create a device.
+    foreign = LISTEN.replace("61532", "77777")
+    for ports in ("", foreign, LISTEN + foreign):
+        local.ports = ports
+        assert not ldplayer14.supplement([cached])
+
+
+@pytest.mark.parametrize("old_pid", ["61532", "77777"])
+@pytest.mark.parametrize("old_rows", ["", STOPPED, LIST2 + STOPPED], ids=["absent", "stopped", "conflict"])
+def test_retired_index_cannot_be_replaced_by_another_running_instance(local, old_pid, old_rows):
+    cached, = ldplayer14.supplement([])
+    local.rows = old_rows + "2,小号,111,222,1,6999,7000,1280,720,200\n"
+    local.ports = LISTEN.replace("61532", old_pid) + " TCP 127.0.0.1:5559 0.0.0.0:0 LISTENING 7000\n"
+    local.devices += "emulator-5558 device\n"
+    devices = ldplayer14.supplement([cached])
+    assert [d.address for d in devices] == ["emulator-5558"]
+    assert not ldplayer9.scan(devices, cached.address)[0]
+    assert ldplayer9.scan(devices, "emulator-5558") == (devices, "")
+
+
+def test_confirmed_native_keeps_capabilities_without_netstat(local):
+    cached, = ldplayer14.supplement([])
+    local.rows += LIST2
+    local.ports = ""
+    device, = ldplayer14.supplement([cached])
+    assert device is cached
+    assert not ldplayer14.supplement([])
+
+
+def test_inactive_install_does_not_probe_ports_or_retire_other_installs(local, monkeypatch):
+    cached, = ldplayer14.supplement([])
+    path = Path("F:/another/LDPlayer14")
+    ld = {"enable": True, "index": 0, "path": str(path), "pid": 77777}
+    other = AdbDevice("雷电 14 #0", path / "adb.exe", cached.address, Shot.EmulatorExtras,
+                      Input.Maatouch, {"extras": {"ld": ld}, "ldplayer_version": 14})
+    output = Mock(return_value=STOPPED)
+    monkeypatch.setattr(ldplayer14, "_output", output)
+    monkeypatch.setattr(generic_adb, "statuses", Mock(side_effect=AssertionError))
+    assert ldplayer14.supplement([cached, other]) == [other]
+    output.assert_called_once_with(local.root / "ldconsole.exe", "list2")
+    output.reset_mock()
+    output.return_value = ""
+    assert ldplayer14.supplement([other]) == [other]
+    output.assert_called_once_with(local.root / "ldconsole.exe", "list2")
 
 
 def test_native_v9_keeps_existing_name_and_channel(local):

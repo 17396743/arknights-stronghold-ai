@@ -533,15 +533,16 @@ class StrongholdCatalogMapper:
         if not nm:
             bought = True
         price = _safe_int(card.get("price", card.get("cost")))
+        uncertain = bool(card.get("uncertain"))
         out = {
             "slot": slot,
             "name": nm,
             "kind": kind,
             "bought": bought,
             "price": price,
-            "confidence": 1.0,
-            "uncertain": False,
-            "inspect_status": "confirmed" if not bought else "none",
+            "confidence": 0.0 if uncertain else 1.0,
+            "uncertain": uncertain,
+            "inspect_status": "none" if bought or uncertain else "confirmed",
         }
         if kind == "operator" and not bought:
             out.update(operator_identity(card))
@@ -641,6 +642,8 @@ class StrongholdCatalogMapper:
                     }
                 )
                 norm_board[-1].update(operator_identity(u))
+                if u.get("uncertain"):
+                    norm_board[-1]["uncertain"] = True
                 entity_id = u.get("entity_id")
                 if norm_board[-1]["is_summon"]:
                     norm_board[-1].update(_summon_identity(u))
@@ -723,6 +726,8 @@ class StrongholdCatalogMapper:
                 )
                 if occupied and nm:
                     norm_bench[-1].update(operator_identity(b))
+                    if b.get("uncertain"):
+                        norm_bench[-1]["uncertain"] = True
                 # An on-sell reward can immediately fill the vacated slot. Only
                 # the protocol instance ID distinguishes it from the old unit.
                 entity_id = b.get("entity_id")

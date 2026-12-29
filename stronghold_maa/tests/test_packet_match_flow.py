@@ -150,11 +150,13 @@ def _make_controller(tmp_path: Path, ocr_label_ref: list[str]) -> StrongholdAgen
         override_path=dbg / "memory_override.json",
         preset_path=tmp_path / "presets" / "custom_presets.json",
     )
-    core.vision = StrongholdVision(
-        core.geo,
-        core.data_dir,
-        ocr_fn=lambda _im, _rect: ([OcrBox(ocr_label_ref[0], 100, 200, 200, 60)] if ocr_label_ref[0] else []),
-    )
+    def report_ocr(_im, rect):
+        label = ocr_label_ref[0]
+        if label in ("模拟完成", "模拟中断") and rect.x >= 700 and rect.y >= 570:
+            return [OcrBox("返回主页", 1061, 635, 100, 40)]
+        return [OcrBox(label, 100, 200, 200, 60)] if label else []
+
+    core.vision = StrongholdVision(core.geo, core.data_dir, ocr_fn=report_ocr)
     return core
 
 

@@ -33,13 +33,14 @@ from .actions import AutoInputStopped, InputChannelError, NativeMaaActions
 from .drag_shop import closure_drawer_observation, pc_closure_camera, wait_for_drawer
 from . import classic_shop
 from .board_swap import select_next_board_reposition_move
+from .diy_slots import LocalDiySlots
 from .coop_support import CoopPrepBudget
 from .alphaark_policy import AlphaArkOfferFull, AlphaArkPriceMismatch, equip_capacity
 from .alphaark_ready import live_ready_threshold
 from .alphaark_sim_rerank import format_layout_rerank_note, format_layout_source, normalize_battle_sim_preference
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
-from .packet_receipts import PendingReceipt
+from .packet_receipts import PendingReceipt, sale_entity
 from . import muelsyse
 from .packet_layout import LayoutProbe, independent_step, late_layout_matches
 from .stronghold_proto import is_coupon_offer
@@ -232,6 +233,7 @@ class PacketMatchState:
     bench_units: dict[int, dict[str, Any]] = field(default_factory=dict)
     stand_in_map: dict[str, str] = field(default_factory=dict)
     stand_in_variants: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    local_diy_slots: LocalDiySlots | None = field(default=None, init=False)
     # 实体编号用于移动和库存回执，单独保存以免干扰模型和 OCR 的内容比较。
     board_entity_ids: dict[tuple[int, int], int] = field(default_factory=dict, init=False, repr=False, compare=False)
     bench_entity_ids: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -386,6 +388,7 @@ class PacketMatchState:
         self.my_seat = None
         self.stand_in_map.clear()
         self.stand_in_variants.clear()
+        self.local_diy_slots = None
         self.round_num = None
         self.round_started_mono = None
         self.prep_budget = None
@@ -464,6 +467,7 @@ class PacketMatchState:
             price_val = _safe_int(raw.get("price", raw.get("cost")))
             self.shop_cards[slot] = {
                 **(operator_identity(raw) if kind == "operator" and not bought else {}),
+                **({"uncertain": True} if raw.get("uncertain") else {}),
                 "slot": slot,
                 "name": "" if bought else nm,
                 "kind": kind,
@@ -517,6 +521,7 @@ class PacketMatchState:
                         eq_items.append({"name": en, "elite": False})
             self.board_units[cell] = {
                 **operator_identity(u),
+                **({"uncertain": True} if u.get("uncertain") else {}),
                 "name": nm,
                 "elite": bool(u.get("elite", False)),
                 "facing": str(u.get("facing") or "right").lower(),
@@ -557,6 +562,7 @@ class PacketMatchState:
                         eq_items.append({"name": en, "elite": False})
             self.bench_units[slot] = {
                 **operator_identity(b),
+                **({"uncertain": True} if b.get("uncertain") else {}),
                 "slot": slot,
                 "name": nm,
                 "elite": bool(b.get("elite", False)),
@@ -633,8 +639,15 @@ class PacketMatchState:
                 self._clear_strategy_command()
                 self.stand_in_map.clear()
                 self.stand_in_variants.clear()
+                self.local_diy_slots = None
                 self._seat_hp = None
             self.my_seat = seat_v
+        if "local_diy_slots" in p and not self.is_spectating:
+            local = LocalDiySlots.from_packet(p, self.match_epoch, self.my_seat)
+            # A partial update cannot erase or contradict confirmed slots in this match.
+            if local and (self.local_diy_slots is None
+                          or set(self.local_diy_slots.entries) <= set(local.entries)):
+                self.local_diy_slots = local
         aliases = p.get("stand_in_map")
         if (isinstance(aliases, dict) and not p.get("is_spectating")
                 and p.get("seat", self.my_seat) == self.my_seat):
@@ -1167,6 +1180,7 @@ class PacketMatchState:
             if rec is None:
                 continue
             bought = bool(rec.get("bought", False)) or not str(rec.get("name") or "")
+            uncertain = bool(rec.get("uncertain"))
             if bought:
                 sold_slots.append(s)
             tap_pt: tuple[int, int] | None = None
@@ -1185,10 +1199,10 @@ class PacketMatchState:
                 bought=bought,
                 tap_point=tap_pt,
                 price=rec.get("price"),
-                confidence=1.0,
+                confidence=0.0 if uncertain else 1.0,
                 norm_rect=norm_r,
-                uncertain=False,
-                inspect_status="confirmed" if not bought else "none",
+                uncertain=uncertain,
+                inspect_status="none" if bought or uncertain else "confirmed",
                 **operator_identity(rec),
             )
             shop_cards[s] = card
@@ -1197,8 +1211,8 @@ class PacketMatchState:
                 "slot": s,
                 "name": card.name,
                 "kind": card.kind,
-                "confidence": 1.0,
-                "uncertain": False,
+                "confidence": card.confidence,
+                "uncertain": card.uncertain,
                 "inspect_status": card.inspect_status,
                 "norm_rect": norm_r,
             }
@@ -1250,7 +1264,7 @@ class PacketMatchState:
             upgrade_pending=False,
             upgrade_button_center=upg_center,
             shop_cards=shop_cards,
-            uncertain_shop_slots=[],
+            uncertain_shop_slots=[slot for slot, card in shop_cards.items() if card.uncertain],
             sold_shop_slots=sold_slots,
             raw_banner=f"回合 {self.round_num}/15" if self.round_num else "",
             raw_ready="已就绪" if self.is_ready else "准备就绪",
@@ -1258,6 +1272,9 @@ class PacketMatchState:
             covenant_layers=dict(self.covenant_layers),
             stand_in_map=dict(self.stand_in_map),
             stand_in_variants=dict(self.stand_in_variants),
+            local_diy_slots=(self.local_diy_slots if self.local_diy_slots and not self.is_spectating
+                             and self.local_diy_slots.epoch == self.match_epoch
+                             and self.local_diy_slots.seat == self.my_seat else None),
             is_question_round=bool(self.is_question_round),
             theme=self.theme,
             shop_slot_visuals=shop_visuals,
@@ -1296,6 +1313,39 @@ def _action_label_from_id(action: int, brain: Any = None) -> str:
         ACT_END_FRONTPUSH: "结束回合(前压)",
         ACT_END_TURTLE: "结束回合(铁桶)",
     }.get(action, f"动作#{action}")
+
+
+@dataclass(frozen=True)
+class _ProjectedBench:
+    """ONNX 和 MCP 共用压缩后的下标。仅在这次投影仍有效时还原物理槽位。"""
+    screen: LiveScreenState
+    turn: tuple[int, int | None, int | None]
+    rows: tuple[tuple[int, int | None, dict], ...]
+    model_units: tuple[Any, ...]
+
+    @staticmethod
+    def visible(state: PacketMatchState, env):
+        return tuple((slot, state.bench_entity_ids.get(slot), unit)
+                     for slot, unit in sorted(state.bench_units.items())
+                     if not unit.get("is_summon") and env.catalog.operators.get(unit.get("name")) is not None)
+
+    def sale_slot(self, index: int, state: PacketMatchState, brain, screen=None) -> int | None:
+        env = getattr(brain, "env", None)
+        if (env is None or (screen is not None and screen is not self.screen)
+                or self.turn != (state.match_epoch, state.round_num, state.my_seat)
+                or state.is_battle or state.is_ready or state.is_spectating or state.decision_active
+                or not (state.is_rest_phase or state.in_promo_pick)
+                or state.money is None or (state.is_coop_mode and state.my_seat is None)
+                or "bench" in (getattr(brain, "_override_locked_fields", ()) or ())
+                or not 0 <= index < len(self.rows)
+                or len(env.bench) != len(self.model_units)
+                or any(now is not old for now, old in zip(env.bench, self.model_units))
+                or self.visible(state, env) != self.rows):
+            return None
+        slot, uid, unit = self.rows[index]
+        if uid is None or sale_entity(state, slot=slot, name=unit["name"]) != uid:
+            return None
+        return slot
 
 
 class PacketFastController:
@@ -1342,6 +1392,7 @@ class PacketFastController:
         self._saved_coop_sample_keys: set[tuple[int, int | None, str]] = set()
         self._coop_locate_miss: tuple[tuple[int, int | None, str, int], float, bool] | None = None
         self._settled_round: int | None = None
+        self._projected_bench: _ProjectedBench | None = None
         self._held_shop_actions: dict[int, tuple[int, int | None]] = {}
         self._boss_animation: tuple[int, int, str, float] | None = None
         self._held_equip_slots: dict[int, tuple[int, int | None]] = {}
@@ -1536,6 +1587,8 @@ class PacketFastController:
         apply_banned_core: bool | None = None,
         apply_banned_add: bool | None = None,
     ) -> None:
+        # A lock, a failed rebuild, or a different brain invalidates any previous sale.
+        self._projected_bench = None
         if brain is None:
             return
         locked = set(getattr(brain, "_override_locked_fields", ()) or ())
@@ -1649,13 +1702,10 @@ class PacketFastController:
                 try:
                     from env import EquipInst, UnitInst
 
+                    rows = _ProjectedBench.visible(self.state, env)
                     new_bench = []
-                    for _slot, bmeta in sorted(self.state.bench_units.items()):
-                        if bmeta.get("is_summon"):
-                            continue
-                        sp = env.catalog.operators.get(str(bmeta.get("name") or ""))
-                        if sp is None:
-                            continue
+                    for _slot, _uid, bmeta in rows:
+                        sp = env.catalog.operators[bmeta["name"]]
                         bu = UnitInst(spec=sp, elite=bool(bmeta.get("elite", False)))
                         for eq_it in bmeta.get("equip_items") or ():
                             eq_nm = eq_it.get("name") if isinstance(eq_it, dict) else str(eq_it)
@@ -1669,6 +1719,10 @@ class PacketFastController:
                                 )
                         new_bench.append(bu)
                     env.bench = new_bench
+                    self._projected_bench = _ProjectedBench(
+                        st, (self.state.match_epoch, self.state.round_num, self.state.my_seat),
+                        deepcopy(rows), tuple(new_bench),
+                    )
                 except Exception:
                     pass
             if "equip_bag" not in locked:
@@ -1947,6 +2001,7 @@ class PacketFastController:
                     }
                     continue
                 bench_slots.append((slot, nm))
+                uncertain = bool(bmeta.get("uncertain"))
                 bench_meta[slot] = {
                     **operator_identity(bmeta),
                     "name": nm,
@@ -1954,9 +2009,9 @@ class PacketFastController:
                     "equips": list(bmeta.get("equips") or ()),
                     "equip_items": [dict(x) for x in (bmeta.get("equip_items") or ())],
                     "source": "packet_fast",
-                    "confidence": 1.0,
-                    "uncertain": False,
-                    "inspect_status": "confirmed",
+                    "confidence": 0.0 if uncertain else 1.0,
+                    "uncertain": uncertain,
+                    "inspect_status": "none" if uncertain else "confirmed",
                 }
                 bench_readings.append(
                     BenchSlotReading(
@@ -1965,9 +2020,9 @@ class PacketFastController:
                         name=nm,
                         **operator_identity(bmeta),
                         elite=1 if bmeta.get("elite") else 0,
-                        confidence=1.0,
-                        uncertain=False,
-                        inspect_status="confirmed",
+                        confidence=bench_meta[slot]["confidence"],
+                        uncertain=uncertain,
+                        inspect_status=bench_meta[slot]["inspect_status"],
                     )
                 )
             eff_owner.live_bench_slots = bench_slots
@@ -2759,6 +2814,11 @@ class PacketFastController:
                 self._consume_events([ev])
                 probe = receipt.layout_probe
                 data = ev.payload or {}
+                if (matched and receipt.kind == "sell"
+                        and any(key in data for key in ("units", "bench", "overflow_bench", "money"))):
+                    # A newer inventory in this poll may put the same entity back on the board.
+                    matched = False
+                    progress = inventory = None
                 if probe and (data.get("source_msg") == 328
                               or any(k in data for k in ("units", "bench", "shop_cards", "equip_bag"))):
                     # A later inventory in the same batch supersedes the earlier position.
@@ -2936,14 +2996,18 @@ class PacketFastController:
                     tap_point=tap_pt,
                 )
 
+    def _model_sale_slot(self, action: int, st: LiveScreenState | None = None) -> int | None:
+        if self._projected_bench is None:
+            return None
+        return self._projected_bench.sale_slot(action - ACT_SELL_START, self.state, self.brain, st)
+
     def _can_execute_onnx_action(self, action: int) -> bool:
         """前置校验 ONNX 动作在当前抓包权威账本下是否可执行，避免空操作误打动作日志或触发多余截屏。"""
         geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
         if ACT_BUY_START <= action < ACT_BUY_START + SHOP_SLOTS:
             return True
         if ACT_SELL_START <= action < ACT_SELL_START + 10:
-            idx = action - ACT_SELL_START
-            return idx < len(self.state.bench_units)
+            return self._model_sale_slot(action) is not None
         if action in (ACT_UPGRADE, ACT_REFRESH, ACT_FREEZE):
             return True
         if action in (ACT_EQUIP_DPS, ACT_EQUIP_TANK):
@@ -2966,12 +3030,12 @@ class PacketFastController:
             self._buy_shop_card_safe(slot, st, geo)
             return PendingReceipt(self.state, "buy", slot=slot)
         if ACT_SELL_START <= action < ACT_SELL_START + 10:
-            idx = action - ACT_SELL_START
-            bench_slots = sorted(self.state.bench_units.keys())
-            if idx < len(bench_slots):
-                self.actor.sell_bench_unit(bench_slots[idx], shop_expanded=bool(st.shop_expanded))
-                return PendingReceipt(self.state, "sell", slot=bench_slots[idx])
-            return None
+            slot = self._model_sale_slot(action, st)
+            if slot is None:
+                return None
+            receipt = PendingReceipt(self.state, "sell", slot=slot, name=self.state.bench_units[slot]["name"])
+            self.actor.sell_bench_unit(slot, shop_expanded=bool(st.shop_expanded))
+            return receipt
         if action == ACT_UPGRADE:
             self.actor.upgrade_shop(shop_expanded=bool(st.shop_expanded), upgrade_center=st.upgrade_button_center)
             return PendingReceipt(self.state, "upgrade")
@@ -3104,12 +3168,19 @@ class PacketFastController:
         if kind == "sell":
             ident = self._resolve_alphaark_seat_identity(seat, raw.get("uid")) or raw
             if "slot" in ident and ident["slot"] is not None:
-                self.actor.sell_bench_unit(int(ident["slot"]), shop_expanded=bool(st.shop_expanded))
-                return True, PendingReceipt(self.state, "sell", slot=int(ident["slot"]))
+                slot = int(ident["slot"])
+                if sale_entity(self.state, slot=slot, name=ident.get("name")) is None:
+                    return False, None
+                receipt = PendingReceipt(self.state, "sell", slot=slot)
+                self.actor.sell_bench_unit(slot, shop_expanded=bool(st.shop_expanded))
+                return True, receipt
             if "cell" in ident and ident["cell"] is not None:
                 col, row = int(ident["cell"][0]), int(ident["cell"][1])
+                if sale_entity(self.state, origin=(col, row), name=ident.get("name")) is None:
+                    return False, None
+                receipt = PendingReceipt(self.state, "sell", origin=(col, row))
                 self.actor.sell_board_unit(col, row, shop_expanded=bool(st.shop_expanded))
-                return True, PendingReceipt(self.state, "sell", origin=(col, row))
+                return True, receipt
             return False, None
 
         if kind == "bench":
@@ -3233,20 +3304,19 @@ class PacketFastController:
         label = muelsyse.label(slot, name)
         receipt = PendingReceipt(self.state, "sell", slot=slot, name=name)
         prev_seq = self.state.last_seq
-        if on_status:
-            on_status(f"[抓包动作] R{st.round_num} {label}")
         purchase.auto_sale_attempted = True
         self.actor.sell_bench_unit(slot, shop_expanded=bool(st.shop_expanded))
+        if on_status:
+            on_status(f"[抓包动作] R{st.round_num} {label}")
         actions.append(label)
         self.trace.actions_executed += 1
         ok, paused = self._wait_ack_with_retry(
             prev_seq, label, None, retries=0, pause_on_timeout=pause_on_timeout,
             on_status=on_status, stop_event=stop_event, live_state=st, receipt=receipt,
         )
-        if ok and self.state.bench_units == receipt.bench:
-            self._wait_for_ack_or_delta(self.state.last_seq, receipt, stop_event=stop_event, timeout=.45)
-        if ok and (slot in self.state.bench_units or receipt.rejected or receipt.interrupted(self.state)):
-            # 裸 ACK、跨回合或出售被拒均不能替代离场证据。
+        if ok and (slot in self.state.bench_units or not receipt.sale_departed(self.state)
+                   or self.state.money != receipt.money + 1):
+            # 同批次后续同步可能推翻早到的回执，记账前再核对离场和缪尔赛思的 1 金回款。
             self.trace.degraded_reason = self.trace.degraded_reason or "ack_timeout"
             ok = False
         if ok:
@@ -3267,7 +3337,8 @@ class PacketFastController:
         if (purchase.kind != "buy" or purchase.auto_sale_attempted or card.get("kind") != "operator"
                 or not isinstance(target.position, int) or target.name != card.get("name")
                 or not muelsyse.matches(target.name, card, self.state.stand_in_map)
-                or muelsyse.pending_merge(purchase, target.name)
+                or any(unit.get("name") == target.name
+                       for unit in (*purchase.bench.values(), *purchase.board.values()))
                 or {"bench", "money"} & set(getattr(self.brain, "_override_locked_fields", ()) or ())):
             return
 
@@ -7029,32 +7100,36 @@ class PacketFastController:
                 if act in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE):
                     should_end = True
                 else:
-                    if not dry_run and self.actor is not None and not self._can_execute_onnx_action(int(act)):
-                        if int(act) in blocked:
-                            break
-                        blocked.add(int(act))
-                        continue
+                    allowed = dry_run or self.actor is None or self._can_execute_onnx_action(int(act))
+                    sale = ACT_SELL_START <= int(act) < ACT_SELL_START + 10
                     is_shop_action = (
                         (ACT_BUY_START <= int(act) < ACT_BUY_START + SHOP_SLOTS)
                         or int(act) in (ACT_UPGRADE, ACT_REFRESH, ACT_FREEZE)
                     )
                     is_equip_action = int(act) in (ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP)
-                    if not dry_run and not self._prepare_live_action_view(
+                    if allowed and not dry_run and not self._prepare_live_action_view(
                         st, on_status=on_status, stop_event=stop_event, shop=is_shop_action,
                     ):
                         observe_aborted = True
                         break
                     if not dry_run and int(act) == ACT_REFRESH and self._should_sample_refresh():
                         refresh_before_thumb = self._capture_shop_strip_thumb()
-                    if on_status is not None and not dry_run:
+                    if allowed and not sale and on_status is not None and not dry_run:
                         on_status(f"[抓包动作] R{st.round_num} {action_label}")
-                    receipt = self._execute_onnx_action(int(act), st, dry_run=dry_run)
+                    receipt = self._execute_onnx_action(int(act), st, dry_run=dry_run) if allowed else None
+                    if receipt is not None and sale:
+                        # Record the physical slot used for the gesture, not the compressed model index.
+                        action_label = f"卖出#{receipt.slot}「{receipt.name}」"
+                        if on_status:
+                            on_status(f"[抓包动作] R{st.round_num} {action_label}")
                     executed = dry_run or receipt is not None
                     retry_action_fn = lambda _a=int(act), _st=st: self._execute_onnx_action(_a, _st, dry_run=False)
                     if not executed:
                         if int(act) in blocked:
                             break
                         blocked.add(int(act))
+                        if sale:
+                            st = self.project_to_controller(phase="抓包卖出目标复核", refresh_advisor=False)
                         continue
             else:
                 should_end = True
@@ -7609,6 +7684,7 @@ class BackgroundPacketBridge:
         self._recovery_seq = 0
         self._recovery_sync_at: float | None = None
         self._recovery_mode = None
+        self._recovery_shop_shape: tuple[int | None, int | None] = (None, None)
         self._refresh_resynced = False
         self._ocr_refresh: _OcrRefresh | None = None
         self._full_offer: PendingReceipt | None = None
@@ -7762,6 +7838,7 @@ class BackgroundPacketBridge:
         self._recovery_seq = 0
         self._recovery_sync_at = None
         self._recovery_mode = None
+        self._recovery_shop_shape = (None, None)
         self._refresh_resynced = False
         self._full_offer = None
         self._full_offer_mode = None
@@ -7794,6 +7871,7 @@ class BackgroundPacketBridge:
             self._recovery_seat = st.my_seat
             self._recovery_seq = st.last_seq
             self._recovery_mode = st.mode_id
+            self._recovery_shop_shape = (st.level, st.shop_capacity)
             self._refresh_resynced = False
             self._recovery_sync_at = None
             self._full_offer = (PendingReceipt(st, "sell") if reason == "promo_full"
@@ -7878,6 +7956,21 @@ class BackgroundPacketBridge:
                 return None
             return st.hp
 
+    def _unchanged_recovery_status(self, p: dict) -> bool:
+        # A native 310 repeats the local level and capacity. Compare against the
+        # last accepted inventory, since pf.state already contains the whole poll.
+        seat = self._recovery_seat
+        if (p.get("seat", seat) != seat or p.get("my_seat", seat) != seat
+                or p.get("view_seat") not in (None, seat) or p.get("is_spectating")
+                or p.get("mode_id", self._recovery_mode) != self._recovery_mode
+                or p.get("round_num", self._recovery_turn[1]) != self._recovery_turn[1]
+                or p.get("error") or p.get("is_ready") or p.get("is_battle") or p.get("is_decision_phase")
+                or any(k in p for k in ("units", "bench", "equip_bag", "shop_cards", "money",
+                                         "free_refreshes", "frozen"))):
+            return False
+        return all(k not in p or (type(p[k]) is int and p[k] == value)
+                   for k, value in zip(("level", "shop_capacity"), self._recovery_shop_shape))
+
     def _track_recovery_sync(self, events: list[PacketEvent]) -> None:
         """Only a new, complete local response may end OCR recovery within the same turn."""
         if self._recovery_turn is None or self._recovery_seat is None:
@@ -7887,9 +7980,8 @@ class BackgroundPacketBridge:
                 continue
             self._recovery_seq = event.seq
             p = event.payload or {}
-            # A teammate's status can follow our own command in the very same poll.
             if (event.kind == "round_sync" and p.get("source_msg") == 310
-                    and not any(k in p for k in ("units", "bench", "equip_bag", "shop_cards", "money"))):
+                    and self._unchanged_recovery_status(p)):
                 continue
             self._recovery_sync_at = None
             self._refresh_resynced = False
@@ -7949,7 +8041,9 @@ class BackgroundPacketBridge:
                         continue
                 elif p.get("in_promo_pick"):
                     continue
-                self._refresh_resynced = bool(normal_shop and self._recovery_kind == "refresh")
+                self._refresh_resynced = bool(normal_shop and self._recovery_kind == "refresh"
+                                               and self._complete_refresh_inventory(p))
+                self._recovery_shop_shape = (p["level"], p.get("shop_capacity"))
                 self._recovery_sync_at = time.monotonic()
                 if self._deploy_roster_unchanged(p):
                     self._deploy_sync = p["source_msg"]
@@ -7957,10 +8051,7 @@ class BackgroundPacketBridge:
                     self.pf._unconfirmed_deploy = None
                 if (proof is not None and not proof.confirmed and sync and event.seq > proof.seq
                         and p.get("money") == proof.expected_money and p.get("level") == proof.before.level
-                        and not p.get("in_promo_pick") and p.get("shop_capacity") in (4, 5, 6)
-                        and len(p["shop_cards"]) == p["shop_capacity"]
-                        and all(isinstance(c, dict) and c.get("name") and not c.get("uncertain")
-                                and not c.get("bought") and c.get("price") is not None for c in p["shop_cards"])
+                        and not p.get("in_promo_pick") and self._complete_refresh_inventory(p)
                         and proof.before.matches(event, self.pf.state)):
                     proof.confirmed = True
                     self._ocr_refresh = proof
@@ -7992,6 +8083,38 @@ class BackgroundPacketBridge:
         return (ids.keys() == before.bench.keys() and all(ids.values()) and len(set(ids.values())) == 10
                 and st.bench_entity_ids == {i: u for i, u in ids.items() if i != slot}
                 and st.bench_units == {i: p for i, p in before.bench.items() if i != slot})
+
+    def _complete_refresh_inventory(self, payload: dict) -> bool:
+        """确认本次完整货架。归一化后的字典已无法区分缺格、重复格和未识别的原始卡位。"""
+        st = self.pf.state
+        capacity = payload.get("shop_capacity")
+        cards = payload["shop_cards"]
+        # 原生 306 未单独上报免费次数。仅兼容两侧均为 0，不能沿用上次的正数。
+        free = payload.get("free_refreshes", 0)
+        if (type(capacity) is not int or capacity not in (4, 5, 6) or capacity != st.shop_capacity
+                or len(cards) != capacity or payload.get("shop_expanded") is False
+                or type(free) is not int or free < 0 or free != st.free_refreshes
+                or type(payload.get("frozen")) is not bool or payload["frozen"] != st.frozen):
+            return False
+        slots = set(range(SHOP_SLOTS - capacity, SHOP_SLOTS))
+        for card in cards:
+            if (not isinstance(card, dict) or type(card.get("slot")) is not int
+                    or card["slot"] not in slots or card.get("uncertain") or card.get("bought")
+                    or not card.get("name") or type(card.get("price")) is not int
+                    or card["price"] < 0):
+                return False
+            slots.remove(card["slot"])
+        return True
+
+    def _refresh_matches_ocr(self, screen: LiveScreenState) -> bool:
+        """恢复刷新资格还须确认消费条件。普通商店同步允许的信息缺口在这里不能放行。"""
+        st = self.pf.state
+        return bool(type(screen.free_refreshes) is int and screen.free_refreshes == st.free_refreshes
+                    and type(screen.frozen) is bool and screen.frozen == st.frozen
+                    and type(screen.shop_capacity) is int and screen.shop_capacity == st.shop_capacity
+                    and st.shop_capacity in (4, 5, 6)
+                    and not screen.sold_shop_slots and len(screen.shop_cards) == st.shop_capacity
+                    and all(type(c.price) is int for c in screen.shop_cards.values()))
 
     def _shop_matches_ocr(self, screen: LiveScreenState) -> bool:
         st = self.pf.state
@@ -8069,13 +8192,11 @@ class BackgroundPacketBridge:
         proof, st = self._ocr_refresh, self.pf.state
         if (proof is None or proof.pending is not pending or not proof.confirmed
                 or not self._can_handoff_refresh() or screen.in_promo_pick
-                or screen.sold_shop_slots or any(c.price is None for c in screen.shop_cards.values())):
+                or not self._refresh_matches_ocr(screen)):
             return False
         prior = proof.before
         return (st.money == proof.expected_money and st.level == prior.level
                 and st.board_units == prior.board and st.bench_units == prior.bench and st.equip_bag == prior.bag
-                and st.shop_capacity in (4, 5, 6) and set(st.shop_cards) == set(range(6 - st.shop_capacity, 6))
-                and screen.shop_capacity in (None, st.shop_capacity)
                 and st.frozen == prior.frozen
                 and all(not c.get("bought") and c.get("name") for c in st.shop_cards.values())
                 and any(c.get("name") != prior.shop.get(i, {}).get("name") for i, c in st.shop_cards.items()))
@@ -8178,14 +8299,19 @@ class BackgroundPacketBridge:
                     or self._recovery_reason == "ocr_confirmed_waiting_sync"):
                 return False
             control = self.pf._read_manual_control_safe()
-            if (control.get("paused") or control.get("pending_commands")
+            if (control.get("paused") or control.get("pending_commands") or control.get("control_unavailable")
                     or ((held_shop or promo or refreshed or unchanged) and not control.get("force_continue"))
-                    or ((promo or refreshed or unchanged)
-                        and (control.get("pause_before_ready") or control.get("control_unavailable")))
+                    or ((promo or refreshed or unchanged) and control.get("pause_before_ready"))
                     or not control.get("click_inspect_uncertain", True)
                     or self.pf._check_source_unreadable() is not None):
                 return False
             if not self._shop_matches_ocr(screen):
+                return False
+            release_refresh = (held_shop and self._recovery_kind == "refresh" and st.is_coop_mode
+                               and self.pf._held_shop_actions.get(ACT_REFRESH) == turn)
+            if release_refresh and (not self._refresh_resynced or self._recovery_mode != st.mode_id
+                                    or st.in_promo_pick or screen.in_promo_pick
+                                    or not self._refresh_matches_ocr(screen)):
                 return False
             if self._layout_synced:
                 if (not self._projection_suspended or self.pf._pending_move is None
@@ -8203,10 +8329,7 @@ class BackgroundPacketBridge:
                                    "仍在原整备格、目标格仍空，解除本次摆位限制并重新决策")
             st.shop_expanded = True
             self.pf.project_to_controller(phase="抓包复核 · 本回合已同步", save_snapshot=True)
-            if (held_shop and self._refresh_resynced and st.is_coop_mode
-                    and self._recovery_mode == st.mode_id and self._recovery_kind == "refresh"
-                    and not st.in_promo_pick and not screen.in_promo_pick
-                    and self.pf._held_shop_actions.get(ACT_REFRESH) == turn):
+            if release_refresh:
                 # Only restore the choice. Never send the interrupted key again.
                 del self.pf._held_shop_actions[ACT_REFRESH]
                 if self.on_status:

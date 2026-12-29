@@ -186,6 +186,8 @@
             </div>
           </div>
           <div class="decision-body">
+            <p id="activeTaskSummary" class="task-context" role="status" hidden></p>
+            <p id="modelSelectionIssue" class="task-context warning" role="status" hidden></p>
             <div class="setting-line">
               <h3>模型与权重</h3>
               <button id="btnWeights" class="link" type="button" onclick="openWeights()" hidden>查看与导入权重 <i data-icon="right"></i></button>
@@ -843,6 +845,7 @@
       <button type="button" id="settingsProgramUpdates" class="link"><i data-icon="refresh"></i>程序更新</button>
       <button class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
     </div>
+    <button type="button" id="settingsBuildInfo" class="link" onclick="this.closest('dialog').close();openBuildInfo()">版本与改动 ›</button>
 
     <details class="rail-fold" open>
       <summary>
@@ -909,7 +912,7 @@
         <span class="fold-meta"><span id="rrPreference">模型原序</span><span class="fold-caret" aria-hidden="true">▾</span></span>
       </summary>
       <div class="rail-fold-body rr-settings">
-        <label class="remember"><input type="checkbox" id="chkReadyReview" disabled />启用准备门槛</label>
+        <label class="remember"><input type="checkbox" id="chkReadyReview" aria-describedby="rrHelp" disabled />为兼容方案启用准备门槛</label>
         <p class="rr-help" id="rrHelp">默认关闭，托管执行模型排在最前的可用动作。</p>
         <fieldset id="rrOptions" disabled hidden>
           <div class="rr-limit">
@@ -1462,10 +1465,12 @@
       <h3>偏好盟约</h3><p class="field-hint">可多选。留空时由模型决定。</p>
       <div id="prefBonds"></div>
       <div class="settings-pair">
-        <label>策略<select data-native-select id="prefSafety"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
-        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" /></label>
-        <label>摆位候选数<input id="prefCandidates" type="number" min="1" max="16" /></label>
+        <label>策略<select data-native-select id="prefSafety" aria-describedby="prefSafetyHint"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
+        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" aria-describedby="prefSafetyHint" /></label>
+        <label>最多评估的摆位数<input id="prefCandidates" type="number" min="1" max="16" aria-describedby="prefCandidateHint" /></label>
       </div>
+      <p id="prefSafetyHint" class="field-hint">UABQ-GF 仅在盟约偏好有效时应用策略。生命值降到保命血线或以下时，经济和摆位都停用偏好。高于血线但不超过 14 时，经济转为保守，普通波摆位沿用所选策略。首领波摆位停用偏好。</p>
+      <p id="prefCandidateHint" class="field-hint">候选数包含贪心方案。重复摆位会合并，实际评估数可能少于上限。</p>
       <button type="button" class="btn btn-primary" onclick="saveBondPreferences()">保存并应用</button>
     </div>
   </dialog>

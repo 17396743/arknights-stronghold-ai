@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from .generic_adb import local_address
 from .runtime import control_lock, write_control
 
 _CHOICES = {
@@ -61,10 +62,12 @@ def launch_choices(data) -> dict:
             settings[k] = {bucket: _names(ids) for bucket, ids in list(v.items())[:16]
                            if _model_id(bucket) and bucket and isinstance(ids, list)}
         elif k in ("adbAddress", "ldAddress") and isinstance(v, str):
-            # 仅恢复用户自己填过的本机模拟器端口，不恢复任意网络目标。
-            match = re.fullmatch(r"(?:(?:127\.0\.0\.1|localhost):)?([0-9]{1,5})", v)
-            if not v or (match and 0 < int(match.group(1)) <= 65535):
-                settings[k] = v
+            # 与启动、接管使用同一套本机地址规则，保留用户输入的端口简写。
+            try:
+                address = local_address(v)
+            except ValueError:
+                continue
+            settings[k] = address if address.startswith("emulator-") else v.strip()
     return settings
 
 

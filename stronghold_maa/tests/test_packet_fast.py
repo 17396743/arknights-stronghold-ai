@@ -903,15 +903,15 @@ def test_alphaark_packet_fast_executes_field_equip_bench_sell_link_and_blocks_sp
         kind="action_ack",
         payload={
             "action": "bench",
-            "units": [{"col": 2, "row": 0, "name": "慕斯", "elite": False, "facing": "right"}],
-            "bench": [{"slot": 0, "name": "折桠", "elite": False}],
+            "units": [{"col": 2, "row": 0, "name": "慕斯", "entity_id": 102, "elite": False, "facing": "right"}],
+            "bench": [{"slot": 0, "name": "折桠", "entity_id": 103, "elite": False}],
         },
     )
     ev4 = PacketEvent(
         seq=5,
         ts=1.4,
         kind="action_ack",
-        payload={"action": "sell", "money": 11, "bench": []},
+        payload={"action": "sell", "money": 11, "bench": [], "units": ev3.payload["units"]},
     )
     ev5 = PacketEvent(seq=6, ts=1.5, kind="action_ack", payload={"action": "ready", "is_ready": True, "is_rest_phase": False})
 
@@ -3806,15 +3806,18 @@ def test_onnx_action_id_alignment_blocked_reset_and_stale_ready_recovery(tmp_pat
 
         def buy_shop_card(self, slot: int, **_kw) -> None:
             ops.append(f"buy:{slot}")
-            src.push_ack({"action": "buy", "money": 4, "bench": [{"slot": 0, "name": "云迹", "elite": False}]})
+            src.push_ack({"action": "buy", "money": 4, "bench": [
+                {"slot": 0, "name": "云迹", "entity_id": 108, "elite": False},
+            ]})
 
         def sell_bench_unit(self, slot: int, *, shop_expanded: bool) -> None:
             del shop_expanded
             ops.append(f"sell:{slot}")
-            src.push_ack({"action": "sell", "money": 5, "bench": []})
+            src.push_ack({"action": "sell", "money": 5, "bench": [], "units": []})
 
-    class _SeqOnnxBrain:
+    class _SeqOnnxBrain(OnnxStrongholdBrain):
         def __init__(self) -> None:
+            super().__init__(brain_mode="rule", model_path=None, data_dir=owner.data_dir)
             self.stage = 0
 
         def predict_live_action(self, blocked: set[int]) -> tuple[int, float]:

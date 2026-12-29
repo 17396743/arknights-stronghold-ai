@@ -290,10 +290,11 @@ function savePriority() {
 function updateBuildInfo(data) {
   const build = data.build || {};
   const version = build.version ? "V" + build.version : "本地版";
-  const tag = byId("btnBuildInfo");
   const changed = build.state === "changed";
-  tag.textContent = version + (changed ? " · 文件已变动 ›" : " · 本版改动 ›");
-  tag.classList.toggle("build-warning", changed);
+  for (const tag of document.querySelectorAll("#btnBuildInfo, #settingsBuildInfo")) {
+    tag.textContent = version + (changed ? " · 文件已变动 ›" : " · 本版改动 ›");
+    tag.classList.toggle("build-warning", changed);
+  }
   byId("buildInfoTitle").textContent = version + " · 本版改动";
   byId("buildDetails").textContent = [
     build.folder && "目录 " + build.folder,

@@ -463,14 +463,14 @@ def test_packet_review_follows_purchase_sale_roll_upgrade_freeze_then_ready(tmp_
             data.update(action=action)
         return [PacketEvent(seq=i, ts=float(i), kind="action_ack" if action else "round_sync", payload=data)]
 
+    board = [dict(col=2, row=0, name="折桠", entity_id=312, facing="right", elite=False)]
     source = _ScriptedPacketSource([
         event(1, round=4, money=10, level=3, hp=18, upgrade_cost=4, refresh_cost=1, frozen=False,
-              map_id="m01", is_rest_phase=True, shop_expanded=True,
-              units=[dict(col=2, row=0, name="折桠", facing="right", elite=False)],
+              map_id="m01", is_rest_phase=True, shop_expanded=True, units=board,
               shop_cards=[dict(slot=2, name="慕斯", kind="operator", price=2)]),
         event(2, "buy", money=8, shop_cards=[dict(slot=2, name="", bought=True)],
-              bench=[dict(slot=9, name="慕斯", elite=False)]),
-        event(3, "sell", money=9, bench=[]),
+              bench=[dict(slot=9, name="慕斯", entity_id=313, elite=False)]),
+        event(3, "sell", money=9, bench=[], units=board),
         event(4, "refresh", money=8, shop_cards=[dict(slot=2, name="霜叶", kind="operator", price=2)]),
         event(5, "upgrade", money=4, level=4, upgrade_cost=8),
         event(6, "freeze", frozen=True),

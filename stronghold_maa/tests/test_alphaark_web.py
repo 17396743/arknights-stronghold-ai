@@ -429,8 +429,11 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         # 1) 前端文案与交互契约
         for token in (
             "AlphaArk · 原版（单人/联机通用）",
-            "v0.3.2",
-            "v0.2.0",
+            # 模型版本来自当前条目的元数据，不能要求前端写死原版号。
+            "economy_version",
+            "placement_version",
+            "scorer_version",
+            "模型版本未上报",
             "band_bonus",
             "二重奏(复奏)",
             "血狼电表倒转",
@@ -830,7 +833,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 fake_ctrl = _FakeMaaController(1280, 720)
                 connect_calls = 0
 
-                def _fake_connect(device: str, adb_address: str, ld_touch: str):
+                def _fake_connect(target):
                     nonlocal connect_calls
                     connect_calls += 1
                     return "adb", fake_ctrl, ""
@@ -908,6 +911,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                     running_proc.poll.return_value = None
                     wctrl._proc = running_proc
                     wctrl._status = "running"
+                    wctrl._connected_device = web_ui.DeviceTarget.parse({"device": "auto"}).bind("adb 127.0.0.1:7555")
                     code_run, body_run = _post_tap(
                         json.dumps({"nx": 0.5, "ny": 0.25, "reason": "联机发送左下角表情"}).encode("utf-8"),
                         headers=valid_origin,
