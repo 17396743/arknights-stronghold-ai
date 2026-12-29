@@ -392,6 +392,8 @@ function launchSnapshot() {
   const engine = byId("selBrain");
   const device = byId("selDevice").value;
   const selected = byId("selModel").value;
+  const bond = byId("selTargetBond");
+  const generalBond = bond?.dataset.routeScope === "general" ? bond.value : (bond?.dataset.generalBond || "");
   return {
     mode: currentMode, brainZone,
     soloBrain: engine.value, directApi: externalProvider === "api",
@@ -402,8 +404,8 @@ function launchSnapshot() {
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
-    targetBond: selected === AUTO_ROUTE_ID ? "" : fixedOpenings[selected]
-      ? (byId("selTargetBond")?.dataset.generalBond || "") : (byId("selTargetBond")?.value || ""),
+    generalBond,
+    targetBond: selected === AUTO_ROUTE_ID ? "" : fixedOpenings[selected] ? generalBond : (bond?.value || ""),
     routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
@@ -683,12 +685,14 @@ async function loadMeta() {
   if (!launchLoaded && data.launch_preferences) {
     for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
       const el = byId(id), value = data.launch_preferences[key];
-      if (id === "selTargetBond" && fixedOpenings[currentOpeningModel()]) {
-        // Older builds stored the forced bond itself. Do not leak that into a general model.
-        if (value !== fixedOpenings[currentOpeningModel()].bond_id && coreBondCatalog.some(b => b.id === value)) {
-          el.dataset.generalBond = value;
-        }
-        continue;
+      if (id === "selTargetBond" && el && el.dataset.routeScope !== "general") {
+        const model = currentOpeningModel();
+        const fixed = fixedOpenings[model];
+        // Before separate preferences, only V23 saved its forced faction as targetBond.
+        const legacy = fixed && !(model === SIRACUSA_V23_ID && value === fixed.bond_id) ? value : "";
+        const remembered = data.launch_preferences.generalBond ?? legacy;
+        el.dataset.generalBond = coreBondCatalog.some(b => b.id === remembered) ? remembered : "";
+        if (fixed) continue;
       }
       if (el && value && Array.from(el.options).some(opt => opt.value === value)) {
         el.value = value;
