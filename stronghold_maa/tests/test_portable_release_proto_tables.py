@@ -409,12 +409,42 @@ def test_non_full_experience_branches_do_not_stage_proto_tables(
         assert (app / "models.on-demand").exists() == (label == "solo")
 
 
+def _fake_distributions(root, *, qt_requires=()):
+    for name in (*bpr.RUNTIME_DIST_NAMES, *bpr.PYSIDE6_RUNTIME_DIST_NAMES,
+                 "PySide6_WebEngine", "PySide6_Pdf"):
+        entry = name.lower().replace("-", "_") + "-1.dist-info"
+        metadata = f"Metadata-Version: 2.2\nName: {name}\nVersion: 1\n"
+        if name == "PySide6":
+            metadata += "".join(f"Requires-Dist: {r}\n" for r in qt_requires)
+        _write_bytes(root / entry / "METADATA", metadata.encode())
+        _write_bytes(root / entry / "RECORD", (
+            f"{entry}/METADATA,,\nPySide6/__init__.py,,\ntop_stray.log,,\n"
+        ).encode())
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_runtime_ignores_optional_and_undeclared_qt_wheels(tmp_path, desktop):
+    _fake_distributions(tmp_path, qt_requires=["PySide6_Pdf; extra == 'pdf'", "other; python_version < '3'"])
+    actual = {d.name for d in bpr._runtime_distributions(tmp_path, desktop=desktop)}
+    expected = set(bpr.RUNTIME_DIST_NAMES)
+    if desktop:
+        expected.update(bpr.PYSIDE6_RUNTIME_DIST_NAMES)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("requires", ["PySide6_WebEngine==2", "unreviewed", "PySide6_Pdf"])
+def test_runtime_rejects_incompatible_or_missing_dependency(tmp_path, requires):
+    _fake_distributions(tmp_path, qt_requires=[requires])
+    if requires == "PySide6_Pdf":
+        (tmp_path / "pyside6_pdf-1.dist-info").rename(tmp_path / "disabled")
+    with pytest.raises(ValueError, match=requires):
+        bpr._runtime_distributions(tmp_path, desktop=True)
+
+
 def test_stage_portable_python_and_pack_exclude_case_insensitive_log_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     fake_py = tmp_path / "fake_py_base"
     for fname in bpr.PYTHON_ROOT_FILES:
         _write_bytes(fake_py / fname, b"stub")
@@ -432,11 +462,7 @@ def test_stage_portable_python_and_pack_exclude_case_insensitive_log_files(
     _write_bytes(sp / "top_stray.log", b"top file log\n")
 
     monkeypatch.setattr(bpr.sys, "base_prefix", str(fake_py))
-    monkeypatch.setattr(
-        bpr.md,
-        "distribution",
-        lambda _name: SimpleNamespace(files=["PySide6/__init__.py", "top_stray.log"]),
-    )
+    _fake_distributions(sp, qt_requires=["PySide6_WebEngine==1", "PySide6-Pdf==1"])
 
     stage_parent = tmp_path / "stage_parent"
     stage_root = stage_parent / bpr.FULL_EXPERIENCE_DIR
@@ -446,6 +472,10 @@ def test_stage_portable_python_and_pack_exclude_case_insensitive_log_files(
     assert (py_staged / "Lib" / "logging" / "__init__.py").is_file()
     assert (py_staged / "Lib" / "site-packages" / "PySide6" / "__init__.py").is_file()
     assert (py_staged / "Lib" / "site-packages" / "PySide6" / "helper_logic.py").is_file()
+    for wheel in ("pyside6_webengine", "pyside6_pdf"):
+        meta = py_staged / "Lib" / "site-packages" / f"{wheel}-1.dist-info"
+        assert (meta / "METADATA").is_file()
+        assert not (meta / "RECORD").exists()
     assert not [p for p in stage_root.rglob("*") if p.is_file() and p.name.lower().endswith(".log")]
 
     # 即使压缩前目录中意外残留混合大小写 .log，_pack_zip_and_sha256 也必须排除且合法文件通过审计
