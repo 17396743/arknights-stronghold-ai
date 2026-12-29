@@ -60,6 +60,25 @@ h2 { font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
   color: var(--accent-hi);
 }
 #topStop[hidden] { display: none; }
+#taskControls { display: contents; }
+#taskControlState { display: none; }
+dialog #taskControls {
+  display: flex; flex: none; align-items: center; justify-content: flex-end;
+  gap: 8px; margin-left: auto;
+}
+dialog #taskControls button { min-height: 32px; flex: none; }
+dialog #taskControlState {
+  display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--ink-sub); font-size: 12px;
+}
+#settingsDialog #taskControls {
+  position: sticky; top: 0; z-index: 8; background: var(--surface);
+  padding: 6px 0; margin-bottom: 8px; border-bottom: 1px solid var(--line);
+}
+@media (max-width: 780px) {
+  #utilityDock .sub-dock-bar:has(#taskControls) { flex-wrap: wrap; }
+  #utilityDock #taskControls { order: 1; flex-basis: 100%; padding: 0 4px 6px; }
+}
 
 .top-right { margin-left: auto; gap: 14px; }
 .status-pill {

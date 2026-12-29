@@ -39,8 +39,11 @@
       <div class="top-right">
         <button type="button" id="btnOverlayToggle" class="btn-overlay-toggle" onclick="toggleDesktopOverlay()" aria-label="游戏棋盘悬浮窗" aria-pressed="false" title="开启或关闭游戏棋盘透明悬浮窗"><i data-icon="overlay"></i><span id="overlayToggleLabel">悬浮窗: 关</span></button>
         <span class="status-pill" role="status"><i id="statusDot" class="dot"></i><span id="statusText">连接中</span></span>
-        <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
-        <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        <div id="taskControls" role="group" aria-label="运行控制">
+          <span id="taskControlState" role="status"></span>
+          <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
+          <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        </div>
         <button type="button" id="openProgramUpdates" class="btn btn-sm" title="从 GitHub 选择程序版本" aria-label="程序更新"><i data-icon="refresh"></i><span>程序更新</span></button>
         <button class="icon-btn" id="openSettings" title="设备和偏好设置" aria-label="打开设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
       </div>

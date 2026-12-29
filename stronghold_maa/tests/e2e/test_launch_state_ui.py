@@ -394,3 +394,44 @@ def test_bundled_versions_and_incomplete_library_entry(desk, monkeypatch):
     assert page.eval_js(f"[...{row}.querySelectorAll('button')].map(b => b.textContent)") == [
         "从缓存恢复 v1", "重新校验",
     ]
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (960, 540), (1366, 850)])
+@pytest.mark.parametrize("dialog,opener", [("utilityDock", "btnViewShot"), ("settingsDialog", "openSettings")])
+def test_active_dialog_keeps_the_same_pause_and_stop_buttons(desk, monkeypatch, width, height, dialog, opener):
+    page = desk.page
+    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_bloodwolf"))
+    stop = threading.Event()
+
+    def stop_task():
+        desk.task["status"] = "idle"
+        stop.set()
+        return True, "测试停止"
+
+    monkeypatch.setattr(desk.ctrl, "stop_task", stop_task)
+    page.view.resize(width, height)
+    desk.open()
+    page.eval_js("!!(window.qaControls = byId('taskControls'))")
+    assert page.click("#" + opener)
+    page.wait_for(f"byId('{dialog}').open && byId('{dialog}').contains(window.qaControls)")
+    page.eval_js(f"byId('{dialog}').scrollTop = 10000")
+    page.pump_events(180)
+    accessible = """['btnQuickPause','topStop'].every(id => {
+        const el = byId(id), r = el.getBoundingClientRect();
+        return !el.disabled && r.width && r.height &&
+            el.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2))
+    })"""
+    page.wait_for(accessible)
+    assert page.eval_js(f"byId('{dialog}').scrollWidth <= byId('{dialog}').clientWidth + 1")
+    assert page.click("#btnQuickPause")
+    page.wait_for("!pauseSaving && manualPaused && byId('taskControlState').textContent === '已请求暂停'")
+    assert desk.ctrl.get_manual_control()["paused"]
+    page.eval_js(f"byId('{dialog}').close()")
+    page.wait_for("document.querySelector('.top-right').contains(window.qaControls)")
+    assert page.eval_js("byId('btnQuickPause').textContent === '取消暂停'")
+    assert page.click("#" + opener)
+    page.wait_for(f"byId('{dialog}').contains(window.qaControls)")
+    assert page.click("#topStop")
+    page.wait_for("lastTaskStatus === 'idle' && !pendingTask")
+    assert stop.is_set()
+    assert page.eval_js("document.querySelector('.top-right').contains(window.qaControls) && byId('topStop').hidden")

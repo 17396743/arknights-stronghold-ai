@@ -127,6 +127,20 @@ async function onFarmBadgesChange() {
   syncControls();
 }
 
+// A modal makes the background inert. Keep the same controls, pending state and handlers.
+const controlDialogs = [byId("settingsDialog"), byId("utilityDock")];
+for (const dialog of controlDialogs) dialog.addEventListener("toggle", syncControls);
+
+function placeTaskControls(running) {
+  const dialog = running && controlDialogs.find(d => d.open);
+  const anchor = !dialog ? byId("openProgramUpdates")
+    : dialog.id === "settingsDialog" ? byId("settingsBuildInfo")
+    : dialog.querySelector(".sub-dock-bar .icon-btn");
+  const controls = byId("taskControls");
+  if (controls.nextElementSibling !== anchor) anchor.before(controls);
+  return Boolean(dialog);
+}
+
 function syncControls() {
   const running = lastTaskStatus === "running";
   const stopping = lastTaskStatus === "stopping";
@@ -142,6 +156,7 @@ function syncControls() {
   const startBtn = byId("btnStart");
   const stopBtn = byId("btnStop");
   const topStop = byId("topStop");
+  const inDialog = placeTaskControls(running);
   const channelIssue = startIssue();
   if (startBtn) {
     startBtn.disabled = !connected || !metadataReady || running || stopping || Boolean(pendingTask)
@@ -151,7 +166,7 @@ function syncControls() {
   if (stopBtn) stopBtn.disabled = !running || pendingTask === "stop";
   if (topStop) {
     const expanded = matchMedia("(max-width: 860px)").matches && byId("toggleSetup").getAttribute("aria-expanded") === "true";
-    topStop.hidden = !running || (activeMainTab === "main" && !expanded);
+    topStop.hidden = !running || (!inDialog && activeMainTab === "main" && !expanded);
     topStop.disabled = stopBtn ? stopBtn.disabled : true;
   }
   const startLabel = byId("startLabel");
@@ -167,6 +182,8 @@ function syncControls() {
     pause_before_ready: byId("chkPauseBeforeReady")?.checked,
     force_continue: forceContinue,
   });
+  const state = byId("taskControlState");
+  if (inDialog && state.textContent !== manualLabel) state.textContent = manualLabel;
   const badge = byId("manualBadge");
   if (badge) {
     badge.textContent = manualLabel;
