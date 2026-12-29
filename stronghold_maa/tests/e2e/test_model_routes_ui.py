@@ -20,6 +20,44 @@ def test_mcp_launch_config_and_solo20_import_panel(live_server, qt_browser):
     assert not page.console_errors
 
 
+def test_community_engine_health_controls_start(live_server, qt_browser, monkeypatch):
+    """A ready package must survive /api/meta, including mixed or stale installs."""
+    controller = live_server["controller"]
+    original = controller.get_meta
+    ids = ("siracusa_v23", "victoria_v1", "alphaark_cond_v031")
+    statuses = dict.fromkeys(ids, True)
+
+    def meta():
+        data = original()
+        aa = dict(data["alphaark"], available=False, error="原版未安装")
+        for key, ready in statuses.items():
+            aa[key + "_available"] = ready
+            aa[key + "_error"] = "" if ready else key + " 权重缺失"
+        return {**data, "alphaark": aa}
+
+    monkeypatch.setattr(controller, "get_meta", meta)
+    page = qt_browser
+    assert page.open(live_server["base_url"] + "/")
+    page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    for key in ids:
+        assert page.eval_js(f"alphaArkEngineStatus('{key}').available") is True
+        assert page.eval_js(f"validateAlphaArkStart({{brain:'onnx', model_path:'{key}'}})") == ""
+
+    # Refresh on the same page so stale positive and negative states are exercised.
+    statuses["victoria_v1"] = False
+    page.eval_js("void loadMeta()")
+    page.wait_for("alphaArkEngineStatus('victoria_v1').error.includes('权重缺失')")
+    assert "victoria_v1 权重缺失" in page.eval_js(
+        "validateAlphaArkStart({brain:'onnx', model_path:'victoria_v1'})"
+    )
+    assert page.eval_js("alphaArkEngineStatus('siracusa_v23').available") is True
+    statuses["victoria_v1"] = True
+    page.eval_js("void loadMeta()")
+    page.wait_for("alphaArkEngineStatus('victoria_v1').available")
+    assert page.eval_js("alphaArkEngineStatus('victoria_v1').error") == ""
+    assert not page.console_errors
+
+
 def test_route_selections_in_real_workbench(make_isolated_root, live_server_factory, qt_browser):
     # Link the parent so the installed native engines retain their verified paths.
     # The community runner rejects junctions at the individual model root.
@@ -33,6 +71,8 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
     page.eval_js("setBrainZone('solo', 'siracusa_v23')")
     assert page.eval_js("selectedBrainConfig().target_bond") == "siracusaShip"
+    assert page.eval_js("validateAlphaArkStart(selectedBrainConfig())") == ""
+    assert page.eval_js("byId('alphaArkInlineState').textContent") == "已就绪"
     page.eval_js("setBrainZone('solo', 'alphaark_bloodwolf')")
     assert page.eval_js("selectedBrainConfig().model_path") == "alphaark_bloodwolf"
     assert page.eval_js("!selectedBrainConfig().target_bond && !launchSnapshot().targetBond")
@@ -53,6 +93,8 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     assert config["route_fallback_model"] == "metav3_split_d2"
     assert page.eval_js("!byId('openingRouteRow').hidden && !byId('fieldRouteFallback').hidden")
     page.eval_js("setBrainZone('coop', 'siracusa_v23')")
+    assert page.eval_js("validateAlphaArkStart(selectedBrainConfig())") == ""
+    assert page.eval_js("byId('alphaArkInlineState').textContent") == "已就绪"
     assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"
     assert page.click("#btnZoneSolo")
     assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"

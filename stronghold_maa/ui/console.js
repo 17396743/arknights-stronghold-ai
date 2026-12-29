@@ -643,7 +643,8 @@ async function loadMeta() {
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };
 
-  for (const key of CARRY_V4.keys()) {
+  // Model-specific health is independent of the archived base engine.
+  for (const key of [...CARRY_V4.keys(), ...COMMUNITY_NATIVE_META.keys()]) {
     alphaArkMeta[key + "_available"] = Boolean(aa[key + "_available"]);
     alphaArkMeta[key + "_error"] = String(aa[key + "_error"] || "");
   }
