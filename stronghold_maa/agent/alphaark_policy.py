@@ -750,8 +750,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self.env.in_strategy_pick = False
 
     def _load_diy(self):
-        """Add missing T5 forms to this ledger only, without changing other models' vocabularies."""
-        missing = self.ops - self.env.catalog.operators.keys()
+        """Only a bundled policy may replace known forms in its own copy of the catalog."""
+        describe = getattr(BUNDLED_POLICIES.get(self.variant), "diy_overrides", None)
+        overrides = describe() if describe is not None else {}
+        missing = (self.ops - self.env.catalog.operators.keys()) | (self.ops & overrides.keys())
         if not missing:
             return ()
         from env import OperatorSpec
@@ -777,19 +779,24 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         catalog = copy(self.env.catalog)
         catalog.operators = dict(catalog.operators)
         added = []
-        for tier_key, tier_obj in (table.get("tiers") or {}).items():
+        tiers = table.get("tiers") or {}
+        # A T6 variant can share a name with a T5 shop slot. Keep the T5 identity.
+        for tier_key in (sorted(tiers, key=lambda key: key != "5") if overrides else tiers):
+            tier_obj = tiers[tier_key]
             if not isinstance(tier_obj, dict):
                 continue
             tier_val = int(tier_key) if str(tier_key).isdigit() else 5
             for rec in tier_obj.get("cands") or ():
                 name = rec.get("name")
-                if not name or name not in missing or name in catalog.operators:
+                if not name or name not in missing:
                     continue
                 forms = rec.get("forms") or ()
                 if not forms:
                     continue
                 base = forms[0]["rec"]
-                covs = tuple(bond_map[k] for k in base["bonds"] if k in bond_map)
+                spec = overrides.get(name, {})
+                covs = tuple(spec.get("core_covenants", [bond_map[k] for k in base["bonds"] if k in bond_map]))
+                extra = tuple(spec.get("additional_covenants", ()))
                 fields = {}
                 for form in forms:
                     row = form["rec"]
@@ -805,10 +812,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 # evaluates the equipped skills, attributes and placement of each form.
                 catalog.operators[name] = OperatorSpec(
                     name=name, tier=tier_val, profession=base["profession"], sub_profession=base["subProfessionId"],
-                    core_covenants=covs, additional_covenants=(), all_covenants=covs, is_diy=True,
+                    core_covenants=covs, additional_covenants=extra, all_covenants=covs + extra, is_diy=True,
                     is_melee=base["position"] == "MELEE", is_healer=False, is_arts=base["dmgType"] == "arts",
-                    anti_air=base["canHitFly"], max_targets=1, normal_power=0, elite_power=0,
+                    anti_air=base["canHitFly"], max_targets=1,
+                    normal_power=float(spec.get("normal_power", 0)), elite_power=float(spec.get("elite_power", 0)),
                     is_banker=False, **fields)
+                missing.remove(name)
                 added.append(name)
         self.env.catalog = catalog
         return tuple(added)
