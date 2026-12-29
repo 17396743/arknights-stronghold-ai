@@ -31,7 +31,7 @@ _PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(_PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(_PROJECT_DIR))
 
-from agent.debug_cache import cleanup_debug_cache
+from agent.debug_cache import _is_pid_alive as _is_pid_alive, cleanup_debug_cache
 from agent.launch_policy import (
     EXTENDED_SPECIALIST_MODEL_CANDIDATES, SPECIALIST_MODEL_CANDIDATES,
     infer_model_focus_faction, normalize_brain_mode,

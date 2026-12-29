@@ -119,3 +119,21 @@ def test_standalone_engine_rebuild_rejects_embedded_local_path(tmp_path, encodin
     exe.write_bytes(str(tmp_path).encode(encoding))
     with pytest.raises(ValueError, match="本机构建路径"):
         validate_offline_binary(exe, (tmp_path,))
+
+
+def test_device_list_does_not_boot_the_match_process(tmp_path):
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-B", "-c", """
+import os
+import sys
+from pathlib import Path
+os.environ["STRONGHOLD_TEST_NO_DEVICES"] = "1"
+from web_ui import StrongholdWebController
+controller = StrongholdWebController(Path(sys.argv[1]))
+assert controller.discover_devices()["ok"]
+_ = controller.get_meta()
+heavy = {"run_live", "agent.main", "agent.vision", "agent.onnx_brain", "onnxruntime", "cv2", "torch"}
+assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
+""", str(tmp_path)], cwd=Path(__file__).resolve().parents[1], check=True, timeout=45)

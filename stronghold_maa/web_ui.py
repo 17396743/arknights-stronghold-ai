@@ -2636,10 +2636,10 @@ class StrongholdWebController:
 
     def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
-            from run_live import _discover_targets
+            from agent.device_discovery import discover_targets
 
             # 控制台仅扫描设备，绝不调用 Toolkit.init_option 避免在桌面端进程内长期占用 debug/maafw.log 句柄
-            wins, adbs = _discover_targets(init_toolkit=False)
+            wins, adbs = discover_targets(init_toolkit=False)
             message = ""
             if ldplayer9 or generic:
                 adbs, message = ld.scan(adbs) if ldplayer9 else generic_adb.scan(adbs)

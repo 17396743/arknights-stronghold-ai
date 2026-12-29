@@ -60,7 +60,7 @@ def test_ld_scan_filters_by_config_and_status_not_title_or_port(fake_ld, tmp_pat
     adb.assert_not_called()
     first, second = instance(), instance(1)
     adb.return_value = "emulator-5554\toffline\nemulator-5556\tdevice\n127.0.0.1:5555\tdevice"
-    with patch("run_live._discover_targets", return_value=([Mock()], [first, second, second])):
+    with patch("agent.device_discovery.discover_targets", return_value=([Mock()], [first, second, second])):
         result = StrongholdWebController(root_dir=tmp_path).discover_devices(ldplayer9=True)
     assert result["win32"] == []
     assert result["adb"] == [{"name": second.name, "kind": "adb", "detail": second.address}]
