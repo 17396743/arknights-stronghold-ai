@@ -234,3 +234,35 @@
 #buildInfoDialog dd { color: var(--ink-sub); margin: 2px 0 13px; }
 #buildInfoDialog .build-shortcuts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 #buildHealth.build-warning, #btnBuildInfo.build-warning { color: #ffad68; }
+
+/* Keep the same two-by-three layout as the in-game communication panel. */
+#openEmotes.configured { color:var(--accent-hi); border-color:var(--accent-line); }
+#emoteChoices {
+  display:grid; gap:12px; grid-template-columns:repeat(3,minmax(0,1fr));
+  margin:16px 0;
+}
+#emoteChoices fieldset { min-width:0; border:none; padding:0; margin:0; }
+#emoteChoices legend { padding:0; margin-bottom:8px; font-size:14px; font-weight:600; color:var(--ink); }
+#emoteChoices fieldset > div {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px;
+  padding:9px; border:1px solid var(--line); border-radius:9px; background:var(--well);
+}
+#emoteChoices label { margin:0; position:relative; cursor:pointer; }
+#emoteChoices label:last-child { grid-column:1/-1; }
+#emoteChoices input { position:absolute; inset:0; opacity:0; height:100%; margin:0; padding:0; cursor:pointer; }
+#emoteChoices span {
+  display:grid; place-items:center; min-height:38px; color:var(--ink-sub); font-size:15px;
+  border:1px solid var(--line-hi); border-radius:6px; background:var(--surface-2);
+}
+#emoteChoices label:last-child span { min-height:31px; font-size:13px; }
+#emoteChoices label:hover span { border-color:var(--accent-line); }
+#emoteChoices input:checked + span {
+  color:var(--accent-hi); background:var(--accent-soft); border-color:var(--accent); font-weight:700;
+}
+#emoteChoices input:focus-visible + span { outline:2px solid var(--ink); outline-offset:1px; }
+.emote-actions { display:flex; align-items:center; justify-content:space-between; margin-top:18px; }
+@media (max-width:510px) {
+  #emoteChoices { grid-template-columns:1fr; }
+  #emoteChoices fieldset > div { grid-template-columns:repeat(3,1fr) 1.4fr; }
+  #emoteChoices label:last-child { grid-area:1/4/3/5; display:grid; }
+}

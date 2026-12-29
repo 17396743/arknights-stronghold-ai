@@ -1199,6 +1199,7 @@ function applyManualState(mc) {
   setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);
   setC("chkDeferPlacement", mc.defer_placement_after_econ !== false);
   window.ReadyReview?.sync(mc);
+  window.CoopEmotes?.sync(mc);
   const simLevel = byId("selBattleSimLevel");
   if (simLevel) {
     const level = mc.battle_sim_level || "auto";

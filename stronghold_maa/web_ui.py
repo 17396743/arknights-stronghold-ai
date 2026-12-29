@@ -446,6 +446,7 @@ from agent.launch_policy import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
+from agent.coop_emotes import EVENTS as EMOTE_EVENTS, emote_settings
 from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch, ready_review_settings
 from agent.alphaark_sim_rerank import (
     DEFAULT_BATTLE_SIM_PREFERENCE,
@@ -948,6 +949,7 @@ class StrongholdWebController:
             "battle_sim_level": "auto",
             "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
             "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
+            "coop_emotes": emote_settings(),
             **ready_review_settings(),
             "board_verify_mode": "full",
             "equip_priority_ops": [],
@@ -980,6 +982,7 @@ class StrongholdWebController:
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
                     state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
                     state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
+                    state["coop_emotes"] = emote_settings(raw.get("coop_emotes"))
                     state.update(ready_review_settings(raw))
                     bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
                     state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
@@ -1079,6 +1082,13 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if "coop_emotes" in patch:
+                if st.get("control_unavailable"):
+                    return False, "暂时无法读取操作偏好，请稍后重试", self.get_manual_control()
+                try:
+                    st["coop_emotes"] = emote_settings(patch["coop_emotes"], strict=True)
+                except ValueError as exc:
+                    return False, str(exc), self.get_manual_control()
             if "auto_sell_muelsyse" in patch:
                 if type(patch["auto_sell_muelsyse"]) is not bool:
                     return False, "缪尔赛思买后即卖开关需要布尔值", self.get_manual_control()
@@ -1116,6 +1126,10 @@ class StrongholdWebController:
             self.append_log("info", f"🛡️ 每回合摆完暂停，等我确认：{'已开启' if st['pause_before_ready'] else '已关闭'}")
         elif "force_continue" in patch:
             self.append_log("warn" if st["force_continue"] else "info", f"⚡ 关闭安全遮罩 · 遇障强制继续：{'已开启（跳过安全暂停并自动恢复）' if st['force_continue'] else '已关闭（恢复安全暂停护栏）'}")
+        elif "coop_emotes" in patch:
+            slots = st["coop_emotes"]
+            active = "、".join(f"{label} {slots[k]} 号" for k, label in EMOTE_EVENTS.items() if slots[k])
+            self.append_log("info", f"联机自动表情 · {active or '全部关闭'}")
         elif "auto_sell_muelsyse" in patch:
             self.append_log("info", "缪尔赛思买后即卖已开启，含免费领取和已确认的补位"
                             if st["auto_sell_muelsyse"] else "缪尔赛思买后即卖已关闭，按原策略决策")

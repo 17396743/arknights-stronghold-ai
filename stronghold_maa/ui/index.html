@@ -109,7 +109,10 @@
           </div>
 
           <div class="rail-section launch-options">
-            <div class="section-title"><h2>开局方式</h2></div>
+            <div class="section-title">
+              <h2>开局方式</h2>
+              <button type="button" id="openEmotes" class="btn btn-xs" aria-haspopup="dialog" disabled>自动表情</button>
+            </div>
             <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
               <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人</button>
               <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机</button>
@@ -757,6 +760,10 @@
     <p id="buildDetails"></p>
     <p id="buildHealth" role="status"></p>
     <dl>
+      <dt>自动表情</dt>
+      <dd>点「开局方式」旁的「自动表情」，为开场、战斗胜利、战斗失利分别选 1 到 6 号。默认全关，只在本人联机托管时生效。</dd>
+      <dt>铃兰与抓包</dt>
+      <dd>「御守之力」按本人回合核对技能次数，识图时复核图标冷却。修复新抓包会话状态文件可能无法读取的问题。</dd>
       <dt>开局搭配</dt>
       <dd>叙拉古 V23 固定用铃兰，维多利亚 V1 固定用变形者集群。Solo20 按阵营列出兼容指挥官，萨尔贡固定用娜仁图亚。</dd>
       <dt>共用模型和策略</dt>
@@ -1335,6 +1342,22 @@
     </dialog>
   </div>
 
+  <dialog class="config-modal" id="emoteDialog" aria-labelledby="emoteTitle" aria-describedby="emoteHint">
+    <div class="config-heading">
+      <h2 id="emoteTitle">自动表情</h2>
+      <button type="button" class="btn" id="cancelEmotes">取消</button>
+    </div>
+    <form id="emoteForm" class="config-content">
+      <p id="emoteHint">仅在联机自动托管时发送。编号对应「交流」当前页的六个位置。</p>
+      <div id="emoteChoices"></div>
+      <p class="field-hint">首回合开场发一次。每轮守住算胜利，漏怪算失利。旁观或结果不明时跳过。</p>
+      <div class="feedback" id="emoteError" role="alert" hidden></div>
+      <div class="emote-actions">
+        <button type="button" class="btn" id="clearEmotes">全部关闭</button>
+        <button type="submit" class="btn btn-primary" id="saveEmotes">保存设置</button>
+      </div>
+    </form>
+  </dialog>
   <dialog class="config-modal" id="priorityDialog" aria-labelledby="priorityTitle">
     <div class="config-heading"><h2 id="priorityTitle">备选模型顺位</h2>
       <button type="button" class="btn" onclick="byId('priorityDialog').close()">取消</button>
@@ -1457,6 +1480,7 @@
   <script src="/ui/advisor.js"></script>
   <script src="/ui/workbench.js"></script>
   <script src="/ui/ready-review.js"></script>
+  <script src="/ui/coop-emotes.js"></script>
 <script src="/ui/console.js"></script>
 </body>
 </html>

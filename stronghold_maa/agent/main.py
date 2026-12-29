@@ -79,6 +79,7 @@ from agent.onnx_brain import (
 from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
+from agent.coop_emotes import EVENTS as EMOTE_EVENTS, BattlePanel, Emote, EmoteTracker, emote_settings
 from agent.alphaark_ready import ready_review_settings
 from agent.alphaark_sim_rerank import (
     DEFAULT_BATTLE_SIM_PREFERENCE,
@@ -2090,6 +2091,7 @@ class StrongholdAgentController:
             else (runtime_debug_dir() / "ai_memory_state.json")
         )
         self._last_control_preferences: dict[str, Any] = {}
+        self._emotes = EmoteTracker()
         self._control_path: Path = control_path or (
             (preview_path.parent / "manual_control.json")
             if preview_path is not None
@@ -7769,6 +7771,7 @@ class StrongholdAgentController:
         """读取前端控制台写入的实时热控制配置（人工暂停接管 / 摆完暂停纠正 / 自动穿装 / 详情查名 / 装备优先主力 / 热指令队列）。"""
         state = {
             **self.DEFAULT_MANUAL_CONTROL,
+            "coop_emotes": emote_settings(),
             "equip_priority_ops": [],
             "pending_commands": [],
         }
@@ -7791,6 +7794,7 @@ class StrongholdAgentController:
                     state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
                     state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
                     state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
+                    state["coop_emotes"] = emote_settings(raw.get("coop_emotes"))
                     state.update(ready_review_settings(raw))
                     state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))
                     pri = raw.get("equip_priority_ops")
@@ -8189,6 +8193,88 @@ class StrongholdAgentController:
         except OSError as exc:
             _safe_print(f"[手动指令] 队列提交失败，本次不执行：{exc}")
             return []
+
+    def _coop_emote_round(self) -> int | None:
+        if self._resolve_play_mode() != PLAY_MODE_COOP or self._match_settled:
+            return None
+        bridge = self._packet_bridge
+        if bridge is not None:
+            if self._watching_teammate() or bridge.is_decision_active():
+                return None
+            if bridge.is_in_battle():
+                return bridge.pf.state.round_num
+        # During OCR fallback the last packet can still refer to a previous round.
+        return getattr(self._last_live_state, "round_num", None)
+
+    def check_coop_emote(self, image: Any) -> Emote | None:
+        # Manual control was polled first. No additional OCR, disk reads or
+        # screenshots when all three triggers are off.
+        self._emotes.pending = None
+        slots = self._last_control_preferences.get("coop_emotes")
+        if not slots or not any(slots.values()):
+            return None
+        rd = self._coop_emote_round()
+        if not rd or rd <= self._emotes.last_result or self._watching_teammate(image):
+            return None
+        panel = BattlePanel.read(image, self.vision)
+        if panel is None:
+            return None
+        return self._emotes.observe(panel, rd, slots)
+
+    def execute_coop_emote(self, context: Any) -> bool:
+        intent, self._emotes.pending = self._emotes.pending, None
+        if intent is None:
+            return False
+        tasker = context.tasker
+        controller = tasker.controller
+
+        def guard():
+            self._check_auto_input()
+            mc = self.read_manual_control()
+            self.match_loop_settings(mc)
+            if (mc.get("control_unavailable") or mc["paused"] or mc["pending_commands"]
+                    or mc["coop_emotes"][intent.event] != intent.slot
+                    or self._coop_emote_round() != intent.round_num
+                    or getattr(tasker, "stopping", False) is True):
+                raise _AutoInputStopped("已接管、回合或自动表情设置已变化")
+
+        def capture():
+            guard()
+            job = controller.post_screencap().wait()
+            if getattr(job, "succeeded", True) is False:
+                return None
+            frame = job.get()
+            if frame is None or self._watching_teammate(frame):
+                return None
+            panel = BattlePanel.read(frame, self.vision)
+            if panel is None or panel.event() != intent.event:
+                return None
+            return panel, frame.shape[:2]
+
+        try:
+            fresh = capture()
+            if fresh is None or fresh[0].is_open():
+                return False
+            first, (h, w) = fresh
+            actor = NativeMaaActions(controller, self.geo, w, h, before_input=guard)
+            opened = actor.click(first.point(0), "展开交流")
+            if getattr(opened, "succeeded", None) is False:
+                return False
+            for _ in range(5):
+                time.sleep(.08)
+                check = capture()
+                if check is None or check[1] != (h, w) or check[0].viewport != first.viewport:
+                    return False
+                if check[0].is_open():
+                    sent = actor.click(check[0].point(intent.slot), f"表情 {intent.slot}")
+                    if getattr(sent, "succeeded", None) is False:
+                        return False
+                    _safe_print(f"[自动表情] R{intent.round_num} {EMOTE_EVENTS[intent.event]} · 已点选 {intent.slot} 号")
+                    return True
+            _safe_print("[自动表情] 未确认六格面板，本次跳过")
+        except _AutoInputStopped:
+            return False
+        return False
 
     def check_manual_control(self, image: Any, context: Any = None) -> tuple[bool, dict[str, Any]]:
         """供主循环高频检测：若当前处于人工接管暂停态或存在待执行热指令，立刻接管并阻断自动买牌/选奖。"""
@@ -11987,6 +12073,7 @@ class StrongholdAgentController:
 
     def reset_match_state(self) -> None:
         """一局结算后清空控制器跨回合缓存，并重置所有已初始化的大脑影子环境，准备自动连开下一局。"""
+        self._emotes = EmoteTracker()
         self.match_banned_core = set()
         self.match_banned_add = set()
         self.match_strategy_id = None
@@ -19068,6 +19155,29 @@ def register_briefing(registry: Any, core: StrongholdAgentController) -> None:
             return CustomAction.RunResult(success=ok)
 
 
+def register_coop_emotes(registry: Any, core: StrongholdAgentController) -> None:
+    from maa.custom_action import CustomAction
+    from maa.custom_recognition import CustomRecognition
+
+    @registry.custom_recognition("Stronghold_CheckCoopEmote")
+    class CheckCoopEmote(CustomRecognition):
+        def analyze(self, context, argv):
+            try:
+                intent = core.check_coop_emote(argv.image)
+                if intent is not None:
+                    return CustomRecognition.AnalyzeResult(
+                        box=(0, 0, 1, 1), detail={"event": intent.event, "slot": intent.slot})
+            except Exception as exc:
+                _safe_print(f"[自动表情] 跳过本帧 · {exc}")
+            return None
+
+    @registry.custom_action("Stronghold_SendCoopEmote")
+    class SendCoopEmote(CustomAction):
+        def run(self, context, argv):
+            ok = run_custom_action_safely("Stronghold_SendCoopEmote", lambda: core.execute_coop_emote(context))
+            return CustomAction.RunResult(success=ok)
+
+
 def register_guarded_click(registry: Any, core: StrongholdAgentController) -> None:
     from maa.custom_action import CustomAction
 
@@ -19117,6 +19227,7 @@ def _register_maa_agent() -> None:
     core = StrongholdAgentController()
 
     register_guarded_click(AgentServer, core)
+    register_coop_emotes(AgentServer, core)
 
     @AgentServer.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):

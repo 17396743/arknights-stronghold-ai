@@ -1,0 +1,100 @@
+(() => {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const dialog = el("emoteDialog");
+  const form = el("emoteForm");
+  const open = el("openEmotes");
+  const error = el("emoteError");
+  const events = {opening: "开场", win: "战斗胜利", loss: "战斗失利"};
+  let current, busy = false, available = false;
+
+  for (const [event, title] of Object.entries(events)) {
+    const group = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = title;
+    group.append(legend);
+    const grid = document.createElement("div");
+    for (const slot of [1, 2, 3, 4, 5, 6, 0]) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = event;
+      input.value = slot;
+      input.setAttribute("aria-label", slot ? slot + " 号" : "关闭");
+      const text = document.createElement("span");
+      text.textContent = slot || "关闭";
+      label.append(input, text);
+      grid.append(label);
+    }
+    group.append(grid);
+    el("emoteChoices").append(group);
+  }
+
+  function fill(slots) {
+    for (const key in events) form.elements[key].value = String(slots?.[key] || 0);
+  }
+
+  function updateButtons() {
+    open.disabled = !current || busy;
+    el("saveEmotes").disabled = busy || !available;
+    el("cancelEmotes").disabled = el("clearEmotes").disabled = busy;
+    for (const group of form.querySelectorAll("fieldset")) group.disabled = busy;
+  }
+
+  function sync(mc) {
+    if (busy) return;
+    available = Boolean(mc?.coop_emotes && !mc.control_unavailable);
+    if (available) {
+      current = mc.coop_emotes;
+      const active = Object.keys(events).filter(k => current[k]);
+      open.classList.toggle("configured", active.length > 0);
+      open.textContent = "自动表情" + (active.length ? " · " + active.length + " 项" : "");
+      open.title = active.map(k => events[k] + " " + current[k] + " 号").join("、") || "联机自动表情已关闭";
+    }
+    // The status poll can update the summary, never the open form's draft.
+    if (!available || error.dataset.offline) {
+      error.dataset.offline = available ? "" : "1";
+      error.hidden = available;
+      error.textContent = available ? "" : "暂时无法读取操作偏好，请稍后再保存。";
+    }
+    updateButtons();
+  }
+
+  open.addEventListener("click", () => {
+    fill(current);
+    if (available) error.hidden = true;
+    dialog.showModal();
+  });
+  el("clearEmotes").addEventListener("click", () => fill(null));
+  el("cancelEmotes").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", e => { if (busy) e.preventDefault(); });
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (busy || !available) return;
+    const slots = Object.fromEntries(Object.keys(events).map(k => [k, Number(form.elements[k].value)]));
+    busy = true;
+    updateButtons();
+    error.hidden = true;
+    try {
+      const response = await fetch("/api/manual/settings", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({coop_emotes: slots})
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok || !data.manual?.coop_emotes) {
+        throw new Error(data.message || "未能保存自动表情");
+      }
+      busy = false;
+      sync(data.manual);
+      dialog.close();
+      showToast(Object.values(current).some(Boolean) ? "已保存联机自动表情" : "联机自动表情已关闭");
+    } catch (err) {
+      error.textContent = err.message || "未能保存自动表情，请重试";
+      error.hidden = false;
+    } finally {
+      busy = false;
+      updateButtons();
+    }
+  });
+  window.CoopEmotes = {sync};
+})();

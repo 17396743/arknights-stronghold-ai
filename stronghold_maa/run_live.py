@@ -40,7 +40,7 @@ from agent.device_discovery import discover_targets as _discover_targets
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
-    register_briefing, register_screen_self_check, run_custom_action_safely,
+    register_briefing, register_coop_emotes, register_screen_self_check, run_custom_action_safely,
 )
 from agent.coop_support import (
     PLAY_MODE_COOP,
@@ -367,6 +367,7 @@ def _register_local_resource(core: StrongholdAgentController):
 
     res = Resource()
     register_guarded_click(res, core)
+    register_coop_emotes(res, core)
 
     @res.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):
