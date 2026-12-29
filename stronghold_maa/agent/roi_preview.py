@@ -9,11 +9,6 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-import cv2
-import numpy as np
-
-from . import classic_shop
-from .geometry import BoardSampling, PixelRect, StrongholdGeometry
 from .roi_store import ASPECT_PRESETS, ROI_NODE_DEFS, VALID_ASPECT_MODES, normalize_and_validate_roi_config
 
 
@@ -71,6 +66,9 @@ class RoiPreview:
             self._reading.release()
 
     def _snapshot(self, path: Path, frame_id: str | None):
+        import cv2
+        import numpy as np
+
         if frame_id == "":
             return None, None
         if frame_id:
@@ -105,6 +103,9 @@ class RoiPreview:
     def payload(self, path: Path, config: dict[str, Any], *, frame_id: str | None = None,
                 aspect_mode_preview: str | None = None, shop_expanded: bool = True,
                 ui_scale: float = 1.0) -> dict[str, Any]:
+        from . import classic_shop
+        from .geometry import BoardSampling, PixelRect, StrongholdGeometry
+
         token, img = self._snapshot(path, frame_id)
         h, w = img.shape[:2] if img is not None else (720, 1280)
         geo = StrongholdGeometry(self.data_dir, roi_config_path=None)
@@ -151,6 +152,8 @@ class RoiPreview:
 
     @staticmethod
     def _classic_regions(geo, w, h, k, detected):
+        from . import classic_shop
+
         _, vy, vw, vh = geo.resolve_viewport(w, h)
         scale = geo.base_scale(vw, vh) * k / 0.9
         controls = geo.roi_right_controls(w, h, k)

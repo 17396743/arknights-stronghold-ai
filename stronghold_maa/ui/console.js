@@ -1118,6 +1118,7 @@ async function onSelMapChange() {
 // ── 设置弹窗、人工接管与日志流 ──
 function openSettingsPanel(id) {
   byId("settingsDialog").showModal();
+  refreshVisionAiStatus();
   if (id) {
     const sec = byId(id);
     if (sec) {
@@ -1443,7 +1444,6 @@ renderEmptySlotsPlaceholders();
 selectMode("check");
 loadConfiguration();
 scanDevices();
-refreshVisionAiStatus();
 pollStatus();
 setInterval(() => {
   if (!document.hidden) pollStatus();

@@ -6,7 +6,7 @@ from agent.coop_support import (
     COOP_BLOODWOLF_DEFAULT_FALLBACKS,
     COOP_ONNX_DEFAULT_FALLBACKS,
 )
-from agent.onnx_brain import EXTRA_ACTIVE_STRATEGIES
+from agent.launch_policy import EXTRA_ACTIVE_STRATEGIES
 from .strategy_catalog import STRATEGY_LABELS
 from env import V5_PASSIVE_STRATEGIES
 

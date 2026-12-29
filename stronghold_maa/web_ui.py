@@ -35,7 +35,7 @@ from ctypes import wintypes
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 
@@ -385,6 +385,13 @@ for _p in (str(_ROOT), str(_RL_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+# Small desktop tensors do not need one BLAS workspace per logical CPU.
+# Respect an explicit tuning choice and leave Rust and ONNX thread pools alone.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+if TYPE_CHECKING:
+    from agent.main import StrongholdAgentController
+
 from agent import generic_adb
 from agent.launch_preferences import load_launch_choices, save_launch_choices
 from agent import ldplayer9 as ld
@@ -393,7 +400,7 @@ from agent.runtime import (
     live_task_running, write_control,
 )
 from agent.roi_preview import RoiPreview  # noqa: E402
-from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
+from agent.debug_cache import cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
 from agent.model_catalog import ModelError  # noqa: E402
 from agent.onnx_adapter import ordered_dims  # noqa: E402
@@ -421,14 +428,14 @@ from agent.solo20_assets import import_solo20_assets  # noqa: E402
 from agent.solo20_adapter import SOLO20_SPECS, solo20_summary  # noqa: E402
 from agent import external_llm
 from agent.mcp_bridge import McpDecisionBridge, read_session_url  # noqa: E402
-from agent.vision_ai import install_vision_ai_pack, vision_ai_status  # noqa: E402
 from agent.slim_workbench import (  # noqa: E402
     analyze_footprint,
     clean_qt_debug_resources,
     deduplicate_models_hardlink,
     restore_independent_model_copies,
 )
-from agent.onnx_brain import (  # noqa: E402
+from agent.launch_policy import (  # noqa: E402
+    infer_model_focus_faction, normalize_brain_mode,
     route_decision_mode,
     ASTRA_LABEL,
     NANA_LABEL,
@@ -844,6 +851,8 @@ class StrongholdWebController:
         return True, int(HTTPStatus.OK), {"ok": True, **stats}
 
     def get_vision_ai_status(self) -> dict[str, Any]:
+        from agent.vision_ai import vision_ai_status
+
         with self._vision_ai_job_lock:
             job = dict(self._vision_ai_job)
         return {
@@ -870,6 +879,7 @@ class StrongholdWebController:
                 def _prog(msg: str) -> None:
                     with self._vision_ai_job_lock:
                         self._vision_ai_job["message"] = msg
+                from agent.vision_ai import install_vision_ai_pack
                 res = install_vision_ai_pack(self.root_dir, pack=pack, progress_cb=_prog)
                 with self._vision_ai_job_lock:
                     self._vision_ai_job = {
@@ -1759,7 +1769,7 @@ class StrongholdWebController:
             "display_name": disp,
             "desc": desc,
             "preferred_strategies": list(pref_strats),
-            "first_choice": LABELS.get(FIRST_CHOICE.get(StrongholdAgentController._infer_model_focus_faction(mp.name))),
+            "first_choice": LABELS.get(FIRST_CHOICE.get(infer_model_focus_faction(mp.name))),
             "name": mp.name,
             "size_mb": size_mb,
             "obs_dim": obs_dim,
@@ -3270,7 +3280,7 @@ class StrongholdWebController:
             if device not in ("auto", "win32"):
                 win32_input = "seize"
             raw_brain = str(payload.get("brain") or "").strip()
-            brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
+            brain = normalize_brain_mode(payload.get("brain"))
             provider = payload.get("external_provider", "mcp")
             if provider not in ("api", "mcp") or (provider == "api" and brain != "mcp"):
                 return False, "外部接入类型无效"
@@ -4258,6 +4268,7 @@ class StrongholdWebController:
         if self._attached_controller is not None:
             return self._attached_controller
         if self._shadow_controller is None:
+            from agent.main import StrongholdAgentController
             self._shadow_controller = StrongholdAgentController(
                 data_dir=self.data_dir,
                 preview_path=self.debug_img,
@@ -5205,7 +5216,7 @@ class StrongholdWebController:
                 return ctrl._get_brain("onnx", target_aa, difficulty_mode=eff_diff)
             return ctrl._get_brain("onnx", target_aa)
 
-        cfg_brain = StrongholdAgentController._normalize_brain_mode(cfg.get("brain"))
+        cfg_brain = normalize_brain_mode(cfg.get("brain"))
         if cfg_brain in RULE_BRAIN_MODES:
             raw_focus = str(cfg.get("focus_faction") or "").strip()
             if not raw_focus:
