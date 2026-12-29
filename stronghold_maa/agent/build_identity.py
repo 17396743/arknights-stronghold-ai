@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -34,15 +35,18 @@ def code_id(root: Path) -> str:
 
 def stamp_build(root: Path, source: Path) -> None:
     revision = ""
+    # Windows can drop empty variables when os.environ is restored, leaving
+    # Git's numbered key/value settings incomplete in an inherited process.
+    env = os.environ.copy()
     try:
         revision = subprocess.check_output(
             ["git", "rev-parse", "--short=10", "HEAD"], cwd=source,
-            timeout=4, text=True, stderr=subprocess.DEVNULL,
+            timeout=4, text=True, stderr=subprocess.DEVNULL, env=env,
         ).strip()
         if not re.fullmatch(r"[a-f0-9]{7,40}", revision):
             revision = ""
         if revision and subprocess.call(
-            ["git", "diff", "--quiet", "HEAD", "--", "."], cwd=source, timeout=5,
+            ["git", "diff", "--quiet", "HEAD", "--", "."], cwd=source, timeout=5, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ):
             revision = ""

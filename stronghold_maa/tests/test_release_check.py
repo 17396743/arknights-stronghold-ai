@@ -1,5 +1,6 @@
 """Release checks use local temporary Git repositories. No network or user refs."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import zipfile
@@ -11,7 +12,9 @@ from scripts import release_check as check
 
 
 def git(path, *args):
-    return subprocess.check_output(["git", *args], cwd=path, stderr=subprocess.PIPE).decode().strip()
+    return subprocess.check_output(
+        ["git", *args], cwd=path, stderr=subprocess.PIPE, env=os.environ.copy(),
+    ).decode().strip()
 
 
 def commit(repo, name, body):
@@ -37,6 +40,19 @@ def repo(tmp_path):
     git(root, "remote", "add", "origin", str(remote))
     git(root, "push", "-q", "origin", "main")
     return root
+
+
+def test_stamp_after_environment_restores_empty_git_setting(repo, monkeypatch, tmp_path):
+    # Windows may drop an empty setting from the native environment when a
+    # test restores os.environ. Keep the key/value pair intact for Git.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "")
+    head = git(repo, "rev-parse", "--short=10", "HEAD")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    stamp_build(stage, repo)
+    assert json.loads((stage / "BUILD.json").read_bytes())["revision"] == head
 
 
 def test_missing_fix_even_when_clean_and_conflicted_branch(tmp_path, repo):
