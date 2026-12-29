@@ -605,7 +605,8 @@ async function loadMeta() {
   const solo20Summary = byId("solo20InstallSummary");
   if (solo20Summary) {
     const ready = solo20Meta.runtime_ready ? "运行库就绪" : "待导入运行库";
-    const layout = (data.models || []).some(m => m.id === ALPHAARK_MODEL_ID) ? "" : " · 待安装 AlphaArk 原版";
+    const layout = Object.values(data.weights?.bases || {}).some(m => m.format === "GenRS4")
+      ? "" : " · 待安装 GenRS4 摆位模型";
     solo20Summary.textContent = "已装 " + solo20Meta.installed_count + "/7 · " + ready + layout;
   }
   document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));

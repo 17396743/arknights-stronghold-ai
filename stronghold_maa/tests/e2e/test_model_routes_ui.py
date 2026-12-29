@@ -58,6 +58,28 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"
     assert page.eval_js("launchSnapshot().lastModelId") == "siracusa_v23"
     assert page.eval_js("!('lastSoloModelId' in launchSnapshot()) && !('lastCoopModelId' in launchSnapshot())")
+
+    assert page.eval_js("!byId('solo20InstallSummary').textContent.includes('待安装')")
+    # A bundled reranker changes the weights on the existing model. It is not
+    # a separate game brain or a dependency of the Solo20 installation.
+    page.eval_js("""(() => {
+      weightIndex.economy.push({id: 'alpha_stronghold_v440', name: 'AlphaStronghold v440',
+        base: '*', path: 'weights/economy/alpha_stronghold_v440/v440.onnx'});
+      availableModels.push({id: 'bundled_demo', display_name: 'Demo', bundled: true, desc:'CPU'});
+    })()""")
+    assert page.click(".library-open")
+    assert page.click("#libraryFilters [data-filter='local']")
+    page.wait_for("!!document.querySelector('#libraryRows [data-model-id=bundled_demo]')")
+    assert page.click("#libraryRows [data-model-id=alpha_stronghold_v440] button")
+    page.wait_for("!byId('utilityDock').open")
+    assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"
+    assert page.eval_js("selectedBrainConfig().economy_weight") == "alpha_stronghold_v440"
+    assert page.click("#btnZoneCoop")
+    assert page.eval_js("launchSnapshot().economyWeight") == "alpha_stronghold_v440"
+    assert page.eval_js("selectedBrainConfig().economy_weight") == "alpha_stronghold_v440"
+    assert page.click("#btnWeights")
+    assert page.eval_js("byId('weightPaths').textContent.includes('v440.onnx')")
+    assert page.eval_js("byId('weightPaths').textContent.includes('suzuran')")
     assert not page.console_errors
 
 

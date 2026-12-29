@@ -111,7 +111,11 @@ function openWeights() {
     const econ = choices.economy_weight, place = choices.placement_weight;
     const sel = place === "auto" && meta.format === "GenRS4" ? weightIndex.placement[0]?.id : place;
     row("经济", econ.startsWith("local_") ? "weights/economy/" + econ + "/data.bin" : meta.economy);
-    if (econ === "garrison_sp3") row("经济重排", "weights/economy/garrison_sp3/garrison-sp3.onnx");
+    const reranker = weightIndex.economy.find(item => item.id === econ && item.base === "*");
+    if (reranker?.path) {
+      row("经济重排", reranker.path);
+      row("重排引擎", "ONNX Runtime · CPU，仅对基础模型的合法经济候选评分");
+    }
     row("摆位", place.startsWith("local_") ? "weights/placement/" + place + "/data.bin" :
         weightIndex.bases[sel]?.placement || meta.placement);
     row("引擎", weightIndex.engine);
@@ -299,7 +303,8 @@ function updateBuildInfo(data) {
   summary.textContent = changed
     ? "启动时检测到程序文件与打包清单不符，部分功能可能来自其他版本。"
     : [build.state === "matched" ? "程序文件与构建清单一致" : "开发目录",
-       "可选 " + models.length + " 项", ...models.filter(item => item.bundled).map(item => item.display_name || item.name)
+       "可选 " + models.length + " 项", ...models.filter(item => item.bundled).map(item => item.display_name || item.name),
+       ...(data.weights?.economy || []).filter(w => w.base === "*").map(w => w.name.split(" · ")[0])
       ].join(" · ");
 }
 

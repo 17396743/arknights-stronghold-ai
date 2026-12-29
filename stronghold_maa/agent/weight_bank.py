@@ -34,6 +34,7 @@ DEFAULT = "auto"
 ORIGINAL = "original"
 OPS15 = (SIRACUSA_V23_ID, VICTORIA_V1_ID)
 SP3 = "garrison_sp3"
+V440 = "alpha_stronghold_v440"
 _U32 = struct.Struct("<Q")
 
 
@@ -145,10 +146,20 @@ def sp3_file(app: Path) -> Path:
 def list_weights(app: Path, keys) -> dict:
     installed = set(keys) & set(UNIVERSAL_ALPHAARK_IDS)
     result = {"bases": {}, "economy": [], "placement": [], "engine": "bin/stronghold_engine_cpu.exe"}
+    if (app / "weights/economy/alpha_stronghold_v440/v440.onnx").is_file():
+        from . import alpha_stronghold
+        try:
+            alpha_stronghold.check_files(app)
+            result["economy"].append(dict(id=V440, base="*", name=alpha_stronghold.LABEL + " · 经济重排",
+                                          path=alpha_stronghold.BIN, pack="bmryggdrasil_alphastronghold_v1"))
+        except (OSError, ValueError):
+            pass
     if (app / "weights/economy/garrison_sp3/garrison-sp3.onnx").is_file():
         try:
             sp3_file(app)
-            result["economy"].append(dict(id=SP3, base="*", name="Garrison SP3 · 经济重排"))
+            result["economy"].append(dict(id=SP3, base="*", name="Garrison SP3 · 经济重排",
+                                          path="weights/economy/garrison_sp3/garrison-sp3.onnx",
+                                          pack="carlosdjy_garrison_rl_sp3"))
         except (OSError, ValueError):
             pass
     seen = set()
@@ -218,7 +229,10 @@ def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
         else:
             key = resolve_layout(app, LAYOUT_PROFILES, placement)
             placement = ORIGINAL
-    if economy == SP3:
+    if economy == V440:
+        from .alpha_stronghold import check_files
+        check_files(app)
+    elif economy == SP3:
         sp3_file(app)
     elif economy != ORIGINAL:
         _local(app, key, "economy", economy)

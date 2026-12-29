@@ -115,10 +115,53 @@ const refreshModelLibrary = (() => {
         "已安装的模型可离线使用。"), actionFailed);
   }
 
+  // Only a local, digest-checked overlay can enable a reranker. The cloud
+  // inventory may contain other checkpoints from the same upstream project.
+  function localRerankers() {
+    return weightIndex.economy.filter(w => w.base === "*" && w.path);
+  }
+
+  function attachEconomy(actions, item) {
+    const current = byId("selModel").value;
+    const base = weightIndex.bases[current] ? current : Object.keys(weightIndex.bases)[0];
+    if (!base || !isValidModelId(base)) {
+      actions.append(element("span", "请先安装原生基础模型"));
+      return;
+    }
+    const label = base === current ? "搭配当前模型" : "搭配 " + weightIndex.bases[base].label.split("（")[0];
+    actions.append(button(label, () => choose(base, item.id)));
+  }
+
+  function showLocalAdapters(term) {
+    const entries = [
+      ...availableModels.filter(m => m.bundled).map(m => ({
+        id: m.id, name: m.display_name, info: m.desc, detail: m.arch_label, select: () => choose(m.id),
+      })),
+      ...localRerankers().map(w => ({
+        id: w.id, name: w.name, detail: w.path, weight: w,
+        info: "重排基础模型的可执行经济动作。摆位使用你选的权重，局面不完整时沿用原排序。",
+      })),
+    ];
+    for (const entry of entries) {
+      if (![entry.name, entry.id, entry.info, entry.detail].join(" ").toLowerCase().includes(term)) continue;
+      const row = element("article", "", "library-row");
+      row.dataset.modelId = entry.id;
+      const summary = element("div", "", "library-text");
+      const header = element("div", "", "library-name");
+      header.append(element("strong", entry.name), element("span", "随包已装", "local"));
+      summary.append(header, element("p", entry.info), element("small", entry.detail));
+      const actions = element("div", "", "library-actions");
+      if (entry.weight) attachEconomy(actions, entry.weight);
+      else actions.append(button("选用", entry.select));
+      row.append(summary, actions);
+      rows.append(row);
+    }
+  }
+
   function showCommunity(term) {
     const packs = [...community()].sort((a, b) => Number(!!b.change) - Number(!!a.change));
     for (const p of packs) {
-      const type = modesCommunity[p.mode] || "需另行适配";
+      const type = p.status === "ready_selectable" ? "原生模型" : modesCommunity[p.mode] || "需另行适配";
       if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes, p.status_label || ""].join(" ").toLowerCase().includes(term)) continue;
       const row = element("article", "", "library-row");
       row.dataset.communityId = p.id;
@@ -134,6 +177,11 @@ const refreshModelLibrary = (() => {
         p.repo, p.version, communitySizeSummary(p), p.license,
       ].join("  ·  ")));
       const actions = element("div", "", "library-actions");
+      const installed = localRerankers().find(item => item.pack === p.id);
+      if (installed) {
+        summary.append(element("p", "本机已装 " + installed.name + "。其他上游文件需另行适配。"));
+        attachEconomy(actions, installed);
+      }
       if (p.status === "ready_selectable") {
         if (isValidModelId(p.selectable_profile_id)) {
           actions.append(button("选用", () => choose(p.selectable_profile_id)));
@@ -192,12 +240,22 @@ const refreshModelLibrary = (() => {
     for (const node of rows.querySelectorAll("button")) node.disabled = value;
   }
 
-  function choose(id) {
+  function choose(id, economy) {
     byId("selBrain").value = "onnx";
     syncCustomSelect(byId("selBrain"));
     byId("selBrain").dataset.solo = "onnx";
     setBrainZone(brainZone, id);
     onModelChange();
+    if (economy) {
+      const sel = byId("selEconomy");
+      if (byId("selModel").value !== id || !Array.from(sel.options).some(opt => opt.value === economy)) {
+        say("经济权重暂不可用，请刷新模型库。", true);
+        return;
+      }
+      sel.value = economy;
+      syncCustomSelect(sel);
+      weightChoiceChanged();
+    }
     saveLaunchChoices();
     renderCoopModels();
     byId("utilityDock").close();
@@ -213,6 +271,7 @@ const refreshModelLibrary = (() => {
       busy(panel.getAttribute("aria-busy") === "true");
       return;
     }
+    if (filter === "all" || filter === "local") showLocalAdapters(term);
     for (const model of models) {
       const {id, name, description, adapter, installed, published, version, present} = model;
       const upgrade = updates(model);
@@ -259,7 +318,7 @@ const refreshModelLibrary = (() => {
       row.append(summary, actions);
       rows.append(row);
     }
-    if (models.length && !rows.childElementCount) {
+    if ((models.length || term) && !rows.childElementCount) {
       rows.append(element("p", filter === "updates" ? "当前没有匹配的更新。" : "没有匹配的模型。"));
     }
     busy(panel.getAttribute("aria-busy") === "true");
@@ -297,9 +356,10 @@ const refreshModelLibrary = (() => {
       openImport.hidden = state.allow_import === false;
       if (openImport.hidden) setImportOpen(false);
       updateTarget();
-      byId("libraryCount").textContent = models.length
-        ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包  ·  游戏 2.8.01"
+      const extra = availableModels.filter(m => m.bundled).length + localRerankers().length;
+      const count = models.length ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包"
         : "按需安装，共享组件自动复用";
+      byId("libraryCount").textContent = count + (extra ? " · 另含 " + extra + " 个随包组件" : "") + " · 游戏 2.8.01";
       busy(false);
       if (changed || !checking) render();
       if (checking) timer = setTimeout(() => refresh(), 750);

@@ -43,7 +43,8 @@ class EconomyReranker:
             legal.append(action.to_dict())
         if not legal:
             return ranked
-        snapshot = GameSnapshot.freeze({**snapshot.to_dict(), "legal_actions": legal})
+        context = self.model.context(env, screen) if hasattr(self.model, "context") else {}
+        snapshot = GameSnapshot.freeze({**snapshot.to_dict(), **context, "legal_actions": legal})
         decision = self.model.decide(snapshot)
         predictions = {}
         for _, action in decision.valid(snapshot):
@@ -61,8 +62,12 @@ class EconomyReranker:
 
 
 def for_profile(key, root):
-    from .weight_bank import SP3, requested, sp3_file
+    from .weight_bank import V440, SP3, requested, sp3_file
     cfg = requested(key)
+    if cfg and cfg["economy"] == V440:
+        from .alpha_stronghold import AlphaStronghold, LABEL
+        data = root / "data"
+        return EconomyReranker(AlphaStronghold(root.parents[1], data), data, LABEL)
     if cfg and cfg["economy"] == SP3:
         from .garrison_sp3 import GarrisonSP3
         data = root / "data"

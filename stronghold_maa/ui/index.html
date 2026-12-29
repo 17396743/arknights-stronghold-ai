@@ -537,7 +537,7 @@
           </div>
           <details class="library-import" id="solo20ImportPanel">
             <summary>Solo20 盟约专属模型 · <span id="solo20InstallSummary">检查本地文件</span></summary>
-            <p>首次使用请安装 AlphaArk 原版用于摆位，再选择
+            <p>首次导入前请安装一个兼容 GenRS4 的摆位模型（推荐 MetaV3-Split D2），再选择
               <a href="https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">ArkHarness v0.7.0</a>
               的 Windows x64 便携 ZIP。工作台只提取已校验的运行库、数据和七份权重。</p>
             <label for="solo20File">也可选择一份 Solo20 ONNX 更新对应的盟约。文件仅在本机处理。</label>
@@ -565,7 +565,7 @@
           <details class="library-help">
             <summary>离线安装和命令行导入</summary>
             <p>在源码根目录运行以下命令。离线目录需包含同一版的 catalog.json 和配套 ZIP。仅导入来源可信、符合卫戍接口的 ONNX。</p>
-            <code>python stronghold_maa/model_library.py install alphaark --from-dir D:\StrongholdModels</code>
+            <code>python stronghold_maa/model_library.py install metav3_split_d2 --from-dir D:\StrongholdModels</code>
             <code>python stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1</code>
           </details>
         </section>
