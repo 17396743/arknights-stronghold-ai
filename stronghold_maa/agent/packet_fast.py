@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import json
 from pathlib import Path
@@ -30,7 +30,7 @@ import time
 from typing import Any, Callable
 
 from .actions import AutoInputStopped, InputChannelError, NativeMaaActions
-from .drag_shop import wait_for_drawer
+from .drag_shop import closure_drawer_observation, pc_closure_camera, wait_for_drawer
 from . import classic_shop
 from .board_swap import select_next_board_reposition_move
 from .coop_support import CoopPrepBudget
@@ -235,6 +235,8 @@ class PacketMatchState:
     # 实体编号用于移动和库存回执，单独保存以免干扰模型和 OCR 的内容比较。
     board_entity_ids: dict[tuple[int, int], int] = field(default_factory=dict, init=False, repr=False, compare=False)
     bench_entity_ids: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+    overflow_bench: list[dict[str, Any]] = field(default_factory=list)
+    overflow_entity_ids: set[int] = field(default_factory=set, init=False, repr=False, compare=False)
     equip_bag: dict[int, dict[str, Any]] = field(default_factory=dict)
     equip_entity_ids: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
@@ -260,6 +262,7 @@ class PacketMatchState:
     strategy_command_used: int | None = None
     strategy_command_limit: int | None = None
     strategy_command_cost: int = 0
+    strategy_command_cost_known: bool = False
     strategy_command_round: int | None = None
     strategy_skill_ready: bool | None = None
 
@@ -270,6 +273,7 @@ class PacketMatchState:
         self.strategy_command_used = None
         self.strategy_command_limit = None
         self.strategy_command_cost = 0
+        self.strategy_command_cost_known = False
         self.strategy_command_round = None
         self.strategy_skill_ready = None
 
@@ -277,11 +281,11 @@ class PacketMatchState:
         """仅放行铃兰『御守之力』可拖拽主动技，防止误拖拜松等点击型主动策略。"""
         cmd_sid = self.strategy_command_strategy_id
         cmd_id = self.strategy_command_id
-        return (
-            cmd_sid == "band_gain"
-            or cmd_id == "aceffect_band_97"
-            or (not cmd_sid and self.strategy_id == "band_gain")
-        )
+        if cmd_sid:
+            return cmd_sid == "band_gain"
+        if cmd_id:
+            return cmd_id == "aceffect_band_97"
+        return self.strategy_id == "band_gain"
 
     @property
     def is_coop_mode(self) -> bool:
@@ -421,6 +425,8 @@ class PacketMatchState:
         self.summon_board_cells.clear()
         self.bench_units.clear()
         self.bench_entity_ids.clear()
+        self.overflow_bench.clear()
+        self.overflow_entity_ids.clear()
         self.equip_bag.clear()
         self.equip_entity_ids.clear()
         self.last_ack_seq = 0
@@ -514,6 +520,8 @@ class PacketMatchState:
         if not incremental:
             self.bench_units.clear()
             self.bench_entity_ids.clear()
+            self.overflow_bench.clear()
+            self.overflow_entity_ids.clear()
         for idx, b in enumerate(slots):
             if not isinstance(b, dict):
                 continue
@@ -548,6 +556,20 @@ class PacketMatchState:
                 "equip_items": eq_items[:2],
                 "is_summon": bool(b.get("is_summon", False)),
             }
+
+    def _apply_overflow_bench_list(self, rows: list[dict[str, Any]]) -> None:
+        self.overflow_bench.clear()
+        self.overflow_entity_ids.clear()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id, y = row.get("entity_id"), row.get("y")
+            if (type(entity_id) is int and entity_id > 0 and type(y) is int and -16 <= y <= -10
+                    and entity_id not in self.overflow_entity_ids
+                    and entity_id not in self.bench_entity_ids.values()
+                    and entity_id not in self.board_entity_ids.values()):
+                self.overflow_bench.append(dict(row))
+                self.overflow_entity_ids.add(entity_id)
 
     def _apply_equip_list(self, slots: list[dict[str, Any]], *, incremental: bool = False) -> None:
         if not incremental:
@@ -775,6 +797,7 @@ class PacketMatchState:
                 self.strategy_command_used = max(0, cmd_used) if cmd_used is not None else None
                 self.strategy_command_left = max(0, cmd_left) if cmd_left is not None else 0
                 self.strategy_command_cost = cost_val
+                self.strategy_command_cost_known = cmd_cost is not None and cmd_cost >= 0
                 self.strategy_command_round = self.round_num
                 self.strategy_skill_ready = bool(
                     self._is_draggable_band_gain_command()
@@ -983,6 +1006,8 @@ class PacketMatchState:
                 self._apply_board_list(p["units"], incremental=bool(p.get("incremental", False)))
             if isinstance(p.get("bench"), list):
                 self._apply_bench_list(p["bench"], incremental=bool(p.get("incremental", False)))
+            if isinstance(p.get("overflow_bench"), list) and not bool(p.get("incremental", False)):
+                self._apply_overflow_bench_list(p["overflow_bench"])
             if isinstance(p.get("equip_bag"), list):
                 self._apply_equip_list(p["equip_bag"], incremental=bool(p.get("incremental", False)))
 
@@ -1057,6 +1082,8 @@ class PacketMatchState:
         elif kind == "bench_sync":
             if isinstance(p.get("bench"), list):
                 self._apply_bench_list(p["bench"], incremental=bool(p.get("incremental", False)))
+            if isinstance(p.get("overflow_bench"), list) and not bool(p.get("incremental", False)):
+                self._apply_overflow_bench_list(p["overflow_bench"])
 
         elif kind == "equip_sync":
             if isinstance(p.get("equip_bag"), list):
@@ -1097,6 +1124,8 @@ class PacketMatchState:
                 self._apply_board_list(p["units"], incremental=bool(p.get("incremental", False)))
             if isinstance(p.get("bench"), list):
                 self._apply_bench_list(p["bench"], incremental=bool(p.get("incremental", False)))
+            if isinstance(p.get("overflow_bench"), list) and not bool(p.get("incremental", False)):
+                self._apply_overflow_bench_list(p["overflow_bench"])
             if isinstance(p.get("equip_bag"), list):
                 self._apply_equip_list(p["equip_bag"], incremental=bool(p.get("incremental", False)))
 
@@ -1202,7 +1231,7 @@ class PacketMatchState:
             free_refreshes=int(self.free_refreshes),
             frozen=self.frozen,
             remaining_deploy=self.remaining_deploy,
-            hand_full=bool(self.hand_full or len(self.bench_units) >= 10),
+            hand_full=bool(self.hand_full or len(self.bench_units) >= 10 or bool(self.overflow_entity_ids)),
             upgrade_pending=False,
             upgrade_button_center=upg_center,
             shop_cards=shop_cards,
@@ -2241,6 +2270,12 @@ class PacketFastController:
                         "label": choice.label,
                         "slot": choice.slot,
                     }
+                elif getattr(self.brain, "brain_mode", "") == "mcp":
+                    blocked = self.owner._unavailable_buys(self.brain, st)
+                    if not self._read_manual_control_safe().get("auto_equip", True):
+                        blocked.update((ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP))
+                    self._mcp_packet_action(st, blocked, stop_event)
+                    preview_decision = dict(self.brain.last_decision)
                 elif hasattr(self.brain, "predict_live_action"):
                     act, val = self.brain.predict_live_action(set())
                     preview_decision = {
@@ -2967,6 +3002,44 @@ class PacketFastController:
                 return dict(pieces[uid])
         return None
 
+    def _can_review_command(self, st, cfg, control) -> bool:
+        """Only a live, personal rest turn may hand a command to the OCR executor."""
+        p = self.state
+        if (self._receipt_context is None or cfg.get("mode", "auto") != "auto" or cfg.get("dry_run")
+                or p.is_coop_mode or not p.roster_known or not p.is_rest_phase or p.is_spectating
+                or p.is_ready or p.is_battle or p.decision_active or p.is_question_round or p.in_promo_pick
+                or not p.round_num or p.round_num != st.round_num or p.strategy_command_round != p.round_num
+                or not p.strategy_command_left or control.get("paused") or control.get("pending_commands")
+                or control.get("control_unavailable") or any(self._held_for_turn())
+                or getattr(self.owner, "_override_locked_fields", None)
+                or getattr(self.brain, "_override_locked_fields", None)):
+            return False
+        sid = p.strategy_command_strategy_id or p.strategy_id
+        if not sid or (p.strategy_id and sid != p.strategy_id):
+            return False
+        match = getattr(self.owner, "match_strategy_id", "")
+        if match and match != sid:
+            return False
+        if sid == "band_gain":
+            return p.strategy_skill_ready is True
+        from .commander_skills import CLICK_NO_TARGET_BANDS
+        return bool(sid in CLICK_NO_TARGET_BANDS and control.get("auto_commander_skill", True))
+
+    def _needs_command_review(self, st, kind: str) -> bool:
+        p = self.state
+        sid = p.strategy_command_strategy_id or p.strategy_id
+        if sid == "band_gain":
+            return kind == "strategy_skill"
+        from .commander_skills import NoTargetSkillTracker, evaluate_no_target_command
+        tracker = getattr(self.owner, "_no_target_skill_tracker", None) or NoTargetSkillTracker()
+        return evaluate_no_target_command(
+            sid, round_num=st.round_num, round_token=self.owner._state_round_token(st), tracker=tracker,
+            funds=st.money, shop_level=st.level, shop_cards=st.shop_cards,
+            hand_free=0 if st.hand_full else max(0, 10 - len(p.bench_units)), board_count=len(p.board_units),
+            packet_left=p.strategy_command_left, packet_cost=p.strategy_command_cost if p.strategy_command_cost_known else None,
+            want_refresh=kind in ("end", "refresh"),
+        ).should_use
+
     def _execute_alphaark_choice(
         self,
         choice: Any,
@@ -3526,8 +3599,8 @@ class PacketFastController:
             isinstance(self.actor, NativeMaaActions) and not self.actor.dry_run
         )
 
-    def _probe_live_frame_ui(self) -> tuple[bool | None, bool | None]:
-        """单次零 OCR 毫秒级截屏采样，同时返回 `(商店抽屉是否展开, 左侧详情面板是否打开)`。"""
+    def _probe_live_frame_ui(self, *, verify_drawer: bool = False) -> tuple[bool | None, bool | None]:
+        """单帧采样，必要时核对右下角开合文字，返回 `(商店抽屉是否展开, 左侧详情面板是否打开)`。"""
         self._drawer_covered = False
         self._last_probe_cancel_btn = None
         self._shop_input_blocked = False
@@ -3550,7 +3623,8 @@ class PacketFastController:
             k_val = float(getattr(actor, "k", 1.0) or 1.0)
             shop_exp: bool | None = None
             if hasattr(vis, "is_shop_expanded_fast"):
-                shop_exp = bool(vis.is_shop_expanded_fast(img, k=k_val))
+                sample = vis.is_shop_expanded_fast(img, k=k_val)
+                shop_exp = None if sample is None else bool(sample)
             detail_open: bool | None = None
             if hasattr(vis, "has_detail_panel"):
                 detail_open = bool(vis.has_detail_panel(img))
@@ -3560,6 +3634,12 @@ class PacketFastController:
                     or not vis.has_ready_button_fast(img, k_val)
                     or (not self.state.in_promo_pick and vis._has_free_pick_prices(img))
                 )
+            if (verify_drawer and self._receipt_context is not None
+                    and not self._shop_input_blocked and not self.state.in_promo_pick
+                    and self.state.theme == "closure"):
+                shop_exp = closure_drawer_observation(vis, self._receipt_context, img, shop_exp, self.trace)
+                if shop_exp is None:
+                    return None, detail_open
             # 售出时回收区会替代右下角商店。已见过经典面板才要求同轮再现边框，
             # 避免把整备区卡框误判为商店展开。其他主题和免费选卡不依赖此标记。
             detected = None
@@ -3630,8 +3710,11 @@ class PacketFastController:
             pass
 
     def _probe_live_shop_expanded(self) -> bool | None:
-        """通过实机控制器做一次零 OCR 毫秒级像素采样，判断商店抽屉当前是否真的展开。"""
-        shop_exp, _detail_open = self._probe_live_frame_ui()
+        """用于切换商店或拖动的镜头采样，详情检查无需重复查字。"""
+        if pc_closure_camera(self.actor):
+            shop_exp, _detail_open = self._probe_live_frame_ui(verify_drawer=True)
+        else:
+            shop_exp, _detail_open = self._probe_live_frame_ui()
         return None if self._shop_input_blocked else shop_exp
 
     def _wait_for_live_drawer(self, expanded: bool, stop_event: threading.Event | None) -> bool:
@@ -3649,10 +3732,13 @@ class PacketFastController:
         return wait_for_drawer(sample, wait, expanded=expanded)
 
     def _drawer_for_input(self, stop_event, *, still_current=None) -> bool | None:
-        """只在卖出遮挡或收起后意外展开时复查。普通拖动不增加等待。"""
+        """双向变化要复核，PC 可露希尔 90% 还须排除连续拖动前的假收起。"""
         previous = self._probe_live_shop_expanded()
         covered = self._drawer_covered
-        if not covered and not (previous and not self.state.shop_expanded and self._requires_live_camera()):
+        verify_closed = (previous is False and pc_closure_camera(getattr(self, "actor", None))
+                         and self.state.theme == "closure" and not self.state.in_promo_pick)
+        if not covered and (previous is None or not self._requires_live_camera()
+                            or (previous == self.state.shop_expanded and not verify_closed)):
             return previous
         # 遮挡消退后要求两帧一致。无明确遮挡却两帧冲突时，丢弃旧决策。
         for _ in range(5 if covered else 1):
@@ -3806,7 +3892,7 @@ class PacketFastController:
                 s.in_promo_pick, s.money, s.level, s.shop_capacity, s.shop_cards,
                 s.refresh_cost, s.free_refreshes, s.upgrade_cost, s.frozen,
                 s.roster_known, s.hand_full, s.deploy_cap, s.remaining_deploy,
-                s.bench_units, s.bench_entity_ids, s.board_units, s.equip_bag, s.summon_board_cells,
+                s.bench_units, s.bench_entity_ids, s.overflow_entity_ids, s.board_units, s.equip_bag, s.summon_board_cells,
             )
 
         # A retry already has an outstanding receipt. Its caller polls for late
@@ -4015,7 +4101,7 @@ class PacketFastController:
 
     def _sync_live_shop_expanded(self, st: LiveScreenState) -> None:
         """零 OCR 同步实际商店展开态，防止卖出/穿装/换位拖拽后仍沿用过期的 shop_expanded 坐标。"""
-        expanded = self._probe_live_shop_expanded()
+        expanded = self._drawer_for_input(None)
         if expanded is not None:
             st.shop_expanded = bool(expanded)
             self.state.shop_expanded = bool(expanded)
@@ -4215,13 +4301,17 @@ class PacketFastController:
         if self.actor is None or getattr(self.actor, "dry_run", False) or not current():
             return late_ack
         try:
-            if self._probe_live_frame_ui() == (False, False):
+            drawer = self._probe_live_shop_expanded()
+            if drawer is None:
+                current()  # 核对取帧期间迟到的回执
+                return late_ack
+            if not drawer:
                 opened = open_move_drawer(
                     receipt, owner=self.owner, actor=self.actor, context=self._receipt_context,
                     trace=self.trace, before_click=current,
                 )
                 # Confirm the zoom and refresh the viewport before looking up either endpoint.
-                if not opened or self._probe_live_frame_ui() != (True, False):
+                if not opened or self._probe_live_shop_expanded() is not True:
                     if late_ack or not current():
                         return late_ack
                     if on_status:
@@ -4815,11 +4905,11 @@ class PacketFastController:
         try:
             seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
             mc_now = self._read_manual_control_safe()
-            board_sig = (
-                self._alphaark_board_signature(seat),
+            preferences = (
                 bool(mc_now.get("battle_sim_rerank", True)),
                 normalize_battle_sim_preference(mc_now.get("battle_sim_preference")),
             )
+            board_sig = (self._alphaark_board_signature(seat), *preferences)
             turn = (self.state.match_epoch, int(seat.state.get("round") or st.round_num or 0))
             seen = self._alphaark_layout_seen
             if self._alphaark_layout_turn != turn:
@@ -5024,7 +5114,7 @@ class PacketFastController:
             st = self.project_to_controller(phase="抓包终局换位同步", save_snapshot=True, refresh_advisor=True)
 
         # 记录本次换位/转向完成后的棋盘（含未能完成的部分），同一回合相同棋盘不要重规划。
-        self._alphaark_layout_seen.add(self._alphaark_board_signature(seat, pos, cur_dir))
+        seen.add((self._alphaark_board_signature(seat, pos, cur_dir), *preferences))
         return st, True, False
 
     def _reposition_onnx_board_packet_fast(
@@ -6427,6 +6517,23 @@ class PacketFastController:
             and not state.is_spectating and not state.decision_active and not state.in_promo_pick
         )
 
+    def _mcp_packet_action(self, st, blocked, stop_event):
+        # A human/agent response can arrive many seconds after the snapshot.
+        state = self.state
+        original = (state.match_epoch, state.round_num, state.my_seat, state.last_seq)
+
+        def check_current() -> None:
+            for event in self.source.poll_events(timeout=0.0):
+                if event.seq > state.last_seq:
+                    self._consume_events([event])
+            if (self._retry_interrupted(stop_event) or self._check_source_unreadable() is not None
+                    or original != (state.match_epoch, state.round_num, state.my_seat, state.last_seq)
+                    or state.is_spectating or state.is_ready or state.is_battle or state.decision_active
+                    or not (state.is_rest_phase or state.in_promo_pick)):
+                raise RuntimeError("抓包局面已变化，取消旧 MCP 决策")
+
+        return self.owner._choose_action_via_mcp(self.brain, st, blocked, check_current=check_current)
+
     def execute_rest_turn_packet_fast(
         self,
         cfg: dict[str, Any] | None = None,
@@ -6456,7 +6563,7 @@ class PacketFastController:
             max_steps = 28 if dry_run else None
         actions_log: list[str] = []
         blocked: set[int] = set()
-        aa_blocked: set[int] = set()
+        aa_blocked: set[Any] = set()
         aa_rejected_equips: set[tuple[int, int | None]] = set()
         closed_pair: tuple[PendingReceipt, int, tuple[int, int]] | None = None
         last_failed_sig: tuple[Any, ...] | None = None
@@ -6695,10 +6802,16 @@ class PacketFastController:
                                     rejected_now.discard((prior.slot, None))
                                     rejected_now.update((prior.slot, uid) for uid in seat.pieces
                                                         if uid not in allowed_targets)
+                    review_command = self._can_review_command(st, cfg, mc)
+                    # The packet executor has no gesture/receipt pair for a skill.
+                    # Exclude it when there is no guarded OCR path to execute it.
+                    decision_blocks = aa_blocked
+                    if not dry_run and not review_command and getattr(st, "strategy_skill_ready", None):
+                        decision_blocks = aa_blocked | {"strategy_skill"}
                     choice = self.brain.decide(
                         seat,
                         self._state_for_alphaark_observe(st),
-                        blocked=aa_blocked,
+                        blocked=decision_blocks,
                         auto_equip=bool(mc.get("auto_equip", True)),
                         rejected_equips=rejected_now,
                         ready_review_pct=0 if dry_run else live_ready_threshold(mc),
@@ -6786,6 +6899,11 @@ class PacketFastController:
                     break
                 action_label = str(getattr(choice, "label", "") or getattr(choice, "kind", ""))
                 c_kind = str(getattr(choice, "kind", "") or "")
+                if review_command and self._needs_command_review(st, c_kind):
+                    # The OCR turn re-reads the shop, target and controls before
+                    # any input. Never replay a packet choice across this handoff.
+                    return {"ok": True, "degraded": True, "degraded_reason": "commander_review",
+                            "ready_clicked": False, "actions": actions_log, "round": st.round_num}
                 choice_slot = getattr(choice, "slot", None)
                 if choice_slot is None and c_kind == "buy":
                     choice_slot = (getattr(choice, "raw", None) or {}).get("slot")
@@ -6816,7 +6934,6 @@ class PacketFastController:
                         not dry_run
                         and live_ready_threshold(mc)
                         and layout_result is None
-                        and mc.get("defer_placement_after_econ", True) is False
                     ):
                         # An end decision covers the board the model saw. Once
                         # pieces have moved, rank the confirmed board before Ready.
@@ -6875,7 +6992,20 @@ class PacketFastController:
                         last_failed_sig = sig
                         continue
             elif hasattr(self.brain, "predict_live_action"):
-                act, _val = self.brain.predict_live_action(blocked)
+                if getattr(self.brain, "brain_mode", "") == "mcp":
+                    if not self._read_manual_control_safe().get("auto_equip", True):
+                        blocked.update((ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP))
+                    try:
+                        act, _val = self._mcp_packet_action(st, blocked, stop_event)
+                    except Exception as exc:
+                        if on_status:
+                            on_status(f"[MCP] {exc}")
+                        if isinstance(exc, TimeoutError) and not dry_run:
+                            self.owner._pause_control(manual=True)
+                        observe_aborted = True
+                        break
+                else:
+                    act, _val = self.brain.predict_live_action(blocked)
                 if int(act) in held:
                     observe_aborted = True
                     break
@@ -7060,6 +7190,8 @@ class PacketFastController:
                     else:
                         break
 
+        if getattr(self.brain, "brain_mode", "") == "mcp" and not ready_only and not model_finished:
+            observe_aborted = True
         # Rejected actions and the step budget cannot end a cooperative turn.
         if (self.state.is_coop_mode and not ready_only and not model_finished and not dry_run
                 and not self.trace.degraded_reason and self._force_continue_enabled()):
@@ -7449,6 +7581,8 @@ class BackgroundPacketBridge:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._started = False
+        self._opening_capture_deadline: float | None = None
+        self._opening_wait_logged = False
         self._last_ready_round: int | None = None
         self._held_rest_turn: tuple[int, int | None] | None = None
         # Pin an interrupted turn to recovery. Never send its economic action again
@@ -7556,12 +7690,35 @@ class BackgroundPacketBridge:
             self._started = True
             self.source.open()
             self._stop_event.clear()
+            # 原生启动器此时就可能显示 listening，管理员确认和实际监听还没完成。
+            self._opening_capture_deadline = (time.monotonic() + 20.0
+                                              if callable(getattr(self.source, "capturer_runtime_info", None))
+                                              else None)
+            self._opening_wait_logged = False
             self._thread = threading.Thread(
                 target=self._poll_loop,
                 name="stronghold-packet-bridge",
                 daemon=True,
             )
             self._thread.start()
+
+    def defer_opening(self) -> bool:
+        """只推迟自动开局本次点击，下一次调度重新读连打设置和画面。"""
+        if self._stop_event.is_set():
+            return True
+        deadline = self._opening_capture_deadline
+        if deadline is None:
+            return False
+        if time.monotonic() >= deadline:
+            self._opening_capture_deadline = None
+            if self.on_status is not None:
+                self.on_status("[开局等待超时] 抓包尚未就绪，继续开局，缺少协议时由 OCR 兜底")
+            return False
+        if not self._opening_wait_logged:
+            self._opening_wait_logged = True
+            if self.on_status is not None:
+                self.on_status("[开局等待] 正在启动抓包，如有管理员确认请允许，最多等待 20 秒")
+        return True
 
     def close(self) -> None:
         self._stop_event.set()
@@ -7602,6 +7759,14 @@ class BackgroundPacketBridge:
         if (turn != (st.match_epoch, st.round_num) or not st.round_num or st.is_ready
                 or st.is_battle or not (st.is_rest_phase or st.in_promo_pick)):
             return {**result, "paused": False, "degraded_reason": "phase_changed"}
+        if getattr(self.pf.brain, "brain_mode", "") == "mcp":
+            # A missed response is not an instruction to end the turn.
+            # Never fall through to the automatic ready/replay recovery path.
+            paused = self.owner is not None and self.owner._pause_control(manual=True)
+            if self.on_status is not None:
+                self.on_status(f"[MCP] R{st.round_num} {reason}，停止输入并等待人工确认")
+            return {**result, "ok": False, "paused": bool(paused), "degraded": True,
+                    "degraded_reason": reason, "round": turn[1], "ready_clicked": False}
         if self._recovery_turn != turn:
             self._recovery_kind = str(result.get("failed_kind") or "")
             self._claimed_sale_offer = False
@@ -7639,7 +7804,7 @@ class BackgroundPacketBridge:
                 "recover_turn": turn, "round": turn[1], "ready_clicked": False,
                 "blocked_shop": held, "recovery_locks": locks,
                 "layout_recovery": self._recovery_kind in ("layout", "bench"),
-                "ocr_turn": (reason == "ocr_confirmed_waiting_sync" or st.in_promo_pick
+                "ocr_turn": (reason in ("ocr_confirmed_waiting_sync", "commander_review") or st.in_promo_pick
                              or empty_shop_recovery or coop_review)}
 
     def coop_prep_budget(self, turn=None) -> CoopPrepBudget | None:
@@ -7654,6 +7819,19 @@ class BackgroundPacketBridge:
         with self._lock:
             return (budget is not None and self.coop_prep_budget(turn) is budget
                     and budget.reserve_heal(time.monotonic()))
+
+    def command_snapshot(self, round_num: int | None) -> PacketMatchState | None:
+        """Keep command observations bound to the current personal OCR recovery."""
+        with self._lock:
+            st = self.pf.state
+            if (not self._projection_suspended or not round_num or st.round_num != round_num
+                    or not self.recovery_current((st.match_epoch, round_num))
+                    or st.strategy_command_round != round_num or not st.roster_known):
+                return None
+            snapshot = copy(st)
+            snapshot.bench_units = deepcopy(st.bench_units)
+            snapshot.equip_bag = deepcopy(st.equip_bag)
+            return snapshot
 
     def recovery_current(self, turn) -> bool:
         with self._lock:
@@ -8068,11 +8246,19 @@ class BackgroundPacketBridge:
             if self.pf.trace.degraded_reason in ("ack_timeout_paused", _UNSUPPORTED_VERSION_REASON_CODE):
                 self.pf.trace.degraded_reason = ""
 
+    def set_match_brain(self, brain: Any) -> None:
+        """Switch both packet paths together while projection is idle."""
+        with self._lock:
+            self.brain = brain
+            self.pf.brain = brain
+
     def _poll_once_locked(self) -> None:
         events = self.source.poll_events(timeout=0.0)
         unreadable = self.pf._check_source_unreadable()
         cur_st = self.source.status()
-        self.pf._emit_capturer_ready_if_needed(self.on_status, self.pf._announced_status)
+        running = self.pf._emit_capturer_ready_if_needed(self.on_status, self.pf._announced_status)
+        if running or unreadable is not None or cur_st.state in ("active_plaintext", "stopped"):
+            self._opening_capture_deadline = None
         if events:
             self._last_published_state = cur_st.state
             was_spectating = self.pf.state.is_spectating
@@ -8512,7 +8698,7 @@ class BackgroundPacketBridge:
                 self.pf._receipt_context = None
             reason = res.get("degraded_reason")
             if not run_cfg.get("dry_run") and not res.get("paused") and (
-                reason == "ocr_confirmed_waiting_sync"
+                reason in ("ocr_confirmed_waiting_sync", "commander_review")
                 or (reason in ("ack_timeout", "promo_full", _UNSUPPORTED_VERSION_REASON_CODE)
                     and self.pf._force_continue_enabled())
             ):

@@ -27,6 +27,11 @@ import numpy as np
 
 from .coop_support import BLOODWOLF_SUPPORTED_SET
 from .model_registry import NATIVE_IDS
+from .model_router import VIRTUAL_ROUTE_IDS
+from .launch_policy import (
+    ASTRA_LABEL, DEFAULT_AVOID_COVENANTS, EXTRA_ACTIVE_STRATEGIES, NANA_LABEL,
+    RULE_BRAIN_MODES, RULE_MODEL_PREFIXES, parse_pivot_model_mode, resolve_data_dir, route_decision_mode,
+)
 from .onnx_adapter import load_policy
 from .decision import (
     ASSISTED, DECISION_LABELS, MODEL, DecisionUnavailable, decision_mode as resolve_decision_mode, infer_legal,
@@ -212,28 +217,6 @@ def _ensure_pivot_policy_imported() -> bool:
         return False
 
 
-def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
-    """解析动态转型接力虚拟模型标识（兼容 Path、models/pivot_*、大小写、空白与绝对路径）。"""
-    if raw is None:
-        return None
-    txt = str(raw).strip().replace("\\", "/").rstrip("/")
-    if not txt or "\x00" in txt:
-        return None
-    last = txt.rsplit("/", 1)[-1].strip().lower()
-    if last == "pivot_coop":
-        return "coop"
-    if last == "pivot_solo":
-        return "solo"
-    return None
-
-
-def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
-    """Only ordinary ONNX models have a selectable decision mode."""
-    if brain != "onnx" or model_path in NATIVE_IDS:
-        return ASSISTED
-    return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)
-
-
 def _resolve_pivot_models_dir(raw: str | Path | None) -> Path:
     """解析动态转型接力热切模型根目录（默认 stronghold_maa/models，兼容绝对路径测试目录）。"""
     default_dir = _ROOT / "models"
@@ -254,12 +237,6 @@ def _resolve_pivot_models_dir(raw: str | Path | None) -> Path:
         if parent.is_dir():
             return parent
     return default_dir
-
-
-ASTRA_LABEL = "gpt6.3Astra规则脚本"
-NANA_LABEL = "奈奈纯规则脚本"
-RULE_BRAIN_MODES = ("rule", "astra", "nana")
-RULE_MODEL_PREFIXES = tuple(f"{mode}:" for mode in RULE_BRAIN_MODES)
 
 
 def parse_rule_focus_faction(raw: str | None, valid_cores: set[str] | tuple[str, ...]) -> str | None:
@@ -292,14 +269,6 @@ def _slot_sort_key(item: Any) -> int:
     return s if s is not None else 999
 
 
-def resolve_data_dir() -> Path:
-    for cand in (_ROOT / "data", _RL_DIR / "data"):
-        if (cand / "garrison_maps.json").is_file() and (cand / "operators.json").is_file():
-            return cand
-    raise FileNotFoundError("未找到卫戍协议 data/ 数据目录（需要 garrison_maps.json / operators.json 等）")
-
-
-DEFAULT_AVOID_COVENANTS: frozenset[str] = frozenset()
 _MODEL_FILE_FACTION_PREFIXES: tuple[tuple[str, str], ...] = (
     ("ursus", "乌萨斯"),
     ("sargon", "萨尔贡"),
@@ -326,12 +295,6 @@ def _infer_model_focus_hint(path: Path | None) -> str | None:
             return faction
     return None
 
-
-EXTRA_ACTIVE_STRATEGIES: dict[str, tuple[str, int, str | None, bool, bool]] = {
-    "band_closeout": ("打包速递(拜松)", 23, "炎", True, False),
-    "band_kjerag2": ("不融信念(耶拉)", 23, "谢拉格", True, True),
-    "band_clementia": ("崇高牺牲(克莱门莎)", 26, "阿戈尔", False, True),
-}
 
 VALID_STRATEGY_IDS: frozenset[str] = (
     ALL_STRATEGY_IDS
@@ -1117,6 +1080,8 @@ class OnnxStrongholdBrain:
 
     @property
     def active_engine_name(self) -> str:
+        if self.brain_mode == "mcp":
+            return "MCP 外部决策"
         if self.pivot_mode is not None:
             pool_lbl = "4人叠层" if self.pivot_mode == "coop" else "单人V7"
             if self._pivot_locked_faction:
@@ -2414,6 +2379,8 @@ class OnnxStrongholdBrain:
 
     def predict_action(self, *, blocked=()) -> tuple[int, float]:
         """Record the actual decision. Only assisted mode may run the teacher."""
+        if self.brain_mode == "mcp":
+            raise DecisionUnavailable("MCP 接管需从当前休整画面请求外部决策，无法用本地规则重算。")
         if self.model_only:
             excluded = set(blocked)
             if self.upgrade_blocked_round == self.env.round_num:

@@ -31,6 +31,22 @@ _EQUIP_REJECTED = object()
 _BOARD_IDENTITY_CONSUMABLES: frozenset[str] = frozenset({"拟态物质", "博士投影"})
 
 
+_DETAIL_MAX_AGE_SEC = 12.0
+
+
+@dataclass(frozen=True)
+class _CachedDetail:
+    captured: float
+    shape: tuple[int, ...]
+    scale: float
+    patch: Any
+    reading: DetailPanelReading
+
+
+class _RestPhaseEnded(AlphaArkError):
+    reason_code = "rest_phase_ended"
+
+
 class _UnconfirmedShopAction(AlphaArkError):
     reason_code = "unconfirmed_shop_action"
 
@@ -108,7 +124,8 @@ class AlphaArkTurn:
         self._last_current_promo = False
         self._placement_notes = []
         # Only for this OCR turn. A UID identifies a position, not an instance.
-        self._verified_details = {}
+        self._verified_details: dict[tuple, _CachedDetail] = {}
+        self._sale_detail: _CachedDetail | None = None
         self._roster_details = {}
         self._reviewed_slots = set()
         self._unverified = {}
@@ -126,18 +143,34 @@ class AlphaArkTurn:
             self.owner._no_target_skill_tracker = tracker
         return tracker
 
-    def _active_strategy_id(self) -> str:
+    def _command_state(self, st=None):
+        # The native background bridge keeps info_source=vision during OCR
+        # handoff. It owns its state under pf, independently of the Node feed.
+        bridge = getattr(self.owner, "_packet_bridge", None)
+        snapshot = getattr(bridge, "command_snapshot", None)
+        if callable(snapshot):
+            screen = st if st is not None else getattr(self, "st", None)
+            return snapshot(getattr(screen, "round_num", None))
+        if getattr(self.owner, "info_source", "vision") != "vision":
+            return getattr(bridge, "state", None)
+        return None
+
+    def _active_strategy_id(self, st=None) -> str:
         o, brain = self.owner, self.brain
-        for raw in (
-            getattr(getattr(brain, "env", None), "strategy_id", ""),
-            getattr(o, "match_strategy_id", ""),
-            getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_command_strategy_id", ""),
-            getattr(getattr(getattr(o, "_packet_bridge", None), "state", None), "strategy_id", ""),
-        ):
-            val = str(raw or "").strip()
-            if val:
-                return val
-        return ""
+        match_id = str(getattr(o, "match_strategy_id", "") or "").strip()
+        state = self._command_state(st)
+        if state is not None:
+            cmd_id = str(getattr(state, "strategy_command_strategy_id", "") or "").strip()
+            if not cmd_id and getattr(state, "strategy_command_id", "") == "aceffect_band_97":
+                cmd_id = "band_gain"
+            packet_id = str(getattr(state, "strategy_id", "") or "").strip()
+            # A stale command must never turn a click into a drag (or vice versa).
+            observed = {sid for sid in (match_id, cmd_id, packet_id) if sid}
+            if len(observed) > 1:
+                return ""
+            if observed:
+                return observed.pop()
+        return match_id or str(getattr(getattr(brain, "env", None), "strategy_id", "") or "").strip()
 
     def _try_click_no_target_skill(
         self,
@@ -153,9 +186,13 @@ class AlphaArkTurn:
             return False
         o = self.owner
         control = o.read_manual_control()
-        if not control.get("auto_commander_skill", True):
+        if (not control.get("auto_commander_skill", True)
+                or control.get("pending_commands") or control.get("paused")
+                or getattr(st, "is_battle", False) or getattr(st, "is_ready", False)
+                or getattr(st, "is_spectating", False)
+                or {"shop", "bench", "money", "level"} & getattr(self, "locked", set())):
             return False
-        band_id = self._active_strategy_id()
+        band_id = self._active_strategy_id(st)
         if band_id not in CLICK_NO_TARGET_BANDS:
             return False
 
@@ -165,29 +202,40 @@ class AlphaArkTurn:
 
         packet_left: int | None = None
         packet_cost: int | None = None
-        bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None) if bridge is not None else None
-        if bstate is not None and getattr(o, "info_source", "vision") != "vision":
+        bstate = self._command_state(st)
+        if bstate is not None:
+            if (getattr(bstate, "is_spectating", False) or getattr(bstate, "is_battle", False)
+                    or getattr(bstate, "is_ready", False) or getattr(bstate, "decision_active", False)):
+                return False
             if getattr(bstate, "strategy_command_round", None) == getattr(st, "round_num", None):
                 if getattr(bstate, "strategy_command_left", None) is not None:
                     packet_left = int(bstate.strategy_command_left)
-                if getattr(bstate, "strategy_command_cost", None) is not None:
+                if (getattr(bstate, "strategy_command_cost_known", True)
+                        and getattr(bstate, "strategy_command_cost", None) is not None):
                     packet_cost = int(bstate.strategy_command_cost)
 
         hud_ready: bool | None = None
         if packet_left is None and img is not None and hasattr(o.vision, "detect_active_strategy_ready"):
             hud_ready = o.vision.detect_active_strategy_ready(img, ui_scale=self.k)
 
-        bench_occ = len(getattr(o, "live_bench_slots", ()) or ())
-        hand_free = max(0, 10 - bench_occ)
-        board_cnt = len(seat.state.get("board") or ()) if seat is not None else len(getattr(o, "board_unit_records", {}) or {})
+        # Unnamed pieces occupy real slots too. Keep both sources conservative.
+        occupied = set(getattr(o, "_last_detected_bench_occ", ()) or ())
+        occupied.update(slot for slot, _ in (getattr(o, "live_bench_slots", ()) or ()))
+        ledger = seat.state if seat is not None else {}
+        bench_occ = max(len(occupied), len(ledger.get("bench") or ()) + len(ledger.get("unknown_bench") or ()))
+        hand_free = 0 if getattr(st, "hand_full", False) else max(0, 10 - bench_occ)
+        board_cnt = len(ledger.get("board") or ()) if seat is not None else len(getattr(o, "board_unit_records", {}) or {})
+        shop_cards = getattr(st, "shop_cards", None)
+        uncertain = getattr(st, "uncertain_shop_slots", None)
+        if uncertain and shop_cards:
+            shop_cards = {slot: card for slot, card in shop_cards.items() if slot not in uncertain}
         dec = evaluate_no_target_command(
             band_id,
             round_num=round_num,
             round_token=round_token,
             funds=getattr(st, "money", None),
             shop_level=getattr(st, "level", None),
-            shop_cards=getattr(st, "shop_cards", None),
+            shop_cards=shop_cards,
             hand_free=hand_free,
             board_count=board_cnt,
             tracker=tracker,
@@ -201,8 +249,16 @@ class AlphaArkTurn:
         if not dec.should_use:
             return False
 
-        self.check()
-        tracker.record_attempt(round_token)
+        # Re-reading the same highlighted HUD is not a second charge.
+        observation = (
+            getattr(st, "money", None), hand_free,
+            tuple(sorted((slot, card.name, card.kind, getattr(card, "bought", False))
+                         for slot, card in (shop_cards or {}).items() if card is not None)),
+        )
+        if tracker.last_packet_left is None and tracker.last_observation == observation:
+            return False
+        o._check_auto_input("auto_commander_skill")
+        tracker.record_attempt(round_token, packet_left=packet_left, observation=observation)
         self.actor.click_active_strategy(label=f"{dec.band_name}主动指令")
         tracker.record_success(round_token, round_num)
         self._verified_details.clear()
@@ -212,7 +268,7 @@ class AlphaArkTurn:
             o._shop_inspect_status.clear()
         label = f"主动指令·{dec.band_name}"
         self.actions.append(label)
-        _safe_print(f"  [主动指令] {dec.band_name} 已施放（花费 {dec.cost} 金 · {dec.reason}）")
+        _safe_print(f"  [主动指令] {dec.band_name} 已点击（预计花费 {dec.cost} 金 · {dec.reason}）")
         self._snapshot(f"主动指令 · {dec.band_name}")
         return True
 
@@ -246,7 +302,15 @@ class AlphaArkTurn:
             now = self.owner.read_live_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
         else:
             now = v.read_state(self.context, img, read_shop=True, controls_only=True, k=self.k)
-        same_round = self.owner._state_round_token(now) == self.owner._state_round_token(self.st)
+        current_round = self.owner._state_round_token(now)
+        previous_round = self.owner._state_round_token(self.st)
+        same_round = current_round == previous_round
+        # 离场触控已经发出。使用本次读帧区分明确换回合和暂时被遮住的商店。
+        if wait_expand and (
+            getattr(now, "is_battle", False) or getattr(now, "is_ready", False)
+            or (current_round is not None and previous_round is not None and not same_round)
+        ):
+            raise _RestPhaseEnded("回合、镜头或详情遮挡发生变化，已离开原休整期，不重复出售或撤回")
         if allow_promo and getattr(now, "in_promo_pick", False):
             raw_ready = str(getattr(now, "raw_ready", "") or "")
             if (
@@ -340,7 +404,7 @@ class AlphaArkTurn:
         t, shape, k, patch, rd = sample
         o, slot = self.owner, key[1]
         fresh = getattr(o, "_packet_in_rest_fresh", None)
-        if (not 0 <= time.monotonic() - t <= 12 or img.shape != shape or k != self.k
+        if (not 0 <= time.monotonic() - t <= _DETAIL_MAX_AGE_SEC or img.shape != shape or k != self.k
                 or self.st.in_promo_pick or key[0] in o._override_locked_fields
                 or o._pending_board_merges or (callable(fresh) and fresh())):
             return None
@@ -358,35 +422,84 @@ class AlphaArkTurn:
                 return None
         return patch, rd
 
+    @staticmethod
+    def _detail_key(piece, item):
+        if "cell" in piece:
+            return "board", tuple(piece["cell"])
+        return "equip_bag" if item else "bench", piece["slot"]
+
+    def _invalidate_inventory_details(self, *, names=(), cells=(), bench=False, all_slots=False):
+        """库存改变前丢弃受影响的格子。装备可能移位，同名干员可能合成。"""
+        self._reviewed_slots.clear()
+        if all_slots or self.owner._pending_board_merges:
+            self._verified_details.clear()
+            return
+        for key, sample in list(self._verified_details.items()):
+            area, slot = key
+            if (area == "equip_bag" or (area == "bench" and bench)
+                    or (area == "board" and slot in cells) or sample.reading.name in names):
+                self._verified_details.pop(key)
+
+    def _cached_detail(self, key, piece, img):
+        sample = self._verified_details.pop(key, None)
+        if sample is None or not self.local_review:
+            return None
+        area, slot = key
+        o, rd = self.owner, sample.reading
+        if (not 0 <= time.monotonic() - sample.captured <= _DETAIL_MAX_AGE_SEC
+                or img.shape != sample.shape or self.k != sample.scale
+                or area in self.locked or area in o._override_locked_fields
+                or o._pending_board_merges or self.st.in_promo_pick):
+            return None
+        if area == "equip_bag":
+            if self._bag_hidden(slot) or (rd.elite is not None and bool(rd.elite) != bool(piece.get("elite"))):
+                return None
+        else:
+            if area == "board":
+                if slot in o.summon_board_cells or slot in o._pending_board_verify or slot in o._turn_risk_cells:
+                    return None
+                meta = o.board_unit_meta.get(slot) or {}
+            else:
+                if slot in o.live_bench_summon_slots:
+                    return None
+                meta = o.live_bench_meta.get(slot) or {}
+            # 头像未变也可能已换装备。旧详情不得覆盖新账本。
+            gear = sorted(rd.equips or ())
+            items = meta.get("equip_items") or ()
+            if (meta.get("uncertain") or meta.get("name", rd.name) != rd.name
+                    or bool(meta.get("elite", rd.elite)) != bool(rd.elite)
+                    or ("equips" in meta and sorted(meta.get("equips") or ()) != gear)
+                    or (items and sorted(i["name"] for i in items) != gear)
+                    or ("items" in piece and sorted(i["name"] for i in piece["items"] or ()) != gear)):
+                return None
+        return sample
+
     def _inspect_once(self, piece, item, img, inspect, *, allow_roster=False):
         """The current frame and occupancy were checked by _read. Reuse only unchanged evidence."""
         import cv2
 
-        key = ("board", tuple(piece["cell"])) if "cell" in piece else (
-            "equip_bag" if item else "bench", piece["slot"])
-        cached = self._verified_details.pop(key, None)
-        from_roster = allow_roster and cached is None
-        if from_roster:
+        key = self._detail_key(piece, item)
+        sample = self._cached_detail(key, piece, img)
+        cached = (sample.patch, sample.reading) if sample is not None else None
+        if allow_roster and cached is None:
             cached = self._take_roster_detail(key, piece, img)
-        if cached is not None:
+        # 部分截图通道会原地复用缓冲区，查名点击前保存小图，避免缓存详情页本身。
+        patch = self._detail_patch(piece, item, img) if self.local_review else None
+        if cached is not None and patch is not None:
             old, rd = cached
-            if rd.name == piece.get("name") and (item or bool(rd.elite) == bool(piece.get("elite"))):
-                patch = self._detail_patch(piece, item, img)
-                if patch is not None and patch.shape == old.shape:
-                    diff = cv2.absdiff(old, patch)
-                    if diff.mean() <= 3 and (diff > 24).mean() < .03:
-                        self.check()
-                        if from_roster:
-                            _safe_print(f"  [局部复核] 刚核对过的原格未变，沿用「{rd.name}」")
-                            return rd
-                        self._verified_details[key] = cached
-                        _safe_print(f"  [局部复核] 原格未变，沿用已确认的「{rd.name}」")
-                        return rd
+            if (rd.name == piece.get("name") and (item or bool(rd.elite) == bool(piece.get("elite")))
+                    and patch.shape == old.shape):
+                diff = cv2.absdiff(old, patch)
+                if diff.mean() <= 3 and (diff > 24).mean() < .03:
+                    self.check()
+                    if sample is not None:
+                        self._verified_details[key] = sample
+                    _safe_print(f"  [局部复核] 原格未变，沿用已确认的「{rd.name}」")
+                    return rd
+        started = time.monotonic()
         rd = inspect()
-        if self.local_review and self._trusted_title(rd, item):
-            patch = self._detail_patch(piece, item, img)
-            if patch is not None:
-                self._verified_details[key] = (patch, rd)
+        if patch is not None and self._trusted_title(rd, item):
+            self._verified_details[key] = _CachedDetail(started, img.shape, self.k, patch, rd)
         return rd
 
     def _read(self, piece, *, item=False, discover=False, allow_roster=False):
@@ -492,6 +605,16 @@ class AlphaArkTurn:
             o._occluded_equip_probe_slots.add(slot)
 
     def _confirm(self, piece, *, item=False, sale=False):
+        # 纯抓包装备检查可能还没有建立 OCR 查名记录。
+        last_sale = getattr(self, "_sale_detail", None) if sale else None
+        self._sale_detail = None
+        if sale:
+            # 每次卖出都要新证据。仅同一步内连续复核同一目标时允许复用该次查名，
+            # _read 仍要复查占位、账本、画面与等级，拖动前会清掉这份证据。
+            key = self._detail_key(piece, item)
+            if self._verified_details.get(key) is not last_sale:
+                self._verified_details.pop(key, None)
+            self._roster_details.pop(key, None)
         if not sale and getattr(self, "_roster_details", None):
             rd = self._read(piece, item=item, allow_roster=True)
         else:
@@ -551,6 +674,10 @@ class AlphaArkTurn:
                     if confirmed_full is not None and hasattr(confirmed_full, "add"):
                         confirmed_full.add(cell)
         self.check()
+        if sale:
+            sample = self._verified_details.get(key)
+            if sample is not None and sample.reading is rd:
+                self._sale_detail = sample
         return rd
 
     def _hand(self, img):
@@ -964,28 +1091,10 @@ class AlphaArkTurn:
                 self._strategy_skill_spent_round = None
 
     def _is_band_gain_active(self) -> bool:
-        o, brain = self.owner, self.brain
-        if str(getattr(getattr(brain, "env", None), "strategy_id", "") or "") == "band_gain":
-            return True
-        if str(getattr(o, "match_strategy_id", "") or "") == "band_gain":
-            return True
-        bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None)
-        if bstate is not None:
-            if str(getattr(bstate, "strategy_id", "") or "") == "band_gain":
-                return True
-            if str(getattr(bstate, "strategy_command_strategy_id", "") or "") == "band_gain":
-                return True
-            if str(getattr(bstate, "strategy_command_id", "") or "") == "aceffect_band_97":
-                return True
-        return False
+        return self._active_strategy_id() == "band_gain"
 
     def _packet_has_command_for_round(self, st) -> bool:
-        o = self.owner
-        bridge = getattr(o, "_packet_bridge", None)
-        if bridge is None or getattr(o, "info_source", "vision") == "vision":
-            return False
-        bstate = getattr(bridge, "state", None)
+        bstate = self._command_state(st)
         if bstate is None:
             return False
         limit = getattr(bstate, "strategy_command_limit", None)
@@ -1234,6 +1343,7 @@ class AlphaArkTurn:
         # 在触控前记下本次尝试。即使响应超时或控制器重建 AlphaArkTurn，也不能再卖一名。
         o._alpha_offer_sale_round = rnd
         _safe_print(f"  [晋升腾位] R{rnd} 原版模型预演可{pick.label}，先卖整备#{slot}「{name}」")
+        self._invalidate_inventory_details(all_slots=True)
         self.actor.sell_bench_unit(slot, shop_expanded=True)
         expected = set(range(10)) - {slot}
         last_balance = None
@@ -1281,7 +1391,12 @@ class AlphaArkTurn:
             if preview or not self._review_identity(exc):
                 raise
             return Step()
+        except Exception:
+            # 未确认的交易、移动或被中断的操作没有可靠的影响范围。
+            self._verified_details.clear()
+            raise
         finally:
+            self._sale_detail = None
             self._roster_details.clear()
 
     def _step(self, actor, st, img, locked, blocked, map_id, same_rest, *, preview=False):
@@ -1330,13 +1445,16 @@ class AlphaArkTurn:
         )
         band_gain_active = self._is_band_gain_active()
         st_for_observe = st
-        if (
+        if band_gain_active and not skill_blocked and self._packet_has_command_for_round(st):
+            packet = self._command_state(st)
+            st_for_observe = copy(st)
+            st_for_observe.strategy_skill_ready = getattr(packet, "strategy_skill_ready", None) is True
+        elif (
             not preview
             and not skill_blocked
             and getattr(st, "strategy_skill_ready", None) is None
             and band_gain_active
             and img is not None
-            and not self._packet_has_command_for_round(st)
             and hasattr(o.vision, "detect_active_strategy_ready")
         ):
             detected = o.vision.detect_active_strategy_ready(img, ui_scale=self.k)
@@ -1468,9 +1586,6 @@ class AlphaArkTurn:
             return Step()
         self._layout_review_pending = False
         if choice.kind in ("buy", "offer"):
-            # A purchase can fuse three units, release gear, or refill the bag.
-            self._verified_details.clear()
-            self._reviewed_slots.clear()
             return self._purchase(choice, img, blocked)
         step = Step()
         if choice.kind == "refresh":
@@ -1519,10 +1634,6 @@ class AlphaArkTurn:
                 return Step()
         else:
             raise AlphaArkError(f"未识别的操作 {choice.kind}")
-        if choice.kind in ("equip", "field", "sell", "bench"):
-            # A drag may replace another unit even when the source refills immediately.
-            self._verified_details.clear()
-            self._reviewed_slots.clear()
         self.actions.append(choice.label)
         self._snapshot("AlphaArk 已执行 · " + choice.label)
         return step
@@ -1533,11 +1644,12 @@ class AlphaArkTurn:
             raise AlphaArkError("有身份未确认的棋盘格，请核对后就绪")
         if not seat.state["board"]:
             raise AlphaArkError("没有确认已上场的干员，已阻止空场就绪")
-        defer_placement = bool(self.owner.read_manual_control().get("defer_placement_after_econ", True))
+        # Deferring placement changes when layout runs, not whether the
+        # operator's enabled ready review checks the confirmed final board.
         if not self._layout_review_pending:
             self._layout_moved = False
             self._try_reposition(seat)
-            if review and self._layout_moved and not defer_placement:
+            if review and self._layout_moved:
                 # The next normal OCR step observes the new squares and asks
                 # the economy model again. A second end needs no new layout.
                 self._layout_review_pending = True
@@ -1551,6 +1663,10 @@ class AlphaArkTurn:
     def _purchase(self, choice, img, blocked):
         o, st, slot = self.owner, self.st, choice.slot
         card = st.shop_cards[slot]
+        self._invalidate_inventory_details(
+            names=(card.name, getattr(card, "canonical_name", None)), bench=card.kind == "operator",
+            all_slots=st.in_promo_pick or not card.name,
+        )
         price = int(choice.raw.get("price", 0))
         purchase = _ShopPurchase(o, self.context, self.actor, self.frame, st, card, img, price, self.locked,
                                  None if card.kind == "operator" else list(o._last_detected_equip_occ))
@@ -1570,6 +1686,7 @@ class AlphaArkTurn:
             o._shop_inspect_status.pop(slot, None)
         self._resolved.clear()
         if not receipt.confirmed:
+            self._verified_details.clear()
             blocked.add(ACT_BUY_START + slot)
             if receipt.unbuyable:
                 # 当前卡位已屏蔽。由下一次推理选择其它候选，不因拒购卖牌。
@@ -1635,6 +1752,7 @@ class AlphaArkTurn:
             self._confirm(p)
         cell = tuple(plan["cell"])
         dep = self._deployment()
+        self._invalidate_inventory_details(names=(name,), cells=(cell,), bench=True)
         placed, occ, spawn = dep.place(slot, name, cell, plan["dir"],
                                        remaining=self.st.remaining_deploy)
         if placed is None:
@@ -1752,6 +1870,7 @@ class AlphaArkTurn:
         if src is None and (not sale or p["slot"] in o.live_bench_summon_slots):
             raise AlphaArkError("不能从该整备格撤回或出售")
         self._confirm(p, sale=sale)
+        self._invalidate_inventory_details(names=(p["name"],), bench=True, all_slots=sale)
         before = self.current()
         # Removing a summoner can also remove its own reserve tokens.
         # Only directly identified tokens may disappear with their owner.
@@ -2063,11 +2182,10 @@ class AlphaArkTurn:
     def _read_strategy_skill_receipt(self, before_st, before_bstate_snap) -> bool:
         """核验御守之力是否已确认生效；仅确信生效时返回 True，不确定一律返回 False。"""
         o = self.owner
-        packet_mode = getattr(o, "info_source", "vision") != "vision"
         bridge = getattr(o, "_packet_bridge", None)
+        bstate = self._command_state(before_st)
         has_round_cmd = self._packet_has_command_for_round(before_st)
-        if packet_mode and bridge is not None:
-            bstate = getattr(bridge, "state", None)
+        if bridge is not None and (bstate is not None or getattr(o, "info_source", "vision") != "vision"):
             if bstate is not None:
                 if getattr(bstate, "strategy_skill_ready", None) is False:
                     return True
@@ -2147,9 +2265,7 @@ class AlphaArkTurn:
         seat_round = 15 if st.is_question_round else st.round_num
         self._sync_strategy_skill_round(round_token)
         self.check()
-        packet_mode = getattr(o, "info_source", "vision") != "vision"
-        bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None) if (packet_mode and bridge is not None) else None
+        bstate = self._command_state(st)
         before_bstate_snap = (
             (
                 getattr(bstate, "money", None),
@@ -2230,6 +2346,8 @@ class AlphaArkTurn:
         cell = tuple(tgt["cell"]) if "cell" in tgt else None
         if cell is None and tgt["slot"] not in self._hand(img):
             raise AlphaArkError("穿装目标的整备格已改变")
+        # 消耗品可能在本步内触发晋升复核，必须先清理，再执行触控。
+        self._invalidate_inventory_details(names=(tgt["name"],), all_slots=consumable)
         result = o._checked_equip_drag(
             self.context, self.controller, self.actor, slot, cell, sorted(bag),
             expanded=True, scale=self.k, locked=False, recruitment=recruit,
@@ -2445,6 +2563,7 @@ class AlphaArkTurn:
 
     def _reposition(self, seat, *, direct_only=None):
         """Follow the original layout. A vacant legal buffer can break a cycle or turn a unit."""
+        self._invalidate_inventory_details(all_slots=True)
         if self._out_of_reposition_time():
             return
         if isinstance(seat, Seat):

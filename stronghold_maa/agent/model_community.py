@@ -1,6 +1,7 @@
 """社区权重包的 SQLite 安装登记、本地零重复下载复用与强校验引擎。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,20 +18,13 @@ from functools import partial
 
 from . import model_catalog as catalog
 from .model_catalog import ModelError, digest, require
-from .model_feeds import apply_catalog, fetch_runners_manifest, parse_community_installable
+from .model_feeds import community_play_mode, apply_catalog, fetch_runners_manifest, parse_community_installable
 from .model_registry import (
     COMMUNITY_NATIVE_IDS,
-    COMMUNITY_SOLO_NATIVE_IDS,
+    ALPHAARK_COMPAT_PACK_ID, COMMUNITY_NATIVE_PACK_MAP, COMMUNITY_DESCRIPTIONS,
     NATIVE_PROFILES,
 )
 from .model_store import ModelStore, _matches, _plain, _validated
-
-COMMUNITY_NATIVE_PACK_MAP: dict[str, str] = {
-    "jiyideshenke_alphaark_cond_v031": "alphaark_cond_v031",
-    "jayzili_siracusa_v23": "siracusa_v23",
-    "jayzili_victoria_v1": "victoria_v1",
-}
-ALPHAARK_COMPAT_PACK_ID = "archettto_alphaark_v032"
 
 _HEX64_RE = re.compile(r"[a-f0-9]{64}")
 _PACK_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}")
@@ -60,17 +54,6 @@ _INSTALL_DDL = """
 
 def _silent(_message: str) -> None:
     pass
-
-
-def _play_mode(pack_id: str, mode: str) -> str:
-    """根据包 ID 与接入模式返回适用玩法标识。"""
-    if pack_id in ("jayzili_siracusa_v23", "jayzili_victoria_v1"):
-        return "solo"
-    if pack_id in (ALPHAARK_COMPAT_PACK_ID, "jiyideshenke_alphaark_cond_v031"):
-        return "both"
-    if mode == "onnx_maa_classify":
-        return "aux"
-    return "aux"
 
 
 def _memo_digest(path: Path) -> str:
@@ -424,7 +407,7 @@ def _build_install_body(
         "name": pack["name"],
         "repo": pack["repo"],
         "mode": pack["mode"],
-        "play_mode": _play_mode(pack["id"], pack["mode"]),
+        "play_mode": community_play_mode(pack["id"]),
         "target": target,
         "selectable_profile_id": selectable_profile_id,
         "files": {f["local_relpath"]: f["sha256"] for f in pack["files"]},
@@ -473,7 +456,7 @@ def inspect_community_packs(store: ModelStore, db: sqlite3.Connection, raw: byte
         files = pack["files"]
         auto_download = bool(pack["auto_download"])
         total_bytes = int(pack["size"])
-        play_mode = _play_mode(pack_id, pack["mode"])
+        play_mode = community_play_mode(pack_id)
 
         if not auto_download:
             result[pack_id] = _status_dict(
@@ -812,12 +795,14 @@ def verify_community_pack(
     return f"{pack['name']} 校验通过（共 {len(files)} 个文件）"
 
 
-def _derive_native_version(release_tag: str, primary_weight_sha: str) -> str:
-    """生成满足 _VERSION 正则的派生版本号 <release_tag>-<sha8>。"""
+def _derive_native_version(release_tag: str, files: dict[str, str]) -> str:
+    """按完整相对路径排序，经济、摆位、规则、配置及运行组件任一变化均产生新版本。"""
+    require(bool(files), "原生模型缺少文件摘要")
+    encoded = json.dumps(files, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(release_tag or "v1").strip()).strip(".-_")
     if not slug or not slug[0].isalnum():
         slug = "v1"
-    suffix = primary_weight_sha[:8].lower()
+    suffix = hashlib.sha256(encoded).hexdigest()[:16]
     prefix_max = 64 - 1 - len(suffix)
     prefix = slug[:prefix_max].rstrip(".-_") or "v1"
     version = f"{prefix}-{suffix}"
@@ -827,12 +812,8 @@ def _derive_native_version(release_tag: str, primary_weight_sha: str) -> str:
 
 def _native_description(profile_id: str, pack: dict) -> str:
     """返回社区原生模型的简体中文描述（含 victoria_v1 模拟器评测提醒）。"""
-    if profile_id == "alphaark_cond_v031":
-        return "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。"
-    if profile_id == "siracusa_v23":
-        return "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），仅支持单人规程 20。"
-    if profile_id == "victoria_v1":
-        return "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），仅支持单人规程 20。原作者仅完成模拟器评测，实机运行请留意观察。"
+    if profile_id in COMMUNITY_DESCRIPTIONS:
+        return COMMUNITY_DESCRIPTIONS[profile_id]
     return str(pack.get("notes") or pack.get("name") or profile_id)[:400]
 
 
@@ -1075,6 +1056,13 @@ def _extract_community_runner(
                     zi = zf.getinfo(rel)
                     require(not (zi.flag_bits & 1), "运行器压缩包不支持加密条目")
                     require(zi.file_size <= catalog.MAX_PART, "运行器压缩包内文件超出大小上限")
+                    if rel == "alphaark_cpu.exe":
+                        # The old signed ZIP also carries mandatory ops15 data. Never install its binary.
+                        with zf.open(zi) as src:
+                            extracted[rel] = hashlib.file_digest(src, "sha256").hexdigest()
+                        total_written += zi.file_size
+                        require(total_written <= catalog.MAX_MODEL, "运行器压缩包解压总大小超出上限")
+                        continue
                     out_path = dest_dir / rel
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     written = 0
@@ -1104,7 +1092,7 @@ def _install_alphaark_compat_native(
     doc = _ensure_official_catalog(store, db)
     require("alphaark" in doc["models"], "正式目录缺少原版 AlphaArk 条目")
     alpha_item = doc["models"]["alphaark"]
-    _download_missing_parts(store, doc, set(alpha_item["files"].values()), report)
+    _download_missing_parts(store, doc, set(alpha_item["files"].values()) - set(catalog.RUNNERS.values()), report)
     report("正在校验并激活原版 AlphaArk")
     now = int(time.time())
     body = _build_install_body(
@@ -1146,8 +1134,6 @@ def assemble_community_native_pack(
 
     spec = COMMUNITY_RUNNER_SPECS[profile_id]
     files = pack["files"]
-    primary_sha = files[0]["sha256"]
-    version = _derive_native_version(pack["version"], primary_sha)
     weight_rels = {entry["local_relpath"] for entry in files}
     need_placement_v020 = profile_id == "alphaark_cond_v031" and "placement-v0.2.0.genrs" not in weight_rels
 
@@ -1167,8 +1153,11 @@ def assemble_community_native_pack(
             _copy_verified_to_path(src_path, prof_dir / rel, sha)
 
         # 源 3：受信任运行器与配套表（覆盖同路径数据如 runner_data/* 与 data/gain.json）
-        report(f"正在校验并组装受信任运行器 {profile_id}")
-        _extract_community_runner(store, profile_id, prof_dir, report)
+        from . import engine_profiles
+        report(f"正在校验统一引擎和规则数据 {profile_id}")
+        engine_profiles.validate_engine(force=True)
+        if set(spec["zip_files"]) - {engine_profiles.OLD_RUNNER}:
+            _extract_community_runner(store, profile_id, prof_dir, report)
 
         # 源 1：已验证落盘于 objects/ 的社区权重文件
         for entry in files:
@@ -1193,6 +1182,10 @@ def assemble_community_native_pack(
             require(catalog._safe_path(rel), f"拼装产出了不安全路径：{rel}")
             file_hashes[rel] = digest(p)
 
+        file_hashes[engine_profiles.OLD_RUNNER] = catalog.RUNNERS[profile_id]
+        (prof_dir / engine_profiles.PROFILE).write_bytes(engine_profiles.descriptor(profile_id))
+        version = _derive_native_version(
+            pack["version"], {**file_hashes, engine_profiles.PROFILE: digest(prof_dir / engine_profiles.PROFILE)})
         manifest_obj = {
             "api": 1,
             "variant": profile_id,
@@ -1205,19 +1198,19 @@ def assemble_community_native_pack(
         manifest_path.write_bytes(manifest_bytes)
         manifest_sha = digest(manifest_path)
 
-        play_mode = "solo" if profile_id in COMMUNITY_SOLO_NATIVE_IDS else "both"
         item = {
             "name": NATIVE_PROFILES[profile_id].display_name,
             "description": _native_description(profile_id, pack),
             "version": version,
             "adapter": "alphaark",
-            "play_mode": play_mode,
+            "play_mode": "both",
             "author": pack["repo"].split("/")[0],
             "files": {
                 f"{profile_id}/manifest.json": manifest_sha,
                 **{f"{profile_id}/{rel}": sha for rel, sha in file_hashes.items()},
             },
         }
+        item = engine_profiles.local_item(profile_id, item)
         catalog.check_model(profile_id, item)
         check_community_native(profile_id, root=prof_dir, force=True)
 

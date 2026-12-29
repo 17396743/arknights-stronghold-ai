@@ -444,11 +444,11 @@ class TestPivotHandoffMaa(unittest.TestCase):
         self.assertIn("动态转型接力（先规则等核 → 单人V7 AI）", html)
         self.assertIn("2 回合防误卖护栏", html)
 
-        # #selBrain 必须严格保持 ["onnx", "astra", "nana"]
+        # #selBrain 必须严格保持 ["onnx", "astra", "nana", "mcp"]
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel, "未找到 #selBrain")
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
 
         # 红线：零裸半角波浪号、零 transition: all、零 aria-controls=
         for rel in ("agent/onnx_brain.py", "web_ui.py", "ui/index.html", "tests/test_pivot_handoff_maa.py"):

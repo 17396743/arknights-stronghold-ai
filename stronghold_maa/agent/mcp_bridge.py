@@ -12,7 +12,9 @@ from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import threading
@@ -24,6 +26,19 @@ from .guide_rag import LocalGuideIndex
 
 
 DEFAULT_DECISION_TIMEOUT_SEC = 180.0
+
+
+def read_session_url(path: Path) -> str:
+    """Only contact the loopback endpoint format written by this bridge."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    url = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(url, str):
+        return ""
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/mcp/[A-Za-z0-9_-]{32}", url)
+    return url if match and int(match[1]) <= 65535 else ""
 
 
 def build_decision_brief(state: dict[str, Any], legal_actions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -47,19 +62,28 @@ def build_decision_brief(state: dict[str, Any], legal_actions: list[dict[str, An
             held_counts[str(p["name"])] += 1
     shop_by_name: dict[str, list[dict[str, Any]]] = {}
     for card in shop:
-        if isinstance(card, dict) and card.get("name") and not card.get("sold") and card.get("kind") != "equipment":
+        if (isinstance(card, dict) and card.get("name") and not card.get("sold")
+                and not card.get("uncertain") and card.get("kind") != "equipment"):
             shop_by_name.setdefault(str(card["name"]), []).append(card)
     merges: list[str] = []
-    hand_free = max(0, 10 - len(bench))
+    occupied = max(len(bench), int(state.get("occupied_bench") or 0))
+    hand_free = 0 if state.get("hand_full") else max(0, 10 - occupied)
+    two_merge = set(state.get("two_merge") or ())
     for nm, offers in shop_by_name.items():
         have = held_counts.get(nm, 0)
-        need = 3 - have
+        required = 2 if nm in two_merge else 3
+        need = required - have
         if 1 <= need <= len(offers):
-            picks = sorted(offers, key=lambda x: int(x.get("price") or 0))[:need]
-            cost = sum(int(x.get("price") or 0) for x in picks)
-            can_buy = (funds is not None and funds >= cost and hand_free >= need)
-            tag = f"★可合精锐（买完余 {funds - cost} 金）" if can_buy else f"需 {cost} 金 / {need} 空位"
-            merges.append(f"{nm}（持有 {have}/3，店补 {need} 张，{tag}）")
+            prices = sorted(c["price"] for c in offers if type(c.get("price")) is int and c["price"] >= 0)
+            if len(prices) < need:
+                tag = "价格待核实"
+            else:
+                cost = sum(prices[:need])
+                # The final purchase merges immediately, even at a full bench.
+                free_needed = need - 1
+                can_buy = funds is not None and funds >= cost and hand_free >= free_needed
+                tag = f"★可合精锐（买完余 {funds - cost} 金）" if can_buy else f"需 {cost} 金 / {free_needed} 空位"
+            merges.append(f"{nm}（持有 {have}/{required}，店补 {need} 张，{tag}）")
 
     return {
         "round": rnd,
@@ -90,6 +114,8 @@ def validate_submitted_action(
         return False, "动作负载必须为 JSON 对象"
     if "actionId" in action and action["actionId"] is not None:
         aid = action["actionId"]
+        if type(aid) not in (int, str):
+            return False, "actionId 的类型无效"
         for item in legal_actions:
             if item.get("id") == aid:
                 return True, dict(item)
@@ -97,34 +123,16 @@ def validate_submitted_action(
 
     name = str(action.get("name") or "").strip()
     if name == "ready":
+        # Older clients omit endsTurn. A new decision always carries the live mask.
+        if any("endsTurn" in row for row in legal_actions) and not any(
+            row.get("endsTurn") for row in legal_actions
+        ):
+            return False, "当前步骤不允许开打"
         return True, {"name": "ready"}
-    if name == "move":
-        to = action.get("to")
-        if not isinstance(to, dict):
-            return False, "move 指令缺少目标坐标 to"
-        area = to.get("area")
-        if area == "hand":
-            idx = to.get("idx")
-            if type(idx) is int and 0 <= idx < 10:
-                return True, action
-            return False, "整备区 idx 须为 0 到 9 的整数"
-        if area == "board":
-            row, col = to.get("row"), to.get("col")
-            direction = str(action.get("dir") or "RIGHT").upper()
-            if type(row) is int and type(col) is int and direction in ("LEFT", "RIGHT", "UP", "DOWN"):
-                return True, {**action, "dir": direction}
-            return False, "棋盘坐标 (row, col) 或朝向 dir 非法"
-        return False, f"不支持的移动区域：{area!r}"
-    if name == "equip":
-        if action.get("itemUid") is None or action.get("targetUid") is None:
-            return False, "equip 指令须提供 itemUid 与 targetUid"
-        return True, action
-    if name == "destroy":
-        if action.get("uid") is None:
-            return False, "destroy 指令须提供 uid"
-        return True, action
     for item in legal_actions:
-        if item.get("command") == action or (name and item.get("name") == name):
+        if item.get("command") == action:
+            return True, dict(item)
+        if name and name not in {"move", "equip", "destroy"} and item.get("name") == name:
             return True, dict(item)
     return False, f"未识别或当前不可用的动作：{action!r}"
 
@@ -164,7 +172,10 @@ class McpDecisionBridge:
         """懒启动本地 127.0.0.1 HTTP 桥接并写入 session 文件，返回完整私密基础 URL。"""
         with self._cond:
             if self._server is not None and not self._closed:
-                self._write_session_file()
+                # Reclaim the file after a child exited, but never overwrite its
+                # live session merely because the user copied the prompt.
+                if not self.session_file.exists():
+                    self._write_session_file()
                 return f"{self._base_url}{self._prefix}"
             self._closed = False
             bridge = self
@@ -210,10 +221,10 @@ class McpDecisionBridge:
 
     def _write_session_file(self) -> None:
         self.session_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.session_file.with_suffix(".json.tmp")
+        tmp = self.session_file.with_suffix(f".{uuid4().hex}.tmp")
         doc = {
             "url": f"{self._base_url}{self._prefix}",
-            "pid": int(threading.get_ident()),
+            "pid": os.getpid(),
             "updated_at": round(time.time(), 3),
         }
         tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
@@ -226,6 +237,7 @@ class McpDecisionBridge:
     def mark_session_active(self) -> str:
         url = self.ensure_started()
         with self._cond:
+            self._write_session_file()
             self._running = True
             self._ended = False
             self._failure = ""
@@ -264,8 +276,8 @@ class McpDecisionBridge:
             except Exception:
                 pass
         try:
-            if self.session_file.is_file():
-                self.session_file.unlink()
+            if read_session_url(self.session_file) == f"{self._base_url}{self._prefix}":
+                self.session_file.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -300,6 +312,7 @@ class McpDecisionBridge:
         *,
         evaluator: Callable[[list[list[int]]], dict[str, Any]] | None = None,
         timeout_sec: float = DEFAULT_DECISION_TIMEOUT_SEC,
+        check_active: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """由实机决策循环调用：挂起等待外部 Agent 提交一条合法动作。"""
         self.ensure_started()
@@ -320,6 +333,13 @@ class McpDecisionBridge:
             self._cond.notify_all()
 
             while True:
+                if check_active is not None:
+                    try:
+                        check_active()
+                    except Exception:
+                        self._pending = self._answer = self._evaluator = None
+                        self._cond.notify_all()
+                        raise
                 if self._answer is not None:
                     ans = dict(self._answer)
                     self._pending = None
@@ -337,8 +357,9 @@ class McpDecisionBridge:
                 self._cond.wait(timeout=min(left, 1.0))
 
     def _handle_rpc(self, action_path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        with self._cond:
-            self._last_contact = time.monotonic()
+        if action_path in ("/next_decision", "/submit_action", "/evaluate_lineup", "/tool"):
+            with self._cond:
+                self._last_contact = time.monotonic()
 
         if action_path == "/next_decision":
             wait = max(0, min(20, int(body.get("wait") or 0)))
@@ -349,6 +370,10 @@ class McpDecisionBridge:
                 while True:
                     if getattr(self, "_handoff_gen", 0) != start_handoff:
                         return HTTPStatus.OK, {"status": "waiting"}
+                    if self._running and self._pending is None:
+                        current = read_session_url(self.session_file)
+                        if current and current != f"{self._base_url}{self._prefix}":
+                            return HTTPStatus.OK, {"status": "waiting", "handoff": True}
                     if self._pending is not None and self._pending["decisionId"] != after:
                         rem = max(0.0, self._pending["deadline"] - time.monotonic())
                         bonds = [b.get("name") for b in (self._pending["brief"].get("bonds") or ()) if isinstance(b, dict) and b.get("name")]
@@ -378,6 +403,8 @@ class McpDecisionBridge:
             with self._cond:
                 if self._pending is None or self._pending["decisionId"] != dec_id:
                     return HTTPStatus.CONFLICT, {"ok": False, "error": "decisionId 已失效或当前无待决策局面，请重新调用 next_decision"}
+                if self._answer is not None:
+                    return HTTPStatus.CONFLICT, {"ok": False, "error": "本次决策已提交"}
                 ok, validated = validate_submitted_action(action, self._pending["legalActions"])
                 if not ok:
                     return HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(validated)}
@@ -388,7 +415,10 @@ class McpDecisionBridge:
         if action_path == "/evaluate_lineup":
             dec_id = str(body.get("decisionId") or "").strip()
             plans = body.get("plans") or []
-            if not isinstance(plans, list) or len(plans) > 3:
+            if not isinstance(plans, list) or len(plans) > 3 or any(
+                not isinstance(plan, list) or len(plan) > 32 or any(type(i) is not int for i in plan)
+                for plan in plans
+            ):
                 return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "plans 须为最多 3 组动作编号列表"}
             with self._cond:
                 if self._pending is None or self._pending["decisionId"] != dec_id:
@@ -398,6 +428,10 @@ class McpDecisionBridge:
                 return HTTPStatus.OK, {"ok": True, "supported": False, "message": "当前阶段（如开局或首领战）暂不提供单波快速推演"}
             try:
                 res = ev_fn(plans)
+                with self._cond:
+                    if (self._pending is None or self._pending["decisionId"] != dec_id
+                            or self._answer is not None):
+                        return HTTPStatus.CONFLICT, {"ok": False, "error": "推演期间决策已失效"}
                 return HTTPStatus.OK, {"ok": True, "supported": True, **res}
             except Exception as exc:
                 return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"阵容推演失败：{exc}"}
@@ -456,27 +490,22 @@ class McpDecisionBridge:
     def connection_prompt(self) -> str:
         """生成面向 Claude Code / Codex / Antigravity 的一键接入提示词。"""
         self.ensure_started()
-        py = Path(sys.executable)
-        if py.name.lower() == "pythonw.exe":
-            py = py.with_name("python.exe")
-        server_script = (self.root_dir / "mcp_server.py").resolve()
-        args = ["-X", "utf8", "-u", str(server_script)]
-        ps_cmd = " ".join("'" + a.replace("'", "''") + "'" for a in [str(py), *args])
-        cfg = {"mcpServers": {"stronghold-ai": {"command": str(py), "args": args}}}
+        from .external_llm import client_instructions
+        instructions = client_instructions(self.root_dir)
         return (
             "请作为我的《明日方舟·卫戍协议》作战台 MCP 决策 Agent 参与本局。\n"
             "先检查你当前原生 MCP 工具列表中是否已有 stronghold-ai 的 next_decision；如已挂载请直接使用。\n"
             "若尚未挂载，请按你的宿主任选一种方式注册本机 stdio MCP 服务（PowerShell）：\n"
-            f"- Codex：codex mcp add stronghold-ai -- {ps_cmd}\n"
-            f"- Claude Code：claude mcp add --transport stdio --scope user stronghold-ai '--' {ps_cmd}\n"
-            f"- 其他支持 mcpServers 的客户端：{json.dumps(cfg, ensure_ascii=False)}\n\n"
+            f"- Codex：{instructions['codex']}\n"
+            f"- Claude Code：{instructions['claude']}\n"
+            f"- Antigravity 等支持 mcpServers 的客户端：{instructions['antigravity']}\n\n"
             "工作流程：\n"
             "1. 持续调用 next_decision(wait=20) 等待局面；若返回 idle 或 waiting 请继续轮询，返回 ended 或我要求停止时结束。\n"
             "2. 拿到 decisionId 后，先阅读 brief 中的资金、本数、合精锐机会、盟约进度与敌情。\n"
             "3. 需要查干员/盟约/敌人/装备详情时调用 inspect_operator / inspect_bond / inspect_enemy / inspect_item；\n"
             "   需要查思路时调用 search_guides / bond_lineups / guide_context；\n"
             "   需要对比最多 3 组买卖方案的实战战力时调用 evaluate_lineup(decisionId, plans=[[...]])。\n"
-            "4. 每次仅提交一个合法动作并附带当前 decisionId：商店/奖励/选卡用 choose_action(decisionId, actionId)，\n"
-            "   站位/穿装/销毁/开打用 move / equip / destroy / ready。\n"
+            "4. 每次从 legalActions 选择一个动作并调用 choose_action(decisionId, actionId)。\n"
+            "   允许结束时可用 ready。仅当列表明确提供对应 command 时才可提交 move / equip / destroy。\n"
             "5. 提交成功后使用 next_decision(wait=20, after=刚提交的decisionId) 等待下一步，不要直接操作模拟器或窗口。"
         )

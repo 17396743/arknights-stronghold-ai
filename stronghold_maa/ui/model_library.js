@@ -15,8 +15,6 @@ const refreshModelLibrary = (() => {
   const slug = byId("librarySlug");
   const version = byId("libraryVersion");
   const nameField = byId("libraryName");
-  const playMode = byId("libraryMode");
-  const modes = {both: "单人和联机", solo: "仅单人", coop: "仅联机"};
   let selection = null;
   let models = [], filter = "all", timer = null, generation = 0;
 
@@ -40,19 +38,6 @@ const refreshModelLibrary = (() => {
     verify_failed: ["校验异常", "warn"],
   };
   const formatMB = bytes => (Number(bytes || 0) / 1e6).toFixed(1) + " MB";
-  function findCommunityTargetZone(p) {
-    const id = p.selectable_profile_id;
-    if (!id) return "";
-    const has = (list, target) => list.some(m => m.id === target);
-    if (p.play_mode === "solo") return has(availableModels, id) ? "solo" : "";
-    if (p.play_mode === "coop") return has(coopModels, id) ? "coop" : "";
-    const primary = brainZone === "coop" ? "coop" : "solo";
-    const secondary = primary === "coop" ? "solo" : "coop";
-    const listOf = z => z === "coop" ? coopModels : availableModels;
-    if (has(listOf(primary), id)) return primary;
-    if (has(listOf(secondary), id)) return secondary;
-    return "";
-  }
   function communitySizeSummary(p) {
     if (p.status === "ready_selectable" || p.status === "installed_weights_only") return "已校验落盘";
     if (p.status === "reusable_local") return "可零下载复用 " + formatMB(p.reusable_bytes || p.size);
@@ -130,10 +115,53 @@ const refreshModelLibrary = (() => {
         "已安装的模型可离线使用。"), actionFailed);
   }
 
+  // Only a local, digest-checked overlay can enable a reranker. The cloud
+  // inventory may contain other checkpoints from the same upstream project.
+  function localRerankers() {
+    return weightIndex.economy.filter(w => w.base === "*" && w.path);
+  }
+
+  function attachEconomy(actions, item) {
+    const current = byId("selModel").value;
+    const base = weightIndex.bases[current] ? current : Object.keys(weightIndex.bases)[0];
+    if (!base || !isValidModelId(base)) {
+      actions.append(element("span", "请先安装原生基础模型"));
+      return;
+    }
+    const label = base === current ? "搭配当前模型" : "搭配 " + weightIndex.bases[base].label.split("（")[0];
+    actions.append(button(label, () => choose(base, item.id)));
+  }
+
+  function showLocalAdapters(term) {
+    const entries = [
+      ...availableModels.filter(m => m.bundled).map(m => ({
+        id: m.id, name: m.display_name, info: m.desc, detail: m.arch_label, select: () => choose(m.id),
+      })),
+      ...localRerankers().map(w => ({
+        id: w.id, name: w.name, detail: w.path, weight: w,
+        info: "重排基础模型的可执行经济动作。摆位使用你选的权重，局面不完整时沿用原排序。",
+      })),
+    ];
+    for (const entry of entries) {
+      if (![entry.name, entry.id, entry.info, entry.detail].join(" ").toLowerCase().includes(term)) continue;
+      const row = element("article", "", "library-row");
+      row.dataset.modelId = entry.id;
+      const summary = element("div", "", "library-text");
+      const header = element("div", "", "library-name");
+      header.append(element("strong", entry.name), element("span", "随包已装", "local"));
+      summary.append(header, element("p", entry.info), element("small", entry.detail));
+      const actions = element("div", "", "library-actions");
+      if (entry.weight) attachEconomy(actions, entry.weight);
+      else actions.append(button("选用", entry.select));
+      row.append(summary, actions);
+      rows.append(row);
+    }
+  }
+
   function showCommunity(term) {
     const packs = [...community()].sort((a, b) => Number(!!b.change) - Number(!!a.change));
     for (const p of packs) {
-      const type = modesCommunity[p.mode] || "需另行适配";
+      const type = p.status === "ready_selectable" ? "原生模型" : modesCommunity[p.mode] || "需另行适配";
       if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes, p.status_label || ""].join(" ").toLowerCase().includes(term)) continue;
       const row = element("article", "", "library-row");
       row.dataset.communityId = p.id;
@@ -149,13 +177,14 @@ const refreshModelLibrary = (() => {
         p.repo, p.version, communitySizeSummary(p), p.license,
       ].join("  ·  ")));
       const actions = element("div", "", "library-actions");
+      const installed = localRerankers().find(item => item.pack === p.id);
+      if (installed) {
+        summary.append(element("p", "本机已装 " + installed.name + "。其他上游文件需另行适配。"));
+        attachEconomy(actions, installed);
+      }
       if (p.status === "ready_selectable") {
-        const targetZone = findCommunityTargetZone(p);
-        if (targetZone) {
-          actions.append(button(
-            p.play_mode === "solo" ? "单人选用" : "选用",
-            () => choose(p.selectable_profile_id, targetZone),
-          ));
+        if (isValidModelId(p.selectable_profile_id)) {
+          actions.append(button("选用", () => choose(p.selectable_profile_id)));
         }
         actions.append(button("校验", () => submit("community_verify", p.id)));
       } else if (p.status === "installed_weights_only") {
@@ -211,12 +240,23 @@ const refreshModelLibrary = (() => {
     for (const node of rows.querySelectorAll("button")) node.disabled = value;
   }
 
-  function choose(id, zone) {
+  function choose(id, economy) {
     byId("selBrain").value = "onnx";
     syncCustomSelect(byId("selBrain"));
-    if (zone === "solo") byId("selBrain").dataset.solo = "onnx";
-    setBrainZone(zone, id);
+    byId("selBrain").dataset.solo = "onnx";
+    setBrainZone(brainZone, id);
     onModelChange();
+    if (economy) {
+      const sel = byId("selEconomy");
+      if (byId("selModel").value !== id || !Array.from(sel.options).some(opt => opt.value === economy)) {
+        say("经济权重暂不可用，请刷新模型库。", true);
+        return;
+      }
+      sel.value = economy;
+      syncCustomSelect(sel);
+      weightChoiceChanged();
+    }
+    saveLaunchChoices();
     renderCoopModels();
     byId("utilityDock").close();
     showToast("已选用该模型，下次启动任务时生效");
@@ -231,6 +271,7 @@ const refreshModelLibrary = (() => {
       busy(panel.getAttribute("aria-busy") === "true");
       return;
     }
+    if (filter === "all" || filter === "local") showLocalAdapters(term);
     for (const model of models) {
       const {id, name, description, adapter, installed, published, version, present} = model;
       const upgrade = updates(model);
@@ -248,7 +289,6 @@ const refreshModelLibrary = (() => {
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
                     upgrade ? installed + " → " + version : (installed || version)];
       if (model.author) info.push("作者 " + model.author);
-      if (model.play_mode && model.play_mode !== "both") info.push(modes[model.play_mode]);
       if (model.facing) info.push("自主朝向");
       if (model.items) info.push("检索采购");
       const signature = model.interface;
@@ -271,17 +311,14 @@ const refreshModelLibrary = (() => {
       }
       if (present) {
         for (const profile of model.profiles || []) {
-          const zone = model.play_mode === "solo" || model.play_mode === "coop" ? model.play_mode : brainZone;
-          const options = zone === "coop" ? coopModels : availableModels;
-          if (!options.some(m => m.id === profile.id)) continue;
-          const label = zone === brainZone ? profile.label : (zone === "coop" ? "联机选用" : "单人选用");
-          actions.append(button(label, () => choose(profile.id, zone)));
+          if (!isValidModelId(profile.id)) continue;
+          actions.append(button(profile.label, () => choose(profile.id)));
         }
       }
       row.append(summary, actions);
       rows.append(row);
     }
-    if (models.length && !rows.childElementCount) {
+    if ((models.length || term) && !rows.childElementCount) {
       rows.append(element("p", filter === "updates" ? "当前没有匹配的更新。" : "没有匹配的模型。"));
     }
     busy(panel.getAttribute("aria-busy") === "true");
@@ -319,9 +356,10 @@ const refreshModelLibrary = (() => {
       openImport.hidden = state.allow_import === false;
       if (openImport.hidden) setImportOpen(false);
       updateTarget();
-      byId("libraryCount").textContent = models.length
-        ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包  ·  游戏 2.8.01"
+      const extra = availableModels.filter(m => m.bundled).length + localRerankers().length;
+      const count = models.length ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包"
         : "按需安装，共享组件自动复用";
+      byId("libraryCount").textContent = count + (extra ? " · 另含 " + extra + " 个随包组件" : "") + " · 游戏 2.8.01";
       busy(false);
       if (changed || !checking) render();
       if (checking) timer = setTimeout(() => refresh(), 750);
@@ -451,7 +489,7 @@ const refreshModelLibrary = (() => {
         selection = { id: info.id, header: { kind: "package", sha256: info.sha256 }, parts: [pack] };
         preview.append(
           element("strong", info.name + " · " + info.version + (info.author ? " · 作者 " + info.author : "")),
-          element("div", (modes[info.play_mode] || modes.both) + " · " + info.description),
+          element("div", "单人和联机通用 · " + info.description),
           element("div", info.files.join(" · ")),
           element("code", "SHA-256 " + info.sha256)
         );
@@ -474,7 +512,6 @@ const refreshModelLibrary = (() => {
                          .replace(/^[^a-z0-9]+|_+$/g, "").slice(0, 46);
         nameField.value = stem.slice(0, 80);
         version.value = "1";
-        playMode.value = "both";
         selection = { header: { kind: "onnx", sizes: slots.map(f => f?.size || 0) }, parts };
         preview.textContent = parts.map(f => f.name).join(" · ");
         say("请核对名称、ID 和版本号。同一 ID 的新权重需要使用新版本号。");
@@ -491,7 +528,7 @@ const refreshModelLibrary = (() => {
       header.id = slug.value.trim();
       header.name = nameField.value.trim();
       header.version = version.value.trim();
-      header.play_mode = playMode.value;
+      header.play_mode = "both";
       if (!/^[a-z0-9][a-z0-9_-]{0,45}$/.test(header.id)) {
         say("请输入模型 ID，首位为小写字母或数字，可使用下划线和连字符。", true);
         slug.focus();
@@ -511,6 +548,43 @@ const refreshModelLibrary = (() => {
       filters.querySelector('[data-filter="all"]').click();
       await refresh(true);
     } catch (err) { busy(false); say(err.message, true); }
+  }
+
+  const solo20File = byId("solo20File");
+  const solo20Import = byId("solo20Import");
+  const solo20Feedback = byId("solo20Feedback");
+  if (solo20File && solo20Import) {
+    solo20File.onchange = () => {
+      solo20Import.disabled = !solo20File.files.length;
+      solo20Feedback.textContent = "";
+    };
+    solo20Import.onclick = async () => {
+      const file = solo20File.files[0];
+      if (!file) return;
+      const ext = file.name.split(".").pop().toLowerCase();
+      if (!["zip", "onnx"].includes(ext)) {
+        solo20Feedback.textContent = "请选择 ZIP 或 ONNX 文件。";
+        return;
+      }
+      solo20Import.disabled = solo20File.disabled = true;
+      solo20Feedback.textContent = "正在本机校验文件和推理接口…";
+      try {
+        const response = await fetch("/api/solo20/import", {
+          method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Solo20-Format": ext },
+          body: file,
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw Error(result.error || "导入失败");
+        solo20File.value = "";
+        await loadMeta();
+        solo20Feedback.textContent = "已导入 " + result.imported.map(row => row.bond_name).join("、");
+      } catch (err) {
+        solo20Feedback.textContent = err.message;
+      } finally {
+        solo20File.disabled = false;
+        solo20Import.disabled = !solo20File.files.length;
+      }
+    };
   }
 
   openImport.onclick = () => setImportOpen(importer.hidden);

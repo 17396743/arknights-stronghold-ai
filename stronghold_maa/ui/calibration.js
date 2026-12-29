@@ -414,7 +414,9 @@ function selectRoiNode(key, keepGuide = false) {
   if (!keepGuide) {
     const guides = {classic_cards: "labels", board_area: "board", equip_row: "equip", hand_area: "hand"};
     if (roiState.classic?.detected) guides.right_controls = "controls";
-    roiState.guide = guides[key] || "all";
+    if (roiState.guide !== "ai" || !["classic_cards", "money_box"].includes(key)) {
+      roiState.guide = guides[key] || "all";
+    }
   }
   renderRoiNodeList();
   renderRoiBoxes();

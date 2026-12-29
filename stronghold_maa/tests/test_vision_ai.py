@@ -29,14 +29,12 @@ from agent.vision_ai import (  # noqa: E402
 import web_ui  # noqa: E402
 
 
-LOCAL_SHOP_PACK = Path(
-    r"e:\一堆代码\欧耶耶\何忆卫\stronghold_rl_ai\runs\community_models\arkharness_shop_recognition_onnx"
-)
+LOCAL_SHOP_PACK = ROOT / "models" / "vision_ai"
 
 
 def test_real_shop_faces_onnx_cpu_inference() -> None:
     """使用本机已验证的 994 KB shop_faces.onnx 做真实 CPU 推理与背景拒识测试。"""
-    model_path = LOCAL_SHOP_PACK / "model" / "classify" / "shop_faces.onnx"
+    model_path = LOCAL_SHOP_PACK / "shop_faces.onnx"
     labels_path = LOCAL_SHOP_PACK / "labels.json"
     if not (model_path.is_file() and labels_path.is_file()):
         pytest.skip("本机未找到 arkharness_shop_recognition_onnx 缓存")
@@ -219,7 +217,8 @@ def test_vision_ai_status_web_api_and_ui() -> None:
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "ui" / "console.js").read_text(encoding="utf-8")
     assert 'id="secVisionAi"' in html
-    assert 'id="chkVisionAiEnabled"' in html
+    assert 'id="chkVisionAiEnabled"' not in html
+    assert 'id="btnPerceptOcr"' in html and "AI 识图" in html
     assert 'id="btnInstallVisionAi"' in html
     assert 'id="btnInstallOcrV6"' in html
     assert 'id="vaiInstallStatus"' in html and 'role="status"' in html

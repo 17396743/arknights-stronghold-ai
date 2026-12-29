@@ -316,6 +316,13 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     while controller.get_manual_control()["battle_sim_level"] != "deep" and time.monotonic() < deadline:
         page.pump_events(50)
     assert controller.get_manual_control()["battle_sim_level"] == "deep"
+    page.eval_js("byId('settingsDialog').close()")
+    for index, pref in enumerate(("combat", "balanced", "stack")):
+        assert page.click(f".sim-marks button[data-pref={pref}]")
+        page.wait_for(f"!writingPlacement && Number(placementSlider.value) === {index}")
+        assert controller.get_manual_control()["battle_sim_preference"] == pref
+    page.eval_js("setBrainZone('coop')")
+    assert page.eval_js("placementSlider.value") == "2"
     assert page.click("#chkBattleSimRerank")
     page.wait_for("!byId('chkBattleSimRerank').checked")
     # Wait for the POST to reach the controller, not only the browser's native checkbox update.
@@ -326,8 +333,7 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     assert page.open(page.eval_js("location.href"))
     page.wait_for("connected && metadataReady && !byId('chkBattleSimRerank').checked")
     page.wait_for("byId('selBattleSimLevel').value === 'deep' && byId('selBattleSimLevel')._cselect.trigger.disabled")
-    assert page.click("#openSettings")
-    page.wait_for("byId('settingsDialog').open")
+    assert page.eval_js("placementSlider.disabled && placementSlider.value === '2'")
     assert page.click("#chkBattleSimRerank")
     deadline = time.monotonic() + 5
     while not controller.get_manual_control()["battle_sim_rerank"] and time.monotonic() < deadline:
@@ -370,10 +376,10 @@ def test_layout_mode_switch_and_keyboard(workbench):
     page.wait_for("innerWidth === 1380 && byId('launchSettings').offsetHeight > 0")
     assert page.click("[data-for=selStrategy] .cselect-trigger")
     page.wait_for("""(() => {
-        const box = byId("launchSettings").getBoundingClientRect()
+        const box = document.querySelector(".decision-body").getBoundingClientRect()
         const { trigger, menu } = byId("selStrategy")._cselect
         const rect = menu.getBoundingClientRect()
-        return rect.left >= box.left && rect.right <= box.right && menu.offsetWidth > trigger.offsetWidth
+        return rect.left >= box.left && rect.right <= box.right && menu.offsetWidth >= trigger.offsetWidth
     })()""")
     assert page.click("[data-for=selStrategy] .cselect-trigger")
     page.click("[data-for=selBrain] .cselect-trigger")
@@ -400,12 +406,15 @@ def test_rule_engine_selection_recalculation_and_start_without_models(workbench,
     assert page.click("[data-for=selBrain] .cselect-trigger")
     assert page.click(f"[data-for=selBrain] [data-value={engine}]")
     assert page.eval_js("byId('selBrain').value") == engine
-    assert page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').title") == label
+    visible_label = {"astra": "Astra 规则脚本", "nana": "奈奈规则脚本"}[engine]
+    assert page.eval_js("document.querySelector('[data-for=selBrain] .cselect-trigger').title") == visible_label
     assert page.eval_js("!byId('fieldModel').offsetHeight && byId('fieldRuleFocus').offsetHeight > 0")
-    assert label in page.eval_js("byId('modelInfo').textContent")
+    assert visible_label in page.eval_js("byId('modelInfo').textContent")
     assert page.set_value("#selRuleFocus", "炎")
     assert page.click("#btnZoneCoop")
-    assert page.eval_js("byId('selBrain').value === 'onnx' && !byId('fieldRuleFocus').offsetHeight")
+    assert page.eval_js("selectedBrainConfig().brain") == engine
+    assert page.eval_js("selectedBrainConfig().model_path") == f"{engine}:炎"
+    assert page.eval_js("selectedBrainConfig().coop && byId('fieldRuleFocus').offsetHeight > 0")
     assert page.click("#btnZoneSolo")
     assert page.eval_js("selectedBrainConfig()") == {
         "brain": engine,
@@ -445,8 +454,11 @@ def test_rule_engine_selection_recalculation_and_start_without_models(workbench,
     assert page.eval_js("selectedBrainConfig().brain === 'onnx' && !selectedBrainConfig().focus_faction")
 
 
-def test_logs_are_primary_and_bounded_without_growing_page(workbench):
+def test_logs_expand_on_demand_and_stay_bounded_without_growing_page(workbench):
     page, ctrl = workbench
+    assert page.eval_js("byId('consoleApp').hidden && !byId('decisionSettings').hidden")
+    assert page.click("#btnLogs")
+    page.wait_for("byId('terminal').clientHeight > 0")
     size = """[byId('terminal').clientHeight, byId('terminal').scrollHeight,
                document.documentElement.scrollHeight, byId('btnStart').getBoundingClientRect().bottom]"""
     assert page.eval_js("!document.querySelector('#memBoardGrid,#tacticalTwin,#btnToggleMem,#btnViewTwin')")
@@ -514,6 +526,9 @@ def test_search_highlight_copy_filter_clear_and_restore(workbench):
 
 def test_scroll_pauses_follow_and_preserves_position_across_pages(workbench):
     page, ctrl = workbench
+    assert page.eval_js("byId('consoleApp').hidden && !byId('decisionSettings').hidden")
+    assert page.click("#btnLogs")
+    page.wait_for("byId('terminal').clientHeight > 0")
     for i in range(60):
         ctrl.append_log("info", "上一局策略 " + str(i))
     page.wait_for("byId('terminal').textContent.includes('上一局策略 59')")
@@ -533,6 +548,9 @@ def test_scroll_pauses_follow_and_preserves_position_across_pages(workbench):
 
 def test_paused_logs_preserve_visible_row_while_old_entries_roll_off(workbench):
     page, ctrl = workbench
+    assert page.eval_js("byId('consoleApp').hidden && !byId('decisionSettings').hidden")
+    assert page.click("#btnLogs")
+    page.wait_for("byId('terminal').clientHeight > 0")
     for i in range(800):
         ctrl.append_log("info", f"消息 {i}")
         if i == 399:
@@ -818,7 +836,7 @@ def test_ldplayer9_select_instance_and_touch_for_capture_calibration_and_start(w
     assert page.set_value("#selLdTouch", "minitouch")
     assert page.eval_js("selectedDevice().ld_touch") == "minitouch"
     assert page.set_value("#selDevice", "auto")
-    assert page.eval_js("selectedDevice()") == {"device": "auto"}
+    assert page.eval_js("selectedDevice()") == {"device": "auto", "win32_input": "seize"}
 
 
 def test_ldplayer9_late_scan_cannot_replace_new_device_selection(workbench, monkeypatch):
@@ -928,10 +946,6 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
           {id:"pivot_solo", display_name:PIVOT_MODEL_META.pivot_solo.display_name, exists:true},
           {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
         ];
-        coopModels = [
-          {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
-          {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
-        ];
         setBrainZone("solo", "models/test.onnx");
     })()""")
     get_config = lambda: page.eval_js("selectedBrainConfig()")
@@ -994,14 +1008,13 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
           {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
           {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
         ];
-        coopModels = [...availableModels];
         setBrainZone("coop", "models/test.onnx");
     })()""")
     solo_pkg_cfg = get_config()
     assert (solo_pkg_cfg["play_mode"], solo_pkg_cfg["zone"], solo_pkg_cfg["coop"], solo_pkg_cfg["model_path"]) == (
         "solo", "solo", False, "models/test.onnx",
     )
-    assert "strategy_fallbacks" not in solo_pkg_cfg
+    assert solo_pkg_cfg["strategy_fallbacks"]
     page.eval_js("""(() => {
         document.body.classList.add("alphaark-only");
         setBrainZone("coop", "pivot_coop");
@@ -1010,7 +1023,7 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
     assert (solo_aa_cfg["play_mode"], solo_aa_cfg["zone"], solo_aa_cfg["coop"], solo_aa_cfg["model_path"]) == (
         "solo", "solo", False, "alphaark",
     )
-    assert "decision_mode" not in solo_aa_cfg and "strategy_fallbacks" not in solo_aa_cfg
+    assert "decision_mode" not in solo_aa_cfg and solo_aa_cfg["strategy_fallbacks"]
 
 
 def test_classic_calibration_frozen_frame_pixel_preview_and_cancel(workbench, monkeypatch):
@@ -1170,10 +1183,10 @@ def test_strategy_dropdown_reflows_after_rail_resize(workbench):
     page.wait_for("innerWidth === 1024 && byId('launchSettings').offsetWidth < 340")
     page.pump_events(300)
     assert page.eval_js("""(() => {
-        const box = byId("launchSettings").getBoundingClientRect();
+        const box = document.querySelector(".decision-body").getBoundingClientRect();
         const {trigger, menu} = byId("selStrategy")._cselect;
         const rect = menu.getBoundingClientRect();
-        return rect.left >= box.left && rect.right <= box.right && menu.offsetWidth > trigger.offsetWidth;
+        return rect.left >= box.left && rect.right <= box.right && menu.offsetWidth >= trigger.offsetWidth;
     })()""")
     # 在窄屏折叠期间触发键盘开单，再回到桌面宽度，不应沿用零宽的测量结果。
     page.eval_js("(() => { closeAllCustomSelects(); byId('toggleSetup').setAttribute('aria-expanded','false'); })()")
@@ -1182,7 +1195,11 @@ def test_strategy_dropdown_reflows_after_rail_resize(workbench):
     assert page.click("[data-for=selStrategy] .cselect-trigger")
     page.view.resize(1380, 900)
     page.wait_for("innerWidth === 1380 && byId('launchSettings').offsetHeight > 0")
-    page.wait_for("byId('selStrategy')._cselect.menu.offsetWidth > byId('selStrategy')._cselect.trigger.offsetWidth")
+    page.wait_for("""(() => {
+        const {menu, trigger} = byId("selStrategy")._cselect;
+        return menu.offsetWidth >= trigger.offsetWidth && menu.clientWidth >= menu.scrollWidth &&
+            menu.getBoundingClientRect().right <= document.querySelector(".decision-body").getBoundingClientRect().right;
+    })()""")
     assert page.click("[data-for=selStrategy] .cselect-trigger")
     assert page.eval_js("byId('selStrategy')._cselect.menu.offsetWidth === 0")
 
@@ -1343,3 +1360,33 @@ def test_community_ui_reuse_install_verify_and_hides_unlicensed(
     assert page.click("[data-community-id='cached_demo'] button")
     page.wait_for("byId('libraryNotice').textContent.includes('校验通过')", timeout_sec=10)
     assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors
+
+
+def test_build_and_external_api_from_visible_entry(workbench, local_api_provider):
+    page, ctrl = workbench
+    assert page.click("#btnBuildInfo")
+    page.wait_for("byId('buildInfoDialog').open")
+    page.eval_js("byId('buildInfoDialog').close()")
+    assert page.click("#btnExternalEntry")
+    page.wait_for("byId('externalDialog').open && byId('extSnippet').value.includes('codex mcp')")
+    for client, expected in (("antigravity", "mcpServers"), ("claude", "claude mcp")):
+        page.eval_js(f"byId('extClient').value='{client}'")
+        page.eval_js("byId('extClient').dispatchEvent(new Event('change'))")
+        assert expected in page.eval_js("byId('extSnippet').value")
+    assert page.click("#extApiTab")
+    cfg = local_api_provider.settings
+    for control, field in (("extBase", "base"), ("extKey", "key"), ("extTimeout", "timeout")):
+        page.eval_js(f"byId('{control}').value={json.dumps(cfg[field])}")
+    assert page.click("#extList")
+    page.wait_for("byId('extModel').value === 'tiny-local' && !byId('extTestApi').disabled")
+    assert page.click("#extTestApi")
+    page.wait_for("!byId('externalDialog').open && externalProvider==='api' && byId('selBrain').value==='mcp'")
+    assert len(local_api_provider.calls) == 1
+    assert local_api_provider.calls[0][1] == "Bearer " + cfg["key"]
+    assert page.eval_js("byId('extKey').value") == ""
+    assert cfg["key"] not in page.eval_js("JSON.stringify([localStorage,sessionStorage,location.href])")
+    assert cfg["key"] not in repr(ctrl.get_status())
+    assert page.click("#btnExternalEntry")
+    page.wait_for("!externalRequest && byId('extProfile').textContent.includes('tiny-local')")
+    assert page.click("#extForget")
+    page.wait_for("!externalProfile && byId('extForget').hidden")

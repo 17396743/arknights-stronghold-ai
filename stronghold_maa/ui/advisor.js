@@ -556,18 +556,18 @@ function setPerceptionMode(mode, opts) {
     const deferred = (packetTaskState === "running" && next === "ocr")
       || (packetTaskState === "ocr" && next === "packet_fast");
     if (deferred) {
-      showToast("当前任务继续运行，下次启动使用" + (next === "ocr" ? " OCR 识图" : "抓包加速"));
+      showToast("当前任务继续运行，下次启动使用" + (next === "ocr" ? " AI 识图" : "抓包加速"));
     } else {
       showToast(next === "packet_fast"
         ? packetStartIssue() || "已选择抓包加速"
-        : "已切换至「OCR 识图模式」");
+        : "已切换至「AI 识图模式」");
     }
   }
 }
 
 function switchToOcrMode() {
   setPerceptionMode("ocr", { silent: true });
-  showToast(packetTaskState === "running" ? "下次启动将使用 OCR，当前任务仍在运行" : "已切回 OCR 识图");
+  showToast(packetTaskState === "running" ? "下次启动将使用 AI 识图，当前任务仍在运行" : "已切回 AI 识图");
 }
 
 function renderPacketStatus(pkt) {
@@ -616,7 +616,7 @@ function renderPacketStatus(pkt) {
     const packet = packetTaskState === "running" ||
       (packetTaskState !== "ocr" && currentPerceptionMode === "packet_fast");
     const fallback = st === "node_fallback" || st === "node_waiting";
-    badge.textContent = !packet ? "感知: OCR 识图" : fallback ? "感知: OCR 兜底"
+    badge.textContent = !packet ? "感知: AI 识图" : fallback ? "感知: AI 识图"
       : needFallback ? "感知: 抓包受限" : "感知: 抓包快速";
     badge.classList.toggle("is-warn", packet && needFallback);
     badge.classList.toggle("is-packet", packet && !needFallback && !fallback);
@@ -785,7 +785,7 @@ function inferExusiaiMood(mem, ov) {
 
 function buildExusiaiSpeech(mood, pred, advice, pkt) {
   if (pkt && pkt.fallback_recommended) {
-    return "抓包暂不可用，请查看通道提示或切回 OCR 识图。";
+    return "抓包暂不可用，请查看通道提示或切回 AI 识图。";
   }
   const topAdv = advice && Array.isArray(advice.advices) && advice.advices[0];
   const topThreat = pred && Array.isArray(pred.key_threats) && pred.key_threats[0];

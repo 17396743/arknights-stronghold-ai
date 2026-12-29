@@ -19,6 +19,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from agent.guide_rag import LocalGuideIndex  # noqa: E402
+from agent.mcp_bridge import read_session_url  # noqa: E402
 
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -55,7 +56,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "move",
-        "description": "在休整期将棋子移动至棋盘格或整备区槽位。",
+        "description": "仅当本次 legalActions 提供完全匹配的 move 指令时，移动棋子。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,7 +70,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "equip",
-        "description": "将装备槽中的道具穿戴给指定干员。",
+        "description": "仅当本次 legalActions 提供完全匹配的 equip 指令时，给指定干员穿戴装备。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -82,7 +83,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "destroy",
-        "description": "销毁不需要的装备道具腾出装备槽位。",
+        "description": "仅当本次 legalActions 提供完全匹配的 destroy 指令时，销毁指定装备。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -94,7 +95,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ready",
-        "description": "结束本回合准备并开战。",
+        "description": "仅当本次 legalActions 允许准备时，结束本回合准备。",
         "inputSchema": {
             "type": "object",
             "properties": {"decisionId": {"type": "string"}},
@@ -103,7 +104,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "evaluate_lineup",
-        "description": "使用本地战斗模拟器对照推演维持现状与最多 3 组买卖方案的预计扣血与漏怪。",
+        "description": "只读推演本回合的最多 3 组采购动作编号。每组不超过 32 步，不支持预测刷新后的未知商品。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -199,14 +200,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def _session_url(session_path: Path) -> str:
-    if not session_path.is_file():
-        return ""
-    try:
-        doc = json.loads(session_path.read_text(encoding="utf-8"))
-        return str(doc.get("url") or "").strip() if isinstance(doc, dict) else ""
-    except (OSError, ValueError):
-        return ""
+_session_url = read_session_url
 
 
 def _post_bridge(base_url: str, endpoint: str, payload: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
@@ -248,7 +242,12 @@ class StdioMcpServer:
         if name == "next_decision":
             if not url:
                 return {"status": "idle", "message": "作战台尚未启动 MCP 会话"}
-            return _post_bridge(url, "/next_decision", {"wait": args.get("wait", 20), "after": args.get("after", "")}, timeout=35.0)
+            query = {"wait": args.get("wait", 20), "after": args.get("after", "")}
+            reply = _post_bridge(url, "/next_decision", query, timeout=35.0)
+            current = _session_url(self.session_file)
+            if current and current != url and reply.get("status") != "decision":
+                return _post_bridge(current, "/next_decision", {**query, "wait": 0})
+            return reply
         if name == "evaluate_lineup":
             if not url:
                 return {"ok": False, "error": "作战台未运行 MCP 对局，无法推演当前阵容"}
@@ -260,6 +259,8 @@ class StdioMcpServer:
             if name == "choose_action":
                 action_body: dict[str, Any] = {"actionId": args.get("actionId")}
             else:
+                if "name" in args or "actionId" in args:
+                    return {"ok": False, "error": "该工具不接受动作类型覆盖"}
                 action_body = {"name": name, **{k: v for k, v in args.items() if k != "decisionId"}}
             return _post_bridge(url, "/submit_action", {"decisionId": dec_id, "action": action_body})
         if name in READONLY_TOOL_NAMES:

@@ -55,6 +55,8 @@ desktop.ini
 # 大体积 ONNX 模型与 OCR 权重（请从 GitHub Release 下载并解压到仓库根目录）
 /stronghold_maa/model_library/
 /stronghold_maa/models/
+/stronghold_maa/weights/
+/stronghold_maa/alpha_stronghold/
 /stronghold_rl_ai/unified_rust/checkpoints/
 *.econrs
 *.genrs

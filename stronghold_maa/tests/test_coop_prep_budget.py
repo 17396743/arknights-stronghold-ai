@@ -270,3 +270,102 @@ def test_late_or_different_seat_cannot_replace_current_prep(clock, changes):
     bridge.pf.state.apply_event(event(3))
     assert bridge.coop_prep_budget() is budget
     assert budget.heals_used == 1 and budget.started_mono == 1000.
+
+
+def test_deadline_only_applies_to_full_scan(clock):
+    from agent.coop_support import coop_turn_prep_limit_sec
+    budget = CoopPrepBudget(10, clock.now)
+    assert budget.heal_deadline == clock.now + coop_turn_prep_limit_sec(10) - 5
+    assert CoopPrepBudget(10, clock.now, known_start=False).heal_deadline is None
+    assert not budget.status(budget.heal_deadline + 1, is_alphaark=True)["stop_shop"]
+
+
+@pytest.mark.parametrize("force", [True, False])
+def test_partial_scan_timeout_never_commits_or_hits_ready(clock, demo, monkeypatch, force):
+    o, device, cfg, bridge, _ = setup_live(demo, monkeypatch, 10)
+    o._write_manual_control({**o.read_manual_control(), "force_continue": force})
+    monkeypatch.setattr("agent.alphaark_live.AlphaArkTurn.step", Mock(side_effect=AlphaArkError("待核实")))
+    def timeout(*args, deadline_mono, **kwargs):
+        assert deadline_mono == bridge.coop_prep_budget().heal_deadline
+        clock.now = deadline_mono
+        main._check_reconcile_time(deadline_mono)
+    o._self_heal_alphaark_state.side_effect = timeout
+    o._handle_force_continue_turn_error = Mock(side_effect=AssertionError("不能强行准备"))
+    result = o._execute_rest_turn_ocr_body(object(), device, cfg)
+    assert result["reason"] == "coop_reconcile_timeout" and not result["ready_clicked"]
+    assert bridge.coop_prep_budget().heals_used == 1
+    assert not o.read_manual_control()["paused"]
+    o._submit_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("when", ["before", "during", "final"])
+def test_real_heal_drops_unfinished_readings_at_cutoff(clock, demo, when):
+    from agent.vision import BoardScan, DetailPanelReading
+    o, b, _, st, device = demo
+    o._write_manual_control({**o.read_manual_control(), "click_inspect_uncertain": True})
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.post_screencap = Mock(return_value=SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: frame)))
+    actor = Mock(w=1280, h=720)
+    deadline = clock.now if when == "before" else clock.now + 10
+    o.vision.read_equip_replace_cancel = Mock(return_value=None)
+    o.vision.is_sell_overlay_visible = Mock(return_value=False)
+    o.vision.scan_board = Mock(return_value=BoardScan((), {}, {}))
+    o.vision.rank_board_candidates = Mock(return_value=[])
+    o._scan_bench_slots_safe = Mock(return_value=[7, 8])
+    old_bench = list(o.live_bench_slots)
+    b.sync_live_state = Mock()
+    b.apply_memory_override = Mock()
+
+    def inspect(*args, **kwargs):
+        assert kwargs["deadline_mono"] == deadline
+        if when == "during":
+            clock.now = deadline
+        return DetailPanelReading("深靛", "operator", confidence=1., elite=0, panel_opened=True)
+
+    def read(*args, **kwargs):
+        if when == "final" and not kwargs["controls_only"] and o.inspect_point_via_detail.call_count == 2:
+            clock.now = deadline
+        return st
+
+    o.inspect_point_via_detail = Mock(side_effect=inspect)
+    o.read_live_state = Mock(side_effect=read)
+    with pytest.raises(main._ReconcileDeadlineReached):
+        o._self_heal_alphaark_state(object(), device, actor, b, 1., {"board", "equip_bag"}, st.round_num,
+                                    reason="检查", heal_idx=1, deadline_mono=deadline)
+    assert o.inspect_point_via_detail.call_count == {"before": 0, "during": 1, "final": 2}[when]
+    assert o.live_bench_slots == old_bench
+    b.sync_live_state.assert_not_called()
+    b.apply_memory_override.assert_not_called()
+
+
+def test_detail_expiring_during_wait_never_captures_or_blindly_dismisses(clock, demo):
+    o, _, _, _, device = demo
+    actor = Mock()
+    device.post_screencap = Mock()
+    actor._sleep.side_effect = lambda _: setattr(clock, "now", clock.now + 1)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    with pytest.raises(main._ReconcileDeadlineReached):
+        o.inspect_point_via_detail(object(), device, actor, object(), before_image=frame,
+                                   retry_operator_level=True, deadline_mono=clock.now + .1)
+    actor.click.assert_called_once()
+    device.post_screencap.assert_not_called()
+    actor.dismiss_detail_safe.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"round_num": 3}, {"is_battle": True}, {"is_ready": True}])
+def test_departure_detects_end_in_same_frame_without_repair_or_full_scan(clock, demo, change):
+    from agent.alphaark_live import AlphaArkTurn
+    from test_alphaark_live import screen
+    o, brain, _, st, device = demo
+    turn = AlphaArkTurn(o, brain, object(), device, 1., [])
+    turn.st = st
+    turn.frame = Mock(return_value=np.ones((720, 1280, 3), np.uint8))
+    o.vision.read_state = Mock(return_value=screen(**change))
+    with pytest.raises(AlphaArkError) as error:
+        turn.current(wait_expand=True, allow_promo=True)
+    assert error.value.reason_code == "rest_phase_ended"
+    assert not o._can_auto_reconcile_alphaark(error.value, {}, 0)
+    turn.frame.assert_called_once()
+    o._run_rest_turn = Mock(side_effect=error.value)
+    result = o._execute_rest_turn_ocr_body(object(), device, {"model_path": "alphaark"})
+    assert result["reason"] == "rest_phase_ended" and not result["ready_clicked"]

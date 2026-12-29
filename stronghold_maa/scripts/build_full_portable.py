@@ -21,7 +21,8 @@ from agent.model_catalog import BOOTSTRAP_SHA256, GAME, digest, parse_catalog, r
 from agent.model_library import ModelLibrary
 from agent.model_community import ALPHAARK_COMPAT_PACK_ID, COMMUNITY_NATIVE_PACK_MAP
 from agent.model_feeds import ModelFeeds, parse_community_installable, parse_runners_manifest
-from agent.model_registry import NATIVE_PROFILES, package_profiles
+from agent.model_registry import ARCHIVED_NATIVE_IDS, NATIVE_PROFILES, package_profiles
+from agent.portable_assets import package_files
 
 
 # Pin the exact public manifests used for this release. Reproducible packaging
@@ -88,7 +89,7 @@ def community_sources(inputs: Path, runners: dict, tmp: Path) -> dict[str, Path]
         "- [JayziLi / Siracusa AI](https://github.com/JayziLi/siracusa-ai/tree/e2fac1ba31b8ca6428cb7bc213f12292f289c4b4) 提供叙拉古 V23 和维多利亚 V1。来源与署名见 Siracusa-AI-source.zip 中的 NOTICE.md。\n"
         "- [jiyideshenke / AlphaArk Cond](https://github.com/jiyideshenke/alpha-ark-cond/releases/tag/econ-v0.3.1-cond) 提供通用条件版，基于 [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark) 续训，使用原版摆位网络。详见 AlphaArk-cond-source.zip 内的 NOTICE.md 和模型目录的 MODEL_CARD.md。\n"
         "- 三套权重原样收录，采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)，限非商业用途。游戏素材归各自权利人。\n"
-        "- 两个 Windows CPU 运行器以 GPL-3.0-or-later 提供。对应源码、适配改动、许可和编译说明随附。"
+        "- 统一 Windows CPU 引擎以 GPL-3.0-or-later 提供。对应源码、适配改动、许可和编译说明随附。"
         "源码包内仅将构建脚本的本机默认值改为通用路径。upstream-runners.json 记录上游归档原始摘要。\n",
         encoding="utf8")
     files[credit.name] = credit
@@ -124,8 +125,10 @@ def stage(root: Path, assets: Path, doc: dict, community: Path | None = None) ->
     require(not root.exists(), "需使用全新的模型目录")
     root.mkdir()
     files = {}
-    expected = set(doc["models"])
+    expected = {key for key in doc["models"] if not lib.hidden(key)}
     for key, item in doc["models"].items():
+        if key not in expected:
+            continue
         lib.install(key, assets)
         lib.verify(key)
         print("已安装并校验", item["name"], flush=True)
@@ -135,7 +138,7 @@ def stage(root: Path, assets: Path, doc: dict, community: Path | None = None) ->
         feeds._save("official", (assets / "catalog.json").read_bytes())
         feeds._save("community", raw)
         with community_inputs(community):
-            for pack in (ALPHAARK_COMPAT_PACK_ID, *COMMUNITY_NATIVE_PACK_MAP):
+            for pack in COMMUNITY_NATIVE_PACK_MAP:
                 print(lib.community_install(pack), flush=True)
                 lib.community_verify(pack)
         expected.update(COMMUNITY_NATIVE_PACK_MAP.values())
@@ -154,22 +157,26 @@ def stage(root: Path, assets: Path, doc: dict, community: Path | None = None) ->
         for item in active.values():
             for name, sha in item["files"].items():
                 require(digest(lib.models / name) == sha and lib.cached(sha), f"模型或缓存损坏 {name}")
-                files["stronghold_maa/models/" + name] = lib.models / name
-                files["stronghold_maa/model_library/objects/" + sha] = lib.objects / sha
+        files.update(package_files(root, active))
         db.execute("VACUUM")
     files["stronghold_maa/model_library/models.sqlite3"] = lib.db
     return files
 
 
 def guide(version: str, doc: dict, *, community: bool = False) -> str:
-    models = dict(doc["models"])
+    models = {key: item for key, item in doc["models"].items() if key not in ARCHIVED_NATIVE_IDS}
+    if "unified_metav3" in models:
+        models["unified_metav3"] = dict(models["unified_metav3"],
+                                        name=NATIVE_PROFILES["unified_metav3"].display_name)
+    official = len(models)
     if community:
         models.update({key: {"name": NATIVE_PROFILES[key].display_name, "adapter": "alphaark"}
                        for key in COMMUNITY_NATIVE_PACK_MAP.values()})
-    count = sum(len(package_profiles(k, m["adapter"])) for k, m in models.items())
+    ids = [profile["id"] for key, m in models.items() for profile in package_profiles(key, m["adapter"])]
+    count = len(ids)
     entries = "\n".join(f"  · {item['name']}" for item in models.values())
-    detail = ("\n其中 9 个正式包、3 个社区包。单人 13 个配置，联机 11 个。条件版两种玩法通用。"
-              "\n叙拉古 V23（铃兰）与维多利亚 V1（变形者集群）仅供单人规程 20。维多利亚以模拟评测为主，请留意实机表现。"
+    detail = (f"\n其中 {official} 个正式包、{len(models) - official} 个社区包。所有配置单人、联机通用。"
+              "\n叙拉古 V23 优先铃兰，维多利亚 V1 优先变形者集群。维多利亚以模拟评测为主，请留意实机表现。"
               "\n社区页还会列出非决策类及需独立引擎的项目。启动时自动检查公开模型清单，离线可直接使用已装模型。"
               if community else "")
     return f"""卫戍协议助手 {version} 测试版  |  含模型完整版  |  Windows 64 位  |  游戏 {GAME}
@@ -178,9 +185,9 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
 
 1. 请完整解压到新的可写目录，例如 D:\\Games。不要在压缩包里运行，也不要覆盖旧版本。
 2. 先双击「离线自检.bat」。通过后双击「启动桌面端控制台.bat」。
-3. 打开「模型库」，在已安装模型旁点「选用」。单人和联机可以分别选模型。
+3. 打开「模型库」，在已安装模型旁点「选用」。切换单人和联机时沿用所选模型。
 4. 首次操作请核对设备、游戏模式和画面识别结果。联机时请先在游戏中选好难度和搜寻方式。
-   遇到游戏限制提示请停止托管，按提示处理。仅使用 OCR 可以普通启动。
+   遇到游戏限制提示请停止托管，按提示处理。使用 AI 识图可以普通启动。
 5. 默认使用兼容渲染。退出后可改用「启动桌面端控制台(硬件加速).bat」对照显示效果。
 
 作战台设置
@@ -193,12 +200,26 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
 已安装的模型
 {entries}
 
-阿米娅和复奏为独立的 AlphaArk V4 模型。MetaV3 同一个包可选上限版或兜底版。
+经济与摆位可以分别选择。GenRS4 默认优先使用 MetaV3 D2，其他架构使用原配。
+首次启动会校验预装文件并创建本机链接。不支持硬链接的磁盘会改用复制。
 使用已安装的模型无需点击「检查更新」。程序和模型分别更新，按需安装版需要另行安装模型。
-备份请同时保留 stronghold_maa/models 和 stronghold_maa/model_library，预设和记录请另行备份。
+备份请同时保留 stronghold_maa 下的 models、weights 和 model_library。自定义权重请通过工作台导入，勿直接覆盖原文件。
 本版做了离线测试。程序未做代码签名，请核对来源。仅供个人学习交流，模型禁止商用。
 使用前请阅读使用说明.md、NOTICE.md 和 模型许可 目录中的文件。
 """
+
+
+def reuse_included_sources(src: zipfile.ZipFile, original: dict, extra: dict[str, Path]) -> None:
+    """Avoid a second copy of community sources when the program already ships them."""
+    for filename in ("AlphaArk-cond-source.zip", "Siracusa-AI-source.zip"):
+        old_name = "模型许可/社区/" + filename
+        existing = original.get("stronghold_maa/alphaark/sources/" + filename)
+        if existing is None or old_name not in extra:
+            continue
+        with src.open(existing) as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() == digest(extra[old_name]),
+                    "社区源码和程序内附源码不同")
+        del extra[old_name]
 
 
 def build(program: Path, assets: Path, notices: Path, out: Path, community: Path | None = None) -> Path:
@@ -217,6 +238,7 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
         tmp = Path(tmp)
         original = check_program(src, version)
         extra = stage(tmp / "stronghold_maa", assets, doc, community)
+        reuse_included_sources(src, original, extra)
         extra.update({"模型许可/" + name: notices / name for name in ("LICENSE", "NOTICE.md")})
         extra["模型许可/catalog.json"] = assets / "catalog.json"
         extra["模型许可/build_full_portable.py"] = Path(__file__)

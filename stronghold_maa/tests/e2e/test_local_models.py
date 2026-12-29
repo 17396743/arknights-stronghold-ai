@@ -72,7 +72,7 @@ def test_raw_onnx_and_package_import_preview_selection_and_rollback(workbench, t
     assert page.click("#libraryConfirm")
     page.wait_for("byId('libraryRows').textContent.includes('V8')", timeout_sec=20)
     assert page.eval_js("availableModels.some(m => m.id === 'models/local_test.onnx')")
-    assert page.eval_js("coopModels.some(m => m.id === 'models/local_test.onnx')")
+    assert page.eval_js("availableModels.some(m => m.id === 'models/local_test.onnx' && m.supports_coop && m.supports_solo)")
     assert controller.library.list()["models"][0]["installed"] == "1"
 
     source = tmp_path / "replacement.onnx"
@@ -97,23 +97,32 @@ def test_raw_onnx_and_package_import_preview_selection_and_rollback(workbench, t
     assert page.eval_js("byId('selModel').value") == "models/local_test.onnx"
     assert not controller._proc
 
-def test_importing_coop_only_never_selects_it_for_solo(workbench):
+def test_one_model_survives_library_selection_zone_switch_and_reload(workbench):
+    from agent.launch_preferences import load_launch_choices
+
     page, controller = workbench
+    assert page.click("#btnZoneCoop")
     assert page.click(".library-open")
     page.wait_for("byId('libraryNotice').textContent.length > 0")
     assert page.click("#libraryImport")
     _select(page, "duo.onnx", policy_bytes())
-    assert page.set_value("#libraryMode", "coop")
+    assert page.eval_js("!byId('libraryMode')")
+    page.wait_for("!byId('libraryConfirm').disabled")
     assert page.click("#libraryConfirm")
-    page.wait_for("byId('libraryRows').textContent.includes('联机选用')", timeout_sec=20)
-    assert page.eval_js("brainZone === 'solo' && !byId('selModel').value")
+    page.wait_for("byId('libraryRows').textContent.includes('选用')", timeout_sec=20)
     assert page.click("[data-model-id='local_duo'] button:last-child")
-    page.wait_for("brainZone === 'coop' && !byId('utilityDock').open")
-    assert page.eval_js("byId('selModel').value") == "models/local_duo.onnx"
+    page.wait_for("brainZone === 'coop' && !byId('utilityDock').open && !launchSaving")
+    assert page.eval_js("selectedBrainConfig().model_path") == "models/local_duo.onnx"
+    assert load_launch_choices(controller.launch_file)["lastModelId"] == "models/local_duo.onnx"
     assert page.click("#btnZoneSolo")
-    page.wait_for("brainZone === 'solo' && !byId('selModel').value")
-    assert controller.list_available_models() == []
+    page.wait_for("brainZone === 'solo' && !launchSaving")
+    assert page.eval_js("selectedBrainConfig().model_path") == "models/local_duo.onnx"
+    assert controller.list_available_models() == controller.list_coop_models()
+    assert page.open(page.eval_js("location.href"))
+    page.wait_for("connected && metadataReady && brainZone === 'solo'")
+    assert page.eval_js("selectedBrainConfig().model_path") == "models/local_duo.onnx"
     assert not controller._proc
+
 
 def test_empty_on_demand_workbench_routes_ai_start_to_library(workbench, monkeypatch):
     page, controller = workbench

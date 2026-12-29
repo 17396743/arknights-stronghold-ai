@@ -1,3 +1,68 @@
+// ── AI 记忆可视化纠错状态 ──
+let memEditorDirty = false;
+let memEditorLoadedOnce = false;
+let edBoardItems = [];
+let edBoardTouched = false;
+let edBenchTouched = false;
+let edEquipTouched = false;
+let edShopTouched = false;
+let edFrozenTouched = false;
+let edFrozenBaseline = null;
+let edLayersTouched = false;
+let edLayersBaseline = "";
+let edTarget = { kind: "board", col: 0, row: 0 };
+let edPickerKind = "op";
+let edPickerOpDim = "core";
+let edPickerEqDim = "role";
+let edPickerSubCat = "all";
+let edPickerPool = "all";
+let edBenchSlots = Array.from({ length: 10 }, () => null);
+let edEquipSlots = Array.from({ length: 5 }, () => null);
+let edDragPayload = null;
+
+function refreshMemoryEditor() {
+  const editorEl = byId("memEditorCard");
+  const activeEl = document.activeElement;
+  const hasFocusInEditor = Boolean(
+    editorEl && activeEl && editorEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/i.test(activeEl.tagName || "")
+  );
+  if (!memEditorLoadedOnce && !memEditorDirty && !hasFocusInEditor) loadMemoryToEditor(false);
+}
+
+function resetMemoryEditor(clearEditorAlso) {
+  if (clearEditorAlso || !memEditorDirty) {
+    ["edRound", "edMoney", "edLevel", "edHp", "edDeployCap", "edUpgradeCost", "edRefreshCost", "edFreeRefreshes", "edLayers", "edBenchInput", "edEquipInput", "edBoardName", "edBoardEquips"].forEach(id => {
+      const el = byId(id);
+      if (el) el.value = "";
+    });
+    ["edStrategyId", "edMapId"].forEach(id => {
+      const el = byId(id);
+      if (el) { el.value = ""; syncCustomSelect(el); }
+    });
+    const frz = byId("edFrozen"); if (frz) frz.checked = false;
+    const elb = byId("edBoardElite"); if (elb) elb.checked = false;
+    edBoardItems = [];
+    edBenchSlots = Array.from({ length: 10 }, () => null);
+    edEquipSlots = Array.from({ length: 5 }, () => null);
+    for (let s = 0; s < 6; s++) {
+      const nEl = byId(`edShop${s}Name`); if (nEl) nEl.value = "";
+      const cEl = byId(`edShop${s}Cost`); if (cEl) cEl.value = "";
+      const bEl = byId(`edShop${s}Bought`); if (bEl) bEl.checked = false;
+    }
+    edBoardTouched = false;
+    edBenchTouched = false;
+    edEquipTouched = false;
+    edShopTouched = false;
+    edFrozenTouched = false;
+    edFrozenBaseline = null;
+    edLayersTouched = false;
+    edLayersBaseline = "";
+    memEditorLoadedOnce = false;
+    setMemEditorDirty(false);
+    renderEdAllVisual();
+  }
+}
+
 // ── AI 记忆可视化纠错编辑器（7×4 网格 / 整备 10 / 装备 5 / 商店 6 / 分类选卡 / 局部锁定提交） ──
 
 function setMemEditorDirty(flag) {

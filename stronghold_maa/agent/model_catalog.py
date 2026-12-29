@@ -9,9 +9,10 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
+from . import engine_profiles as profiles
 from .model_registry import (
     ALPHAARK_COND_V031_ID,
-    COMMUNITY_SOLO_NATIVE_IDS,
+    LEGACY_SOLO_NATIVE_IDS,
     NATIVE_CARRY_IDS,
     SIRACUSA_V23_ID,
     VICTORIA_V1_ID,
@@ -80,8 +81,8 @@ def _safe_path(name: str) -> bool:
 
 
 def same_version_data(a: dict, b: dict) -> bool:
-    return (a["files"] == b["files"] and a["adapter"] == b["adapter"]
-            and a.get("play_mode", "both") == b.get("play_mode", "both"))
+    # play_mode was a display/selection hint in old packages, not a change of weights.
+    return a["files"] == b["files"] and a["adapter"] == b["adapter"]
 
 
 def check_model(key: str, item: dict) -> None:
@@ -102,20 +103,25 @@ def check_model(key: str, item: dict) -> None:
             key + ".onnx", key + ".facing.npz", key + ".item.npz"})
         require(key + ".item.npz" not in files or key + ".facing.npz" in files)
         return
-    if key in COMMUNITY_SOLO_NATIVE_IDS:
-        require(item.get("play_mode", "both") == "solo", "此社区原生模型仅支持单人模式")
-    else:
-        require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
+    mode = item.get("play_mode", "both")
+    require(mode == "both" or (mode == "solo" and key in LEGACY_SOLO_NATIVE_IDS),
+            "原生配置的玩法由客户端确定")
     require(item["adapter"] == "alphaark" and key in RUNNERS, "此版本不支持该模型适配器")
     require(key + "/manifest.json" in files)
-    engines = {key + "/alphaark_cpu.exe"}
-    if key == "unified_metav3":
-        engines.add(key + "/carry_v61/alphaark_cpu.exe")
-    require(all(files.get(name) == RUNNERS[key] for name in engines), "原生引擎未通过信任校验")
+    config_paths = profiles.bindings(key)
+    engines = {p.removesuffix(profiles.PROFILE) + profiles.OLD_RUNNER for p in config_paths}
+    if engines.intersection(files):
+        require(all(files.get(name) == RUNNERS[key] for name in engines)
+                and not config_paths.keys() & files.keys(), "原生引擎未通过信任校验")
+        approved = engines
+    else:
+        require(profiles.local_item(key, item)["files"] == files, "原生配置含多余的旧版文件")
+        approved = set(config_paths)
     for name in files:
-        require(name.startswith(key + "/") and (name in engines or Path(name).suffix in {
-            "", ".json", ".genrs", ".bin", ".0", ".2", ".zip", ".pt", ".md", ".upstream", ".default"
-        }), "模型包含不受支持的文件")
+        require(name.startswith(key + "/") and (name in approved or (
+            Path(name).name.lower() != profiles.PROFILE and Path(name).suffix in {
+                "", ".json", ".genrs", ".bin", ".0", ".2", ".zip", ".pt", ".md", ".upstream", ".default"
+            })), "模型包含不受支持的文件")
 
 
 def parse_catalog(raw: bytes) -> dict:
@@ -231,4 +237,6 @@ def unpack(path: Path, part: dict, objects: Path, temp: Path) -> None:
                     out.write(chunk)
             require(candidate.stat().st_size == size and digest(candidate) == sha,
                     f"模型文件校验失败 {name}")
-            candidate.replace(objects / sha)
+            # v4 归档可能混装旧运行器与规则表。校验归档内容后只缓存实际需要的数据。
+            if sha not in RUNNERS.values():
+                candidate.replace(objects / sha)

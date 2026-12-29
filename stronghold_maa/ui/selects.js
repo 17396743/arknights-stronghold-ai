@@ -165,7 +165,7 @@ function enhanceSelect(sel) {
       syncCustomSelect(sel);
       wrap.classList.add("open");
       trigger.setAttribute("aria-expanded", "true");
-      const host = wrap.closest("#launchSettings, dialog, .roi-dlg-body");
+      const host = wrap.closest("#launchSettings, .decision-body, dialog, .roi-dlg-body");
       const position = () => positionMenu(host);
       position();
       // 窄屏折叠、恢复桌面宽度或侧栏尺寸变化时，按可见空间重算，不保留隐藏时的零宽。
@@ -227,7 +227,7 @@ const workspacePages = [
   ["preset", "tabPreset", "panelPreset"],
   ["calibration", "btnRoiEditor", "panelCalibration"],
   ["editor", "dtabEditor", "panelEditor"],
-];
+].filter(([, tab, panel]) => byId(tab) && byId(panel));
 const detailPages = [
   ["shadow", "dtabShadow", "dpaneShadow"],
   ["shot", "dtabShot", "dpaneShot"],

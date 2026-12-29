@@ -23,25 +23,22 @@ const COMMUNITY_NATIVE_META = new Map([
     tag: "条件单网 · v0.3.1-cond",
     note: "社区 3000 条件单网络 + 原版摆位 v0.2.0 / 评分 v0.1.0",
     bands: ["band_bonus"],
-    soloOnly: false,
     econ: "0.3.1-cond",
     placement: "0.2.0",
   }],
   [SIRACUSA_V23_ID, {
-    name: "Siracusa AI · 叙拉古 V23（铃兰 · 单人 20）",
-    tag: "叙拉古 V23 · 仅单人",
-    note: "ops15_env 双网 · 含铃兰主动技头 · 仅支持单人规程 20",
+    name: "Siracusa AI · 叙拉古 V23（铃兰）",
+    tag: "叙拉古 V23",
+    note: "ops15_env 双网 · 含铃兰主动技头",
     bands: ["band_gain"],
-    soloOnly: true,
     econ: "siracusa-v23",
     placement: "gen3",
   }],
   [VICTORIA_V1_ID, {
-    name: "Siracusa AI · 维多利亚 V1（变形者集群 · 单人 20）",
-    tag: "维多利亚 V1 · 仅单人",
+    name: "Siracusa AI · 维多利亚 V1（变形者集群）",
+    tag: "维多利亚 V1",
     note: "原作者仅完成模拟器评测，实机运行请留意观察",
     bands: ["band_damaztic"],
-    soloOnly: true,
     econ: "victoria-v1",
     placement: "vic1",
   }],
@@ -56,7 +53,7 @@ const CARRY_V4 = new Map([
     tag: "复奏 · S54 IT24", note: "推荐复奏 / 私募基金 · 999 层", bands: ["band_bonus", "band_fund"],
   }],
   ["metav3_split_d2", {
-    name: "MetaV3-Split D2 · 复奏/阿米娅（单人终极+20）", version: "split-d2-ema12-ei01b",
+    name: "MetaV3-Split D2 · 复奏/阿米娅", version: "split-d2-ema12-ei01b",
     tag: "MetaV3-Split D2", note: "推荐复奏 / 阿米娅 · 999 层 · 经济 EMA12 + 摆位 EI01B", bands: ["band_bonus", "band_amiya"],
   }],
 ]);
@@ -203,11 +200,9 @@ let latestShotTime = "";
 let capturePending = false;
 let brainZone = "solo"; // "solo" (单人模式) | "coop" (联机模式)
 let decisionMode = "model"; // "model" (AI 原始决策) | "assisted" (规则辅助)
-let lastSoloModelId = "";
-let lastCoopModelId = "";
+let lastModelId = "";
 
 let availableModels = [];
-let coopModels = [];
 let defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS };
 let coopCustomFallbacks = {}; // 按模型 ID 分桶保存联机备选策略列表，切模型不串味
 let manualLockStrategy = false; // 是否锁定人工指定的开局策略刷（优先级高于 AI）
@@ -271,28 +266,6 @@ let latestOverlayState = null;
 let latestAdvisorData = null;
 let overlayAvailable = false;
 let overlayRunning = false;
-
-// ── AI 记忆可视化纠错状态 ──
-let memEditorDirty = false;
-let memEditorLoadedOnce = false;
-let edBoardItems = [];
-let edBoardTouched = false;
-let edBenchTouched = false;
-let edEquipTouched = false;
-let edShopTouched = false;
-let edFrozenTouched = false;
-let edFrozenBaseline = null;
-let edLayersTouched = false;
-let edLayersBaseline = "";
-let edTarget = { kind: "board", col: 0, row: 0 };
-let edPickerKind = "op";
-let edPickerOpDim = "core";
-let edPickerEqDim = "role";
-let edPickerSubCat = "all";
-let edPickerPool = "all";
-let edBenchSlots = Array.from({ length: 10 }, () => null);
-let edEquipSlots = Array.from({ length: 5 }, () => null);
-let edDragPayload = null;
 
 // ── 预设阵容编辑器状态 ──
 let presetsState = { version: 1, active_id: "", enabled: false, presets: [] };

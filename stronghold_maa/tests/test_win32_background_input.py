@@ -137,3 +137,17 @@ def test_ui_html_contains_win32_input_controls():
     assert 'data-win32-input="anchored_touch"' in html
     assert 'data-win32-input="window_pos"' in html
     assert "selectWin32Input" in js
+
+
+@pytest.mark.parametrize("method", [Input.AnchoredTouch, Input.PostMessageWithWindowPos])
+@pytest.mark.parametrize("succeeded", [True, False, None])
+def test_background_purchase_never_confirms_an_unverified_selection(method, succeeded):
+    data_dir = Path(run_live.__file__).resolve().parents[1] / "stronghold_rl_ai" / "data"
+    ctrl = SimpleNamespace(info={"type": "win32", "mouse_method": method},
+                           post_click=Mock(), post_touch_move=Mock())
+    ctrl.post_click.return_value.wait.return_value = SimpleNamespace(succeeded=succeeded)
+    actor = NativeMaaActions(ctrl, StrongholdGeometry(data_dir), 1280, 720, dry_run=False)
+    actor._sleep = Mock()
+    actor.buy_shop_card(1, shop_expanded=True, tap_point=(300, 200), confirm_point=(330, 450))
+    assert ctrl.post_click.call_count == (2 if succeeded is True else 1)
+    ctrl.post_touch_move.assert_not_called()

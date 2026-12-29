@@ -4400,6 +4400,7 @@ class StrongholdBinaryDecoder:
                 sync_payload["summons"] = summons_proj
                 sync_payload["bench"] = bench_proj
                 sync_payload["equip_bag"] = equip_proj
+                sync_payload["overflow_bench"] = self._project_overflow_bench(self.roster, self.layout)
             out.append(("round_sync", sync_payload, ts_sec))
         return True
 
@@ -5042,6 +5043,39 @@ class StrongholdBinaryDecoder:
         equip_bag.sort(key=lambda e: e["slot"])
         return board_units, summons, bench_units, equip_bag
 
+    def _project_overflow_bench(
+        self,
+        roster: Roster | None,
+        units_raw: tuple[UnitPos, ...],
+    ) -> list[dict[str, Any]]:
+        """投影临时整备区（溢出区：`f == 0, x < 1, y <= -10`）中的己方干员，按 y 降序（-10, -11, ...）排列。"""
+        char_map: dict[int, RosterChar] = {c.entity_id: c for c in roster.chars} if roster else {}
+        overflow: list[dict[str, Any]] = []
+        for u in units_raw:
+            if u.f != 0 or u.x >= 1 or not -16 <= u.y <= -10:
+                continue
+            ch = char_map.get(u.e)
+            if roster is not None and ch is None:
+                continue
+            if ch is not None:
+                op_name, op_elite = self._resolve_char(ch.chess)
+                op_chess = ch.chess
+            else:
+                op_name = self._entity_names.get(u.e, f"#{u.e}")
+                op_elite = False
+                op_chess = 0
+            overflow.append(
+                {
+                    "y": int(u.y),
+                    "entity_id": u.e,
+                    "name": op_name,
+                    "elite": op_elite,
+                    "chess": op_chess,
+                }
+            )
+        overflow.sort(key=lambda x: x["y"], reverse=True)
+        return overflow
+
     def _match_own_segment(self, segs: list[TeamSeg]) -> TeamSeg | None:
         if self.roster is None:
             return None
@@ -5502,8 +5536,10 @@ class StrongholdBinaryDecoder:
         summons_proj: list[dict[str, Any]] | None = None
         bench_proj: list[dict[str, Any]] | None = None
         equip_proj: list[dict[str, Any]] | None = None
+        overflow_proj: list[dict[str, Any]] | None = None
         if self.roster is not None and self.layout_known:
             units_proj, summons_proj, bench_proj, equip_proj = self._project_layout(self.roster, self.layout)
+            overflow_proj = self._project_overflow_bench(self.roster, self.layout)
 
         if next_phase in ("battle", "assist"):
             if units_proj is not None:
@@ -5634,6 +5670,7 @@ class StrongholdBinaryDecoder:
             payload["summons"] = summons_proj or []
             payload["bench"] = bench_proj or []
             payload["equip_bag"] = equip_proj or []
+            payload["overflow_bench"] = overflow_proj or []
         if cmd_info is not None:
             payload["command"] = cmd_info
         if frame_code == 2 and decision is not None:
@@ -5780,6 +5817,7 @@ class StrongholdBinaryDecoder:
             payload["summons"] = summons_proj
             payload["bench"] = bench_proj
             payload["equip_bag"] = equip_proj
+            payload["overflow_bench"] = self._project_overflow_bench(self.roster, self.layout)
         if cmd_info is not None:
             payload["command"] = cmd_info
         frame_unk = self._record_unknown_ids(
@@ -5901,6 +5939,7 @@ class StrongholdBinaryDecoder:
             payload["summons"] = summons_proj
             payload["bench"] = bench_proj
             payload["equip_bag"] = equip_proj
+            payload["overflow_bench"] = self._project_overflow_bench(self.roster, self.layout)
         if cmd_info is not None:
             payload["command"] = cmd_info
         frame_unk = self._record_unknown_ids(
@@ -6032,13 +6071,30 @@ class StrongholdBinaryDecoder:
             if u.x >= 2 and u.y >= 3:
                 pos = proto_xy_to_col_row(u.x, u.y)
             elif u.x < 1 or u.y < 1:
-                pos = proto_bench_y_to_screen(u.y)
+                if u.f == 0 and u.x < 1 and -16 <= u.y <= -10:
+                    pos = ("overflow", int(u.y))
+                else:
+                    pos = proto_bench_y_to_screen(u.y)
             else:
                 return False
             if pos is None or pos in occupied:
                 return False
             occupied.add(pos)
-        return seen == expected
+        if seen == expected:
+            return True
+        missing = expected - seen
+        if not self.layout_known or not all(slot in occupied for slot in range(10)):
+            return False
+        known_overflow = {
+            u.e for u in self.layout
+            if u.f == 0 and u.x < 1 and -16 <= u.y <= -10
+        }
+        # Omitted entries may be carried across a full bench only. A
+        # duplicate temporary index cannot prove where either unit is.
+        preserved = [u for u in self.layout if u.e in missing and u.e in known_overflow]
+        return (len(preserved) == len(missing) == len({u.y for u in preserved})
+                and missing.issubset(known_overflow)
+                and all(("overflow", u.y) not in occupied for u in preserved))
 
     def _on_328(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         receipt = parse_layout_receipt(data, self.catalog.bond_identifiers)
@@ -6052,7 +6108,14 @@ class StrongholdBinaryDecoder:
 
         observed = self._layout_observed(receipt.units)
         if observed:
-            self.layout = receipt.units
+            seen_in_receipt = {u.e for u in receipt.units if u.f == 0}
+            expected_chars = {c.entity_id for c in self.roster.chars} if self.roster is not None else set()
+            preserved_overflow = tuple(
+                u for u in self.layout
+                if u.f == 0 and u.x < 1 and -16 <= u.y <= -10
+                and u.e in expected_chars and u.e not in seen_in_receipt
+            )
+            self.layout = receipt.units + preserved_overflow
             self.layout_known = True
         for row in receipt.rows:
             self.bond_rows[row.identifier] = row
@@ -6092,11 +6155,13 @@ class StrongholdBinaryDecoder:
         if self.mode_id:
             payload["mode_id"] = self.mode_id
         if self.roster is not None or receipt.units:
-            units_proj, summons_proj, bench_proj, equip_proj = self._project_layout(self.roster, receipt.units)
+            layout_for_proj = self.layout if observed else receipt.units
+            units_proj, summons_proj, bench_proj, equip_proj = self._project_layout(self.roster, layout_for_proj)
             payload["units"] = units_proj
             payload["summons"] = summons_proj
             payload["bench"] = bench_proj
             payload["equip_bag"] = equip_proj
+            payload["overflow_bench"] = self._project_overflow_bench(self.roster, layout_for_proj)
         frame_unk = self._record_unknown_ids(bond_ids=receipt.unknown_identifiers)
         if frame_unk:
             payload["unknown_ids"] = frame_unk
@@ -6122,7 +6187,13 @@ class StrongholdBinaryDecoder:
         out.append(
             (
                 "bench_sync",
-                {"bench": bench_proj, "incremental": False, "roster_known": rk, "source_msg": 327},
+                {
+                    "bench": bench_proj,
+                    "overflow_bench": self._project_overflow_bench(self.roster, units_raw),
+                    "incremental": False,
+                    "roster_known": rk,
+                    "source_msg": 327,
+                },
                 ts_sec,
             )
         )

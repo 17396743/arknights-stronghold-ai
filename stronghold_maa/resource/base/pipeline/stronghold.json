@@ -7,6 +7,7 @@
       "Stronghold_HandleManualControl",
       "Stronghold_PickReward",
       "Stronghold_PickBounty",
+      "Stronghold_PickBriefing",
       "Stronghold_RecordBanCovenants",
       "Stronghold_ConfirmReadyPopup",
       "Stronghold_ExecuteRestTurn",
@@ -23,7 +24,6 @@
       "Stronghold_FlowEnterSoloSim",
       "Stronghold_FlowStartSimulation",
       "Stronghold_FlowStartSimulationOcr",
-      "Stronghold_PickBriefing",
       "Stronghold_PickStrategy",
       "Stronghold_AutoStrategyConfirm",
       "Stronghold_FlowConfirmInfo",
@@ -390,10 +390,10 @@
     ]
   },
   "Stronghold_FlowCoopSearch": {
-    "doc": "仅由联机自动连打启用，重新确认大厅或难度页后按当前选择搜寻队友",
+    "doc": "联机开局复核当前页签、搜寻按钮与难度页，单局只允许首局开局",
     "enabled": false,
     "recognition": "OCR",
-    "expected": "^(搜寻队友|开始搜寻)$",
+    "expected": "^(独立模拟|搜寻队友|开始搜寻)$",
     "roi": [1080, 631, 186, 75],
     "threshold": 0.85,
     "action": "Custom",

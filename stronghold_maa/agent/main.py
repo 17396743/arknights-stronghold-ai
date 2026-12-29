@@ -24,13 +24,18 @@ import traceback
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, NoReturn
+from typing import Any, Callable, Iterable, NoReturn
 
 # 允许直接作为脚本运行（MFAAvalonia 调用 python agent/main.py <sock_id>）
 _PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(_PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(_PROJECT_DIR))
 
+from agent.debug_cache import _is_pid_alive as _is_pid_alive, cleanup_debug_cache
+from agent.launch_policy import (
+    EXTENDED_SPECIALIST_MODEL_CANDIDATES, SPECIALIST_MODEL_CANDIDATES,
+    infer_model_focus_faction, normalize_brain_mode,
+)
 from agent.actions import AutoInputStopped as _AutoInputStopped
 from agent.actions import COOP_ACTION_TIMINGS, InputChannelError, NativeMaaActions
 from agent.drag_shop import OcrDragShop
@@ -42,6 +47,7 @@ from agent.runtime import (
 )
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
+from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, VIRTUAL_ROUTE_IDS, CORE_BOND_ID_TO_NAME, MatchModelRouter
 from agent.model_registry import (
     ALPHAARK_BLOODWOLF_ID,
     ALPHAARK_DAMAZTIC_ID,
@@ -142,50 +148,6 @@ def normalize_board_verify_mode(value: Any) -> str:
     return BOARD_VERIFY_MODE_HIGH_RISK if raw == BOARD_VERIFY_MODE_HIGH_RISK else BOARD_VERIFY_MODE_FULL
 
 
-def _is_pid_alive(pid: int) -> bool:
-    """安全探测进程是否存活（Windows 使用 OpenProcess+GetExitCodeProcess，严禁 os.kill(pid, 0) 误发 CTRL_C_EVENT！）。"""
-    if pid <= 0:
-        return False
-    if pid == os.getpid():
-        return True
-    if os.name == "nt":
-        try:
-            from ctypes import wintypes
-
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-            k32.GetExitCodeProcess.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            k32.CloseHandle.restype = wintypes.BOOL
-
-            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            STILL_ACTIVE = 259
-            handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-            if not handle:
-                # ERROR_ACCESS_DENIED (5) 表示进程存在但无权打开
-                return ctypes.get_last_error() == 5
-            try:
-                exit_code = wintypes.DWORD()
-                if k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                    return int(exit_code.value) == STILL_ACTIVE
-                return False
-            finally:
-                k32.CloseHandle(handle)
-        except Exception:
-            return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
 def _safe_print(msg: str) -> None:
     """安全输出日志：即使父进程终端管道已关闭（BrokenPipeError），也绝不中断实机动作。"""
     try:
@@ -202,200 +164,6 @@ def run_custom_action_safely(action_label: str, fn: Callable[[], Any]) -> bool:
         _safe_print(f"[StrongholdMAA 动作异常] {action_label}: {exc}\n{traceback.format_exc()}")
     return True
 
-
-def cleanup_debug_cache(
-    debug_dir: Path | None = None,
-    *,
-    max_bak_logs: int = 1,
-    max_diag_images: int = 8,
-    max_log_mb: float = 30.0,
-    clear_all: bool = False,
-    remove_pycache: bool = False,
-    workspace_dir: Path | None = None,
-) -> dict[str, Any]:
-    """
-    清理 MaaFramework 轮转日志、过时报错截图与编译缓存，防止长时间托管占满磁盘。
-      - 永远保护 manual_control.json（用户手动纠正设置）；
-      - 自动限额模式（clear_all=False）保留最新 1 份不超限 .bak.log、每类最新 8 张诊断截图及实时预览/状态文件；
-      - 手动深度模式（clear_all=True）清空全部 .bak.log、报错与标定截图，并按需清理项目 __pycache__。
-    """
-    dbg = debug_dir or (runtime_debug_dir())
-    removed_cnt = 0
-    freed_bytes = 0
-
-    def _safe_mtime(p: Path) -> float:
-        try:
-            return float(p.stat().st_mtime)
-        except OSError:
-            return 0.0
-
-    def _try_unlink(p: Path, *, truncate_fallback: bool = False) -> None:
-        nonlocal removed_cnt, freed_bytes
-        try:
-            if not p.is_file():
-                return
-            sz = int(p.stat().st_size)
-            p.unlink()
-            removed_cnt += 1
-            freed_bytes += sz
-        except OSError:
-            if not truncate_fallback:
-                return
-            # Windows 下 MaaFramework 当前进程或运行中任务会持有 maafw.log 句柄导致 unlink 报 WinError 32；
-            # 改为 r+b 原地 truncate(0) 可在不中断任务的情况下立刻释放上百 MB 日志占用！
-            try:
-                sz = int(p.stat().st_size)
-                if sz <= 0:
-                    return
-                with open(p, "r+b") as fh:
-                    fh.truncate(0)
-                new_sz = int(p.stat().st_size)
-                delta = max(0, sz - new_sz)
-                if delta > 0:
-                    removed_cnt += 1
-                    freed_bytes += delta
-            except OSError:
-                pass
-
-    if dbg.is_dir():
-        max_bytes = max(0, int(float(max_log_mb) * 1024 * 1024))
-        protected_names = {"manual_control.json", "memory_override.json"}
-        if not clear_all:
-            protected_names.update({"last_self_check.png", "ai_memory_state.json", "run_live.pid"})
-
-        # 1) 清理残留临时文件（*.tmp*）
-        for p in list(dbg.rglob("*")):
-            if p.is_file() and ".tmp" in p.name.lower() and p.name not in protected_names:
-                _try_unlink(p)
-
-        # 2) 清理 maafw.bak.*.log（支持被占用时原地截断兜底）
-        bak_logs = sorted(dbg.glob("maafw.bak.*.log"), key=_safe_mtime, reverse=True)
-        kept_baks = 0
-        for fp in bak_logs:
-            if clear_all:
-                _try_unlink(fp, truncate_fallback=True)
-                continue
-            try:
-                sz = int(fp.stat().st_size)
-            except OSError:
-                continue
-            if kept_baks < max(0, int(max_bak_logs)) and sz <= max_bytes:
-                kept_baks += 1
-            else:
-                _try_unlink(fp, truncate_fallback=True)
-
-        # 3) 清理主日志 maafw.log（超限或深度清理时优先删除，被句柄占用时自动原地 truncate(0) 释放空间！）
-        main_log = dbg / "maafw.log"
-        if main_log.is_file() and not live_task_running(dbg):
-            try:
-                if clear_all or int(main_log.stat().st_size) > max_bytes:
-                    _try_unlink(main_log, truncate_fallback=True)
-            except OSError:
-                pass
-
-        # 4) 清理报错截图与诊断截图
-        on_err_dir = dbg / "on_error"
-        if on_err_dir.is_dir():
-            err_imgs = sorted(on_err_dir.glob("*.png"), key=_safe_mtime, reverse=True)
-            targets = err_imgs if clear_all else err_imgs[max(0, int(max_diag_images)) :]
-            for fp in targets:
-                _try_unlink(fp)
-            if clear_all:
-                try:
-                    if not any(on_err_dir.iterdir()):
-                        on_err_dir.rmdir()
-                except OSError:
-                    pass
-
-        for pat in ("equip_calib_*.png", "strategy_page_*.png", "flow_stuck_*.png"):
-            diag_imgs = sorted(dbg.glob(pat), key=_safe_mtime, reverse=True)
-            targets = diag_imgs if clear_all else diag_imgs[max(0, int(max_diag_images)) :]
-            for fp in targets:
-                _try_unlink(fp)
-
-        # 5) 深度清理闲置 PID 文件（若进程不在运行则清理）
-        if clear_all:
-            pid_file = dbg / "run_live.pid"
-            if pid_file.is_file():
-                pid_alive = False
-                try:
-                    pid_val = int(pid_file.read_text(encoding="utf-8").strip())
-                    if pid_val > 0 and pid_val != os.getpid():
-                        pid_alive = _is_pid_alive(pid_val)
-                except Exception:
-                    pid_alive = False
-                if not pid_alive:
-                    _try_unlink(pid_file)
-
-    # 6) 清理核心 Python 模块编译缓存（__pycache__ / .pytest_cache）
-    if remove_pycache:
-        ws = workspace_dir or _PROJECT_DIR.parent
-        for sub in ("stronghold_maa", "stronghold_rl_ai"):
-            sub_dir = ws / sub
-            if not sub_dir.is_dir():
-                continue
-            for dirpath, _dirnames, filenames in os.walk(sub_dir, topdown=False):
-                dp = Path(dirpath)
-                if dp.name in ("__pycache__", ".pytest_cache"):
-                    for fn in filenames:
-                        _try_unlink(dp / fn)
-                    try:
-                        dp.rmdir()
-                    except OSError:
-                        pass
-
-    rem_bytes = 0
-    if dbg.is_dir():
-        for p in dbg.rglob("*"):
-            try:
-                if p.is_file():
-                    rem_bytes += int(p.stat().st_size)
-            except OSError:
-                pass
-
-    return {
-        "removed_files": removed_cnt,
-        "freed_bytes": freed_bytes,
-        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
-        "remaining_mb": round(rem_bytes / (1024 * 1024), 2),
-    }
-
-
-# 阵营绝活专精 ONNX 命名映射（保留既有 5 阵营兼容 M4 更新 MODEL_DISPLAY_CATALOG 前的校验）
-SPECIALIST_MODEL_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("乌萨斯", ("ursus_v7_grid.onnx", "ursus_dream6.onnx", "ursus.onnx", "乌萨斯.onnx")),
-    ("萨尔贡", ("sargon_v7_grid.onnx", "萨尔贡.onnx")),
-    ("卡西米尔", ("kazimierz_v7_grid.onnx", "卡西米尔.onnx")),
-    ("谢拉格", ("kjerag_v7_grid.onnx", "谢拉格.onnx")),
-    ("莱塔尼亚", ("leithanien_v7_grid.onnx", "莱塔尼亚.onnx")),
-)
-
-# 2.8.01 全十阵营 V7 专精模型路由表（优先 *_v7_2801.onnx，再回退 *_v7_grid.onnx 与历史命名）
-EXTENDED_SPECIALIST_MODEL_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("乌萨斯", ("ursus_v7_2801.onnx", "ursus_v7_grid.onnx", "ursus_dream6.onnx", "ursus.onnx", "乌萨斯.onnx")),
-    ("萨尔贡", ("sargon_v7_2801.onnx", "sargon_v7_grid.onnx", "sargon.onnx", "萨尔贡.onnx")),
-    ("卡西米尔", ("kazimierz_v7_2801.onnx", "kazimierz_v7_grid.onnx", "kazimierz.onnx", "卡西米尔.onnx")),
-    ("谢拉格", ("kjerag_v7_2801.onnx", "kjerag_v7_grid.onnx", "kjerag.onnx", "谢拉格.onnx")),
-    ("莱塔尼亚", ("leithanien_v7_2801.onnx", "leithanien_v7_grid.onnx", "leithanien.onnx", "莱塔尼亚.onnx")),
-    ("炎", ("yan_v7_2801.onnx", "yan_v7_grid.onnx", "yan.onnx", "炎.onnx")),
-    ("伊比利亚", ("iberia_v7_2801.onnx", "iberia_v7_grid.onnx", "iberia.onnx", "伊比利亚.onnx")),
-    ("阿戈尔", ("aegir_v7_2801.onnx", "aegir_v7_grid.onnx", "aegir.onnx", "阿戈尔.onnx")),
-    ("维多利亚", ("victoria_v7_2801.onnx", "victoria_v7_grid.onnx", "victoria.onnx", "维多利亚.onnx")),
-    ("叙拉古", ("siracusa_v7_2801.onnx", "siracusa_v7_grid.onnx", "siracusa.onnx", "叙拉古.onnx")),
-)
-
-_MODEL_FACTION_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("乌萨斯", ("ursus", "乌萨斯")),
-    ("萨尔贡", ("sargon", "萨尔贡")),
-    ("卡西米尔", ("kazimierz", "卡西米尔")),
-    ("谢拉格", ("kjerag", "谢拉格")),
-    ("莱塔尼亚", ("leithanien", "莱塔尼亚")),
-    ("炎", ("yan", "炎")),
-    ("伊比利亚", ("iberia", "伊比利亚")),
-    ("阿戈尔", ("aegir", "阿戈尔")),
-    ("维多利亚", ("victoria", "维多利亚")),
-    ("叙拉古", ("siracusa", "叙拉古")),
-)
 
 ACTIVE_STRATEGY_DISPLAY: dict[str, str] = dict(STRATEGY_LABELS)
 
@@ -446,6 +214,15 @@ KJERAG_SNOW_GIANT_STRATEGIES: tuple[str, ...] = (
     "band_pith",
     "band_cannot",
 )
+
+
+class _ReconcileDeadlineReached(_AutoInputStopped):
+    reason_code = "coop_reconcile_timeout"
+
+
+def _check_reconcile_time(deadline_mono: float | None) -> None:
+    if deadline_mono is not None and time.monotonic() >= deadline_mono:
+        raise _ReconcileDeadlineReached("联机休整即将结束，停止全盘查名，丢弃未完成的对账结果")
 
 
 class _CardChangedBeforeTouch(_AutoInputStopped):
@@ -2461,6 +2238,7 @@ class StrongholdAgentController:
         self._last_strategy_cands: list[str] = []
         self._last_reward_info: dict[str, Any] | None = None
         self._play_mode: str = PLAY_MODE_SOLO
+        self._opening_handoff_source: str | None = None
         self._match_alphaark_handoff_model: str | None = None
         self._match_alphaark_handoff_reason: str = ""
         self._locked_runtime_cfg: dict[str, Any] | None = None
@@ -2475,6 +2253,7 @@ class StrongholdAgentController:
         self._battle_advisor: Any = None
         self._advisor_advice_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
         self._mcp_bridge: Any = None
+        self._model_router: MatchModelRouter | None = None
 
     def _try_vision_ai_board_and_bench(
         self,
@@ -2484,79 +2263,117 @@ class StrongholdAgentController:
         map_id: str | None = None,
     ) -> dict[str, Any]:
         """启用视觉 AI 且棋盘小人模型就绪时，批量确认高置信度棋盘格与整备区槽位，免逐格点开详情。"""
-        if not getattr(self.vision, "vision_ai_enabled", True):
-            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        stats = {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+        if not getattr(self.vision, "vision_ai_enabled", False) or self._packet_in_rest_fresh():
+            return stats
         vai = self.vision.vision_ai
         if not vai.field_ready:
-            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
+            return stats
         view = "shopExpanded" if shop_expanded else "normal"
-        confirmed_board = 0
-        confirmed_bench = 0
+        locked = self._override_locked_fields | set(getattr(self._active_brain, "_override_locked_fields", ()) or ())
         try:
-            board_rows = vai.recognize_board(image, stage=str(map_id or self.match_map_id or ""), view=view, include_empty=False)
-            for row in board_rows:
-                op = row.get("operator")
-                conf = float(row.get("confidence") or 0.0)
-                pe = float(row.get("p_empty") or 1.0)
-                if op and (1.0 - pe) >= 0.80 and conf >= 0.80:
-                    # 统一映射为本机棋盘坐标 (col_idx, row_idx) 或按已有记录匹配
-                    cell_key = (int(row["col"]) - 3, int(row["row"]) - 9)
-                    if cell_key in self.board_unit_records and self.board_unit_records.get(cell_key) == op:
-                        meta = dict(self.board_unit_meta.get(cell_key) or {})
-                        meta.update({
-                            "source": "vision_ai",
-                            "uncertain": False,
-                            "inspect_status": "confirmed",
-                            "confidence": conf,
-                            "elite": bool(row.get("gold", meta.get("elite", False))),
-                            "facing": str(row.get("dir") or meta.get("facing") or "right").lower(),
-                        })
-                        self.board_unit_meta[cell_key] = meta
-                        self._pending_board_verify.discard(cell_key)
-                        confirmed_board += 1
-            bench_rows = vai.recognize_bench(image, view=view, include_empty=False)
-            for row in bench_rows:
-                op = row.get("operator")
-                conf = float(row.get("confidence") or 0.0)
-                if op and conf >= 0.85:
-                    slot = int(row["slot"])
-                    self.live_bench_meta[slot] = {
-                        **(self.live_bench_meta.get(slot) or {}),
-                        "name": str(op),
-                        "elite": bool(row.get("gold", False)),
-                        "source": "vision_ai",
-                        "confidence": conf,
-                    }
-                    confirmed_bench += 1
-        except Exception:
-            return {"used": False, "confirmed_board": 0, "confirmed_bench": 0}
-        return {"used": True, "confirmed_board": confirmed_board, "confirmed_bench": confirmed_bench}
+            board = [] if "board" in locked else vai.recognize_board(
+                image, stage=str(map_id or self.match_map_id or ""), view=view, include_empty=False,
+            )
+            bench = [] if "bench" in locked else vai.recognize_bench(image, view=view, include_empty=False)
+        except Exception as exc:
+            _safe_print(f"[视觉 AI] 棋盘识别失败，保留详情复核。{exc}")
+            return stats
 
-    def _try_vision_ai_equips(self, image: np.ndarray) -> dict[int, dict[str, Any]]:
-        """启用视觉 AI 且装备模型就绪时，批量识别 5 格装备栏空槽/图标/金色强化，低置信度交回详情 OCR。"""
-        if not getattr(self.vision, "vision_ai_enabled", True):
-            return {}
+        def confirmed(row, existing, threshold):
+            if (not row.get("operator") or not row.get("occupied", True)
+                    or row.get("summon") or row.get("substitute") or existing.get("is_summon")
+                    or existing.get("name") not in (None, "", row["operator"])
+                    or existing.get("source") in {"packet", "packet_fast", "manual", "manual_override",
+                                                  "detail_panel", "resume_detail"}
+                    or not float(row.get("confidence", 0)) >= threshold
+                    or not float(row.get("p_empty", 1)) <= 0.20):
+                return None
+            meta = dict(existing, name=row["operator"], source="vision_ai", uncertain=False,
+                        inspect_status="confirmed", confidence=float(row["confidence"]))
+            if row.get("gold") is not None and float(row.get("tier_confidence", 0)) >= 0.80:
+                if existing.get("elite") is not None and bool(existing["elite"]) != bool(row["gold"]):
+                    return None
+                meta["elite"] = bool(row["gold"])
+            return meta
+
+        stats["used"] = True
+        for row in board:
+            # ArkHarness counts rows from the bottom. Our camera uses top-left (0, 0).
+            cell = (int(row["col"]) - 3, 12 - int(row["row"]))
+            pending = self._pending_board_verify.get(cell) or {}
+            name = self.board_unit_records.get(cell)
+            if (not name or name != row.get("operator") or cell in self.summon_board_cells
+                    or name in self._pending_board_merges or pending.get("high_risk")
+                    or pending.get("expected_name") not in (None, "", name)):
+                continue
+            meta = confirmed(row, self.board_unit_meta.get(cell) or {}, 0.80)
+            if meta is None:
+                continue
+            facing = str(row.get("dir") or "").lower()
+            if facing in {"up", "down", "left", "right"} and float(row.get("dir_confidence", 0)) >= 0.80:
+                if meta.get("facing") and meta["facing"] != facing:
+                    continue
+                meta["facing"] = facing
+            self.board_unit_meta[cell] = meta
+            self._pending_board_verify.pop(cell, None)
+            stats["confirmed_board"] += 1
+
+        names = dict(self.live_bench_slots)
+        for row in bench:
+            slot = int(row["slot"])
+            op = row.get("operator")
+            if (not 0 <= slot < 10 or slot in self.live_bench_summon_slots
+                    or names.get(slot) not in (None, "", op)
+                    or (slot not in names and (slot not in self._last_detected_bench_occ
+                                                or op not in self.vision._op_tiers))):
+                continue
+            meta = confirmed(row, self.live_bench_meta.get(slot) or {}, 0.85)
+            if meta is not None:
+                self.live_bench_meta[slot] = meta
+                names[slot] = op
+                stats["confirmed_bench"] += 1
+        if stats["confirmed_bench"]:
+            self.live_bench_slots = sorted(names.items())
+        return stats
+
+    def _try_vision_ai_equips(self, image: np.ndarray, readings: list[Any]) -> None:
+        """只补全已检测到且无遮挡的未知装备。冲突、低置信度和消耗品留给详情复核。"""
+        if (not getattr(self.vision, "vision_ai_enabled", False)
+                or "equip_bag" in getattr(self._active_brain, "_override_locked_fields", ())):
+            return
+        visible = {r.slot: r for r in readings if r.occupied and not r.occluded}
+        if not visible:
+            return
         vai = self.vision.vision_ai
         if not vai.equipment_ready:
-            return {}
+            return
+        from agent.vision_ai import EQUIP_STRICT_CONFIDENCE
         try:
             rows = vai.recognize_equips(image)
-        except Exception:
-            return {}
-        resolved: dict[int, dict[str, Any]] = {}
+        except Exception as exc:
+            _safe_print(f"[视觉 AI] 装备识别失败，保留详情复核。{exc}")
+            return
         for row in rows:
-            slot = int(row["slot"])
-            if row.get("certain_empty"):
-                resolved[slot] = {"status": "empty", "source": "vision_ai"}
-            elif row.get("occupied") and row.get("name") and float(row.get("confidence") or 0.0) >= 0.90:
-                resolved[slot] = {
-                    "status": "occupied",
-                    "name": str(row["name"]),
-                    "gold": row.get("gold"),
-                    "confidence": float(row.get("confidence") or 0.0),
-                    "source": "vision_ai",
-                }
-        return resolved
+            slot = row["slot"]
+            name = row.get("name")
+            gold = row.get("gold")
+            if (slot not in visible or not row.get("occupied") or row.get("certain_empty")
+                    or name not in self.vision._equip_tiers or gold is None
+                    or (name, bool(gold)) in self.vision._consume_on_equip
+                    or not float(row.get("p_empty", 1.0)) <= 0.10
+                    or not float(row.get("confidence", 0)) >= EQUIP_STRICT_CONFIDENCE
+                    or not float(row.get("gold_confidence", 0)) >= 0.90):
+                continue
+            prev = self._inspected_equip_cache.get(slot)
+            if prev is not None or self._equip_inspect_status.get(slot) in {"failed", "uncertain"}:
+                continue
+            confidence = min(row["confidence"], row["gold_confidence"])
+            self._inspected_equip_cache[slot] = DetailPanelReading(
+                name=name, kind="equipment", elite=int(gold), confidence=confidence,
+                equip_role=self.vision._equip_roles.get((name, bool(gold)), "any"),
+            )
+            self._equip_inspect_status[slot] = "confirmed"
 
     def _get_mcp_bridge(self) -> Any:
         if self._mcp_bridge is None:
@@ -2564,7 +2381,7 @@ class StrongholdAgentController:
 
             env_sess = os.environ.get("STRONGHOLD_MCP_SESSION", "").strip()
             sess_path = Path(env_sess) if env_sess else None
-            self._mcp_bridge = McpDecisionBridge(self.root_dir, session_file=sess_path)
+            self._mcp_bridge = McpDecisionBridge(_PROJECT_DIR, session_file=sess_path)
             self._mcp_bridge.mark_session_active()
         return self._mcp_bridge
 
@@ -2575,6 +2392,8 @@ class StrongholdAgentController:
         step_mask: set[int],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """构造发给外部大模型 MCP 桥接的精简局面与合法动作列表。"""
+        from env import TWO_MERGE_ELITE_OPS
+
         env = brain.env
         board_rows = [
             {
@@ -2587,7 +2406,7 @@ class StrongholdAgentController:
             if nm
         ]
         bench_rows = [
-            {"slot": int(s), "name": str(nm)}
+            {"slot": int(s), "name": str(nm), "elite": bool((self.live_bench_meta.get(s) or {}).get("elite"))}
             for s, nm in sorted(self.live_bench_slots)
             if nm
         ]
@@ -2597,17 +2416,15 @@ class StrongholdAgentController:
                 "slot": int(s),
                 "name": str(getattr(card, "name", "") or ""),
                 "kind": str(getattr(card, "kind", "") or "operator"),
-                "price": getattr(card, "price", None),
+                "price": 0 if getattr(st, "in_promo_pick", False) else getattr(card, "price", None),
                 "sold": bool(getattr(card, "bought", False)),
+                "uncertain": bool(getattr(card, "uncertain", False) or s in (getattr(st, "uncertain_shop_slots", ()) or ())),
             })
-        bonds_rows = []
-        try:
-            cov_counts = env._count_covenants() if hasattr(env, "_count_covenants") else {}
-            for k, v in sorted(cov_counts.items(), key=lambda kv: (-kv[1], kv[0])):
-                if v > 0:
-                    bonds_rows.append({"name": str(k), "count": int(v)})
-        except Exception:
-            pass
+        cov_counts = env._covenant_counts()
+        bonds_rows = [
+            {"name": str(k), "count": int(v)}
+            for k, v in sorted(cov_counts.items(), key=lambda kv: (-kv[1], kv[0])) if v > 0
+        ]
         state_dict = {
             "round": int(getattr(st, "round_num", None) or getattr(env, "round_num", 1) or 1),
             "hp": int(getattr(env, "hp", 25) or 0),
@@ -2618,91 +2435,170 @@ class StrongholdAgentController:
             "banned_core": sorted(self.match_banned_core) if self.match_banned_core else [],
             "board": board_rows,
             "bench": bench_rows,
-            "bag": list(getattr(env, "equip_bag", ()) or ()),
+            "hand_full": bool(getattr(st, "hand_full", False)),
+            "occupied_bench": len(set(self._last_detected_bench_occ) | {row["slot"] for row in bench_rows}),
+            "two_merge": sorted(TWO_MERGE_ELITE_OPS),
+            "bag": [
+                {"slot": i, "name": str(getattr(getattr(eq, "spec", eq), "name", eq)),
+                 "elite": bool(getattr(eq, "elite", False))}
+                for i, eq in enumerate(getattr(env, "equip_bag", ()) or ()) if eq is not None
+            ],
             "shop": shop_rows,
             "bonds": bonds_rows,
         }
-        legal_actions: list[dict[str, Any]] = []
-        try:
-            mask = env.action_mask()
-            for a_idx, allowed in enumerate(mask):
-                if allowed and a_idx not in step_mask:
-                    legal_actions.append({
-                        "id": int(a_idx),
-                        "act": int(a_idx),
-                        "name": str(brain.action_name(a_idx)),
-                    })
-        except Exception:
-            pass
-        if not any(item["act"] in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE) for item in legal_actions):
-            legal_actions.append({"id": int(ACT_END_TURTLE), "act": int(ACT_END_TURTLE), "name": "结束休整(开打)"})
+        end_actions = (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE)
+        blocked = set(step_mask)
+        for card in shop_rows:
+            if card["uncertain"] or card["sold"] or not card["name"]:
+                blocked.add(ACT_BUY_START + card["slot"])
+        legal_actions = [
+            {"id": idx, "act": idx, "name": str(brain.action_name(idx)),
+             "endsTurn": idx in end_actions}
+            for idx, allowed in enumerate(env.action_mask())
+            if allowed and idx not in blocked
+            and not (idx in end_actions and getattr(st, "in_promo_pick", False))
+        ]
+        if not legal_actions:
+            raise RuntimeError("当前没有可提交的 MCP 动作，请复核局面")
         return state_dict, legal_actions
 
-    def _build_mcp_lineup_evaluator(self, brain: Any, st: Any) -> Callable[[list[list[int]]], dict[str, Any]] | None:
-        """用本地 BattleAdvisor / combat_sim 对比推演现状与最多 3 组采购方案的预计扣血与漏怪。"""
+    def _build_mcp_lineup_evaluator(
+        self, brain: Any, st: Any, step_mask: Iterable[int] = (),
+    ) -> Callable[[list[list[int]]], dict[str, Any]] | None:
+        """Compare purchases on copies of this rest turn, without advancing the wave."""
         advisor = self._get_battle_advisor()
         if advisor is None:
             return None
         board_map = self._build_board_advisor_mapping()
+        blocked = frozenset(step_mask)
+        end_actions = (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE)
 
         def _summarize(pred: Any) -> dict[str, Any]:
-            d = pred.to_dict() if hasattr(pred, "to_dict") else {}
+            d = pred.to_dict()
             return {
-                "clearRate": d.get("clear_rate"),
-                "avgHpLoss": d.get("avg_hp_loss"),
-                "avgLeaks": d.get("avg_leaks"),
-                "threats": [t.get("label") for t in (d.get("threats") or ())[:3] if isinstance(t, dict)],
+                "clearRate": d.get("win_prob"),
+                "avgHpLoss": d.get("expected_hp_loss"),
+                "avgLeaks": d.get("expected_leaks"),
+                "threats": [t.get("message") for t in (d.get("key_threats") or ())[:3] if isinstance(t, dict)],
             }
 
         def _eval(plans: list[list[int]]) -> dict[str, Any]:
             import copy
 
-            base_pred = advisor.predict_battle(brain.env, board_map, live_state=st, seed_count=6)
+            snapshot = copy.deepcopy(brain.env)
+            if board_map:
+                confirmed = [(row["name"], row) for row in board_map.values()]
+                snapshot.board, snapshot.bench = copy.deepcopy(brain._confirmed_live_roster(confirmed))
+            base_pred = advisor.predict_battle(snapshot, board_map, live_state=st, seed_count=6)
             out_plans: list[dict[str, Any]] = []
             for idx, act_seq in enumerate(plans[:3]):
-                sim_env = copy.deepcopy(brain.env)
+                sim_env = copy.deepcopy(snapshot)
                 applied: list[str] = []
-                for raw_act in act_seq or ():
-                    a = int(raw_act)
-                    try:
-                        mask = sim_env.action_mask()
-                        if 0 <= a < len(mask) and mask[a]:
-                            sim_env.step(a)
-                            applied.append(str(brain.action_name(a)))
-                    except Exception:
+                error = ""
+                for pos, act in enumerate(act_seq):
+                    mask = sim_env.action_mask()
+                    if type(act) is not int or act in blocked or not (0 <= act < len(mask) and mask[act]):
+                        error = f"步骤 {pos + 1} 的动作不可用"
                         break
-                pred = advisor.predict_battle(sim_env, board_map, live_state=st, seed_count=6)
-                out_plans.append({
-                    "planIndex": idx,
-                    "appliedActions": applied,
-                    **_summarize(pred),
-                })
+                    if act in end_actions:
+                        if pos + 1 != len(act_seq) or getattr(st, "in_promo_pick", False):
+                            error = "就绪只能出现在普通采购方案末尾"
+                        # env.step(end) simulates combat and would compare a different round.
+                        break
+                    if act == ACT_REFRESH:
+                        error = "刷新后的商品未知，请刷新后再推演"
+                        break
+                    sim_env.step(act)
+                    if sim_env.round_num != snapshot.round_num or sim_env.done:
+                        error = "推演不能跨回合"
+                        break
+                    applied.append(str(brain.action_name(act)))
+                row = {"planIndex": idx, "appliedActions": applied}
+                if error:
+                    row["error"] = error
+                else:
+                    pred = base_pred
+                    if applied:
+                        # Rebuild the simulated formation after a purchase, merge
+                        # or sale. Reusing board_map here hides all roster changes.
+                        sim_env._auto_select_roster()
+                        sim_env.last_placement = None
+                        pred = advisor.predict_battle(sim_env, None, live_state=st, seed_count=6)
+                    row.update(_summarize(pred))
+                out_plans.append(row)
             return {"baseline": _summarize(base_pred), "plans": out_plans}
 
         return _eval
+
+    def _recheck_mcp_screen(self, context, frame, before, scale, action) -> None:
+        """A response can arrive minutes after the observation. Recheck before touching the game."""
+        self._check_auto_input()
+        if frame is None or not getattr(frame, "size", 0) or self._watching_teammate(frame):
+            raise RuntimeError("无法复核本人画面，取消旧 MCP 决策")
+        now = self.read_live_state(context, frame, read_shop=True, k=scale)
+        token = self._state_round_token(before)
+        if (token is None or self._state_round_token(now) != token or not now.is_rest_phase
+                or now.is_ready or now.is_battle or now.promo_picked or now.upgrade_pending
+                or now.shop_layout_conflict or self.vision.is_sell_overlay_visible(context, frame)):
+            raise RuntimeError("休整状态已变化，取消旧 MCP 决策")
+        fields = ("money", "level", "shop_expanded", "in_promo_pick", "hand_full", "remaining_deploy",
+                  "upgrade_cost", "refresh_cost", "free_refreshes", "frozen")
+
+        def offers(state):
+            return {slot: (card.kind, card.name, card.price) for slot, card in state.shop_cards.items()
+                    if not card.bought}
+
+        if any(getattr(now, key) != getattr(before, key) for key in fields) or offers(now) != offers(before):
+            raise RuntimeError("余额、商店或部署状态已变化，取消旧 MCP 决策")
+        if ACT_BUY_START <= action < ACT_BUY_START + 6:
+            slot = action - ACT_BUY_START
+            card = now.shop_cards.get(slot)
+            if not card or card.bought or card.uncertain or slot in now.uncertain_shop_slots:
+                raise RuntimeError("选定卡位无法核实，取消旧 MCP 决策")
+        self._check_auto_input()
+        control = self.read_manual_control()
+        if control["pending_commands"] or (action in (ACT_EQUIP_DPS, ACT_EQUIP_TANK) and not control["auto_equip"]):
+            raise _AutoInputStopped("操作设置已变化，取消旧 MCP 决策")
 
     def _choose_action_via_mcp(
         self,
         brain: Any,
         st: Any,
         step_mask: set[int],
+        *,
+        check_current: Callable[[], None] | None = None,
     ) -> tuple[int, float]:
         """挂起等待外部大模型通过 MCP 提交单步合法动作，并映射为标准动作编号。"""
         bridge = self._get_mcp_bridge()
         state_dict, legal_actions = self._build_mcp_decision_payload(brain, st, step_mask)
-        evaluator = self._build_mcp_lineup_evaluator(brain, st)
+        provider = "api" if getattr(bridge, "provider", "") == "api" else "mcp"
+        evaluator = self._build_mcp_lineup_evaluator(brain, st, step_mask) if provider == "mcp" else None
         _safe_print(
-            f"  [MCP 接管] R{self._round_log_tag(st)} 等待外部大模型决策（合法动作 {len(legal_actions)} 个）..."
+            f"  [{provider.upper()} 接管] R{self._round_log_tag(st)} 等待外部大模型决策（合法动作 {len(legal_actions)} 个）..."
         )
-        ans = bridge.request_decision(state_dict, legal_actions, evaluator=evaluator)
+        def check_active() -> None:
+            self._check_auto_input()
+            if self.read_manual_control().get("pending_commands"):
+                raise _AutoInputStopped("有待处理的人工指令，取消旧决策")
+            if check_current is not None:
+                check_current()
+
+        ans = bridge.request_decision(
+            state_dict, legal_actions, evaluator=evaluator, check_active=check_active,
+        )
+        check_active()
         if isinstance(ans, dict):
+            act = ans.get("act", ans.get("id"))
             if ans.get("name") == "ready":
-                return ACT_END_TURTLE, 0.0
-            if ans.get("act") is not None:
-                return int(ans["act"]), 0.0
-            if ans.get("id") is not None:
-                return int(ans["id"]), 0.0
-        return ACT_END_TURTLE, 0.0
+                act = next((end for end in (ACT_END_TURTLE, ACT_END_BALANCED, ACT_END_FRONTPUSH)
+                            if any(row["act"] == end for row in legal_actions)), None)
+            if type(act) is int and any(row["act"] == act for row in legal_actions):
+                brain.last_decision = {
+                    "engine": provider, "decision_mode": provider, "round": state_dict["round"],
+                    "action": act, "label": brain.action_name(act), "reason": f"外部 {provider.upper()} 决策",
+                }
+                return act, 0.0
+        raise RuntimeError("外部决策已失效，保留当前局面")
 
     def _get_battle_advisor(self) -> Any:
         if self._battle_advisor is None:
@@ -2749,7 +2645,6 @@ class StrongholdAgentController:
         凡后续节点收到缺失或被覆写冲掉的 custom_action_param（例如回退为默认 models/best.onnx、单人模式或解除锁定策略），
         在显式锁定态下立即拒绝执行并安全暂停，绝不偷偷切模型或发错误点击。
         """
-        del allow_model_handoff
         norm_model = str(model_path or "").strip()
         norm_mode = normalize_play_mode(play_mode)
         norm_brain = self._normalize_brain_mode(brain_mode or "onnx")
@@ -2761,6 +2656,7 @@ class StrongholdAgentController:
             "brain": norm_brain,
             "strategy_id": norm_strat if eff_lock_strat else "",
             "lock_strategy": eff_lock_strat,
+            "allow_model_handoff": bool(allow_model_handoff),
         }
         return dict(self._locked_runtime_cfg)
 
@@ -2788,7 +2684,7 @@ class StrongholdAgentController:
         exp_lock_strat = bool(locked.get("lock_strategy", False)) and bool(exp_strat)
 
         strict_model_lock = (
-            exp_brain == "onnx"
+            exp_brain in ("onnx", "mcp")
             and bool(exp_model)
             and exp_model.lower() not in ("auto", "models/best.onnx", "best.onnx")
         )
@@ -2812,6 +2708,8 @@ class StrongholdAgentController:
                 _reject(f"联机模式参数缺失或不符（实际={raw_pm or '缺失'}，预期=coop），拒绝误按单人流程执行")
 
         if strict_model_lock and exp_model and exp_model.lower() != "auto":
+            if exp_brain == "mcp" and cfg.get("brain") != "mcp":
+                _reject("外部 MCP 接管参数缺失，停止操作")
             raw_model = str(cfg.get("model_path") or "").strip()
             if not raw_model:
                 _reject(f"节点缺失 model_path（预期锁定={exp_model}），拒绝回退 models/best.onnx")
@@ -2868,14 +2766,7 @@ class StrongholdAgentController:
         del play_mode, strategy_id, allow_model_handoff
         return model_path
 
-    @staticmethod
-    def _normalize_brain_mode(mode: Any) -> str:
-        raw = str(mode or "onnx").strip().lower()
-        if raw == "teacher":
-            return "rule"
-        if raw == "mcp":
-            return "mcp"
-        return raw if raw in RULE_BRAIN_MODES else "onnx"
+    _normalize_brain_mode = staticmethod(normalize_brain_mode)
 
     @staticmethod
     def _default_shop_card_cost(
@@ -3846,6 +3737,7 @@ class StrongholdAgentController:
                 "is_v7": bool(brain.is_v7_tile_model) if brain is not None else False,
                 "play_mode": self._play_mode,
                 "alphaark_handoff_model": self._match_alphaark_handoff_model,
+                "model_route": self._model_router.snapshot() if getattr(self, "_model_router", None) else None,
                 "alphaark_handoff_reason": self._match_alphaark_handoff_reason,
                 "strategy_id": strat_id,
                 "strategy_name": strat_name,
@@ -5268,6 +5160,7 @@ class StrongholdAgentController:
         label: str = "",
         avoid_cells: Any = None,
         occluded: bool = False,
+        deadline_mono: float | None = None,
     ) -> DetailPanelReading:
         """点击装备槽查看详情；若前方整备干员遮挡导致误点到 operator，则上移至装备格上半部再试探一次。"""
         pt = self.geo.equip_slot_point(slot, actor.w, actor.h, shop_expanded=shop_expanded)
@@ -5281,6 +5174,7 @@ class StrongholdAgentController:
             shop_expanded=shop_expanded,
             label=label or f"装备#{slot}",
             avoid_cells=avoid_cells,
+            deadline_mono=deadline_mono,
         )
         is_occ = occluded or any(
             int(getattr(r, "slot", -1)) == int(slot) and getattr(r, "occluded", False)
@@ -5288,6 +5182,7 @@ class StrongholdAgentController:
         )
         if rd is not None and rd.kind == "operator" and shop_expanded and is_occ:
             up_pt = type(pt)(pt.x, max(2, pt.y - int(round(12 * actor.h / 720.0))))
+            _check_reconcile_time(deadline_mono)
             retry_before = before_image
             if controller is not None and hasattr(controller, "post_screencap"):
                 try:
@@ -5306,6 +5201,7 @@ class StrongholdAgentController:
                 shop_expanded=shop_expanded,
                 label=f"{label or f'装备#{slot}'}(避让干员上移)",
                 avoid_cells=avoid_cells,
+                deadline_mono=deadline_mono,
             )
             if rd2 is not None and (rd2.kind == "equipment" or (rd2.panel_opened is False and not rd2.name)):
                 return rd2
@@ -5737,6 +5633,8 @@ class StrongholdAgentController:
             occ = sorted([int(r.slot) for r in readings if r.occupied and not r.occluded], reverse=True)
             if "equip_bag" not in self._override_locked_fields:
                 self._last_equip_readings = readings
+                if shop_expanded and occ:
+                    self._try_vision_ai_equips(image, readings)
             return occ
 
         occ = list(self.vision.detect_occupied_equip_slots(image, shop_expanded=shop_expanded))
@@ -7883,7 +7781,6 @@ class StrongholdAgentController:
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
-                    state["vision_ai_enabled"] = bool(raw.get("vision_ai_enabled", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -7985,6 +7882,7 @@ class StrongholdAgentController:
         retry_blank_operator: bool = False,
         retry_operator_level: bool = False,
         landing_operator: str | None = None,
+        deadline_mono: float | None = None,
     ) -> DetailPanelReading:
         """
         识别不确定时，单击目标角色/装备弹出详情栏 → 差分定位并 OCR 读取精准官方名称与装备职能 → 点空白关闭详情栏！
@@ -7992,6 +7890,7 @@ class StrongholdAgentController:
         """
         before = before_image if before_image is not None else controller.post_screencap().wait().get()
         may_dismiss = validate_detail_frame is None
+        _check_reconcile_time(deadline_mono)
         actor.click(tap_pt, f"点击查详情:{label or '未知目标'}")
         reading = DetailPanelReading(name=None, kind=None, confidence=0.0)
         try:
@@ -8014,8 +7913,11 @@ class StrongholdAgentController:
                 if second:
                     may_dismiss = False
                     check_reread()
+                _check_reconcile_time(deadline_mono)
                 actor._sleep(180 if second else 240)
+                _check_reconcile_time(deadline_mono)
                 after = controller.post_screencap().wait().get()
+                _check_reconcile_time(deadline_mono)
                 if second:
                     if not getattr(after, "size", 0) or after.shape != before.shape:
                         if retry_operator_level:
@@ -8098,6 +8000,7 @@ class StrongholdAgentController:
                 else bool(getattr(self._last_live_state, "shop_expanded", False))
             )
             try:
+                _check_reconcile_time(deadline_mono)
                 if may_dismiss and hasattr(actor, "dismiss_detail_safe"):
                     occupied = self.occupied_board_cells if avoid_cells is None else avoid_cells
                     actor.dismiss_detail_safe(occupied, self.geo, shop_expanded=eff_expanded)
@@ -8107,6 +8010,7 @@ class StrongholdAgentController:
                     actor._sleep(100)
                 # 若关闭后真实画面仍残留左侧详情蓝血条（如点击落在了边缘/被动画吞掉），改用顶部安全空白补关一次！
                 if may_dismiss and controller is not None and not getattr(actor, "dry_run", False):
+                    _check_reconcile_time(deadline_mono)
                     chk_dis = controller.post_screencap().wait().get()
                     if (
                         chk_dis is not None
@@ -8115,6 +8019,7 @@ class StrongholdAgentController:
                         and self.vision.has_detail_panel(chk_dis)
                         and (validate_detail_frame is None or validate_detail_frame(chk_dis))
                     ):
+                        _check_reconcile_time(deadline_mono)
                         actor.dismiss_detail()
                         actor._sleep(120)
             except (_AutoInputStopped, InputChannelError):
@@ -9726,7 +9631,7 @@ class StrongholdAgentController:
                             paused = self._pause_control()
                             _safe_print(f"[手动纠正 · 穿装] {'已暂停' if paused else '强制继续，跳过穿装'}：{exc}")
                             return {"paused": paused, "executed": executed, "clicked_ready": clicked_ready, "error": str(exc)}
-                    is_alpha_mc = eff_model_path in NATIVE_IDS
+                    is_alpha_mc = eff_model_path in NATIVE_IDS or eff_model_path == SOLO20_MODEL_ID
                     can_reuse_active = False
                     if self._active_brain is not None:
                         if is_alpha_mc:
@@ -9991,6 +9896,10 @@ class StrongholdAgentController:
         )
         if reading is None:
             return False, {}
+        if not is_coop and str(getattr(reading, "layout", "")).startswith("coop_"):
+            if self._watching_teammate(image, is_coop=True):
+                return False, {"source": "spectator"}
+            is_coop = True
         if is_coop and self._reward_confirmed_in_prep():
             return False, {"source": "packet_reward_confirmed"}
         if is_coop and (getattr(reading, "waiting_for_others", False) or not reading.options):
@@ -10048,6 +9957,10 @@ class StrongholdAgentController:
         )
         if reading is None:
             return {"picked": None, "reason": "not_reward_screen"}
+        if not is_coop and str(getattr(reading, "layout", "")).startswith("coop_"):
+            if self._watching_teammate(image, is_coop=True):
+                return {"picked": None, "reason": "spectator"}
+            is_coop = True
         if is_coop and self._reward_confirmed_in_prep():
             return {"picked": None, "reason": "packet_reward_confirmed"}
         if is_coop and getattr(reading, "waiting_for_others", False):
@@ -10066,7 +9979,9 @@ class StrongholdAgentController:
                 "skipped": skipped,
             }
 
-        raw_model_path = str(cfg.get("model_path") or "")
+        raw_model_path = self._effective_model_path(
+            self._normalize_brain_mode(cfg.get("brain")), str(cfg.get("model_path") or ""), None,
+        )
         eff_model_path = raw_model_path
         if raw_model_path == "alphaark":
             from agent.alphaark_runtime import AlphaArkError
@@ -10095,7 +10010,7 @@ class StrongholdAgentController:
             avail_opts = [o for o in cur_reading.options if o.col_idx not in excluded_cols and getattr(o, "available", True)]
             if not avail_opts:
                 return None
-            if eff_model_path in NATIVE_IDS:
+            if eff_model_path in NATIVE_IDS or eff_model_path == SOLO20_MODEL_ID:
                 from agent.alphaark_runtime import AlphaArkError
                 from dataclasses import replace
 
@@ -10172,6 +10087,8 @@ class StrongholdAgentController:
             if not is_coop:
                 after_reading = self.vision.read_reward_decision_screen(context, after_img)
                 if after_reading is not None:
+                    if str(getattr(after_reading, "layout", "")).startswith("coop_"):
+                        return {"picked": None, "reason": "reward_layout_changed"}
                     if after_reading.confirm_point is not None:
                         actor.click(PixelPoint(*after_reading.confirm_point), "确认选择奖励")
                     else:
@@ -10308,8 +10225,6 @@ class StrongholdAgentController:
         target_bond: str = "",
         siracusa_available: bool = False,
     ) -> None:
-        from .model_router import MatchModelRouter
-
         self._model_router = MatchModelRouter(
             configured_model=configured_model,
             fallback_model=fallback_model,
@@ -10319,8 +10234,11 @@ class StrongholdAgentController:
         )
 
     def detect_briefing_screen(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
-        """检测单人开局「1/3 盟约简报」二选一页面。"""
-        if self._resolve_play_mode() == PLAY_MODE_COOP:
+        """两种玩法都以实际出现的 1/3 盟约二选一画面为准。"""
+        router = self._model_router
+        if (not router or not (router.is_auto_route or router.target_bond)
+                or self._watching_teammate(image)):
+            # Leave ordinary games on the established ban-scan / ready path.
             return False, {}
         mc = self.read_manual_control()
         if mc["paused"] or not mc["auto_pick_strategy"]:
@@ -10345,78 +10263,159 @@ class StrongholdAgentController:
         fallback_box: Any = None,
     ) -> dict[str, Any]:
         """在 1/3 简报页按目标主盟约或智能自动路由选择盟约组并点击确认。"""
-        from .model_router import (
-            AUTO_ROUTE_ID,
-            CORE_BOND_ID_TO_NAME,
-            SOLO20_MODEL_ID,
-            MatchModelRouter,
-            normalize_bond_key,
-        )
+        from agent.geometry import PixelPoint
 
         cfg = self._parse_param(raw_param)
         dry_run = bool(cfg.get("dry_run", False))
-        img = self._grab_frame(controller)
+        if self._watching_teammate():
+            return {"ok": False, "reason": "spectating"}
+        if self._play_mode == PLAY_MODE_COOP and cfg.get("play_mode") != PLAY_MODE_COOP:
+            return {"ok": False, "reason": "play_mode_mismatch"}
+        self._verify_locked_runtime_cfg(cfg, action_name="Stronghold_PickBriefing", dry_run=dry_run)
+        self._check_auto_input("auto_pick_strategy")
+        img = controller.post_screencap().wait().get()
+        if img is None or not getattr(img, "size", 0):
+            return {"ok": False, "reason": "empty_frame"}
+        if self._watching_teammate(img, is_coop=self._resolve_play_mode(cfg) == PLAY_MODE_COOP):
+            return {"ok": False, "reason": "spectating"}
         reading = self.vision.read_briefing_groups_screen(context, img)
         if not reading.get("is_briefing"):
             return {"ok": False, "reason": "not_briefing"}
+        if not reading.get("complete"):
+            return {"ok": False, "reason": "incomplete_groups"}
 
-        router = getattr(self, "_model_router", None)
-        if router is None:
-            router = MatchModelRouter(
-                configured_model=str(cfg.get("model_path") or ""),
-                fallback_model=str(cfg.get("route_fallback_model") or "alphaark"),
-                fallback_strategy=str(cfg.get("strategy_id") or "band_bonus") or "band_bonus",
-                target_bond=str(cfg.get("target_bond") or ""),
-                siracusa_available=bool(cfg.get("siracusa_available", False)),
-            )
-            self._model_router = router
-
-        require_bond = bool(
-            str(cfg.get("model_path") or "").strip() == SOLO20_MODEL_ID
-            and normalize_bond_key(cfg.get("target_bond") or router.target_bond)
+        model_path = str(cfg.get("model_path") or "")
+        router = self._model_router or MatchModelRouter(
+            configured_model=model_path, fallback_model=cfg.get("route_fallback_model") or "metav3_split_d2",
+            fallback_strategy=cfg.get("strategy_id") or "band_bonus", target_bond=cfg.get("target_bond"),
+            siracusa_available=bool(cfg.get("siracusa_available")),
         )
-        dec = router.resolve_from_briefing(
-            reading["groups"],
-            highlighted_idx=0,
-            avoid_bonds=cfg.get("avoid_covenants") or (),
-            require_target_bond=require_bond,
+        dec = router.preview_briefing(
+            reading["groups"], highlighted_idx=reading.get("highlighted_idx") or 0,
+            avoid_bonds=cfg.get("avoid_covenants") or (), require_target_bond=model_path == SOLO20_MODEL_ID,
         )
-        if dec.blocked:
-            _safe_print(f"⏸️ [1/3 简报阻断] {dec.block_message}")
-            self._pause_for_manual_control(dec.block_message)
-            return {"ok": False, "blocked": True, "reason": dec.block_message}
+        blocked = dec.block_message if dec.blocked else ""
+        if (dec.routed_strategy and cfg.get("lock_strategy") and cfg.get("strategy_id")
+                and dec.routed_strategy != cfg["strategy_id"]):
+            blocked = f"本局路由需要 {dec.routed_strategy}，与锁定策略 {cfg['strategy_id']} 冲突"
+        if blocked:
+            _safe_print(f"[1/3 简报] {blocked}")
+            if not dry_run:
+                self._pause_control(manual=True)
+            return {"ok": False, "blocked": True, "reason": blocked}
 
-        # 同步最终禁用核心盟约表，供 2/3 选策与局内推理直接读取
-        disabled_cn = {CORE_BOND_ID_TO_NAME[b] for b in dec.disabled_bonds if b in CORE_BOND_ID_TO_NAME}
-        if disabled_cn:
-            self.match_banned_core = set(disabled_cn)
-            for br in self._brains.values():
-                br.set_banned_covenants(self.match_banned_core, self.match_banned_add)
-        if dec.routed_model:
+        result = dict(ok=True, group_idx=dec.group_idx, routed_model=dec.routed_model,
+                      routed_strategy=dec.routed_strategy, selected_bond=dec.selected_bond, reason=dec.reason)
+        if dry_run:
+            return result
+        selected = reading.get("highlighted_idx")
+        if selected not in (0, 1) or not reading.get("confirm_point"):
+            return {"ok": False, "reason": "unverified_selection"}
+        # Resolve the actual runtime before the first click. Solo20 does not
+        # produce a routed_model because it keeps the selected policy.
+        if model_path == SOLO20_MODEL_ID:
+            if self._model_router is None:
+                self._model_router = router
+            self._get_brain("onnx", model_path)
+        brain = self._get_brain("onnx", dec.routed_model) if dec.routed_model else None
+        h, w = img.shape[:2]
+        actor = NativeMaaActions(controller, self.geo, w, h,
+                                 before_input=lambda: self._check_auto_input("auto_pick_strategy"))
+        if selected != dec.group_idx:
+            job = actor.click(PixelPoint(*reading["group_points"][dec.group_idx]), "选择盟约组")
+            if getattr(job, "succeeded", True) is False:
+                return {"ok": False, "reason": "selection_failed"}
+            actor._sleep(350)
+        fresh = controller.post_screencap().wait().get()
+        if fresh is None or not getattr(fresh, "size", 0) or fresh.shape[:2] != (h, w):
+            return {"ok": False, "reason": "frame_changed"}
+        # The additional-bond scan can take several OCR passes. Check the
+        # selected panel again on a fresh frame after it, before clicking.
+        _, _, banned_add = self.vision.read_ban_screen(context, fresh)
+        final = controller.post_screencap().wait().get()
+        if final is None or not getattr(final, "size", 0) or final.shape[:2] != (h, w):
+            return {"ok": False, "reason": "frame_changed"}
+        verified = self.vision.read_briefing_groups_screen(context, final)
+        if (self._watching_teammate(final, is_coop=self._resolve_play_mode(cfg) == PLAY_MODE_COOP)
+                or not verified.get("is_briefing") or not verified.get("complete")
+                or verified["groups"] != reading["groups"] or verified.get("highlighted_idx") != dec.group_idx
+                or not verified.get("confirm_point")):
+            return {"ok": False, "reason": "selection_changed"}
+        job = actor.click(PixelPoint(*verified["confirm_point"]), "确认盟约组")
+        if getattr(job, "succeeded", True) is False:
+            return {"ok": False, "reason": "confirmation_failed"}
+        if self._last_turn_round or self._match_strategy_committed:
+            self.reset_match_state()
+        self._model_router = router
+        router.commit_briefing(dec)
+        self.match_banned_core = {CORE_BOND_ID_TO_NAME[b] for b in dec.disabled_bonds}
+        self.match_banned_add = set(banned_add)
+        self._ban_hit_once = True
+        for br in self._brains.values():
+            br.set_banned_covenants(self.match_banned_core, self.match_banned_add)
+        if brain is not None:
             self._match_alphaark_handoff_model = dec.routed_model
             self._match_alphaark_handoff_reason = dec.reason
-        if dec.routed_strategy:
-            self._next_opening_strategy = dec.routed_strategy
-
-        _safe_print(f"📋 [1/3 简报选组] {dec.reason}（禁用核心={sorted(disabled_cn)}）")
-        if not dry_run and controller is not None:
-            self._check_auto_input("auto_pick_strategy")
-            gx, gy = reading["group_points"][dec.group_idx]
-            cx, cy = reading["confirm_point"]
-            controller.post_click(int(gx), int(gy)).wait()
-            time.sleep(0.35)
-            controller.post_click(int(cx), int(cy)).wait()
-            time.sleep(0.45)
-
+            self._next_opening_strategy = (self._resolve_play_mode(cfg), dec.routed_strategy)
+            self._activate_route_brain(brain)
+        _safe_print(f"[1/3 简报] {dec.reason}（禁用核心={sorted(self.match_banned_core)}）")
         self._save_ai_memory_snapshot(phase="1/3简报已选", min_interval=0.0)
-        return {
-            "ok": True,
-            "group_idx": dec.group_idx,
-            "routed_model": dec.routed_model,
-            "routed_strategy": dec.routed_strategy,
-            "selected_bond": dec.selected_bond,
-            "reason": dec.reason,
-        }
+        return result
+
+    def _opening_strategy(self, cfg: dict[str, Any]) -> str:
+        requested = str(cfg.get("strategy_id") or "").strip()
+        if cfg.get("model_path") == SOLO20_MODEL_ID:
+            from agent.solo20_adapter import SOLO20_SPECS
+
+            spec = SOLO20_SPECS.get(self._model_router.target_bond if self._model_router else "")
+            if not spec:
+                raise ValueError("必须先选择 Solo20 主盟约")
+            if requested.lower() in ("", "auto", "default"):
+                return spec.commanders[0]
+            if requested not in spec.commanders:
+                raise ValueError(f"Solo20 {spec.bond_name} 不支持 {requested}")
+        if cfg.get("model_path") == AUTO_ROUTE_ID and self._model_router and not cfg.get("lock_strategy"):
+            return self._model_router.resolved_strategy or self._model_router.fallback_strategy
+        return requested
+
+    def _activate_route_brain(self, brain) -> None:
+        """One selected inference backend for both input paths, including rematches."""
+        self._active_brain = brain
+        bridge = self._packet_bridge
+        if bridge is not None:
+            bridge.set_match_brain(brain)
+        # A runner can own a persistent native process. Keep only the selected
+        # model after a successful switch, never leave both engines resident.
+        for key, old in list(self._brains.items()):
+            if old is brain or getattr(old, "is_alphaark", False) is not True:
+                continue
+            other = getattr(old, "runner", None)
+            if other is not getattr(brain, "runner", None) and callable(getattr(other, "close", None)):
+                other.close()
+            self._brains.pop(key, None)
+
+    def _handoff_allowed(self, cfg: dict[str, Any]) -> bool:
+        locked = self._locked_runtime_cfg or {}
+        return bool(locked.get("allow_model_handoff", True) and cfg.get("allow_model_handoff", True)
+                    and not locked.get("lock_strategy") and not cfg.get("lock_strategy"))
+
+    def _switch_opening_model(self, model: str, source: str, sid: str, reason: str) -> Any:
+        brain = self._get_brain("onnx", model)
+        brain.set_avoid_covenants(self.avoid_covenants)
+        brain.set_banned_covenants(self.match_banned_core, self.match_banned_add)
+        brain.set_strategy(sid)
+        self._activate_route_brain(brain)
+        self._opening_handoff_source = source
+        self._match_alphaark_handoff_model = model
+        self._match_alphaark_handoff_reason = reason
+        router = self._model_router
+        if router is not None:
+            router.resolved_model, router.resolved_strategy = model, sid
+            router.resolved_bond = ""
+            router.route_reason = reason
+            router.briefing_resolved = True
+        _safe_print(f"[偏好策略换模] {reason}")
+        return brain
 
     def detect_strategy_screen(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
         """检测是否正处于「2/3选择策略」开局页面（受 auto_pick_strategy 独立开关与暂停锁控制，命中后交由头像识图+AI/规则自动选策）。"""
@@ -10457,22 +10456,111 @@ class StrongholdAgentController:
         brain_mode = self._normalize_brain_mode(cfg.get("brain") or "onnx")
         model_path = str(cfg.get("model_path") or "models/best.onnx")
         focus_faction = str(cfg.get("focus_faction") or "").strip() or None
-        model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
-        cfg_strategy = str(cfg.get("strategy_id") or "").strip()
-        lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
         farm_badges = self.match_loop_settings().get("farm_badges", cfg.get("farm_badges")) is True
+        image = controller.post_screencap().wait().get()
+        if image is None or getattr(image, "size", 0) == 0:
+            return {"picked": None, "reason": "empty_frame"}
+        self._save_live_preview(image, min_interval=0.0)
+        h, w = image.shape[:2]
+        is_page, cands, confirm_pt = (
+            self.vision.read_strategy_pick_screen(context, image, coop_mode=True)
+            if is_coop
+            else self.vision.read_strategy_pick_screen(context, image)
+        )
+
+        fallback_pt: tuple[int, int] | None = None
+        if fallback_box is not None:
+            try:
+                bx = tuple(fallback_box)
+                if len(bx) >= 4 and int(bx[2]) > 0 and int(bx[3]) > 0:
+                    fallback_pt = (int(bx[0]) + int(bx[2]) // 2, int(bx[1]) + int(bx[3]) // 2)
+            except Exception:
+                fallback_pt = None
+
+        if (is_coop and not is_page) or (not is_page and fallback_pt is None):
+            return {"picked": None, "reason": "not_strategy_page"}
+        if is_coop and self._watching_teammate(image, is_coop=True):
+            return {"picked": None, "reason": "spectating"}
+        mc_strat = self.read_manual_control()
+        if mc_strat["paused"] or not mc_strat["auto_pick_strategy"]:
+            return {"picked": None, "reason": "paused"}
+        if farm_badges and (not is_page or not any(getattr(c, "source", "") == "portrait" for c in cands or ())):
+            # The generic confirm button and OCR text cannot prove the badge
+            # state of the selected card. Never confirm from these alone.
+            if is_page and not dry_run and time.monotonic() >= self._badge_retry_after:
+                self._badge_retry_after = time.monotonic() + 1.0
+                _safe_print("[自动刷角标] 还没看清策略头像和角标，等待画面稳定后再识别")
+            return {"picked": None, "confirmed": False, "reason": "badge_unverified"}
+        need_new_match_reset = bool(
+            is_page
+            and (
+                self._last_turn_round >= 1
+                or (self._match_alphaark_handoff_model is not None
+                    and not (self._model_router and self._model_router.briefing_resolved))
+                or self._match_strategy_committed
+                or (bool(self.match_strategy_id) and (is_coop or self._strategy_attempts == 0))
+            )
+        )
+        if need_new_match_reset:
+            saved_banned_core = set(self.match_banned_core)
+            saved_banned_add = set(self.match_banned_add)
+            saved_ban_hit = bool(self._ban_hit_once)
+            self.reset_match_state()
+            self.match_banned_core = saved_banned_core
+            self.match_banned_add = saved_banned_add
+            self._ban_hit_once = saved_ban_hit
+            _safe_print("[新局兜底重置] 检测到新一局选策页，已自动清空上局残留状态（保留本局 Ban）")
+
+        coop_route = None
+        router = self._model_router
+        if is_coop and brain_mode == "onnx" and model_path == AUTO_ROUTE_ID and router and router.is_auto_route:
+            packet = getattr(getattr(self._packet_bridge, "pf", None), "state", None)
+            confirmed = (getattr(packet, "banned_core_known", False) is True
+                         and getattr(packet, "is_coop_mode", False) is True
+                         and set(packet.banned_core) == self.match_banned_core)
+            coop_route = router.preview_coop_route(self.match_banned_core, confirmed=confirmed)
+            model_path = coop_route[0]
+        else:
+            model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
+        cfg_strategy = (coop_route[1] if coop_route and not cfg.get("lock_strategy")
+                        else self._opening_strategy(cfg))
+        lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
 
         def check_strategy_input():
             self._check_auto_input("auto_pick_strategy")
             if self.match_loop_settings().get("farm_badges", farm_badges) != farm_badges:
                 raise _AutoInputStopped("刷角标设置已变更，重新选策")
 
-        is_alphaark = model_path in NATIVE_IDS
+        is_alphaark = model_path in NATIVE_IDS or model_path == SOLO20_MODEL_ID
         is_alphaark_bw = model_path == ALPHAARK_BLOODWOLF_ID
         is_alphaark_dm = model_path == ALPHAARK_DAMAZTIC_ID
         is_alphaark_orig = is_alphaark and not (is_alphaark_bw or is_alphaark_dm)
         native_opening = COMMUNITY_NATIVE_PREFERRED.get(model_path) or CARRY_V4_PREFERRED.get(model_path, ("band_bonus",))
-        custom_fallbacks = parse_strategy_fallbacks(cfg.get("strategy_fallbacks")) if is_coop else ()
+        if model_path == SOLO20_MODEL_ID:
+            native_opening = (cfg_strategy,)
+            lock_strategy = True
+        from agent import opening_policy
+        from agent.model_registry import UNIVERSAL_ALPHAARK_IDS
+
+        custom_fallbacks = parse_strategy_fallbacks(cfg.get("strategy_fallbacks"))
+        use_priority = is_coop or bool(custom_fallbacks) or model_path in UNIVERSAL_ALPHAARK_IDS
+        if model_path in UNIVERSAL_ALPHAARK_IDS:
+            native_opening = opening_policy.preferred(model_path)
+        blocked = opening_policy.blocked_openings(self.match_banned_core, coop=is_coop)
+        avoid = (self.avoid_covenants if "avoid_covenants" in self._override_locked_fields
+                 else cfg.get("avoid_covenants") or ())
+        specialist_banned = opening_policy.SPECIALIZATION.get(model_path) in (self.match_banned_core | set(avoid))
+        configured_priority = opening_policy.parse_priority(cfg.get("model_priority"))
+        packet_state = getattr(getattr(self._packet_bridge, "pf", None), "state", None)
+        bans_known = (getattr(packet_state, "banned_core_known", False) is True
+                      and set(getattr(packet_state, "banned_core", ())) == self.match_banned_core)
+        can_switch = (brain_mode == "onnx" and self._handoff_allowed(cfg)
+                      and not (lock_strategy or farm_badges) and model_path in UNIVERSAL_ALPHAARK_IDS)
+        if can_switch and specialist_banned and not cfg.get("strategy_id"):
+            blocked.update(opening_policy.preferred(model_path))
+        if can_switch and cfg.get("model_path") == AUTO_ROUTE_ID and not cfg.get("strategy_id"):
+            if cfg_strategy in blocked:
+                cfg_strategy = ""
         coop_priority: tuple[str, ...] = (
             build_coop_strategy_priority(
                 model_path,
@@ -10480,12 +10568,13 @@ class StrongholdAgentController:
                 user_fallbacks=custom_fallbacks,
                 lock_strategy=lock_strategy,
             )
-            if is_coop
+            if use_priority
             else ()
         )
-        # 人工锁定策略或自定义备选列表属于硬限制，即使只剩未启用的候选也不能走模型兜底。
-        restrict_coop = is_coop and (lock_strategy or bool(custom_fallbacks))
-        if (farm_badges and is_coop and not lock_strategy
+        coop_priority = tuple(sid for sid in coop_priority if sid not in blocked)
+
+        restrict_coop = (is_coop and lock_strategy) or bool(custom_fallbacks)
+        if (farm_badges and not lock_strategy
                 and custom_fallbacks == default_coop_fallbacks_for_model(model_path)):
             # The UI also sends the default ranking. Once those are complete,
             # allow the remaining strategies. Explicit custom lists stay strict.
@@ -10518,13 +10607,31 @@ class StrongholdAgentController:
             if sid not in coop_priority or sid in self._unavailable_strategies:
                 self._pause_for_verification(f"联机详情「{sid}」未启用、不兼容或已被占用，未点击确认", require_takeover=True)
 
+        def _replacement(ids) -> tuple[str, str] | None:
+            # Merely scrolling past a portrait never makes it unavailable.
+            return opening_policy.replacement(
+                model_path, ids, blocked | self._taken_strategies | self._unavailable_strategies,
+                self.match_banned_core, allowed=can_switch, priority=configured_priority,
+                avoid=avoid, confirmed=bans_known,
+            )
+
         def _commit_selected_strategy(sid: str, cname: str, active_brain: Any) -> Any:
-            """确认实选后提交策略；原版与血狼各自直跑，不跨模型热切。"""
-            del cname
+            """Commit only the verified strategy. Cancellation and previews never change a live runner."""
             self.match_strategy_id = sid
             self._match_strategy_committed = True
+            new = _replacement((sid,))
+            if new and not dry_run:
+                reason = f"{model_path} 的偏好不可用，按实选「{cname}」切换到 {new[0]}"
+                try:
+                    return self._switch_opening_model(new[0], str(cfg.get("model_path")), sid, reason)
+                except Exception as exc:
+                    self._pause_for_verification(
+                        f"已选「{cname}」，但无法启动 {new[0]} ({type(exc).__name__})，请手动复核",
+                        require_takeover=True,
+                    )
             active_brain.set_strategy(sid)
             return active_brain
+
         if "avoid_covenants" in cfg and cfg.get("avoid_covenants") is not None:
             cfg_avoid = cfg.get("avoid_covenants")
         else:
@@ -10555,67 +10662,20 @@ class StrongholdAgentController:
         if self.match_banned_core and "banned_core" not in getattr(brain, "_override_locked_fields", ()):
             brain.set_banned_covenants(self.match_banned_core, self.match_banned_add)
 
-        image = controller.post_screencap().wait().get()
-        if image is None or getattr(image, "size", 0) == 0:
-            return {"picked": None, "reason": "empty_frame"}
-        self._save_live_preview(image, min_interval=0.0)
-        h, w = image.shape[:2]
-        is_page, cands, confirm_pt = (
-            self.vision.read_strategy_pick_screen(context, image, coop_mode=True)
-            if is_coop
-            else self.vision.read_strategy_pick_screen(context, image)
-        )
-
-        fallback_pt: tuple[int, int] | None = None
-        if fallback_box is not None:
-            try:
-                bx = tuple(fallback_box)
-                if len(bx) >= 4 and int(bx[2]) > 0 and int(bx[3]) > 0:
-                    fallback_pt = (int(bx[0]) + int(bx[2]) // 2, int(bx[1]) + int(bx[3]) // 2)
-            except Exception:
-                fallback_pt = None
-
-        if (is_coop and not is_page) or (not is_page and fallback_pt is None):
-            return {"picked": None, "reason": "not_strategy_page"}
-        mc_strat = self.read_manual_control()
-        if mc_strat["paused"] or not mc_strat["auto_pick_strategy"]:
-            return {"picked": None, "reason": "paused"}
-        if farm_badges and (not is_page or not any(getattr(c, "source", "") == "portrait" for c in cands or ())):
-            # The generic confirm button and OCR text cannot prove the badge
-            # state of the selected card. Never confirm from these alone.
-            if is_page and not dry_run and time.monotonic() >= self._badge_retry_after:
-                self._badge_retry_after = time.monotonic() + 1.0
-                _safe_print("[自动刷角标] 还没看清策略头像和角标，等待画面稳定后再识别")
-            return {"picked": None, "confirmed": False, "reason": "badge_unverified"}
+        if lock_strategy and cfg_strategy in blocked:
+            missing_alphaark_strategy("已锁定的开局策略在本局不可选，请手动复核")
         if restrict_coop and not coop_priority:
-            missing_alphaark_strategy("联机备选中没有当前模型支持的策略，请调整备选或手动选择")
+            missing_alphaark_strategy("备选中没有本局可用的策略，请调整备选或手动选择")
 
-        need_new_match_reset = bool(
-            is_page
-            and (
-                self._last_turn_round >= 1
-                or self._match_alphaark_handoff_model is not None
-                or self._match_strategy_committed
-                or (bool(self.match_strategy_id) and (is_coop or self._strategy_attempts == 0))
-            )
-        )
-        if need_new_match_reset:
-            saved_banned_core = set(self.match_banned_core)
-            saved_banned_add = set(self.match_banned_add)
-            saved_ban_hit = bool(self._ban_hit_once)
-            self.reset_match_state()
-            self.match_banned_core = saved_banned_core
-            self.match_banned_add = saved_banned_add
-            self._ban_hit_once = saved_ban_hit
-            if "avoid_covenants" not in getattr(brain, "_override_locked_fields", ()):
-                brain.set_avoid_covenants(cfg_avoid)
-                self.avoid_covenants = set(brain.avoid_covenants)
-            if self.match_banned_core or self.match_banned_add:
-                for br in self._brains.values():
-                    br.set_banned_covenants(self.match_banned_core, self.match_banned_add)
-                brain.set_banned_covenants(self.match_banned_core, self.match_banned_add)
-            _safe_print("[新局兜底重置] 检测到新一局选策页，已自动清空上局残留状态（保留本局 Ban）")
-
+        if is_coop and router and not router.briefing_resolved:
+            if coop_route and not dry_run:
+                router.commit_coop_route(coop_route)
+                self._match_alphaark_handoff_model = coop_route[0]
+                self._match_alphaark_handoff_reason = coop_route[2]
+                self._activate_route_brain(brain)
+                _safe_print(f"[联机自动路由] {router.route_reason}")
+            elif model_path == SOLO20_MODEL_ID and CORE_BOND_ID_TO_NAME.get(router.target_bond) in self.match_banned_core:
+                missing_alphaark_strategy("本局禁用了 Solo20 所选主盟约，请手动复核")
         if farm_badges and not dry_run and time.monotonic() < self._badge_retry_after:
             return {"picked": None, "confirmed": False, "reason": "badge_wait"}
         self._strategy_attempts += 1
@@ -10643,7 +10703,7 @@ class StrongholdAgentController:
         repeat_sid = ""
         previous = self._next_opening_strategy
         if previous and previous[0] == play_mode and is_auto_strategy:
-            if is_coop:
+            if use_priority:
                 # 桌面端即使没有自定义顺位，也会传递完整默认列表。手排顺位和停用项优先。
                 use_defaults = not custom_fallbacks or custom_fallbacks == default_coop_fallbacks_for_model(model_path)
                 if use_defaults and previous[1] in coop_priority:
@@ -10688,6 +10748,9 @@ class StrongholdAgentController:
             """在当前可用候选池内按「人工锁定 -> 联机顺位 -> 人工显式指定 -> 专精T0 -> 规则/ONNX大脑评分」挑出最优策略。"""
             picked = None
             score_v = 0.0
+            pool = [c for c in pool if c.strategy_id not in blocked and not getattr(c, "taken", False)]
+            if not pool and (is_alphaark or restrict_coop):
+                missing_alphaark_strategy("没有确认可用的开局策略，请手动复核")
             if badges:
                 for sid in badges.preferred:
                     match = next((c for c in pool if c.strategy_id == sid), None)
@@ -10702,13 +10765,18 @@ class StrongholdAgentController:
                         f"已锁定开局策略「{explicit_strategy}」，当前页面未扫描到，等待重新识别"
                     )
                 return picked, 0.0
-            if is_coop and not is_alphaark_dm:
+            if use_priority and not is_alphaark_dm:
+                visible = {c.strategy_id: c for c in pool}
+                if can_switch and not cfg.get("strategy_id"):
+                    new = _replacement(sid for sid in coop_priority if sid in visible)
+                    if new:
+                        return visible[new[1]], 0.0
                 for sid in coop_priority:
                     hit = next((c for c in pool if c.strategy_id == sid), None)
                     if hit is not None:
                         return hit, 0.0
                 if restrict_coop:
-                    missing_alphaark_strategy("联机已启用且兼容当前模型的策略均不可选，请手动选择")
+                    missing_alphaark_strategy("已启用且兼容当前模型的策略均不可选，请手动选择")
             if explicit_strategy and not badges:
                 picked = next((c for c in pool if c.strategy_id == explicit_strategy), None)
                 if picked is not None:
@@ -10816,7 +10884,7 @@ class StrongholdAgentController:
                 return (explicit_strategy,)
             if is_alphaark_dm:
                 return ("band_damaztic",)
-            if is_coop and coop_priority:
+            if use_priority and coop_priority:
                 rem = [s for s in coop_priority if s not in self._unavailable_strategies]
                 return (rem[0],) if rem else ()
             return ()
@@ -10964,7 +11032,7 @@ class StrongholdAgentController:
             if lock_strategy and explicit_strategy:
                 fast_targets = {explicit_strategy}
                 min_fast_hits = 1
-            elif is_coop and coop_priority:
+            elif use_priority and coop_priority:
                 rem_prio = [sid for sid in coop_priority if sid not in self._unavailable_strategies]
                 prefer_first = (is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == native_opening[0]
                 fast_targets = set(rem_prio[:1] if prefer_first else rem_prio[:3])
@@ -11220,7 +11288,7 @@ class StrongholdAgentController:
                 if badges:
                     need_more_scan = not dry_run and not avail_pool
                 elif not dry_run:
-                    if is_coop and coop_priority:
+                    if use_priority and coop_priority:
                         rem_prio_now = [
                             sid for sid in coop_priority
                             if sid not in self._unavailable_strategies and sid not in tried_in_call
@@ -11507,7 +11575,8 @@ class StrongholdAgentController:
                 if is_alphaark_dm and ((detail_sid and detail_sid != "band_damaztic")
                                        or (detail_confirm_pt is not None and not confirm_lit)):
                     missing_alphaark_strategy()
-                if not badges and not is_coop and explicit_strategy and detail_sid and detail_sid != explicit_strategy:
+                if (not badges and not is_coop and explicit_strategy and detail_sid
+                        and detail_sid != (chosen_cand.strategy_id if use_priority else explicit_strategy)):
                     self._unavailable_strategies.add(chosen_cand.strategy_id)
                     if not self._is_force_continue():
                         missing_alphaark_strategy(
@@ -11710,8 +11779,6 @@ class StrongholdAgentController:
                         f"[StrongholdMAA 自动选策] 候选=[{cand_summary}] -> AI({brain.active_engine_name}) 选择「{chosen_cand.name}」"
                         f"({chosen_cand.strategy_id}, V={val:.2f})"
                     )
-                    self.match_strategy_id = chosen_cand.strategy_id
-                    brain.set_strategy(chosen_cand.strategy_id)
                     if chosen_cand.strategy_id == "band_closeout":
                         self._closeout_cost = 9
                         self._closeout_used_round = 0
@@ -11777,7 +11844,7 @@ class StrongholdAgentController:
                             missing_alphaark_strategy()
                         elif (not is_alphaark_dm) and point and not lit:
                             missing_alphaark_strategy()
-                        elif explicit_strategy and detail_sid and detail_sid != explicit_strategy:
+                        elif explicit_strategy and detail_sid and detail_sid != (eff_sid_ocr if use_priority else explicit_strategy):
                             missing_alphaark_strategy(
                                 f"已人工指定开局策略「{explicit_strategy}」，但实机详情为「{detail_sid}」，未点击确认，请手动选择"
                             )
@@ -11795,9 +11862,8 @@ class StrongholdAgentController:
                     chosen_cand = picked_detail
                     eff_sid_ocr = chosen_cand.strategy_id
                     eff_name_ocr = chosen_cand.name
-                    if not is_coop:
-                        self.match_strategy_id = chosen_cand.strategy_id
-                        brain.set_strategy(chosen_cand.strategy_id)
+                    if not is_coop and chosen_cand.strategy_id in blocked:
+                        missing_alphaark_strategy("实选策略在本局不可用，已停止确认")
                     _safe_print(f"[StrongholdMAA 自动选策] 详情面板识别为「{chosen_cand.name}」({chosen_cand.strategy_id})")
             else:
                 still_page = is_page
@@ -11831,7 +11897,9 @@ class StrongholdAgentController:
                     _safe_print(f"[联机选策复核] 「{eff_name_ocr or eff_sid_ocr}」确认后仍停留在选策页，未绑定该策略")
                 elif eff_sid_ocr:
                     brain = _commit_selected_strategy(eff_sid_ocr, eff_name_ocr or eff_sid_ocr, brain)
-        elif is_coop and chosen_cand is not None:
+            if not is_coop and chosen_cand is not None:
+                brain = _commit_selected_strategy(chosen_cand.strategy_id, chosen_cand.name, brain)
+        elif chosen_cand is not None:
             brain = _commit_selected_strategy(chosen_cand.strategy_id, chosen_cand.name, brain)
 
         self._save_ai_memory_snapshot(phase="开局选策", min_interval=0.0)
@@ -11851,6 +11919,8 @@ class StrongholdAgentController:
         self.match_strategy_id = None
         self._next_opening_strategy = None
         self._match_strategy_committed = False
+        restore = self._opening_handoff_source
+        self._opening_handoff_source = None
         self._match_alphaark_handoff_model = None
         self._match_alphaark_handoff_reason = ""
         self._unavailable_strategies.clear()
@@ -11881,6 +11951,9 @@ class StrongholdAgentController:
         self._alpha_same_exc_heals = 0
         if getattr(self, "_no_target_skill_tracker", None) is not None:
             self._no_target_skill_tracker.reset()
+        reset_vision = getattr(getattr(self.vision, "_vision_ai", None), "reset_match", None)
+        if callable(reset_vision):
+            reset_vision()
         if getattr(self, "_model_router", None) is not None:
             self._model_router.reset_for_next_match()
         self._board_empty_fail_rounds.clear()
@@ -11950,6 +12023,11 @@ class StrongholdAgentController:
         self._advisor_advice_cache = None
         for br in self._brains.values():
             br.reset_for_new_match()
+        if self._model_router and self._model_router.is_auto_route:
+            restore = self._model_router.fallback_model
+        if restore and self._packet_bridge is not None:
+            # A new match might start directly on the rest screen.
+            self._activate_route_brain(self._get_brain("onnx", restore))
 
     def _dump_debug_image(self, image: Any, prefix: str) -> Path | None:
         """将开局/结算关键界面截屏保存到 debug 目录，异常吞掉避免影响主循环。"""
@@ -12012,7 +12090,7 @@ class StrongholdAgentController:
         # 允许从开局页启动的单局完成本次开局，不能在跳过战报后再次匹配。
         single_start = self.single_opening and not self._matches_finished and not self._last_turn_round
         if (loop and not auto_next and not self._match_settled and not self._last_turn_round
-                and (step == "search_coop" or (opening and not single_start))):
+                and opening and not single_start):
             return {"step": step, "clicked": False, "reason": "opening_disabled"}
         if loop and not auto_next and step == "confirm_info" and not single_start and self._last_turn_round:
             return {"step": step, "clicked": False, "reason": "opening_disabled"}
@@ -12020,10 +12098,15 @@ class StrongholdAgentController:
             return {"step": step, "clicked": False, "reason": "wait_for_return"}
 
         if step == "search_coop":
-            if (cfg.get("auto_next") is not True or cfg.get("play_mode") != PLAY_MODE_COOP
+            if ((cfg.get("auto_next") is not True and not single_start) or cfg.get("play_mode") != PLAY_MODE_COOP
                     or self._play_mode != PLAY_MODE_COOP
                     or (self._locked_runtime_cfg or {}).get("play_mode", PLAY_MODE_COOP) != PLAY_MODE_COOP):
                 return {"step": step, "clicked": False, "reason": "coop_search_disabled"}
+
+        if not dry_run and step in ("start_sim", "search_coop", "confirm_info"):
+            defer = getattr(self._packet_bridge, "defer_opening", None)
+            if callable(defer) and defer() is True:
+                return {"step": step, "clicked": False, "reason": "capturer_starting"}
 
         image = controller.post_screencap().wait().get()
         if image is None or getattr(image, "size", 0) == 0:
@@ -12043,6 +12126,11 @@ class StrongholdAgentController:
         hold_report = step == "settlement" and not auto_next
         if step == "search_coop":
             # 大厅和难度页共用右下角，不能复用上一次的按钮名或点击框。
+            # The relay may keep the previous team's spectator flag until
+            # the next room. Only a confirmed settlement + fresh lobby OCR
+            # may supersede that stale flag. An on-screen spectator never acts.
+            if is_coop_spectator_view(image) or (not self._match_settled and self._watching_teammate()):
+                return {"step": step, "clicked": False, "reason": "spectating"}
             target = self.vision.coop_search_target(context, image)
             if target is None:
                 _safe_print("[联机连打] 未确认大厅、难度页或可用的搜寻按钮，等待下一帧复核")
@@ -12132,6 +12220,10 @@ class StrongholdAgentController:
             return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
         if step == "confirm_info":
+            if (self._model_router and (self._model_router.target_bond or self._model_router.is_auto_route)
+                    and (self._resolve_play_mode(cfg) != PLAY_MODE_COOP or self.detect_briefing_screen(context, image)[0])):
+                # A generic ready-template hit must never bypass an outstanding target selection.
+                return {"step": step, "clicked": False, "reason": "await_briefing"}
             hit, _, _ = self.detect_and_store_bans(context, image, force=True)
             if not hit:
                 actor._sleep(1000)
@@ -12300,33 +12392,23 @@ class StrongholdAgentController:
                         return str(cand), faction
         return default_model_path, None
 
-    @staticmethod
-    def _effective_model_path(mode: str, path: str, focus: str | None) -> str:
-        """Astra、奈奈切换后丢弃下拉框残留的权重路径，避免影响选策与整备区排序。"""
+    def _effective_model_path(self, mode: str, path: str, focus: str | None) -> str:
+        """Resolve per-match routes only after validating the original launcher parameters."""
+        if (mode == "onnx" and path and path == self._opening_handoff_source
+                and self._match_alphaark_handoff_model):
+            return self._match_alphaark_handoff_model
+        if mode == "onnx" and path == AUTO_ROUTE_ID:
+            router = self._model_router
+            if router is None or not router.is_auto_route:
+                raise ValueError("智能自动路由尚未配置备选模型")
+            return router.effective_model()
+        if mode == "mcp":
+            return "mcp:agent"
         if mode in ("astra", "nana") and not str(path or "").lower().startswith(RULE_MODEL_PREFIXES):
             return f"{mode}:{focus or 'auto'}"
         return path
 
-    @staticmethod
-    def _infer_model_focus_faction(model_path: str, focus_faction: str | None = None) -> str | None:
-        if focus_faction:
-            txt = str(focus_faction).strip()
-            if txt and txt.lower() not in ("auto", "general", "none"):
-                return txt
-        raw_mp = str(model_path or "").strip()
-        if raw_mp.lower().startswith(RULE_MODEL_PREFIXES):
-            sub = raw_mp.split(":", 1)[1].strip()
-            if sub and sub.lower() not in ("auto", "general", "none"):
-                return sub
-            return None
-        m_name = Path(raw_mp).name.lower()
-        for faction, aliases in _MODEL_FACTION_ALIASES:
-            if any(tok in m_name for tok in aliases):
-                return faction
-        for faction, filenames in EXTENDED_SPECIALIST_MODEL_CANDIDATES:
-            if faction in m_name or any(Path(fn).stem.lower() in m_name for fn in filenames):
-                return faction
-        return None
+    _infer_model_focus_faction = staticmethod(infer_model_focus_faction)
 
     @staticmethod
     def _unit_deploy_priority(
@@ -13184,9 +13266,21 @@ class StrongholdAgentController:
         eff_focus = self._infer_model_focus_faction(model_path, focus_faction) if is_rule else None
         selected_mode = route_decision_mode(norm_mode, model_path, decision_mode)
         eff_diff = str(difficulty_mode or "").strip() if not is_rule else ""
-        key = (norm_mode, "" if is_rule else model_path, eff_focus or "", selected_mode, eff_diff)
+        solo_bond = ""
+        if model_path == SOLO20_MODEL_ID:
+            if norm_mode != "onnx" or focus_faction:
+                raise ValueError("Solo20 需要通用 AI 引擎且不能搭配阵营脚本")
+            solo_bond = self._model_router.target_bond if self._model_router else ""
+            eff_diff = eff_diff or ("mode_multi_abyss" if self._play_mode == PLAY_MODE_COOP else "mode_single_20")
+        elif not is_rule and not eff_diff and self._play_mode == PLAY_MODE_COOP:
+            eff_diff = "mode_multi_abyss"
+        key = (norm_mode, "" if is_rule else model_path, solo_bond or eff_focus or "", selected_mode, eff_diff)
         if key not in self._brains:
-            if model_path in NATIVE_IDS:
+            if model_path == SOLO20_MODEL_ID:
+                from agent.solo20_live import Solo20Brain
+
+                br = Solo20Brain(root=_PROJECT_DIR, bond=solo_bond, data_dir=self.data_dir, difficulty_mode=eff_diff)
+            elif model_path in NATIVE_IDS:
                 from agent.alphaark_policy import AlphaArkBrain
                 br = AlphaArkBrain(
                     data_dir=self.data_dir,
@@ -13681,10 +13775,6 @@ class StrongholdAgentController:
     def _clear_same_exc_reconcile(self) -> None:
         self._alpha_same_exc_msg = ""
         self._alpha_same_exc_heals = 0
-        if getattr(self, "_no_target_skill_tracker", None) is not None:
-            self._no_target_skill_tracker.reset()
-        if getattr(self, "_model_router", None) is not None:
-            self._model_router.reset_for_next_match()
 
     def _coop_prep_for_ocr(self, cfg, round_num, entered_mono):
         """优先使用本人休整帧。纯 OCR 在同一局的首次有效休整画面上固定起点。"""
@@ -13751,6 +13841,7 @@ class StrongholdAgentController:
             return False
         if getattr(exc, "reason_code", None) in {
             "unsupported_version_entry", "unconfirmed_shop_action", "shop_price_conflict",
+            "rest_phase_ended", "coop_reconcile_timeout",
         }:
             return False
         msg = str(exc)
@@ -13772,10 +13863,11 @@ class StrongholdAgentController:
         heal_idx: int,
         review=None,
         recovery: Any = None,
+        deadline_mono: float | None = None,
     ) -> bool:
         """
         自动全盘对账自愈：清理残留遮罩后，通过实机详情栏重新核验场上干员/精锐/装备、整备区与装备栏，
-        原子刷新控制器与影子大脑账本后交还 AlphaArk 继续决策；任何阶段无法核实均返回 False 转人工安全暂停。
+        核实完成后一次性更新账本。联机截止时不提交局部读数，不触发提前准备。
         """
         if self._packet_in_rest_fresh():
             try:
@@ -13797,13 +13889,18 @@ class StrongholdAgentController:
                     return True
             except Exception as _pk_heal_exc:
                 _safe_print(f"  [抓包自愈异常] 同步协议账本失败，回退常规核对：{_pk_heal_exc}")
-        try:
+        def check_scan():
             self._check_auto_input("click_inspect_uncertain")
+            _check_reconcile_time(deadline_mono)
+
+        try:
+            check_scan()
             actor._sleep(450)
 
             def _capture():
-                self._check_auto_input("click_inspect_uncertain")
+                check_scan()
                 img = controller.post_screencap().wait().get()
+                _check_reconcile_time(deadline_mono)
                 if img is None or not getattr(img, "size", 0) or img.shape[:2] != (actor.h, actor.w):
                     return None
                 return img
@@ -13816,6 +13913,7 @@ class StrongholdAgentController:
             for _ in range(2):
                 eq_cancel = self.vision.read_equip_replace_cancel(context, frame)
                 if eq_cancel is not None:
+                    check_scan()
                     actor.click(eq_cancel, "自动对账：关闭装备已满替换弹窗")
                     actor._sleep(260)
                     frame = _capture()
@@ -13832,6 +13930,7 @@ class StrongholdAgentController:
                     cancel = self.vision.read_facing_cancel(context, frame)
                     if cancel is None:
                         return False
+                    check_scan()
                     actor.click(cancel, "自动对账：取消残留遮罩")
                     actor._sleep(260)
                     frame = _capture()
@@ -13839,6 +13938,7 @@ class StrongholdAgentController:
                         return False
                     continue
                 if detail:
+                    check_scan()
                     actor.dismiss_detail_safe(
                         self.occupied_board_cells | set(self.summon_board_cells),
                         shop_expanded=True,
@@ -13858,6 +13958,7 @@ class StrongholdAgentController:
                 and not now.is_ready
                 and self.vision.is_shop_collapsed(context, frame)
             ):
+                check_scan()
                 actor.ensure_shop_open(False)
                 actor._sleep(350)
                 frame = _capture()
@@ -13918,7 +14019,7 @@ class StrongholdAgentController:
 
             def _inspect_slot(pt: Any, label: str, kind: str = "operator", *, key=None):
                 nonlocal frame
-                self._check_auto_input("click_inspect_uncertain")
+                check_scan()
                 sample = review.snapshot(key, frame) if review is not None and key is not None else None
                 rd = self.inspect_point_via_detail(
                     context,
@@ -13932,7 +14033,9 @@ class StrongholdAgentController:
                     avoid_cells=avoid,
                     retry_blank_operator=kind == "operator",
                     retry_operator_level=kind == "operator",
+                    deadline_mono=deadline_mono,
                 )
+                _check_reconcile_time(deadline_mono)
                 if sample is not None:
                     review.capture(key, sample, rd)
                 frame = _capture()
@@ -13945,6 +14048,7 @@ class StrongholdAgentController:
                     if frame is None:
                         return None
                     if self.vision.has_detail_panel(frame):
+                        check_scan()
                         actor.dismiss_detail_safe(avoid, self.geo, shop_expanded=True)
                         actor._sleep(180)
                         frame = _capture()
@@ -14189,7 +14293,7 @@ class StrongholdAgentController:
                         return False
                     equipment[slot] = rd
                 for slot in occluded_eq:
-                    self._check_auto_input("click_inspect_uncertain")
+                    check_scan()
                     rd = self._inspect_equip_slot_via_detail(
                         context,
                         controller,
@@ -14200,6 +14304,7 @@ class StrongholdAgentController:
                         label=f"自动对账遮挡装备#{slot}",
                         avoid_cells=avoid,
                         occluded=True,
+                        deadline_mono=deadline_mono,
                     )
                     frame = _capture()
                     if frame is None:
@@ -14222,6 +14327,7 @@ class StrongholdAgentController:
             if frame is None:
                 return False
             final = self.read_live_state(context, frame, read_shop=True, controls_only=False, k=ui_scale)
+            check_scan()
             if not _still_same_rest(final, frame):
                 return False
             if remaining is not None and final.remaining_deploy is not None and final.remaining_deploy != remaining:
@@ -14245,6 +14351,7 @@ class StrongholdAgentController:
             if "equip_bag" not in locked:
                 roster["equip_bag"] = [dict(slot=s, name=rd.name, elite=rd.elite == 1) for s, rd in equipment.items()]
 
+            check_scan()
             brain.sync_live_state(final, map_id=mid)
             if roster:
                 brain.apply_memory_override(roster)
@@ -14646,6 +14753,22 @@ class StrongholdAgentController:
         if self._skip_shop_requested or not (st.shop_expanded or st.in_promo_pick) or st.money is None:
             max_steps = 0
             reason = "本回合停买或商店、资金不可见"
+        if getattr(sim, "brain_mode", "") == "mcp":
+            # Only this frame is real. Never offer a second turn on a simulated shop.
+            if max_steps > 0:
+                blocked.update(self._unavailable_buys(sim, st))
+                act, _ = self._choose_action_via_mcp(sim, st, blocked)
+                actions.append(sim.action_name(act))
+                reason = "仅预览当前画面的外部决策"
+            preview = {
+                "actions": actions, "money": int(env.money), "purchased_slots": [],
+                "planned": [], "reason": reason, "input_count": 0, "decision": sim.last_decision,
+            }
+            self._save_ai_memory_snapshot(phase="演练预览", ui_scale=ui_scale, preview=preview)
+            return {
+                "engine": brain.active_engine_name, "posture": posture,
+                "actions": actions, "gestures": 0, "preview": preview,
+            }
         for step in range(min(6, max_steps)):
             if getattr(sim, "uses_model_items", lambda: False)() is True:
                 item_enabled, item_units, item_blocked_slots = self._prepare_live_item_head_context(
@@ -15048,7 +15171,8 @@ class StrongholdAgentController:
                     return self._execute_rest_turn_ocr_body(context, controller, ocr_cfg)
 
                 if res.get("ocr_turn"):
-                    if res["degraded_reason"] != "ocr_confirmed_waiting_sync" and not control["force_continue"]:
+                    if (res["degraded_reason"] not in ("ocr_confirmed_waiting_sync", "commander_review")
+                            and not control["force_continue"]):
                         return res
                     result = run_ocr()
                 else:
@@ -15091,13 +15215,16 @@ class StrongholdAgentController:
             geo.ocr_boss_rest = previous
 
     def _ocr_rest_actions(self, context: Any, controller: Any, cfg: dict[str, Any]) -> dict[str, Any]:
-        alphaark = cfg.get("model_path") in NATIVE_IDS
+        alphaark = cfg.get("model_path") in NATIVE_IDS or cfg.get("model_path") in VIRTUAL_ROUTE_IDS
         model_only = route_decision_mode(
             self._normalize_brain_mode(cfg.get("brain")), str(cfg.get("model_path") or ""), cfg.get("decision_mode"),
         ) == MODEL
-        if alphaark or model_only:
+        mcp = cfg.get("brain") == "mcp"
+        if alphaark or model_only or mcp:
             # An interrupted model decision is never an implicit end-turn.
-            engine = "AlphaArk" if alphaark else "AI 原始决策"
+            engine = "MCP" if mcp else ("AlphaArk" if alphaark else "AI 原始决策")
+            if cfg.get("model_path") == SOLO20_MODEL_ID:
+                engine = "Solo20"
             if cfg.get("dry_run"):
                 return self._run_rest_turn(context, controller, cfg)
             self._unattended = True
@@ -15110,7 +15237,11 @@ class StrongholdAgentController:
                     return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": "spectator"}
                 if self.read_manual_control()["paused"]:
                     raise
-                is_unsupported_entry = getattr(exc, "reason_code", None) == "unsupported_version_entry"
+                code = getattr(exc, "reason_code", None)
+                if code in ("coop_reconcile_timeout", "rest_phase_ended"):
+                    _safe_print(f"[{engine} · 结束复核] {exc}")
+                    return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": code}
+                is_unsupported_entry = code == "unsupported_version_entry"
                 if not isinstance(exc, _AutoInputStopped):
                     if is_unsupported_entry:
                         _safe_print(f"[{engine} · 版本未收录条目停手] {exc}")
@@ -15123,6 +15254,10 @@ class StrongholdAgentController:
                         self._save_ai_memory_snapshot(phase=f"{engine} · 版本未收录条目停手", min_interval=0.0)
                     except Exception:
                         pass
+                if mcp or cfg.get("model_path") == SOLO20_MODEL_ID:
+                    if not isinstance(exc, _AutoInputStopped):
+                        self._pause_control(manual=True)
+                    raise _AutoInputStopped(f"{engine} 已停止操作。{exc}") from exc
                 if self._is_force_continue():
                     return self._handle_force_continue_turn_error(
                         context, controller, cfg, engine=engine, reason=str(exc)
@@ -15626,7 +15761,7 @@ class StrongholdAgentController:
         ui_scale = float(cfg.get("ui_scale", 1.0))
         max_steps = int(cfg.get("max_actions_per_round", 28))
         # 本局实机已确认选中的策略永远优先于启动配置（避免联机复奏热切血狼+阿米娅后被 cfg["strategy_id"]="band_bonus" 覆盖）
-        cfg_strategy = self.match_strategy_id or cfg.get("strategy_id")
+        cfg_strategy = self.match_strategy_id or self._opening_strategy(cfg)
         self.configure_info_source(cfg)
         turn_started_mono = time.monotonic()
         if model_path == "alphaark":
@@ -15905,7 +16040,6 @@ class StrongholdAgentController:
             # 每步决策前实时响应控制台「人工暂停接管 / 手动纠正热指令 / 预设阵容热切换」
             brain.set_custom_preset(self.read_active_preset())
             mc_step = self.read_manual_control()
-            self.vision.vision_ai_enabled = bool(mc_step.get("vision_ai_enabled", True))
             if mc_step["pending_commands"] and not dry_run:
                 if alpha is not None:
                     alpha.clear_review_memory()
@@ -16826,6 +16960,7 @@ class StrongholdAgentController:
                                 reason=str(conflict_exc),
                                 heal_idx=alpha_heal_count,
                                 review=review,
+                                deadline_mono=prep_budget.heal_deadline if prep_budget is not None else None,
                             )
                             if healed:
                                 alpha.reset_after_reconcile()
@@ -17010,6 +17145,7 @@ class StrongholdAgentController:
                             reason=str(exc),
                             heal_idx=alpha_heal_count,
                             review=review,
+                            deadline_mono=prep_budget.heal_deadline if prep_budget is not None else None,
                             recovery=cfg.get("_packet_recovery_turn"),
                         )
                         if healed:
@@ -17110,7 +17246,11 @@ class StrongholdAgentController:
                     step_mask.update(equip_actions)
             predict_at = time.perf_counter()
             if brain_mode == "mcp":
+                step_mask.update(self._unavailable_buys(brain, st))
                 act, val = self._choose_action_via_mcp(brain, st, step_mask)
+                if not dry_run:
+                    image = _capture_frame()
+                    self._recheck_mcp_screen(context, image, st, ui_scale, act)
             elif getattr(brain, "uses_model_items", lambda: False)() is True:
                 item_enabled, item_units, item_blocked_slots = self._prepare_live_item_head_context(
                     brain,
@@ -17973,7 +18113,7 @@ class StrongholdAgentController:
                 self._pause_for_verification("AlphaArk 尚未给出结束指令，已停止本回合操作")
             return alpha.result()
 
-        if model_only and not dry_run and entered_valid_rest and last_state is not None and not paused_mid_turn:
+        if (model_only or brain_mode == "mcp") and not dry_run and entered_valid_rest and last_state is not None and not paused_mid_turn:
             if pending_purchase or upgrade_check or not end_requested:
                 self._pause_for_verification("交易待核实或模型尚未结束采购，未替模型部署或就绪")
 
@@ -18832,6 +18972,29 @@ class StrongholdAgentController:
         }
 
 
+def register_briefing(registry: Any, core: StrongholdAgentController) -> None:
+    from maa.custom_action import CustomAction
+    from maa.custom_recognition import CustomRecognition
+
+    @registry.custom_recognition("Stronghold_DetectBriefingScreen")
+    class DetectBriefingScreenReco(CustomRecognition):
+        def analyze(self, context, argv):
+            hit, detail = core.detect_briefing_screen(context, argv.image)
+            if not hit:
+                return None
+            return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
+
+    @registry.custom_action("Stronghold_PickBriefing")
+    class PickBriefingAction(CustomAction):
+        def run(self, context, argv):
+            ctrl = context.tasker.controller
+            ok = run_custom_action_safely(
+                "Stronghold_PickBriefing",
+                lambda: core.execute_pick_briefing(context, ctrl, argv.custom_action_param),
+            )
+            return CustomAction.RunResult(success=ok)
+
+
 def register_guarded_click(registry: Any, core: StrongholdAgentController) -> None:
     from maa.custom_action import CustomAction
 
@@ -18976,6 +19139,7 @@ def _register_maa_agent() -> None:
             )
             return CustomAction.RunResult(success=ok)
 
+    register_briefing(AgentServer, core)
     register_screen_self_check(AgentServer, core)
 
 

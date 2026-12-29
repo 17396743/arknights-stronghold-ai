@@ -1,0 +1,234 @@
+/* Task controls stay visible while settings and the log share the right pane. */
+#decisionSettings[hidden], #consoleApp[hidden], #mcpInlineCard[hidden],
+#decisionSettings [hidden], .config-modal [hidden], .monitor-tools [hidden] { display: none !important; }
+#decisionSettings {
+  flex: 1 1 0; min-height: 132px; display: flex; flex-direction: column;
+  overflow: hidden; padding: 0; background: var(--surface);
+}
+#decisionSettings .decision-header, .decision-actions, .setting-line, .config-heading {
+  display: flex; align-items: center; gap: 10px;
+}
+#decisionSettings .decision-header {
+  flex: none; padding: 16px 22px; justify-content: space-between; flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+#decisionSettings h2, .config-heading h2 {
+  color: var(--ink); font-size: 18px; font-weight: 700; margin: 0; line-height: 1.25;
+}
+#decisionSettings h2::before {
+  content:""; display:inline-block; width:3px; height:16px; vertical-align:-2px;
+  margin-right:10px; border-radius:2px; background:var(--accent);
+}
+.decision-actions .btn, .config-heading .btn, .monitor-tools .log-switch {
+  position:static; border-radius:var(--radius-sm); font-size:13px; font-weight:600;
+  padding:7px 12px; background:var(--surface-2); color:var(--ink-sub); border:1px solid var(--line-hi);
+  gap:7px; display:inline-flex; align-items:center; white-space:nowrap; min-height:32px;
+}
+.decision-actions .external-entry {
+  color:var(--accent-hi); border-color:var(--accent-line); background:var(--accent-soft);
+}
+.decision-actions .btn:hover, .config-heading .btn:hover, .monitor-tools .log-switch:hover {
+  text-decoration:none; border-color:var(--accent); color:var(--ink); background:var(--surface-3);
+}
+.decision-body {
+  flex:1 1 auto; min-height:0; overflow:auto; padding:20px 22px 24px;
+  scrollbar-width:thin; scrollbar-color:var(--line-hi) transparent; overscroll-behavior:contain;
+}
+.setting-line { justify-content:space-between; margin:0 0 14px; min-height:24px; flex-wrap:wrap; }
+.setting-line h3, .config-content h3 { color:var(--ink); font-size:15px; margin:0; font-weight:650; }
+.setting-line .link { color:var(--ink-sub); font-weight:500; font-size:13px; }
+.setting-line .link:hover { color:var(--accent-hi); }
+.strategy-title { border-top:1px solid var(--line); margin-top:20px; padding-top:20px; }
+.decision-grid, .opening-grid, .config-modal .settings-pair {
+  display:grid; gap:16px 22px; grid-template-columns:repeat(2, minmax(0, 1fr)); align-items:start;
+}
+.opening-grid .rail-row-2 { display:contents; }
+#decisionSettings .field { min-width:0; margin:0; }
+#decisionSettings .field > label, .config-content label {
+  color:var(--ink-sub); font-size:13px; margin-bottom:7px; font-weight:500;
+}
+#decisionSettings .cselect-trigger, .config-content .cselect-trigger {
+  min-height:40px; height:auto; padding:8px 12px; background:var(--surface-2); border-color:var(--line-hi);
+}
+#decisionSettings .cselect-trigger:hover { border-color:var(--accent); }
+#decisionSettings .cselect-trigger, #decisionSettings .cselect-item { font-size:13px; }
+#decisionSettings .cselect-item { white-space:normal; overflow-wrap:anywhere; }
+#decisionSettings .cselect-menu { scrollbar-gutter:stable; }
+#decisionSettings .field-hint, .config-content .field-hint, .launch-options .field-hint {
+  margin:7px 0 0; line-height:1.6; font-size:12px; color:var(--ink-dim);
+}
+#decisionSettings .alphaark-inline-card, #routeHintBanner, #coopInlineCard, #lockStrategyWrap {
+  grid-column:1/-1; min-width:0;
+}
+#decisionSettings .alphaark-inline-card {
+  background:var(--well); border:1px solid var(--line); padding:11px 14px; margin:0; gap:6px;
+  border-radius:8px; font-size:13px;
+}
+#decisionSettings .alphaark-inline-meta { cursor:pointer; font-size:12px; line-height:1.55; }
+#decisionSettings .alphaark-inline-state { color:var(--ok); }
+#decisionSettings #lockStrategyWrap { margin:0 !important; cursor:pointer; color:var(--ink-sub); }
+#decisionSettings .coop-inline-card { margin:0; }
+#zoneNote { margin-block:9px 0; }
+.rail .launch-options .brain-zone-switch { margin:0; }
+.monitor-tools .log-switch { gap:7px; padding:5px 10px; }
+#btnLogs[aria-expanded="true"] { color:var(--accent-hi); border-color:var(--accent-line); }
+.config-modal {
+  padding:0; width:min(590px,94vw); max-height:90dvh; color:var(--ink);
+  background:var(--surface); border:1px solid var(--line-hi); border-radius:12px;
+  box-shadow:0 18px 60px #0008;
+}
+.config-modal::backdrop { background:#040611b8; }
+.config-heading { padding:16px 20px; justify-content:space-between; border-bottom:1px solid var(--line); }
+.config-content { padding:18px 20px 22px; max-height:calc(90dvh - 78px); overflow-y:auto; font-size:13px; line-height:1.6; }
+.config-content p { margin:0 0 12px; }
+.config-content h3 { margin-block:2px 12px; }
+.config-content .settings-pair { gap:10px 14px; margin:12px 0 8px; }
+.config-content .settings-pair > label { display:grid; gap:5px; min-width:0; }
+.config-content :is(input:not([type=checkbox]), select, textarea) {
+  padding:8px 10px; min-width:0; width:100%; color:var(--ink); font:inherit;
+  background:var(--well); border:1px solid var(--line-hi); border-radius:6px;
+}
+.config-content :is(input, select, textarea):focus { outline:2px solid var(--accent-line); }
+.config-content .feedback { font-size:13px; margin-top:10px; color:var(--amber); overflow-wrap:anywhere; }
+.config-content button.btn-primary { padding:8px 12px; }
+#weightFile { margin-top:10px; }
+.asset-paths {
+  padding:12px; border:1px solid var(--line); border-radius:8px; display:grid;
+  grid-template-columns:auto 1fr; gap:8px 14px; background:var(--well); margin-bottom:20px;
+}
+.asset-paths dt { color:var(--ink-dim); }
+.asset-paths dd { margin:0; min-width:0; overflow-wrap:anywhere; user-select:text; font-family:monospace; }
+#prefBonds { display:flex; flex-wrap:wrap; gap:7px; }
+#prefBonds label { display:inline-flex; align-items:center; gap:6px; margin:0; padding:5px 8px; background:var(--well); border-radius:5px; cursor:pointer; }
+#prefBonds label:has(:checked) { background:var(--accent-soft); color:var(--accent-hi); }
+@media (max-height: 925px), (max-width: 1100px) {
+  #decisionSettings .decision-header { padding:10px 15px; }
+  .decision-body { padding:12px 15px 16px; }
+  .setting-line { margin-bottom:9px; }
+  .strategy-title { margin-top:13px; padding-top:13px; }
+  .decision-grid, .opening-grid { gap:11px 16px; }
+  #decisionSettings .field > label { margin-bottom:4px; }
+  #decisionSettings .cselect-trigger { min-height:34px; padding:6px 10px; }
+  #decisionSettings .alphaark-inline-card { padding:8px 11px; gap:3px; }
+  .rail .launch-options { padding-block:10px; }
+}
+@media (max-width: 940px) {
+  .monitor-tools { gap:8px; }
+  .monitor-tools #topPerceptionBadge { display:none; }
+  #decisionSettings h2 { font-size:16px; }
+}
+@media (max-width: 620px) {
+  .decision-grid, .opening-grid, .config-content .settings-pair { grid-template-columns:minmax(0,1fr); }
+  .decision-actions { gap:5px; }
+  .decision-actions .btn { font-size:12px; gap:4px; padding:6px 8px; }
+  .decision-actions .btn i, .monitor-tools button i, .monitor-tools #manualBadge, .monitor-tools #activeStrategy { display:none; }
+  .monitor-tools { justify-content:space-between; }
+  .monitor-tools .log-switch { padding:4px 6px; font-size:12px; }
+}
+
+#decisionSettings #handoffWrap, #decisionSettings #lockStrategyWrap {
+  display:flex; gap:6px; align-items:center; font-size:12px; color:var(--ink-sub);
+  grid-column:auto; min-height:24px; cursor:pointer;
+}
+#decisionSettings #handoffWrap:has(:disabled) { opacity:.60; }
+.opening-switches { display:grid; gap:4px; align-self:end; }
+#decisionSettings #coopInlineCard { grid-column:1/-1; }
+#decisionSettings #coopFallbackTitle { cursor:pointer; }
+#decisionSettings #strategyFilter {
+  width:100%; padding:6px 9px; background:var(--surface); color:inherit;
+  border-radius:6px; border:1px solid var(--line);
+}
+#decisionSettings #coopFallbackChips {
+  max-height:220px; padding:4px 2px; overflow-y:auto; overscroll-behavior:contain;
+  scrollbar-gutter:stable;
+}
+#decisionSettings .coop-fallback-head { align-items:center; }
+#decisionSettings .coop-link-btn { flex:none; }
+#decisionSettings #coopFallbackChips .chip {
+  padding:4px 8px; border-radius:5px; border:1px dashed var(--line-hi); color:var(--ink-dim);
+  background:transparent; text-decoration:line-through;
+}
+#decisionSettings #coopFallbackChips .chip.active {
+  border-style:solid; background:var(--surface-3); color:var(--ink-sub); text-decoration:none;
+}
+#decisionSettings #coopFallbackChips .chip.active::before { content:"✓ "; color:var(--ok); }
+#decisionSettings #coopFallbackChips .chip:hover { border-color:var(--accent-hi); color:var(--ink); }
+@media (max-height:760px) {
+  .decision-body { padding:8px 14px 10px; }
+  .setting-line { margin-bottom:6px; }
+  .strategy-title { margin-top:8px; padding-top:8px; }
+  .decision-grid, .opening-grid { gap:8px 14px; }
+  #decisionSettings .alphaark-inline-card { padding-block:5px; }
+}
+
+.sim-toggle { margin-top:13px; }
+.sim-preference { margin:8px 0 0; display:grid; gap:3px; }
+#selBattleSimPreference {
+  width:calc(100% - 16px); margin:2px 8px; height:17px; padding:0;
+  accent-color:var(--accent); cursor:pointer;
+}
+.sim-marks { display:grid; grid-template-columns:1fr 1fr 1fr; }
+.sim-marks button {
+  color:var(--ink-sub); background:none; border:0; font-size:12px; padding:0 2px 3px;
+  cursor:pointer; font-family:inherit;
+}
+.sim-marks button:first-child { text-align:left; }
+.sim-marks button:last-child { text-align:right; }
+.sim-marks button.chosen, .sim-marks button:hover { color:var(--accent-hi); font-weight:650; }
+.sim-preference:has(input:disabled) { opacity:0.54; }
+.sim-preference :disabled { cursor:default; }
+#simPreferenceNote { color:var(--ink-dim); font-size:11px; min-height:15px; }
+@media (max-height:760px) {
+  .sim-toggle { margin-top:6px; }
+  .sim-preference { gap:1px; margin-top:3px; }
+}
+
+.ext-switch, .ext-buttons, .ext-line { display:flex; align-items:center; gap:10px; }
+.ext-switch { background:var(--well); border-radius:9px; padding:4px; gap:4px; }
+.ext-switch button {
+  flex:1; padding:9px; font:inherit; border:none; border-radius:6px; cursor:pointer;
+  color:var(--ink-sub); background:transparent;
+}
+.ext-switch button[aria-pressed=true] { background:var(--surface-3); color:var(--ink); font-weight:650; }
+.ext-line { justify-content:space-between; margin-top:11px; }
+#externalDialog .ext-line > * { margin:0; width:auto; }
+#externalDialog #extTimeout { width:86px; }
+#externalDialog section > label { display:block; margin:10px 0 5px; }
+#externalDialog .field-hint { margin:10px 0; line-height:1.65; }
+#externalDialog input, #extSnippet {
+  background:var(--well); color:var(--ink); border:1px solid var(--line-hi);
+  width:100%; border-radius:6px; padding:8px 10px; font-size:13px; user-select:text;
+}
+#extSnippet { font:12px/1.65 Consolas,monospace; resize:vertical; }
+.ext-buttons { flex-wrap:wrap; margin:8px 0; }
+.ext-status { display:flex; gap:8px; flex-wrap:wrap; justify-content:space-between; }
+.ext-status, #extMessage { margin:10px 0 0; font-size:12px; color:var(--ink-sub); overflow-wrap:anywhere; }
+#extMessage { min-height:18px; color:var(--ok); }
+#extMessage[data-error=true] { color:var(--accent-hi); }
+
+.handoff-line { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
+.handoff-line:has([hidden]) { display:none; }
+.handoff-line .link { color:var(--ink-sub); font-size:12px; }
+.handoff-line .link:hover { color:var(--accent-hi); }
+#priorityRows label { display:grid; gap:5px; margin-bottom:12px; }
+#priorityRows select { text-overflow:ellipsis; }
+
+#btnBuildInfo {
+  padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer;
+  font: 600 11px/1.4 var(--sans); letter-spacing: .25px;
+}
+#btnBuildInfo:hover { text-decoration: underline; }
+#buildInfoDialog {
+  box-sizing: border-box; width: min(588px, 94vw); max-height: 88dvh; overflow: auto;
+  padding: 20px 24px; border: 1px solid var(--line-hi); border-radius: 14px;
+  background: var(--surface); color: var(--ink); font-size: 13px; line-height: 1.6;
+}
+#buildInfoDialog .section-title { justify-content: space-between; margin: 0 0 12px; }
+#buildInfoDialog h2 { font-size: 18px; }
+#buildDetails, #buildHealth { margin: 3px 0; overflow-wrap: anywhere; color: var(--ink-sub); }
+#buildHealth { color: #69dbc1; }
+#buildInfoDialog dl { margin: 16px 0; padding-top: 14px; border-top: 1px solid var(--line); }
+#buildInfoDialog dt { font-weight: 700; }
+#buildInfoDialog dd { color: var(--ink-sub); margin: 2px 0 13px; }
+#buildInfoDialog .build-shortcuts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+#buildHealth.build-warning, #btnBuildInfo.build-warning { color: #ffad68; }

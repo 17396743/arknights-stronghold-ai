@@ -35,11 +35,12 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from agent import generic_adb, ldplayer9, ldplayer14
+from agent import generic_adb, ldplayer9
+from agent.device_discovery import discover_targets as _discover_targets
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
-    register_screen_self_check, run_custom_action_safely,
+    register_briefing, register_screen_self_check, run_custom_action_safely,
 )
 from agent.coop_support import (
     PLAY_MODE_COOP,
@@ -58,7 +59,6 @@ from agent.onnx_brain import (
     RULE_BRAIN_MODES,
 )
 
-_TOOLKIT_INITED = False
 _CLEANUP_EXIT_REGISTERED = False
 
 
@@ -94,45 +94,6 @@ def _select_target(preference, windows, devices):
     return "", None
 
 
-def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any]]:
-    global _TOOLKIT_INITED
-    # find_adb_devices 会启动 MuMuManager 等外部 Qt 程序，它们不支持测试用的 offscreen 平台。
-    if os.environ.get("STRONGHOLD_TEST_NO_DEVICES") == "1":
-        return [], []
-    from maa.toolkit import Toolkit
-
-    if init_toolkit and not _TOOLKIT_INITED:
-        Toolkit.init_option(str(debug_dir(_ROOT).parent))
-        _TOOLKIT_INITED = True
-        # Toolkit.init_option 刚把旧 maafw.log 轮转为 maafw.bak.*.log，立刻清理超限历史轮转日志防止堆积上百 MB
-        cleanup_debug_cache(debug_dir(_ROOT))
-    windows = []
-    try:
-        all_wins = Toolkit.find_desktop_windows()
-        _non_game_classes = ("Chrome_WidgetWin", "MozillaWindowClass", "CabinetWClass", "Notepad", "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS")
-        for w in all_wins:
-            title = getattr(w, "window_name", "") or ""
-            cls = getattr(w, "class_name", "") or ""
-            # 仅匹配真正的 PC 官服《明日方舟》Unity 窗口，绝不把 MuMu/雷电外层壳或浏览器标签页误当游戏抓屏！
-            if any(emu in title for emu in ("MuMu", "雷电", "LDPlayer", "BlueStacks", "夜神")):
-                continue
-            if any(ng in cls for ng in _non_game_classes):
-                continue
-            is_unity = "UnityWndClass" in cls
-            is_ark_title = ("明日方舟" in title) or ("Arknights" in title)
-            if is_unity and is_ark_title:
-                windows.insert(0, w)
-    except Exception:
-        pass
-
-    adb_devices = []
-    try:
-        adb_devices = list(Toolkit.find_adb_devices() or [])
-    except Exception:
-        pass
-    return windows, ldplayer14.supplement(adb_devices)
-
-
 def _is_mumu_adb_target(target_obj: Any) -> bool:
     """判断 Maa Toolkit 发现的 ADB 目标是否为 MuMu 模拟器（含 MuMuPlayer v5+）。"""
     name = str(getattr(target_obj, "name", "") or "").lower()
@@ -166,6 +127,8 @@ def _mumu_at_address(devices, address: str) -> list[Any]:
     """用在线序列号找回增强配置。多条记录指向同一地址时不能猜实例编号。"""
     matches = []
     address = generic_adb.local_address(address)
+    if not address:
+        return []
     for device in devices:
         try:
             other = generic_adb.local_address(str(getattr(device, "address", "") or ""))
@@ -441,23 +404,7 @@ def _register_local_resource(core: StrongholdAgentController):
             )
             return CustomAction.RunResult(success=ok)
 
-    @res.custom_recognition("Stronghold_DetectBriefingScreen")
-    class DetectBriefingScreenReco(CustomRecognition):
-        def analyze(self, context, argv):
-            hit, detail = core.detect_briefing_screen(context, argv.image)
-            if not hit:
-                return None
-            return CustomRecognition.AnalyzeResult(box=(0, 0, 100, 100), detail=detail)
-
-    @res.custom_action("Stronghold_PickBriefing")
-    class PickBriefingAction(CustomAction):
-        def run(self, context, argv):
-            ctrl = context.tasker.controller
-            ok = run_custom_action_safely(
-                "Stronghold_PickBriefing",
-                lambda: core.execute_pick_briefing(context, ctrl, argv.custom_action_param),
-            )
-            return CustomAction.RunResult(success=ok)
+    register_briefing(res, core)
 
     @res.custom_recognition("Stronghold_DetectBanScreen")
     class DetectBanScreenReco(CustomRecognition):
@@ -532,7 +479,8 @@ def _register_local_resource(core: StrongholdAgentController):
 
 
 _OPENING_NODES = ("Stronghold_FlowSelectSoloTab", "Stronghold_FlowEnterSoloSim", "Stronghold_FlowStartSimulation",
-                  "Stronghold_FlowStartSimulationOcr", "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad")
+                  "Stronghold_FlowStartSimulationOcr", "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad",
+                  "Stronghold_PickBriefing")
 
 
 def _at_opening_screen(tasker: Any) -> bool:
@@ -549,7 +497,8 @@ def _at_opening_screen(tasker: Any) -> bool:
         if image is None or not image.size:
             return False
         # 首页和终端有各自的二次校验。进入活动后仍须通过独立模拟和已选等级检查。
-        for name in (*_OPENING_NODES, "Stronghold_FlowArknightsTerminal", "Stronghold_FlowEnterStrongholdEvent"):
+        for name in (*_OPENING_NODES, "Stronghold_FlowArknightsTerminal", "Stronghold_FlowEnterStrongholdEvent",
+                     "Stronghold_FlowCoopSearch"):
             recognition = tasker.resource.get_node_data(name)["recognition"]
             if recognition["type"] not in recognizers:
                 continue
@@ -657,12 +606,13 @@ def _auto_flow_override(
                 "custom_action_param": {"step": "settlement", "auto_next": False},
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
-        if auto_next:
+        if auto_next or at_opening:
             nodes["Stronghold_FlowCoopSearch"] = {
                 "enabled": True,
                 "custom_action_param": {"step": "search_coop", "play_mode": PLAY_MODE_COOP,
-                                        "auto_next": True},
+                                        "auto_next": auto_next},
             }
+        if auto_next:
             # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
             # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
             for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
@@ -698,6 +648,7 @@ def run_task(
     lock_strategy: bool = False,
     strategy_fallbacks: list[str] | tuple[str, ...] | str | None = None,
     allow_model_handoff: bool = True,
+    model_priority: str = "",
     play_mode: str = PLAY_MODE_SOLO,
     map_id: str | None = None,
     avoid_covenants: list[str] | None = None,
@@ -751,6 +702,8 @@ def run_task(
         atexit.register(cleanup_debug_cache)
         _CLEANUP_EXIT_REGISTERED = True
     eff_play_mode = normalize_play_mode(play_mode)
+    if brain_mode != "onnx" or model_path == AUTO_ROUTE_ID:
+        eff_target_bond = ""
     eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
     if (Path(__file__).parent / "alphaark.only").is_file() and (
             model_path != "alphaark" or brain_mode != "onnx" or focus_faction):
@@ -764,8 +717,10 @@ def run_task(
     from agent.alphaark_community import community_native_status
     siracusa_ok = bool(community_native_status("siracusa_v23").get("available"))
     if model_path == AUTO_ROUTE_ID:
-        if eff_play_mode == PLAY_MODE_COOP:
-            raise ValueError("智能自动路由仅支持单人模式")
+        from agent.model_registry import ROUTE_FALLBACK_IDS
+
+        if eff_fallback_model not in ROUTE_FALLBACK_IDS:
+            raise ValueError("智能自动路由只支持通用原生模型作为备选")
         core.configure_model_router(
             configured_model=AUTO_ROUTE_ID,
             fallback_model=eff_fallback_model,
@@ -805,7 +760,10 @@ def run_task(
     if model_path == AUTO_ROUTE_ID:
         preview_model_path = eff_fallback_model
     elif model_path == SOLO20_MODEL_ID:
-        preview_model_path = "alphaark"
+        if brain_mode != "onnx" or not eff_target_bond:
+            raise ValueError("Solo20 需要先选择已安装的主盟约")
+        strategy_id = core._opening_strategy({"model_path": model_path, "strategy_id": strategy_id})
+        lock_strategy = True
     if brain_mode == "onnx" and model_path == "auto":
         preview_model_path, _ = core.resolve_specialist_model_path(
             "models/best.onnx",
@@ -820,14 +778,23 @@ def run_task(
             print(f"模型库检查未通过，未连接设备。{exc}", flush=True)
             return 4
     brain = core._get_brain(
-        ("nana" if brain_mode == "mcp" else brain_mode),
-        ("nana:auto" if brain_mode == "mcp" else preview_model_path),
+        brain_mode,
+        preview_model_path,
         focus_faction=focus_faction,
         decision_mode=selected_mode,
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
     if brain_mode == "mcp":
-        print("🤖 [MCP 接管] 已启用外部大模型 MCP 决策模式，请将作战台复制的提示词发给 Agent 接入。", flush=True)
+        from agent.external_llm import ApiDecisions, ConnectionProblem, ENABLE_API
+        if os.environ.pop(ENABLE_API, "") == "1":
+            try:
+                core._mcp_bridge = ApiDecisions.receive(getattr(sys.stdin, "buffer", None))
+            except ConnectionProblem as exc:
+                print(str(exc), flush=True)
+                return 4
+            print("[API 接管] 已连接，等待合法动作列表。", flush=True)
+        else:
+            print("🤖 [MCP 接管] 已启用外部大模型 MCP 决策模式，请将作战台复制的提示词发给 Agent 接入。", flush=True)
     if (mode != "check" and brain_mode == "onnx" and (_ROOT / "models.on-demand").is_file()
             and str(preview_model_path).lower().endswith(".onnx") and brain.session is None):
         print("按需版未加载决策模型，未连接设备。请先在模型库安装，并用 --model 指定模型。", flush=True)
@@ -883,7 +850,8 @@ def run_task(
     for idx, w in enumerate(windows):
         print(f"  [Win32 #{idx}] 标题={getattr(w, 'window_name', '')} | 类名={getattr(w, 'class_name', '')}")
     target_kind, ctrl, error = _connect_target(
-        prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=eff_win32_input,
+        prefer_device, windows, adb_devices, adb_address, ld_touch,
+        **({"win32_input": eff_win32_input} if eff_win32_input != "seize" else {}),
     )
     if error:
         return error
@@ -918,6 +886,7 @@ def run_task(
         "strategy_fallbacks": eff_fallbacks,
         "farm_badges": bool(farm_badges),
         "allow_model_handoff": bool(allow_model_handoff),
+        "model_priority": model_priority,
         "map_id": map_id,
         "avoid_covenants": avoid_list,
         "info_source": "packet" if use_node else "vision",
@@ -981,8 +950,8 @@ def run_task(
             at_opening=at_opening,
             play_mode=eff_play_mode,
         )
+        core.single_opening = at_opening
         if core.match_loop_id:
-            core.single_opening = at_opening
             if eff_play_mode == PLAY_MODE_SOLO:
                 core._solo_report_enabled = not auto_next
                 override["Stronghold_SettlementReport"] = {
@@ -1051,6 +1020,9 @@ def run_task(
         tasker.post_stop().wait()
         return 0
     finally:
+        if getattr(core, "_mcp_bridge", None) is not None:
+            core._mcp_bridge.close()
+            core._mcp_bridge = None
         if use_node:
             core.close_packet_bridge()
         if packet_bridge is not None:
@@ -1106,7 +1078,8 @@ def _run_packet_fast_task(
             windows, adb_devices = _discover_targets()
             print(f"[设备探测] 发现桌面窗口 {len(windows)} 个 | ADB/模拟器设备 {len(adb_devices)} 个", flush=True)
             target_kind, ctrl, error = _connect_target(
-                prefer_device, windows, adb_devices, adb_address, ld_touch, win32_input=win32_input,
+                prefer_device, windows, adb_devices, adb_address, ld_touch,
+                **({"win32_input": win32_input} if win32_input != "seize" else {}),
             )
             if error or ctrl is None:
                 return error or 3
@@ -1223,6 +1196,9 @@ def _run_packet_fast_task(
         print("\n🛑 收到手动停止信号，正在安全关闭抓包通道...", flush=True)
         return 0
     finally:
+        if getattr(core, "_mcp_bridge", None) is not None:
+            core._mcp_bridge.close()
+            core._mcp_bridge = None
         try:
             source.close()
         except Exception:
@@ -1317,12 +1293,13 @@ def main() -> int:
     parser.add_argument(
         "--strategy-fallbacks",
         default="",
-        help="联机备选策略顺位（逗号分隔，支持全部 61 个官方 band_* 策略；留空使用模型默认列表；默认池内停用策略不会被 --strategy 复活，默认池外显式 --strategy 自动排首位，如 band_bonus,band_amiya,band_ursus）",
+        help="开局备选策略顺位（逗号分隔，留空启用全部官方策略，锁定策略优先）",
     )
+    parser.add_argument("--model-priority", default="", help="偏好被禁时的备选模型，至多三个，用逗号分隔")
     parser.add_argument(
         "--no-model-handoff",
         action="store_true",
-        help=argparse.SUPPRESS,
+        help="偏好策略被禁用时保留所选模型",
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
     parser.add_argument("--farm-badges", action="store_true", help="自动托管时跳过彩标策略，金标和无标继续刷")
@@ -1377,6 +1354,7 @@ def main() -> int:
         lock_strategy=bool(args.lock_strategy),
         strategy_fallbacks=args.strategy_fallbacks,
         allow_model_handoff=not args.no_model_handoff,
+        model_priority=args.model_priority,
         play_mode=args.play_mode,
         map_id=args.map,
         avoid_covenants=avoid_list,

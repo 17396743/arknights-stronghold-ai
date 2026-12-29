@@ -795,28 +795,17 @@ class StrongholdMaaTests(unittest.TestCase):
         real_models_dir = ROOT / "models"
         expected_names = {
             fn: entry["name"] for fn, entry in ctrl.library.onnx_entries().items()
-            if (real_models_dir / fn).is_file() and entry.get("play_mode") != "coop"
+            if (real_models_dir / fn).is_file()
         }
-        if meta.get("alphaark", {}).get("available"):
-            expected_names["alphaark"] = ALPHAARK_DISPLAY_NAME
-        if ctrl.get_alphaark_stable_status().get("available"):
-            expected_names["alphaark_stable"] = ALPHAARK_STABLE_DISPLAY_NAME
-        if ctrl.get_alphaark_bloodwolf_status().get("available"):
-            expected_names["alphaark_bloodwolf"] = ALPHAARK_BLOODWOLF_DISPLAY_NAME
-        if ctrl.get_unified_metav3_status().get("available"):
-            expected_names["unified_metav3"] = UNIFIED_METAV3_DISPLAY_NAME
-        if ctrl.get_unified_metav3_status(carry=True).get("available"):
-            expected_names["unified_metav3_carry"] = UNIFIED_CARRY_DISPLAY_NAME
-        if ctrl.get_alphaark_carry_v2_status().get("available"):
-            expected_names["alphaark_carry_v2"] = ALPHAARK_CARRY_V2_DISPLAY_NAME
-        if ctrl.get_alphaark_carry_v23_status().get("available"):
-            expected_names["alphaark_carry_v23"] = ALPHAARK_CARRY_V23_DISPLAY_NAME
-        if ctrl._native_carry_status("alphaark_carry_v4_amiya").get("available"):
-            expected_names["alphaark_carry_v4_amiya"] = "AlphaArk V4 · 阿米娅特化 S62 IT64"
-        if ctrl._native_carry_status("alphaark_carry_v4_bonus").get("available"):
-            expected_names["alphaark_carry_v4_bonus"] = "AlphaArk V4 · 复奏特化 S54 IT24"
-        if meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
-            expected_names["alphaark_rain_hs5"] = RAIN_DISPLAY_NAME
+        from agent.model_registry import LAYOUT_PROFILES, NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS
+        for key in UNIVERSAL_ALPHAARK_IDS:
+            if ctrl._native_status(key).get("available"):
+                expected_names[key] = NATIVE_PROFILES[key].display_name
+        if "siracusa_v23" in expected_names and set(ROUTE_FALLBACK_IDS) & expected_names.keys():
+            expected_names["auto_route"] = "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）"
+        s20 = meta["solo20"]
+        if s20["installed_count"] and s20["runtime_ready"] and set(LAYOUT_PROFILES) & expected_names.keys():
+            expected_names["solo20"] = f"Solo20 · 盟约专属 ONNX（已装 {s20['installed_count']}/7）"
         self.assertEqual(model_names, expected_names)
         self.assertEqual(len(meta["models"]), len(expected_names))
         v7_specialists = (
@@ -3519,7 +3508,7 @@ class StrongholdMaaTests(unittest.TestCase):
             wctrl = StrongholdWebController(root_dir=root)
             meta = wctrl.get_meta()
             self.assertEqual(meta["default_avoid"], [])
-            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "astra", "nana"])
+            self.assertEqual([b["id"] for b in meta.get("brain_modes", [])], ["onnx", "astra", "nana", "mcp"])
             strat_ids = {s["id"] for s in meta["strategies"]}
             self.assertTrue({"band_closeout", "band_kjerag2", "band_clementia"}.issubset(strat_ids))
 

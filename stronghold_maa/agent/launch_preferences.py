@@ -20,8 +20,8 @@ _CHOICES = {
     "win32Input": ("seize", "anchored_touch", "window_pos"),
     "scale": ("0.9", "1.0"),
 }
-_SWITCHES = {"hotkeys", "resetMemory", "autoNext", "farmBadges", "manualLockStrategy"}
-_NAMES = {"lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus", "targetBond", "routeFallbackModel"}
+_SWITCHES = {"hotkeys", "resetMemory", "autoNext", "farmBadges", "manualLockStrategy", "allowModelHandoff", "directApi"}
+_NAMES = {"economyWeight", "placementWeight", "lastModelId", "lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus", "targetBond", "routeFallbackModel"}
 _VALID_NAME = re.compile(r"[\w.\-·（）() ]{0,120}")
 
 
@@ -48,10 +48,13 @@ def launch_choices(data) -> dict:
             settings[k] = v
         elif k in _SWITCHES and isinstance(v, bool):
             settings[k] = v
-        elif k in ("lastSoloModelId", "lastCoopModelId") and _model_id(v):
+        elif k in ("lastModelId", "lastSoloModelId", "lastCoopModelId") and _model_id(v):
             settings[k] = v
         elif k in _NAMES and _name(v):
             settings[k] = v
+        elif k == "modelPriority" and isinstance(v, list):
+            from .model_registry import UNIVERSAL_ALPHAARK_IDS
+            settings[k] = [m if m in UNIVERSAL_ALPHAARK_IDS else "" for m in v[:3]]
         elif k == "avoid" and isinstance(v, list):
             settings[k] = _names(v)
         elif k == "coopCustomFallbacks" and isinstance(v, dict):
@@ -82,6 +85,9 @@ def save_launch_choices(path: Path, patch) -> dict:
     with control_lock(path):
         prefs = load_launch_choices(path)
         prefs.update(changes)
+        if "lastModelId" in changes:
+            prefs.pop("lastSoloModelId", None)
+            prefs.pop("lastCoopModelId", None)
         if prefs.get("farmBadges"):
             prefs["autoNext"] = True
         doc = {"version": 1, "settings": prefs}

@@ -120,7 +120,7 @@ def test_real_native_runners_keep_their_selected_weights_when_band_changes(tmp_p
 
 
 @windows
-def test_model_selection_is_offered_saved_and_validated_for_solo_and_coop(tmp_path):
+def test_only_upper_is_offered_and_legacy_preferences_are_readable(tmp_path):
     import web_ui
     from agent.launch_preferences import launch_choices
     from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, default_coop_fallbacks_for_model
@@ -133,9 +133,9 @@ def test_model_selection_is_offered_saved_and_validated_for_solo_and_coop(tmp_pa
     assert launch_choices(saved) == saved
     for key, mode, level in (("models", "solo", "mode_single_20"), ("coop_models", "coop", "mode_multi_abyss")):
         entries = [x for x in meta[key] if x["id"] in {upper, carry}]
-        assert [x["id"] for x in entries] == [upper, carry]
+        assert [x["id"] for x in entries] == [upper]
         assert "血狼版" in entries[0]["display_name"]
-        assert "兜底版" in entries[1]["display_name"]
+        assert carry not in UNIVERSAL_ALPHAARK_IDS
         for entry in entries:
             identifier = entry["id"]
             assert identifier in UNIVERSAL_ALPHAARK_IDS

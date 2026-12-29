@@ -1,4 +1,4 @@
-// 预设与纠错共用的地形工具、局内记录和按需实机画面。
+// 预设地形工具、局内记录和按需实机画面。
 
 
 function getMapMeta(mapId) {
@@ -451,12 +451,7 @@ function renderAiMemory(mem, fromPoll = false) {
   renderShotOverlay(mem);
   syncAdvisorWithMemory(mem);
 
-  const editorEl = byId("memEditorCard");
-  const activeEl = document.activeElement;
-  const hasFocusInEditor = Boolean(
-    editorEl && activeEl && editorEl.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/i.test(activeEl.tagName || "")
-  );
-  if (!memEditorLoadedOnce && !memEditorDirty && !hasFocusInEditor) loadMemoryToEditor(false);
+  if (typeof refreshMemoryEditor === "function") refreshMemoryEditor();
 }
 
 function renderMatchDetails(mem) {
@@ -603,35 +598,5 @@ function clearAiMemoryView(clearEditorAlso) {
     if (gEl) gEl.innerHTML = "";
   });
   renderEmptySlotsPlaceholders();
-  if (clearEditorAlso || !memEditorDirty) {
-    ["edRound", "edMoney", "edLevel", "edHp", "edDeployCap", "edUpgradeCost", "edRefreshCost", "edFreeRefreshes", "edLayers", "edBenchInput", "edEquipInput", "edBoardName", "edBoardEquips"].forEach(id => {
-      const el = byId(id);
-      if (el) el.value = "";
-    });
-    ["edStrategyId", "edMapId"].forEach(id => {
-      const el = byId(id);
-      if (el) { el.value = ""; syncCustomSelect(el); }
-    });
-    const frz = byId("edFrozen"); if (frz) frz.checked = false;
-    const elb = byId("edBoardElite"); if (elb) elb.checked = false;
-    edBoardItems = [];
-    edBenchSlots = Array.from({ length: 10 }, () => null);
-    edEquipSlots = Array.from({ length: 5 }, () => null);
-    for (let s = 0; s < 6; s++) {
-      const nEl = byId(`edShop${s}Name`); if (nEl) nEl.value = "";
-      const cEl = byId(`edShop${s}Cost`); if (cEl) cEl.value = "";
-      const bEl = byId(`edShop${s}Bought`); if (bEl) bEl.checked = false;
-    }
-    edBoardTouched = false;
-    edBenchTouched = false;
-    edEquipTouched = false;
-    edShopTouched = false;
-    edFrozenTouched = false;
-    edFrozenBaseline = null;
-    edLayersTouched = false;
-    edLayersBaseline = "";
-    memEditorLoadedOnce = false;
-    setMemEditorDirty(false);
-    renderEdAllVisual();
-  }
+  if (typeof resetMemoryEditor === "function") resetMemoryEditor(clearEditorAlso);
 }

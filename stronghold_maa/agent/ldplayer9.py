@@ -5,8 +5,6 @@ import os
 import subprocess
 from typing import Any
 
-import cv2
-import numpy as np
 
 from . import generic_adb
 
@@ -65,6 +63,9 @@ def scan(devices: list[Any], requested: str = "") -> tuple[list[Any], str]:
 
 def _adb_frame(device: Any):
     """从触控所用的序列号取一帧做对照，原始图像只保留在内存中。"""
+    import cv2
+    import numpy as np
+
     try:
         result = subprocess.run(
             [str(device.adb_path), "-s", device.address, "exec-out", "screencap", "-p"],
@@ -79,6 +80,8 @@ def _adb_frame(device: Any):
 
 
 def _frame_status(controller: Any, device: Any, native: bool) -> str:
+    import cv2
+
     # 增强截图按 VBox PID，输入按 ADB 序列号。与其他品牌混开时序列号可能重叠。
     # 仅在连接时比较缩略图，容忍缩放、动效和短暂转场。两次明显不一致才拦截。
     for attempt in range(2):

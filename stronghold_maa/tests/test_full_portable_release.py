@@ -43,7 +43,7 @@ def test_version_and_instructions():
             bundle.check_program(archive, "0.0.0")
     doc = {"models": {"unified_metav3": {"name": "MetaV3", "adapter": "alphaark"}}}
     text = bundle.guide(VERSION, doc)
-    assert "1 个模型包、2 个可选配置" in text and "无需联网" in text and "离线自检.bat" in text
+    assert "1 个模型包、1 个可选配置" in text and "无需联网" in text and "离线自检.bat" in text
     for term in ("雷电 9 / 14", "缪尔赛思买后即卖", "准备前复核", "决策顺序", "关闭自动连打"):
         assert term in text
 
@@ -64,16 +64,20 @@ def test_refuse_untrusted_inputs_before_model_loading(tmp_path):
 
 
 def test_preinstalled_community_profiles_are_described_separately():
-    from agent.model_registry import COMMUNITY_NATIVE_IDS, COMMUNITY_SOLO_NATIVE_IDS, NATIVE_PROFILES
+    from agent.model_registry import COMMUNITY_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS, NATIVE_PROFILES
     assert set(COMMUNITY_NATIVE_IDS) == set(bundle.COMMUNITY_NATIVE_PACK_MAP.values())
     doc = {"models": {v.package_id: {"name": v.display_name, "adapter": "alphaark"}
-                      for v in NATIVE_PROFILES.values() if v.universal and v.id not in COMMUNITY_NATIVE_IDS}}
+                      for v in NATIVE_PROFILES.values() if v.listed and v.id not in COMMUNITY_NATIVE_IDS}}
     text = bundle.guide(VERSION, doc, community=True)
-    assert "12 个模型包、13 个可选配置" in text
-    assert "联机 11 个" in text and "仅供单人" in text
+    assert "8 个模型包、8 个可选配置" in text
+    assert "5 个正式包、3 个社区包" in text and "所有配置单人、联机通用" in text and "仅供单人" not in text
+    # Older published catalogs do not contain the optional split model.
+    legacy = {"models": {k: v for k, v in doc["models"].items() if k != "metav3_split_d2"}}
+    older = bundle.guide(VERSION, legacy, community=True)
+    assert "7 个模型包、7 个可选配置" in older and "所有配置单人、联机通用" in older
     assert all(NATIVE_PROFILES[k].display_name in text for k in COMMUNITY_NATIVE_IDS)
-    assert {"siracusa_v23", "victoria_v1"} == COMMUNITY_SOLO_NATIVE_IDS
-    assert len(doc["models"]) == 9
+    assert {"siracusa_v23", "victoria_v1"} <= set(UNIVERSAL_ALPHAARK_IDS)
+    assert len(doc["models"]) == 10
 
 
 def test_unexpected_community_catalog_is_rejected_before_install(tmp_path):

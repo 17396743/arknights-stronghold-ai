@@ -17,14 +17,20 @@ from .model_community import (
 )
 from .model_feeds import COMMUNITY_URL, ModelFeeds, apply_catalog, parse_community
 from .model_packages import read_package, stage_onnx
-from .model_registry import package_profiles
+from .model_registry import COMMUNITY_DESCRIPTIONS, LEGACY_SOLO_NATIVE_IDS, NATIVE_PROFILES, package_profiles
 from .model_store import ModelStore, _matches, _plain, _validated
 
 _PACK_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}")
 
 
 def _parts(doc, item, cached):
-    needed = set(item["files"].values()) - cached
+    from .engine_profiles import retained_files
+    source = item["files"]
+    if item["adapter"] == "alphaark":
+        source = retained_files(next(iter(source)).split("/")[0], source)
+    needed = set(source.values()) - cached
+    if item["adapter"] == "alphaark":
+        needed.difference_update(catalog.RUNNERS.values())
     return {name: part for name, part in doc["parts"].items()
             if any(sha in needed for sha, size in part["entries"].values())}
 
@@ -51,7 +57,7 @@ class ModelLibrary(ModelStore):
     def sync(self, source=None):
         with self.writing() as db:
             doc = self._sync(db, source)
-            count = sum(not self.protected(key) for key in doc["models"])
+            count = sum(not self.hidden(key) for key in doc["models"])
             return f"目录已更新，共 {count} 个模型包"
 
     def list(self):
@@ -65,23 +71,27 @@ class ModelLibrary(ModelStore):
             cached = {p.name for p in self.objects.iterdir() if _plain(p) and p.is_file()}
             for key, item in (doc["models"] | {k: v for k, v in active.items()
                                                if k not in doc["models"]}).items():
-                if self.protected(key):
+                if self.hidden(key):
                     continue
                 versions = self.versions(db, key)
                 installed = active.get(key, {}).get("version")
                 present = self.exists(key, item)
                 parts = _parts(doc, item, cached)
+                legacy = key in LEGACY_SOLO_NATIVE_IDS and item.get("play_mode") == "solo"
                 result.append({
-                    "id": key, "name": item["name"], "description": item["description"],
+                    "id": key, "name": NATIVE_PROFILES[key].display_name if legacy or key == "unified_metav3" else item["name"],
+                    "description": (COMMUNITY_DESCRIPTIONS[key] if legacy else
+                                    "血狼版上限经济网络，摆位可独立选择。" if key == "unified_metav3" else item["description"]),
                     "adapter": item["adapter"], "version": item["version"],
                     "installed": installed if present else None,
                     "present": present, "versions": list(versions),
                     "download_bytes": sum(p["size"] for p in parts.values()),
                     "published": key in doc["models"],
-                    "profiles": package_profiles(key, item["adapter"]),
+                    "profiles": ([{"id": key, "label": "选用"}] if key == "alphaark"
+                                 else package_profiles(key, item["adapter"])),
                     "interface": active.get(key, {}).get("interface") if present else None,
                     "author": item.get("author", ""),
-                    "play_mode": (active.get(key) or item).get("play_mode", "both"),
+                    "play_mode": "both",
                     "facing": key + ".facing.npz" in (active.get(key) or item)["files"],
                     "items": key + ".item.npz" in (active.get(key) or item)["files"],
                 })
@@ -97,7 +107,8 @@ class ModelLibrary(ModelStore):
             require(not expected_version or item["version"] == expected_version, "模型版本已更新，请重新确认后再安装")
             active = self.check_target(db, key, item)
             if self.exists(key, item) and (not active or active["version"] == item["version"]):
-                self.adopt(db, key, item)
+                physical = active or item
+                self.adopt(db, key, physical)
                 return "已核验并登记现有模型"
             cached = {sha for sha in set(item["files"].values()) if self.cached(sha)}
             parts = _parts(doc, item, cached)

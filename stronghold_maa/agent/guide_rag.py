@@ -53,9 +53,10 @@ class GameCatalogLookup:
 
     def __init__(self, root_dir: Path) -> None:
         self.root_dir = Path(root_dir)
-        data_dir = self.root_dir / "models" / "alphaark" / "data"
+        from .model_catalog import shared_data
+        data_dir = shared_data(self.root_dir / "models", "chess.json")
         fallback_dir = self.root_dir.parent / "stronghold_rl_ai" / "data"
-        self.data_dir = data_dir if data_dir.is_dir() else fallback_dir
+        self.data_dir = data_dir = data_dir if data_dir.is_dir() else fallback_dir
         self.chess = _read_json_dict(data_dir / "chess.json")
         self.bonds = _read_json_dict(data_dir / "bonds.json")
         self.bands = _read_json_dict(data_dir / "bands.json")
@@ -63,17 +64,47 @@ class GameCatalogLookup:
         self.enemies = _read_json_dict(data_dir / "enemies.json")
         self.garrisons = _read_json_dict(data_dir / "garrisons.json")
 
-        # 若缺少 alphaark 数据表，退回到 stronghold_rl_ai/data 基础表
-        if not self.chess and (fallback_dir / "operators.json").is_file():
-            raw_ops = _read_json_dict(fallback_dir / "operators.json")
-            for k, v in raw_ops.items():
-                if isinstance(v, dict):
-                    self.chess[k] = v
-        if not self.items and (fallback_dir / "equipment.json").is_file():
-            raw_eq = _read_json_dict(fallback_dir / "equipment.json")
-            for k, v in raw_eq.items():
-                if isinstance(v, dict):
-                    self.items[k] = v
+        # 按需版可单独安装视觉包，不应因此要求下载 AlphaArk。
+        proto = self.root_dir / "data" / "stronghold_proto"
+        if not self.bonds:
+            from .model_router import CORE_BOND_IDS
+
+            self.bonds = {
+                key: {**row, "thresholds": row.get("tiers", []), "isCore": key in CORE_BOND_IDS}
+                for key, row in _read_json_dict(proto / "covenants.zh_CN.json").items()
+                if isinstance(row, dict)
+            }
+        if not self.enemies:
+            self.enemies = {
+                key: {"name": name}
+                for key, name in _read_json_dict(proto / "enemy-names.zh_CN.json").items()
+            }
+        if not self.chess or not self.items:
+            entries = _read_json_dict(proto / "chess-id-map.zh_CN.json").get("chess", {})
+            items = _read_json_dict(proto / "item-effects.json")
+            use_chars, use_items = not self.chess, not self.items
+            for key, row in entries.items():
+                if not isinstance(row, dict) or not row.get("name"):
+                    continue
+                if use_chars and row.get("kind") == "char":
+                    self.chess[key] = {
+                        **row, "bonds": row.get("bondIds") or [], "tier": row.get("chessLevel"),
+                        "isGolden": key.endswith("_b"),
+                    }
+                if use_items and row.get("kind") == "item":
+                    effect = items.get(str(row.get("identifier"))) or {}
+                    self.items[key] = {
+                        **row, "desc": row.get("desc") or effect.get("desc"), "iconId": row.get("charId"),
+                        "isGolden": key.endswith("_b"),
+                    }
+        if not self.chess:
+            for row in _read_json_dict(fallback_dir / "operators.json").get("operators", []):
+                self.chess[row["name"]] = {
+                    **row, "bonds": [*row.get("coreCovenants", []), *row.get("additionalCovenants", [])],
+                }
+        if not self.items:
+            for row in _read_json_dict(fallback_dir / "equipment.json").get("equipment", []):
+                self.items[row["name"]] = {**row, "desc": (row.get("normal") or {}).get("effectDescription")}
 
     def _find_records(self, table: dict[str, Any], query: str, limit: int = 5) -> list[tuple[str, dict[str, Any]]]:
         q = str(query or "").strip()

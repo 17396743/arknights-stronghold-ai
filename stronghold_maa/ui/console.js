@@ -262,6 +262,11 @@ async function startTask() {
     return;
   }
   const brainCfg = selectedBrainConfig();
+  if (brainCfg.external_provider === "api" && !externalProfile) {
+    openExternalDialog();
+    showToast("请测试并启用 API 后再启动任务");
+    return;
+  }
   if (currentMode !== "check" && document.body.classList.contains("models-on-demand")
       && brainCfg.brain === "onnx" && !brainCfg.model_path) {
     switchDockTab("model");
@@ -291,6 +296,8 @@ async function startTask() {
     ...brainCfg,
     strategy_id: byId("selStrategy").value,
     lock_strategy: isStrategyLockActive(),
+    allow_model_handoff: byId("chkModelHandoff").checked && !isStrategyLockActive(),
+    model_priority: byId("handoffWrap").hidden ? [] : modelPriority.filter(Boolean),
     map_id: byId("selMap").value,
     avoid_covenants: [...avoidSet],
     prefer_hotkeys: byId("chkHotkeys").checked,
@@ -384,14 +391,15 @@ function launchSnapshot() {
   const selected = byId("selModel").value;
   return {
     mode: currentMode, brainZone,
-    soloBrain: brainZone === "solo" ? engine.value : (engine.dataset.solo || "onnx"),
-    lastSoloModelId: brainZone === "solo" && selected ? selected : lastSoloModelId,
-    lastCoopModelId: brainZone === "coop" && selected ? selected : lastCoopModelId,
+    soloBrain: engine.value, directApi: externalProvider === "api",
+    economyWeight: byId("selEconomy").value, placementWeight: byId("selPlacement").value,
+    lastModelId: selected || lastModelId,
     manualLockStrategy, preferredManualStrategy, coopCustomFallbacks,
+    allowModelHandoff: byId("chkModelHandoff").checked, modelPriority,
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
-    targetBond: byId("selTargetBond")?.value || "",
+    targetBond: selected === AUTO_ROUTE_ID ? "" : (byId("selTargetBond")?.value || ""),
     routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
@@ -412,14 +420,19 @@ function launchRestore(p) {
     syncCustomSelect(el);
   };
   loadCoopUiPrefs(p);
+  if (p.directApi === true) {
+    externalProvider = "api";
+    externalRequestData("describe").then(data => {
+      externalProfile = data.api;
+      showExternalSummary();
+    }).catch(() => showExternalSummary());
+  }
   if (typeof p.soloBrain === "string") byId("selBrain").dataset.solo = p.soloBrain;
-  choose("selBrain", brainZone === "solo" ? p.soloBrain : "onnx");
+  choose("selBrain", p.soloBrain);
   choose("selDecisionMode", p.decisionMode);
   choose("selRuleFocus", p.ruleFocus);
   choose("selScale", p.scale);
   choose("selMap", p.mapId);
-  if (typeof p.targetBond === "string") choose("selTargetBond", p.targetBond);
-  if (typeof p.routeFallbackModel === "string") choose("selRouteFallbackModel", p.routeFallbackModel);
   if (Array.isArray(p.avoid)) {
     avoidSet = new Set(p.avoid.filter(name => coreCovenants.includes(name)));
     renderAvoidChips(coreCovenants);
@@ -480,7 +493,7 @@ function watchLaunchChoices() {
   launchLoaded = true;
   const fields = new Set(["selBrain", "selModel", "selRuleFocus", "selDecisionMode", "selStrategy",
     "selMap", "selTargetBond", "selRouteFallbackModel", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
-    "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "selCoopExtraFallback"]);
+    "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "chkModelHandoff"]);
   document.addEventListener("change", e => {
     if (lastTaskStatus === "running" && ["chkAutoNext", "chkFarmBadges"].includes(e.target.id)) return;
     if (fields.has(e.target.id)) setTimeout(saveLaunchChoices, 0);
@@ -497,6 +510,7 @@ async function loadMeta() {
   if (!res.ok) throw new Error(String(res.status));
   const data = await res.json();
 
+  updateBuildInfo(data);
   allStrategies = Array.isArray(data.strategies) ? data.strategies : [];
   rulePrefMap = data.rule_preferences || {};
   allMaps = Array.isArray(data.maps) ? data.maps : [];
@@ -588,8 +602,14 @@ async function loadMeta() {
   availableModels = data.models || [];
   coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
   if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
+  const solo20Summary = byId("solo20InstallSummary");
+  if (solo20Summary) {
+    const ready = solo20Meta.runtime_ready ? "运行库就绪" : "待导入运行库";
+    const layout = Object.values(data.weights?.bases || {}).some(m => m.format === "GenRS4")
+      ? "" : " · 待安装 GenRS4 摆位模型";
+    solo20Summary.textContent = "已装 " + solo20Meta.installed_count + "/7 · " + ready + layout;
+  }
   document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
-  coopModels = data.coop_models || availableModels;
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
     defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS, ...data.default_coop_fallbacks };
   }
@@ -623,37 +643,49 @@ async function loadMeta() {
     preferred_strategy_label: String(aa.preferred_strategy_label || "二重奏(复奏)"),
   };
 
-  for (const key of CARRY_V4.keys()) {
+  // Model-specific health is independent of the archived base engine.
+  for (const key of [...CARRY_V4.keys(), ...COMMUNITY_NATIVE_META.keys()]) {
     alphaArkMeta[key + "_available"] = Boolean(aa[key + "_available"]);
     alphaArkMeta[key + "_error"] = String(aa[key + "_error"] || "");
   }
 
   const selModel = byId("selModel");
+  // The model list is now available to validate legacy local preferences.
+  bindWeightIndex(data);
+  if (!initialModelSelectionApplied && !userExplicitModelSelection) loadCoopUiPrefs();
   launchRestore(data.launch_preferences);
   const oldModel = selModel ? selModel.value : "";
-  if (brainZone === "coop" && isValidCoopModelId(oldModel)) {
-    lastCoopModelId = oldModel;
-  } else if (isValidSoloModelId(oldModel)) {
-    lastSoloModelId = oldModel;
-  }
+  if (isValidModelId(oldModel)) lastModelId = oldModel;
   const selBrainEl = byId("selBrain");
   if (
     !initialModelSelectionApplied &&
     !userExplicitModelSelection &&
     !oldModel &&
-    !lastSoloModelId &&
-    !lastCoopModelId &&
-    brainZone === "solo" &&
+    !isValidModelId(lastModelId) &&
     (!selBrainEl || selBrainEl.value === "onnx") &&
     alphaArkMeta.available &&
     alphaArkMeta.portable_default &&
-    isValidSoloModelId(ALPHAARK_MODEL_ID)
+    isValidModelId(ALPHAARK_MODEL_ID)
   ) {
-    lastSoloModelId = ALPHAARK_MODEL_ID;
+    lastModelId = ALPHAARK_MODEL_ID;
+  }
+  if (!initialModelSelectionApplied && !isValidModelId(lastModelId) && isValidModelId(data.default_model_id)) {
+    lastModelId = data.default_model_id;
   }
   initialModelSelectionApplied = true;
-  setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
-  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI({ keepBond: true });
+  setBrainZone(brainZone, lastModelId, { fromSync: true, skipSave: true });
+  if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
+  if (!launchLoaded && data.launch_preferences) {
+    for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
+      const el = byId(id), value = data.launch_preferences[key];
+      if (el && value && Array.from(el.options).some(opt => opt.value === value)) {
+        el.value = value;
+        syncCustomSelect(el);
+      }
+    }
+    syncOpeningRouteUI();
+    renderSelectedModelInfo();
+  }
   renderCoopModels();
 
   if (data.presets_state) {
@@ -664,7 +696,7 @@ async function loadMeta() {
   renderEmptySlotsPlaceholders();
 
   if (latestAiMemory && byId("utilityDock").open && activeDockTab === "shadow") renderSupplies(latestAiMemory);
-  renderEdAllVisual();
+  if (typeof renderEdAllVisual === "function") renderEdAllVisual();
 }
 
 async function loadConfiguration() {
@@ -711,6 +743,11 @@ async function refreshMcpStatus() {
     const res = await fetch("/api/mcp/status", { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return;
     const data = await res.json();
+    byId("extConnected").textContent = data.connected ? "客户端已连接" : "尚未收到客户端调用";
+    if (externalProvider === "api") {
+      showExternalSummary();
+      return;
+    }
     const badge = byId("mcpStatusBadge");
     if (badge) {
       const stMap = {
@@ -846,29 +883,40 @@ async function analyzeWorkbenchSlim() {
 }
 
 async function runModelHardlinkDedup() {
+  return runModelLinkAction("dedup");
+}
+
+async function runModelLinkAction(action) {
+  const restore = action === "restore";
+  const op = restore ? "还原独立副本" : "合并硬链接";
+  const hint = restore
+    ? "还原模型文件的独立副本会增加磁盘占用。继续吗？"
+    : "去重后，同一硬链接的文件会共享修改。手动编辑权重前请先还原独立副本。继续吗？";
+  if (!window.confirm(hint)) return;
   const st = byId("slimActionStatus");
-  if (st) st.textContent = "正在通过 SHA-256 校验并合并硬链接...";
+  if (st) st.textContent = "正在" + op + "…";
   try {
     const res = await fetch("/api/slim/dedup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dry_run: false }),
+      body: JSON.stringify({ action, dry_run: false }),
     });
     const d = await res.json();
-    if (!res.ok || !d.ok) throw new Error(d.error || "去重失败");
-    const msg = d.linked_files > 0
-      ? `已合并 ${d.linked_files} 个重复副本，实省 ${d.saved_mb} MB`
-      : "当前无可去重的重复模型副本";
-    if (st) st.textContent = msg;
+    if (!res.ok || !d.ok) throw new Error(d.error || op + "失败");
+    let msg = restore ? "已还原 " + d.restored_files + " 份独立模型副本"
+      : "已合并 " + d.linked_files + " 个重复副本，释放 " + d.saved_mb + " MB";
+    if (d.skipped_errors?.length) msg += "，部分文件未处理，详见日志";
     showToast(msg);
-    analyzeWorkbenchSlim();
+    await analyzeWorkbenchSlim();
+    if (st) st.textContent = msg;
   } catch (e) {
-    if (st) st.textContent = "去重失败：" + e.message;
-    showToast("模型去重失败 · " + e.message);
+    if (st) st.textContent = op + "失败 · " + e.message;
+    showToast(op + "失败 · " + e.message);
   }
 }
 
 async function runCleanQtDebug() {
+  if (!window.confirm("确定删除随程序提供的 Qt DevTools 调试包吗？")) return;
   const st = byId("slimActionStatus");
   if (st) st.textContent = "正在清理无用 Qt 调试包...";
   try {
@@ -1073,6 +1121,7 @@ async function onSelMapChange() {
 // ── 设置弹窗、人工接管与日志流 ──
 function openSettingsPanel(id) {
   byId("settingsDialog").showModal();
+  refreshVisionAiStatus();
   if (id) {
     const sec = byId(id);
     if (sec) {
@@ -1109,7 +1158,7 @@ function applyManualState(mc) {
   const qBtn = byId("btnQuickPause");
   const badge = byId("manualBadge");
   if (btn) {
-    btn.textContent = manualPaused ? "纠正完毕 · 交还 AI" : "暂停接管（我来手操）";
+    btn.textContent = manualPaused ? "交还 AI" : "暂停接管（我来手操）";
     btn.className = manualPaused ? "btn btn-ok" : "btn btn-warn";
   }
   if (qBtn) {
@@ -1127,7 +1176,6 @@ function applyManualState(mc) {
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
   setC("chkAutoCommanderSkill", mc.auto_commander_skill !== false);
-  setC("chkVisionAiEnabled", mc.vision_ai_enabled !== false);
   setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
@@ -1145,16 +1193,7 @@ function applyManualState(mc) {
       syncCustomSelect(simLevel);
     }
   }
-  const simPref = byId("selBattleSimPreference");
-  if (simPref) {
-    const pref = mc.battle_sim_preference || "balanced";
-    const disabled = mc.battle_sim_rerank === false;
-    if (simPref.value !== pref || simPref.disabled !== disabled) {
-      simPref.value = pref;
-      simPref.disabled = disabled;
-      syncCustomSelect(simPref);
-    }
-  }
+  syncPlacementPreference(mc.battle_sim_preference, mc.battle_sim_rerank !== false);
   setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");
   const inp = byId("inpEquipPriority");
   if (inp && document.activeElement !== inp && !equipPrioritySynced) {
@@ -1173,9 +1212,9 @@ async function updateManualSetting(patch) {
     const data = await res.json();
     applyManualState(data.manual);
     syncControls();
-    showToast(data.message || "已更新手动纠正配置");
+    showToast(data.message || "已更新操作偏好");
   } catch (_e) {
-    showToast("更新手动纠正配置失败");
+    showToast("更新操作偏好失败");
   }
 }
 
@@ -1333,7 +1372,8 @@ async function pollStatus() {
     if (typeof pollOverlayStatus === "function" && (tick % 4 === 0)) {
       pollOverlayStatus();
     }
-    if (typeof refreshMcpStatus === "function" && byId("selBrain")?.value === "mcp" && (tick % 2 === 0)) {
+    if (typeof refreshMcpStatus === "function" && (externalDialog.open ||
+        (byId("selBrain")?.value === "mcp" && externalProvider === "mcp")) && tick % 2 === 0) {
       refreshMcpStatus();
     }
     syncScreenshot(d.screenshot_ts, d.screenshot_time);
@@ -1398,7 +1438,7 @@ let statusPollTick = 0;
 Workbench.mount(() => switchDockTab("shadow"));
 hydrateIcons();
 enhanceAllSelects();
-initMemEditor();
+if (typeof initMemEditor === "function") initMemEditor();
 initMainTabs();
 if (typeof loadCoopUiPrefs === "function") loadCoopUiPrefs();
 if (typeof initExusiaiThemeUI === "function") initExusiaiThemeUI();
@@ -1407,7 +1447,6 @@ renderEmptySlotsPlaceholders();
 selectMode("check");
 loadConfiguration();
 scanDevices();
-refreshVisionAiStatus();
 pollStatus();
 setInterval(() => {
   if (!document.hidden) pollStatus();

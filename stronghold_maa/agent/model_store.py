@@ -9,9 +9,9 @@ import sqlite3
 import stat
 import tempfile
 
-from . import model_adapters
+from . import engine_profiles as profiles, model_adapters
 from .model_catalog import ModelError, check_model, digest, parse_catalog, require, same_version_data
-from .model_registry import RETIRED_PACKAGE_IDS
+from .model_registry import ARCHIVED_NATIVE_IDS, RETIRED_PACKAGE_IDS
 from .runtime import LockBusy, debug_dir, file_lock
 
 
@@ -77,6 +77,8 @@ class ModelStore:
         self.db = self.home / "models.sqlite3"
         self.swap = self.home / "activation"
         self.marker = self.swap / ".model-activation"
+        from . import portable_assets
+        portable_assets.prepare(self)
 
     @contextmanager
     def connect(self):
@@ -142,7 +144,7 @@ class ModelStore:
                     if item["adapter"] == "onnx" and not self.protected(key)}
 
     def check_play_mode(self, path: str | Path, mode: str, *, verify_files: bool = False):
-        """Apply mode restrictions to registered ONNX files, including saved selections."""
+        """Verify registered ONNX files in either mode, including legacy saved selections."""
         model = Path(path)
         if model.suffix.lower() != ".onnx":
             return
@@ -162,15 +164,15 @@ class ModelStore:
         except (sqlite3.Error, OSError, KeyError, TypeError, ValueError) as exc:
             raise ModelError("无法读取本机模型登记信息，请检查模型库") from exc
         if item and item["adapter"] == "onnx":
-            if item.get("play_mode", "both") not in ("both", mode):
-                supported = "单人" if item["play_mode"] == "solo" else "联机"
-                raise ModelError(f"{item['name']} 仅支持{supported}模式，请切换玩法或选择其他模型")
             if verify_files:
                 try:
                     matches = _matches(self.models, key, item)
                 except OSError as exc:
                     raise ModelError("无法读取模型文件，请检查目录权限") from exc
                 require(matches, "模型文件缺失或已更改，请先在模型库校验")
+
+    def hidden(self, key):
+        return self.protected(key) or (key in ARCHIVED_NATIVE_IDS and not (self.root / "alphaark.only").is_file())
 
     def protected(self, key):
         return key in RETIRED_PACKAGE_IDS or ((self.root / "alphaark.only").exists() and key != "alphaark")
@@ -235,7 +237,8 @@ class ModelStore:
         check_model(key, item)
         self.check_supported(key)
         past = self.versions(db, key).get(item["version"])
-        require(not past or same_version_data(past, item), "同一版本的内容发生变化，请使用新版本号")
+        require(not past or same_version_data(profiles.local_item(key, past), profiles.local_item(key, item)),
+                "同一版本的内容发生变化，请使用新版本号")
         current = self.active(db).get(key)
         if self.exists(key, item):
             require(_matches(self.models, key, current or item),
@@ -278,7 +281,15 @@ class ModelStore:
         self.marker.touch(exist_ok=False)
         try:
             new.mkdir()
+            configs = profiles.bindings(key) if item["adapter"] == "alphaark" else {}
+            item = profiles.local_item(key, item)
             for name, sha in item["files"].items():
+                if name in configs:
+                    target = new / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(profiles.descriptor(configs[name]))
+                    require(digest(target) == sha, "引擎配置在安装期间发生变化")
+                    continue
                 src = source / name if source else self.objects / sha
                 require(_plain(src) and src.is_file(), f"缓存缺失或损坏，请重新安装 {key}")
                 target = new / name
@@ -288,9 +299,14 @@ class ModelStore:
                 shutil.copyfile(src, target)
                 require(digest(target) == sha, f"模型文件损坏，请重新安装 {key}")
             item = _validated(new, key, item)
-            if source:
-                # Cache a trusted local snapshot only after the whole package passed.
-                for name, sha in item["files"].items():
+            # 只缓存已验数据。旧版归档里的运行程序不进入缓存。
+            for name, sha in item["files"].items():
+                if name in configs:
+                    staged = self.swap / sha
+                    shutil.copyfile(new / name, staged)
+                    require(digest(staged) == sha, "引擎配置缓存校验失败")
+                    staged.replace(self.objects / sha)
+                elif source:
                     (source / name).replace(self.objects / sha)
             with self._live_guard():
                 self.models.mkdir(exist_ok=True)

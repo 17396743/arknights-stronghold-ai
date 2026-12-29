@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+from contextlib import ExitStack
 import hashlib
 from functools import partial
 import json
@@ -13,6 +14,7 @@ import subprocess
 import threading
 from typing import Any
 
+from . import engine_profiles as profiles
 from .model_registry import (
     ALPHAARK_CARRY_V4_AMIYA_ID, ALPHAARK_CARRY_V4_BONUS_ID, METAV3_SPLIT_D2_ID, NATIVE_PROFILES,
 )
@@ -109,6 +111,9 @@ def _check_install(*, force: bool = False, root: Path | None = None) -> dict[str
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
+            if name == profiles.OLD_RUNNER and profiles.check_reference(
+                    root, "alphaark", expected, force=force):
+                continue
             path = root / name
             try:
                 st = path.stat()
@@ -154,6 +159,9 @@ def _check_stable_install(*, force: bool = False, root: Path | None = None) -> d
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
+            if name == profiles.OLD_RUNNER and profiles.check_reference(
+                    root, "alphaark_stable", expected, force=force):
+                continue
             path = root / name
             try:
                 st = path.stat()
@@ -201,6 +209,9 @@ def _check_bloodwolf_install(*, force: bool = False, root: Path | None = None) -
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
+            if name == profiles.OLD_RUNNER and profiles.check_reference(
+                    root, "alphaark_bloodwolf", expected, force=force):
+                continue
             path = root / name
             try:
                 st = path.stat()
@@ -245,6 +256,9 @@ def _check_damaztic_install(*, force: bool = False) -> None:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
+            if name == profiles.OLD_RUNNER and profiles.check_reference(
+                    DAMAZTIC_ROOT, "alphaark_damaztic", expected, force=force):
+                continue
             path = DAMAZTIC_ROOT / name
             try:
                 st = path.stat()
@@ -333,6 +347,12 @@ def _check_unified_metav3_install(*, force: bool = False, root: Path | None = No
                 continue
             if profile == "carry" and not name.startswith("carry_v61/") and name != "UnifiedBrain-MetaV3-source.zip":
                 continue
+            if name == profiles.OLD_RUNNER and profiles.check_reference(
+                    root, "unified_metav3", expected, force=force):
+                continue
+            if name == "carry_v61/" + profiles.OLD_RUNNER and profiles.check_reference(
+                    root / "carry_v61", "unified_metav3_carry", expected, force=force):
+                continue
             path = root / name
             try:
                 st = path.stat()
@@ -393,6 +413,9 @@ def _check_native_carry_install(root: Path, variant: str, *, force: bool) -> Non
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
+            if name == profiles.OLD_RUNNER and profiles.check_reference(
+                    root, variant, expected, force=force):
+                continue
             path = root / name
             try:
                 st = path.stat()
@@ -457,27 +480,47 @@ class AlphaArkRuntime:
         *,
         root: Path | None = None,
         checker=None,
-        extra_env: dict[str, str] | None = None,
         expected_version: dict[str, str] | None = None,
+        weight_probe: tuple[str, Path] | None = None,
     ):
         self.timeout = timeout
         self._root = ROOT if root is None else root
         self._checker = _check_install if checker is None else checker
-        self._extra_env = dict(extra_env or {})
+        self._weights = ExitStack()
+        self._weight_probe = weight_probe
         self._expected_version = VERSION if expected_version is None else expected_version
         self._lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
         self._inbox = queue.Queue()
         self._reader: threading.Thread | None = None
 
+    def _launch_spec(self, expected_version):
+        key = profiles.runtime_key(self._root, expected_version)
+        flags = profiles.switches(key)
+        engine = profiles.validate_engine(force=True)
+        legacy = os.environ.get("STRONGHOLD_LEGACY_RULES") == "1"
+        if legacy:
+            flags.update(flags.get("legacy_rules", {}))
+        argv = [str(engine), "--model", key]
+        if legacy:
+            argv.append("--legacy")
+        expected = dict(expected_version, unified=1, profile_id=key, legacy=legacy,
+                        layer_cap=flags["feature_layer_cap"], activation=flags["activation"])
+        return argv, expected
+
+    def _assets(self):
+        from . import weight_bank
+        return self._weights.enter_context(weight_bank.mount(
+            self._root, weight_bank.requested(self._root.name), candidate=self._weight_probe))
+
     def _start(self):
         installed = self._checker(force=True)
         expected_version = installed if isinstance(installed, dict) else self._expected_version
         env = {k: v for k, v in os.environ.items() if k.upper() in {
             "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
-        env.update(self._extra_env)
+        argv, expected = self._launch_spec(expected_version)
         self._proc = subprocess.Popen(
-            [str(self._root / "alphaark_cpu.exe")], cwd=self._root, env=env,
+            argv, cwd=self._assets(), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -487,7 +530,7 @@ class AlphaArkRuntime:
         self._reader.start()
         try:
             info = self._exchange({"op": "status"})
-            if any(info.get(k) != v for k, v in expected_version.items()):
+            if any(info.get(k) != v for k, v in expected.items()):
                 raise AlphaArkError("引擎版本不匹配")
         except Exception:
             self.close()
@@ -519,6 +562,9 @@ class AlphaArkRuntime:
                 if self._proc is None:
                     self._start()
                 return self._exchange({**(state or {}), "op": op})
+            except AlphaArkError:
+                self.close()
+                raise
             except (OSError, ValueError, queue.Empty, KeyError, TypeError) as exc:
                 self.close()
                 why = "推理超时" if isinstance(exc, queue.Empty) else str(exc)
@@ -528,6 +574,7 @@ class AlphaArkRuntime:
         with self._lock:
             p, self._proc = self._proc, None
             if p is None:
+                self._weights.close()
                 return
             try:
                 p.stdin.close()
@@ -542,6 +589,7 @@ class AlphaArkRuntime:
                 self._reader.join(timeout=1)
             p.stdout.close()
             self._reader = None
+            self._weights.close()
 
 
 runtime = AlphaArkRuntime()
@@ -549,7 +597,6 @@ stable_runtime = AlphaArkRuntime(root=STABLE_ROOT, checker=_check_stable_install
 bloodwolf_runtime = AlphaArkRuntime(
     root=BLOODWOLF_ROOT,
     checker=_check_bloodwolf_install,
-    extra_env={"SH_LAYERS_CAP999": "1", "ECON_NO_LINK": "1"},
     expected_version=LEGACY_VERSION,
 )
 damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install, expected_version=LEGACY_VERSION)

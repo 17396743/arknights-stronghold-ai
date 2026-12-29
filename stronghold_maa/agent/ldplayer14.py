@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import generic_adb
+from .generic_adb import inventory_output as _output, local_listener_pids as _listeners
 
 
 def _install_dir() -> Path | None:
@@ -38,22 +38,6 @@ def _install_dir() -> Path | None:
     return None
 
 
-def _output(exe: Path, *args: str) -> str:
-    try:
-        proc = subprocess.run(
-            [str(exe), *args], cwd=exe.parent, stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=4, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    if proc.returncode:
-        return ""
-    try:
-        return proc.stdout.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return proc.stdout.decode("gb18030", "replace")
-
-
 def _instances(list2: str) -> dict[int, tuple[int, str]]:
     """list2 尾部依次为两个窗口句柄、启动标记、前端 PID、虚拟机 PID、宽、高、DPI。"""
     result = {}
@@ -71,19 +55,6 @@ def _instances(list2: str) -> dict[int, tuple[int, str]]:
             conflicts.add(index)
         result[index] = (pid, title.strip())
     return {i: info for i, info in result.items() if i not in conflicts}
-
-
-def _listeners(netstat: str) -> dict[int, set[int]]:
-    """只接受监听中的本机 TCP 端口。已建立的 ADB 连接和远端端口都不能证明归属。"""
-    owners: dict[int, set[int]] = {}
-    for line in netstat.splitlines():
-        fields = line.split()
-        if len(fields) != 5 or fields[0] != "TCP" or fields[3] != "LISTENING":
-            continue
-        host, _, port = fields[1].rpartition(":")
-        if host in ("127.0.0.1", "0.0.0.0") and port.isdecimal() and fields[4].isdecimal():
-            owners.setdefault(int(port), set()).add(int(fields[4]))
-    return owners
 
 
 def _label_native(device: Any, root: Path | None) -> Any:

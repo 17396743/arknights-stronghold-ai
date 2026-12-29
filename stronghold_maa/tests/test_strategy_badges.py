@@ -11,7 +11,7 @@ from test_packet_match_flow import SETTLEMENT_BOX, _FakeController, _make_contro
 
 from agent.actions import NativeMaaActions
 from agent.alphaark_policy import AlphaArkBrain
-from agent.coop_support import COOP_ALPHAARK_DEFAULT_FALLBACKS
+from agent.coop_support import default_coop_fallbacks_for_model
 from agent.strategy_badges import BadgeScan, read_badge
 from agent.vision import ShopChangeDetector, StrategyCandidateReading
 
@@ -291,12 +291,12 @@ def test_coop_turn_changes_between_tap_and_confirmation(pick):
 
 def test_coop_default_list_extends_but_user_disabled_remains_disabled(pick):
     other = card("band_qalaisa", "none", 760)
-    assert other.strategy_id not in COOP_ALPHAARK_DEFAULT_FALLBACKS
+    assert other.strategy_id in default_coop_fallbacks_for_model("alphaark")
     pick.pages = [[AMIYA, BONUS, other]]
     pick.core._next_opening_strategy = ("coop", other.strategy_id)
     restricted = pick.run("coop", strategy_fallbacks=[BONUS.strategy_id, AMIYA.strategy_id], dry_run=True)
     assert restricted["reason"] == "no_unfinished_strategy"
-    result = pick.run("coop", strategy_fallbacks=list(COOP_ALPHAARK_DEFAULT_FALLBACKS))
+    result = pick.run("coop", strategy_fallbacks=list(default_coop_fallbacks_for_model("alphaark")))
     assert result["picked"] == other.strategy_id
     assert pick.device.clicks == [other.tap_point, BTN]
 

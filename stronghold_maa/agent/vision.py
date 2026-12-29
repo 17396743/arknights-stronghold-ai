@@ -816,6 +816,7 @@ class StrongholdVision:
             reverse=True,
         )
         self._equip_tiers: dict[str, int] = {}
+        self._equip_roles: dict[tuple[str, bool], str] = {}
         self._consume_on_equip: set[tuple[str, bool]] = set()
         eq_file = data_dir / "equipment.json"
         if eq_file.is_file():
@@ -827,6 +828,7 @@ class StrongholdVision:
                     normal = (item.get("normal") or {}).get("effectDescription") or ""
                     elite = (item.get("elite") or {}).get("effectDescription") or normal
                     for is_elite, description in ((False, normal), (True, elite)):
+                        self._equip_roles[ename, is_elite] = self._classify_equip_role(description)
                         if description.strip().startswith("装备时销毁"):
                             self._consume_on_equip.add((ename, is_elite))
         self._op_tiers: dict[str, int] = {}
@@ -1298,7 +1300,7 @@ class StrongholdVision:
             return hits[0]
 
         with self.same_frame_ocr(context, img):
-            button = label(1080, 631, 186, 75, "搜寻队友", "开始搜寻")
+            button = label(1080, 631, 186, 75, "搜寻队友", "开始搜寻", "独立模拟")
             if button is None:
                 return None
             text, queue = button
@@ -1307,10 +1309,19 @@ class StrongholdVision:
                     return None
             else:
                 # PC 原始帧中，三人图标可能被单独识别为 iii。仅取右侧文字。
-                if label(1129, 548, 109, 60, "联合模拟") is None:
+                joint = label(1129, 548, 109, 60, "联合模拟")
+                if joint is None:
                     return None
                 tab = label(945, 548, 141, 60, "个人模拟")
                 if tab is None:
+                    return None
+                if text == "独立模拟":
+                    if solo_tab:
+                        return None
+                    # Never press the solo launch button to reach the joint lobby.
+                    patch = self._crop_rect(img, PixelRect(queue.x, queue.y, queue.w, queue.h))
+                    if patch.size and np.mean(patch.max(axis=2) >= 150) >= .15:
+                        return joint[0], PixelPoint(round(joint[1].cx), round(joint[1].cy))
                     return None
                 if solo_tab:
                     return tab[0], PixelPoint(round(tab[1].cx), round(tab[1].cy))
@@ -1398,7 +1409,9 @@ class StrongholdVision:
 
         def cyan_zero(rect: PixelRect) -> bool:
             # 可露希尔的 0 金在卡片右上角。检查青色环和暗心，排除白色标价、纯色图案。
-            x, y = round(rect.x + rect.w * 0.75), round(rect.y + rect.h * 0.06)
+            # 月落的 PC 90% 实机样本中，旧中心落在零字右下侧的笔画上。
+            rx, ry = (0.72, 0.05) if k == 0.9 else (0.75, 0.06)
+            x, y = round(rect.x + rect.w * rx), round(rect.y + rect.h * ry)
             dx, dy = round(rect.w * 0.09), round(rect.h * 0.06)
             if min(dx, dy) < 4 or x - dx < 0 or y - dy < 0 or x + dx > w or y + dy > h:
                 return False
@@ -1795,7 +1808,7 @@ class StrongholdVision:
                 if int(m2d.sum()) < 150:
                     return None, 0.0, 0.0
                 mat = self._build_portrait_feature_matrix(bank, m2d)
-                if len(bank["mat_cache"]) < 64:
+                if len(bank["mat_cache"]) < 16:
                     bank["mat_cache"][key] = (m2d, mat)
             else:
                 m2d, mat = cached
@@ -1824,6 +1837,23 @@ class StrongholdVision:
         s0 = float(sims[top2[0]])
         s1 = float(sims[top2[1]])
         return bank["ids"][int(top2[0])], s0, s0 - s1
+
+    def _masked_strategy_portrait(self, image, cx, cy, radius, bank, *, taken):
+        """Retry an obscured face without modifying its tap point or its badge."""
+        h, w = image.shape[:2]
+        if min(cx, cy, w - cx, h - cy) < radius or "inner_mask" not in bank:
+            return None, 0., 0.
+        cache = bank.setdefault("overlay_masks", {})
+        if taken not in cache:
+            yy, xx = np.ogrid[:32, :32]
+            visible = yy <= 21 if taken else ~((xx >= 19) & (yy <= 12))
+            mask = bank["inner_mask"] & visible
+            cache[taken] = {"inner_mask": mask, "ids": bank["ids"],
+                            "full_mat": self._build_portrait_feature_matrix(bank, mask)}
+        sid, score, margin = self._match_strategy_portrait_circle(image, cx, cy, radius, cache[taken])
+        if (score >= .72 and margin >= .10) or (score >= .8 and margin >= .06):
+            return sid, score, margin
+        return None, 0., 0.
 
     @staticmethod
     def _is_strategy_cell_red_taken(
@@ -2042,15 +2072,20 @@ class StrongholdVision:
                                 rk = _cand_rank(sc, mg)
                                 if rk > best_rk:
                                     best_sid, best_sc, best_mg, best_rk = sid, sc, mg, rk
+                    is_taken = bool(
+                        detect_taken and self._is_strategy_cell_red_taken(img, cx, cy, col_pitch, row_pitch)
+                    )
+                    badge = read_badge(img, cx, cy, col_pitch, grid_top=roi_y0)
                     if best_sid is None or best_rk[0] == 0:
-                        continue
+                        if not is_taken and badge not in ("color", "gold"):
+                            continue
+                        best_sid, best_sc, best_mg = self._masked_strategy_portrait(
+                            img, cx, cy, rad_base, bank, taken=is_taken)
+                        if not best_sid:
+                            continue
                     sname, sinit, shp = self.strategies_meta.get(best_sid, (best_sid, "", 25))
                     tap_x = max(int(w * 0.05), min(int(w * 0.95), int(round(cx))))
                     tap_y = max(int(h * 0.18), min(int(h * 0.94), int(round(cy))))
-                    is_taken = bool(
-                        detect_taken
-                        and self._is_strategy_cell_red_taken(img, cx, cy, col_pitch, row_pitch)
-                    )
                     cand = StrategyCandidateReading(
                         strategy_id=best_sid,
                         name=sname,
@@ -2060,7 +2095,7 @@ class StrongholdVision:
                         score=round(best_sc, 4),
                         source="portrait",
                         taken=is_taken,
-                        badge=read_badge(img, cx, cy, col_pitch, grid_top=roi_y0),
+                        badge=badge,
                     )
                     prev = best_by_id.get(best_sid)
                     if prev is None or best_sc > prev[0]:
@@ -2347,22 +2382,17 @@ class StrongholdVision:
     ) -> RewardDecisionReading | None:
         """
         识别《卫戍协议》局内奖励道具/装备补给/悬赏弹窗：
-          - 单人模式（coop_mode=False，默认）保持原有三选一固定分栏逻辑零改动；
-          - 联机模式（coop_mode=True）采用动态布局聚类（适配 2x3 与 1x6 六选项），
-            不猜造未确认坐标，并启用等待队友门控、文案/视觉双通道置灰保护与错位剔除。
+          共用同一轮标题和正文识别。联机入口允许残缺的动态格，
+        其他入口只在确定为六格或有轮次提示时采用联机保护。
         """
         img = _normalize_bgr_uint8(image)
         if img is None:
             return None
         h, w = img.shape[:2]
-        top_roi = (
-            PixelRect(int(w * 0.08), 0, int(w * 0.90), int(h * 0.14))
-            if coop_mode
-            else PixelRect(int(w * 0.08), 0, int(w * 0.48), int(h * 0.14))
-        )
+        top_roi = PixelRect(int(w * 0.08), 0, int(w * 0.90), int(h * 0.14))
         top_boxes = self._run_ocr(context, img, top_roi)
-        top_left_boxes = [b for b in top_boxes if b.cx < w * 0.56] if coop_mode else top_boxes
-        top_right_boxes = [b for b in top_boxes if b.cx >= w * 0.56] if coop_mode else []
+        top_left_boxes = [b for b in top_boxes if b.cx < w * 0.56]
+        top_right_boxes = [b for b in top_boxes if b.cx >= w * 0.56]
         tl_txt = "".join(b.text.replace(" ", "") for b in sorted(top_left_boxes, key=lambda b: b.x))
 
         reward_keys = (
@@ -2406,37 +2436,36 @@ class StrongholdVision:
         if kind is None:
             return None
 
-        if coop_mode:
-            from agent.coop_support import cluster_coop_reward_options
+        from agent.coop_support import (
+            COOP_MY_TURN_TOKENS, COOP_WAIT_OTHER_TOKENS,
+            cluster_coop_reward_options, infer_reward_grid,
+        )
 
-            body_boxes = self._run_ocr(
-                context,
-                img,
-                PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.90), int(h * 0.78)),
-            )
+        body_boxes = self._run_ocr(
+            context, img, PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.90), int(h * 0.78)),
+        )
+        header = "".join(b.text.replace(" ", "") for b in top_right_boxes)
+        turn_hint = any(token in header for token in COOP_MY_TURN_TOKENS + COOP_WAIT_OTHER_TOKENS)
+        wait_hint = any(token in b.text.replace(" ", "") for b in body_boxes for token in COOP_WAIT_OTHER_TOKENS)
+        if coop_mode or turn_hint or wait_hint or len(body_boxes) >= 4:
             res = cluster_coop_reward_options(
-                img,
-                body_boxes,
-                kind=kind,
-                matcher=self.matcher,
-                equip_tiers=self._equip_tiers,
-                option_cls=RewardOptionReading,
-                header_boxes=top_right_boxes,
+                img, body_boxes, kind=kind, matcher=self.matcher, equip_tiers=self._equip_tiers,
+                option_cls=RewardOptionReading, header_boxes=top_right_boxes,
             )
-            return RewardDecisionReading(
-                kind=kind,
-                title=title,
-                options=res.selectable_options,
-                confirm_point=res.confirm_point,
-                layout=res.layout,
-                waiting_for_others=res.waiting_for_others,
-                confirm_lit=res.confirm_lit,
-                all_options=tuple(res.all_options),
-                skipped_reasons=tuple(res.skipped_reasons),
-            )
+            grid = "coop" if coop_mode or turn_hint or wait_hint else infer_reward_grid(res, w, h)
+            if grid != "solo":
+                partial = grid == "partial"
+                return RewardDecisionReading(
+                    kind=kind, title=title, options=[] if partial else res.selectable_options,
+                    confirm_point=res.confirm_point,
+                    layout="coop_incomplete" if partial else res.layout,
+                    waiting_for_others=res.waiting_for_others,
+                    confirm_lit=res.confirm_lit,
+                    all_options=tuple(res.all_options),
+                    skipped_reasons=tuple(res.skipped_reasons) + (("ambiguous_grid",) if partial else ()),
+                )
 
-        # 单人默认路径：命中奖励/决策弹窗：扫中下部识别 3 张候选卡与确认选择按钮（实机确认按钮约在 x=626, y=470 @ 1280x720）
-        body_boxes = self._run_ocr(context, img, PixelRect(int(w * 0.06), int(h * 0.16), int(w * 0.88), int(h * 0.72)))
+        # Three-column recognition keeps the solo card and confirmation rules.
         confirm_pt: tuple[int, int] | None = None
         cols_texts: dict[int, list[OcrBox]] = {0: [], 1: [], 2: []}
 
@@ -3770,65 +3799,67 @@ class StrongholdVision:
         return True, banned_core, banned_add
 
     def read_briefing_groups_screen(self, context: Any, image: np.ndarray) -> dict[str, Any]:
-        """
-        识别单人开局「1/3 简报 / 盟约组二选一」页面：
-          - 顶部区域命中「1/3」或「选择本局盟约 / 盟约简报 / 选择盟约」且排除局内休整与 2/3 选策；
-          - 按画面中线将中部区域的 OCR 文本框分为左组（group 0）与右组（group 1），分别提取核心盟约集合；
-          - 返回 is_briefing、groups（2 个集合）、group_points、confirm_point。
-        """
+        """Read the two solo panels, their selected emblems and the current confirm button."""
+        from .model_router import CORE_BOND_ID_TO_NAME
+
         img = _normalize_bgr_uint8(image)
         if img is None:
             return {"is_briefing": False}
-        h, w = img.shape[:2]
-        header_boxes = self._run_ocr(context, img, PixelRect(0, 0, w, max(1, int(h * 0.24))))
-        header_text = "".join(b.text.replace(" ", "") for b in header_boxes)
-        if (
-            any(tok in header_text for tok in ("2/3", "3/3", "选择策略", "策略选择", "自选编队", "休整", "联防"))
-            or re.search(r"回合\s*(?:\d+|\?)", header_text)
-        ):
-            return {"is_briefing": False}
-        is_brief = (
-            ("1/3" in header_text and any(k in header_text for k in ("盟约", "简报", "选择", "本局")))
-            or any(k in header_text for k in ("选择本局盟约", "盟约组", "保留盟约"))
-        )
-        if not is_brief:
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+        sx, sy = vw / 1280, vh / 720
+
+        def region(x, y, w, h):
+            return PixelRect(vx + round(x * sx), vy + round(y * sy), max(1, round(w * sx)), max(1, round(h * sy)))
+
+        header = self._run_ocr(context, img, region(0, 0, 1280, 125))
+        text = "".join(b.text.replace(" ", "") for b in header if b.score >= 0.6)
+        if (any(t in text for t in ("2/3", "3/3", "选择策略", "策略选择", "自选编队", "休整", "联防", "联机"))
+                or re.search(r"回合\s*(?:\d+|\?)", text)
+                or not (("1/3" in text and any(t in text for t in ("盟约", "简报", "选择", "本局")))
+                        or any(t in text for t in ("确认本局信息", "选择本局盟约", "盟约组", "保留盟约")))):
             return {"is_briefing": False}
 
-        mid_boxes = self._run_ocr(
-            context, img, PixelRect(0, int(h * 0.16), w, max(1, int(h * 0.68)))
-        )
-        mid_x = w * 0.5
-        left_names: set[str] = set()
-        right_names: set[str] = set()
-        for box in mid_boxes:
+        # ArkHarness MATCH_INFO / BRIEFING use 1280x720. The rightmost panel is the boss.
+        groups = (set(), set())
+        enabled = set()
+        for box in self._run_ocr(context, img, region(15, 240, 875, 235)):
+            if box.score < 0.65 or box.x >= vx + 890 * sx:
+                continue
             cleaned = _clean_covenant_text(box.text)
             hits = {c for c in self.core_covenants if c in box.text or c in cleaned}
             if not hits:
                 continue
-            if box.cx < mid_x:
-                left_names.update(hits)
-            else:
-                right_names.update(hits)
+            groups[int(box.cx >= vx + 445 * sx)].update(hits)
+            x, y = int(box.cx), int(box.y)
+            patch = img[max(vy, y - round(92 * sy)):y - round(24 * sy),
+                        max(vx, x - round(29 * sx)):x + round(29 * sx)]
+            if patch.size and len(hits) == 1:
+                mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (72, 130, 90), (105, 255, 255))
+                if cv2.countNonZero(mask) >= 125 * sx * sy:
+                    enabled.update(hits)
 
-        if not left_names or not right_names:
-            return {"is_briefing": False}
-
-        foot_boxes = self._run_ocr(
-            context, img, PixelRect(int(w * 0.55), int(h * 0.78), int(w * 0.45), max(1, int(h * 0.22)))
-        )
+        all_cores = set(CORE_BOND_ID_TO_NAME.values())
+        # Beginner modes omit exactly these two. Two arbitrary missing names are not a ban.
+        valid_rosters = (all_cores, all_cores - {"阿戈尔", "卡西米尔"})
+        left, right = groups
+        complete = (len(left) == len(right) and left.isdisjoint(right) and left | right in valid_rosters)
+        selected = next((i for i, group in enumerate(groups) if group and group == enabled), None)
         confirm_pt = None
-        for box in foot_boxes:
-            txt = box.text.replace(" ", "")
-            if any(k in txt for k in ("确认", "下一步", "选择", "出发", "开始")):
+        for box in self._run_ocr(context, img, region(930, 560, 350, 160)):
+            if (box.score >= 0.65 and vx + 930 * sx <= box.cx < vx + vw and vy + 560 * sy <= box.cy < vy + vh
+                    and any(t in box.text.replace(" ", "") for t in ("准备就绪", "确认", "下一步", "出发", "开始模拟"))):
                 confirm_pt = (int(box.cx), int(box.cy))
                 break
         if confirm_pt is None:
-            confirm_pt = (int(w * 0.87), int(h * 0.90))
-
+            point = self.opening_ready_point(context, img)
+            if point is not None:
+                confirm_pt = (point.x, point.y)
         return {
-            "is_briefing": True,
-            "groups": (left_names, right_names),
-            "group_points": ((int(w * 0.28), int(h * 0.48)), (int(w * 0.72), int(h * 0.48))),
+            "is_briefing": bool(left and right),
+            "complete": complete,
+            "groups": groups,
+            "highlighted_idx": selected,
+            "group_points": tuple((vx + round(x * sx), vy + round(353 * sy)) for x in (233, 667)),
             "confirm_point": confirm_pt,
         }
 
@@ -4793,20 +4824,70 @@ class StrongholdVision:
         return (closure_pink >= 0.22 and not self._closure_battle_banner(img)
                 and self.detect_shop_theme(img, default="") == "closure")
 
+    def _closure_collapsed_badge(self, image: np.ndarray) -> bool:
+        """可露希尔 90% 收起态的 LEVEL 牌。缺字时同时核对双箭头、数字和底板。"""
+        h, w = image.shape[:2]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        scale = self.geo.base_scale(vw, vh)
+        right, bottom = vx + vw, vy + vh
+        x0, x1 = right - round(320 * scale), right - round(220 * scale)
+        y0, y1 = bottom - round(216 * scale), bottom - round(120 * scale)
+        if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h and x1 - x0 >= 24 and y1 - y0 >= 24):
+            return False
+        tile = cv2.resize(image[y0:y1, x0:x1, :3], (50, 48))
+        b, g, r = cv2.split(tile.astype(np.int16))
+        arrows = (r > g + 45) & (r > b + 20)
+        if min(arrows[20:28, 3:11].mean(), arrows[20:28, 40:48].mean()) < .14:
+            return False
+        cyan = (b > r + 45) & (g > r + 55) & (g > 115)
+        dark = tile[6:37, 2:48].max(axis=2) < 90
+        return bool(.075 <= cyan[14:34, 12:37].mean() <= .65 and dark.mean() >= .58
+                    and self.detect_shop_theme(image, default="") == "closure"
+                    and self.has_ready_button_fast(image, .9))
+
     def shop_toggle_expanded(self, context: Any, image: np.ndarray) -> bool | None:
-        """Only a clear toggle label or the classic closed-drawer badge is positive evidence."""
+        """仅凭明确开合文字或未遮挡的收起态等级框判断，冲突时等待新帧。"""
         if context is None or image is None or not image.size:
             return None
         h, w = image.shape[:2]
         words = self._run_ocr(context, image, self.geo.roi_collapse_label(w, h))
-        labels = {re.sub(r"[^\u4e00-\u9fff]", "", b.text) for b in words if b.score >= 0.82}
-        if (not any("收起" in b.text or "展开" in b.text for b in words)
-                and classic_shop.collapsed_badge(image, self.geo)
-                and not self.has_detail_panel(image) and not self.is_shop_expanded_fast(image)):
-            return False
-        if ("收起" in labels) == ("展开" in labels):
+        # 售出浮层可遮住按钮文字，但还可能透出等级牌。不能拿它确认收起。
+        caption = "".join("".join(b.text.split()) for b in words)
+        if "售出" in caption or "拖拽" in caption:
             return None
-        return "收起" in labels
+        # 三角按钮偶尔被 OCR 识别为紧跟在文字后的单个「口」。
+        labels = {re.sub(r"[^\u4e00-\u9fff]", "", b.text) for b in words if b.score >= .82}
+        hints = {token for token in ("收起", "展开") if any(token in b.text for b in words)}
+        if hints:
+            if len(hints) == 1:
+                token = next(iter(hints))
+                if token in labels or token + "口" in labels:
+                    # 开合动画可能同时留下上一帧的「收起」字样和已收起的等级牌。
+                    if token == "收起" and self._closure_collapsed_badge(image):
+                        return None
+                    return token == "收起"
+            return None
+        if ((classic_shop.collapsed_badge(image, self.geo) and not self.is_shop_expanded_fast(image))
+                or (self._closure_collapsed_badge(image) and not self.is_shop_expanded_fast(image, .9))):
+            if not self.has_detail_panel(image):
+                return False
+        return None
+
+    def has_lit_refresh(self, img: np.ndarray, k: float) -> bool:
+        """检查刷新按钮本身，避免仅凭整备区边缘推断商店展开。"""
+        h, w = img.shape[:2]
+        s = self.geo.base_scale(w, h) * max(0.75, float(k))
+        rp = self.geo.refresh_btn(w, h, k)
+        ref_yellow = self._hsv_box_ratio(
+            img,
+            round(rp.x - 92.0 * s),
+            round(rp.y - 18.0 * s),
+            round(rp.x + 46.0 * s),
+            round(rp.y + 22.0 * s),
+            (14, 100, 120),
+            (35, 255, 255),
+        )
+        return ref_yellow >= 0.30
 
     def is_shop_expanded_fast(self, image: np.ndarray, k: float = 1.0) -> bool:
         """
@@ -4827,17 +4908,7 @@ class StrongholdVision:
             return False
         k = panel_k or k
         s = self.geo.base_scale(w, h) * max(0.75, float(k))
-        rp = self.geo.refresh_btn(w, h, k)
-        ref_yellow = self._hsv_box_ratio(
-            img,
-            round(rp.x - 92.0 * s),
-            round(rp.y - 18.0 * s),
-            round(rp.x + 46.0 * s),
-            round(rp.y + 22.0 * s),
-            (14, 100, 120),
-            (35, 255, 255),
-        )
-        if ref_yellow >= 0.30:
+        if self.has_lit_refresh(img, k):
             return True
         fp = self.geo.freeze_btn(w, h, k)
         frz_blue = self._hsv_box_ratio(
@@ -4967,11 +5038,13 @@ class StrongholdVision:
             return "terminal"
         if self._closure_battle_banner(img):
             return "closure"
-        s = self.geo.base_scale(w, h)
-        x1 = max(0, int(round(w * 0.5 - 330.0 * s)))
-        x2 = min(w, int(round(w * 0.5 + 330.0 * s)))
-        y1 = 0
-        y2 = min(h, max(1, int(round(85.0 * s))))
+        # 和战斗顶栏、准备按钮使用同一游戏视口，避免在上下黑边或窗口装饰上取色。
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        s = self.geo.base_scale(vw, vh)
+        x1 = vx + max(0, round(vw * 0.5 - 330.0 * s))
+        x2 = vx + min(vw, round(vw * 0.5 + 330.0 * s))
+        y1 = vy
+        y2 = vy + min(vh, max(1, round(85.0 * s)))
         step = max(1, int(3.0 * s))
         roi = img[y1:y2:step, x1:x2:step]
         if roi.size == 0:
@@ -6322,6 +6395,7 @@ class StrongholdVision:
                         card_rects,
                         sold_flags=sold_flags,
                         reward_phase=bool(st.in_promo_pick),
+                        calibrated=bool(classic_cards and self.geo.get_roi_config().get("rois", {}).get("classic_cards")),
                     )
                     if ai_stable and ai_hits:
                         for s_ai, hit_ai in ai_hits.items():

@@ -36,8 +36,6 @@ for _p in (str(_ROOT), str(_RL_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from agent.geometry import BoardHomography, PixelPoint, StrongholdGeometry  # noqa: E402
-
 _LOGGER = logging.getLogger("stronghold_maa.overlay")
 
 # ── Win32 常量 ────────────────────────────────────────────────────────────────
@@ -802,6 +800,9 @@ class OverlayProjector:
 
     def __init__(self, data_dir: Path | None = None) -> None:
         self.data_dir = Path(data_dir) if data_dir is not None else (_RL_DIR / "data")
+        # The workbench only checks for Qt support until an overlay is opened.
+        from agent.geometry import BoardHomography, StrongholdGeometry
+
         self.geometry = StrongholdGeometry(self.data_dir, roi_config_path=None)
         # Right-hand boss combat zooms in relative to the collapsed shop camera.
         # Tile seams measured in the 16:9 game client, excluding emulator chrome.
@@ -901,7 +902,7 @@ class OverlayProjector:
                 rc = self.geometry.shop_card_rect(slot_int, width, height)
                 return (float(rc.x + rc.w * 0.5), float(rc.y + rc.h * 0.35))
             if k == "bench" and slot_int is not None:
-                pt: PixelPoint = self.geometry.bench_slot_point(slot_int, width, height, shop_expanded=shop_expanded)
+                pt = self.geometry.bench_slot_point(slot_int, width, height, shop_expanded=shop_expanded)
                 return (float(pt.x), float(pt.y))
             if k == "equip" and slot_int is not None:
                 pt = self.geometry.equip_slot_point(slot_int, width, height, shop_expanded=shop_expanded)

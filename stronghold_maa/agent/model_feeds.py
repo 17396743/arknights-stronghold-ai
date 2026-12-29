@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from . import model_catalog as catalog
 from .model_catalog import ModelError, require
+from .model_registry import ALPHAARK_COMPAT_PACK_ID, COMMUNITY_NATIVE_PACK_MAP
 
 COMMUNITY_URL = f"https://raw.githubusercontent.com/{catalog.REPOSITORY}/main/community/weights_manifest.json"
 RUNNERS_URL = f"https://raw.githubusercontent.com/{catalog.REPOSITORY}/main/community/runners_manifest.json"
@@ -140,15 +141,9 @@ def _sanitize_overlay_entry(extra: object) -> dict:
     return clean
 
 
-def _community_play_mode(pack_id: str, mode: str) -> str:
-    """根据包标识与接入模式推导默认适用玩法。"""
-    if pack_id in ("jayzili_siracusa_v23", "jayzili_victoria_v1"):
-        return "solo"
-    if pack_id in ("archettto_alphaark_v032", "jiyideshenke_alphaark_cond_v031"):
-        return "both"
-    if mode == "onnx_maa_classify":
-        return "aux"
-    return "aux"
+def community_play_mode(pack_id: str) -> str:
+    """All playable policies are shared. Auxiliary resources are never decision models."""
+    return "both" if pack_id in COMMUNITY_NATIVE_PACK_MAP or pack_id == ALPHAARK_COMPAT_PACK_ID else "aux"
 
 
 def _default_community_status(pack_id: str, meta: dict, matches: str) -> dict:
@@ -156,7 +151,7 @@ def _default_community_status(pack_id: str, meta: dict, matches: str) -> dict:
     auto_download = bool(meta["auto_download"])
     installable = bool(meta["installable"])
     size = int(meta["size"])
-    play_mode = _community_play_mode(pack_id, meta["mode"])
+    play_mode = community_play_mode(pack_id)
     if matches and auto_download:
         return dict(
             auto_download=auto_download,
@@ -445,7 +440,7 @@ def _cache(db):
 
 
 def _official_ids(library, doc):
-    return {key: True for key in doc["models"] if not library.protected(key)} if doc else {}
+    return {key: True for key in doc["models"] if not library.hidden(key)} if doc else {}
 
 
 def _community_state(raw):
@@ -581,6 +576,8 @@ class ModelFeeds:
                 if not isinstance(overlay_map, dict):
                     overlay_map = {}
                 for key, item in packs.items():
+                    if key == ALPHAARK_COMPAT_PACK_ID:
+                        continue
                     hashes = set(item.pop("sha"))
                     matches = next((k for k, known in installed.items()
                                     if "" not in hashes and hashes <= known), "")

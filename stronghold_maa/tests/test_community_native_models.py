@@ -310,6 +310,10 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
         meta = json.loads((prof_dir / "manifest.json").read_bytes())
         if profile_id in ("siracusa_v23", "victoria_v1"):
             for rel in SIRACUSA_ZIP_ENTRIES:
+                if rel == "alphaark_cpu.exe":
+                    assert not (prof_dir / rel).exists()
+                    assert (prof_dir / "engine_profile.json").is_file()
+                    continue
                 assert (prof_dir / rel).is_file(), f"{profile_id} 缺少 {rel}"
                 assert rel in meta["sha256"], f"{profile_id} 清单未登记 {rel}"
         with lib.connect() as db:
@@ -317,9 +321,10 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
             ver = active["version"]
             assert catalog._VERSION.fullmatch(ver)
             tag = PACK_FILES[pack_id][0]
-            first_weight = PACK_FILES[pack_id][1][0]
-            first_sha8 = _sha256_file(COMMUNITY_CACHE_ROOT / pack_id / first_weight)[:8]
-            assert ver == f"{tag}-{first_sha8}"
+            assert not (prof_dir / "alphaark_cpu.exe").exists()
+            descriptor = _sha256_file(prof_dir / "engine_profile.json")
+            assert ver == mc._derive_native_version(tag, {**meta["sha256"], "engine_profile.json": descriptor})
+            assert not (lib.objects / catalog.RUNNERS[profile_id]).exists()
             expected_versions[pack_id] = ver
             installs = mc.list_community_installs(db)
             assert installs[pack_id]["body"]["selectable_profile_id"] == profile_id
@@ -346,10 +351,10 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
     assert "alphaark" in compat_msg.lower() or "原版" in compat_msg
     assert (lib.models / "alphaark" / "manifest.json").is_file()
 
-    # 检查 inspect_community_packs 全部 4 套为 ready_selectable
+    # 仅显示当前三个原生模型，归档的兼容包仍可读取。
     listed = {row["id"]: row for row in lib.community_list()}
+    assert "archettto_alphaark_v032" not in listed
     for pack_id, profile_id in (
-        ("archettto_alphaark_v032", "alphaark"),
         ("jiyideshenke_alphaark_cond_v031", "alphaark_cond_v031"),
         ("jayzili_siracusa_v23", "siracusa_v23"),
         ("jayzili_victoria_v1", "victoria_v1"),
@@ -362,7 +367,7 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
     from agent import alphaark_runtime
     monkeypatch.setattr(alphaark_runtime, "ROOT", lib.models / "alphaark")
     sc_msg = cli.selfcheck(lib)
-    assert "已校验 4 个登记模型包" in sc_msg
+    assert "已校验 3 个登记模型包" in sc_msg
     assert downloads
     assert all(
         url.endswith(("catalog.json", "shared-data.zip", "shared-placement.zip", "runtime-alphaark.zip"))
@@ -394,9 +399,11 @@ def test_dual_source_assembly_rollback_on_bad_runner_or_handshake_failure(tmp_pa
     raw = _build_community_manifest_bytes()
     _seed_community_db(lib, raw)
 
-    # 场景 A：坏运行器哈希
-    with pytest.raises(ModelError):
-        lib.community_install("jiyideshenke_alphaark_cond_v031")
+    # 场景 A：坏统一引擎哈希。条件模型不再需要下载旧 exe。
+    from agent import engine_profiles
+    with mock.patch.object(engine_profiles, "ENGINE_SHA256", "0" * 64):
+        with pytest.raises(ValueError, match="校验"):
+            lib.community_install("jiyideshenke_alphaark_cond_v031")
     assert not (lib.models / "alphaark_cond_v031").exists()
     assert not lib.swap.exists()
     with lib.connect() as db:
@@ -419,8 +426,8 @@ def test_dual_source_assembly_rollback_on_bad_runner_or_handshake_failure(tmp_pa
     assert _snapshot_tree_hashes(base_alpha) == before_alpha
 
 
-def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monkeypatch):
-    """玩法隔离红线：siracusa_v23 / victoria_v1 仅单人；联机拒绝启动；alphaark.only 全量隐藏拦截。"""
+def test_community_native_shared_in_coop_but_blocked_in_alphaark_only(tmp_path, monkeypatch):
+    """所有可选社区模型通用，alphaark.only 仍须隐藏和拒绝使用社区模型。"""
     app_root = tmp_path / "app"
     base_alpha = app_root / "models" / "alphaark"
     shutil.copytree(SOURCE_ALPHAARK_ROOT, base_alpha)
@@ -444,40 +451,24 @@ def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monke
 
     for mid in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
         assert mid in solo_models, f"单人列表缺少 {mid}"
-    assert "alphaark_cond_v031" in coop_models
-    assert "siracusa_v23" not in coop_models
-    assert "victoria_v1" not in coop_models
+    assert solo_models == coop_models
+    assert coop_models["siracusa_v23"]["coop_fallback_ids"][0] == "band_gain"
+    assert coop_models["victoria_v1"]["coop_fallback_ids"][0] == "band_damaztic"
+    assert not coop_models["siracusa_v23"]["route_fallback"]
+    assert all(row["supports_solo"] and row["supports_coop"] for row in coop_models.values())
+    assert all(row["play_mode"] == "both" for row in lib.list()["models"])
 
     # victoria_v1 文案须包含模拟器评测提醒
     assert "原作者仅完成模拟器评测，实机运行请留意观察" in solo_models["victoria_v1"]["desc"]
 
-    # 联机启动拒绝 siracusa_v23 / victoria_v1，且不启动子进程
-    for solo_id in ("siracusa_v23", "victoria_v1"):
-        ok, msg = ctrl.start_task({
-            "mode": "dry",
-            "brain": "onnx",
-            "play_mode": "coop",
-            "model_path": solo_id,
-        })
-        assert not ok
-        assert "仅支持单人" in msg
-        assert ctrl._proc is None
-
-    # 联机启动放行 alphaark_cond_v031
-    import io
-    dummy_proc = mock.MagicMock()
-    dummy_proc.stdout = io.StringIO("")
-    dummy_proc.poll.return_value = 0
-    dummy_proc.wait.return_value = 0
-    with mock.patch("web_ui.subprocess.Popen", return_value=dummy_proc) as popen_mock:
-        ok_cond, msg_cond = ctrl.start_task({
-            "mode": "dry",
-            "brain": "onnx",
-            "play_mode": "coop",
-            "model_path": "alphaark_cond_v031",
-        })
-        assert ok_cond, msg_cond
-        popen_mock.assert_called_once()
+    from test_alphaark_web import _DummyProc
+    for key in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
+        with mock.patch("web_ui.subprocess.Popen", return_value=_DummyProc()) as popen_mock:
+            ok, msg = ctrl.start_task(dict(mode="dry", brain="onnx", play_mode="coop", model_path=key))
+            assert ok, msg
+            cmd = popen_mock.call_args.args[0]
+            assert cmd[cmd.index("--model") + 1] == key
+            assert cmd[cmd.index("--play-mode") + 1] == "coop"
 
     # alphaark.only 精简版隐藏全部社区原生模型、拒绝 start_task 启动并拦截安装与校验
     (app_root / "alphaark.only").touch()
@@ -502,7 +493,7 @@ def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monke
         lib.community_verify("jayzili_siracusa_v23")
 
 
-def test_catalog_check_model_enforces_solo_mode_and_runner_pin():
+def test_catalog_check_model_accepts_legacy_mode_and_enforces_runner_pin():
     """校验 RUNNERS 硬编码 SHA-256 钉死值、solo 玩法约束与拒绝未钉死 exe / 附加 dll。"""
     assert catalog.RUNNERS["alphaark_cond_v031"] == EXPECTED_COND_EXE_SHA
     assert catalog.RUNNERS["siracusa_v23"] == EXPECTED_SIRACUSA_EXE_SHA
@@ -525,10 +516,13 @@ def test_catalog_check_model_enforces_solo_mode_and_runner_pin():
             "files": files,
         }
 
-    # siracusa_v23 / victoria_v1 拒绝 both，放行 solo
+    # 旧版 solo 清单和新版 both 清单必须验证同一组受信任的文件。
     for solo_key in ("siracusa_v23", "victoria_v1"):
-        with pytest.raises(ModelError, match="单人"):
-            catalog.check_model(solo_key, _item(solo_key, exe_sha=EXPECTED_SIRACUSA_EXE_SHA, play_mode="both"))
+        current = _item(solo_key, exe_sha=EXPECTED_SIRACUSA_EXE_SHA, play_mode="both")
+        catalog.check_model(solo_key, current)
+        assert catalog.same_version_data(current, dict(current, play_mode="solo"))
+        with pytest.raises(ModelError, match="玩法"):
+            catalog.check_model(solo_key, dict(current, play_mode="unknown"))
         catalog.check_model(solo_key, _item(solo_key, exe_sha=EXPECTED_SIRACUSA_EXE_SHA, play_mode="solo"))
         with pytest.raises(ModelError, match="引擎"):
             catalog.check_model(solo_key, _item(solo_key, exe_sha="0" * 64, play_mode="solo"))
@@ -555,20 +549,20 @@ def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeyp
     """覆盖在线运行器清单分支：正常下载验真、压缩包篡改拒绝、恶意 tag 拒绝。"""
     from agent.model_feeds import parse_runners_manifest
 
-    cond_zip = RUNNERS_DIST_DIR / "runtime-community-cond.zip"
-    cond_zip_sha = _sha256_file(cond_zip)
-    cond_zip_size = cond_zip.stat().st_size
+    siracusa_zip = RUNNERS_DIST_DIR / "runtime-community-siracusa.zip"
+    siracusa_zip_sha = _sha256_file(siracusa_zip)
+    siracusa_zip_size = siracusa_zip.stat().st_size
 
     valid_info = {
-        "runner_id": "cond",
+        "runner_id": "siracusa",
         "tag": "community-runners-v1",
-        "asset": "runtime-community-cond.zip",
-        "sha256": cond_zip_sha,
-        "size": cond_zip_size,
-        "runner_exe_sha256": EXPECTED_COND_EXE_SHA,
-        "source_asset": "AlphaArk-cond-source.zip",
+        "asset": "runtime-community-siracusa.zip",
+        "sha256": siracusa_zip_sha,
+        "size": siracusa_zip_size,
+        "runner_exe_sha256": EXPECTED_SIRACUSA_EXE_SHA,
+        "source_asset": "Siracusa-AI-source.zip",
         "source_sha256": "a" * 64,
-        "profiles": ["alphaark_cond_v031"],
+        "profiles": ["siracusa_v23"],
     }
 
     # parse_runners_manifest 本身也必须拒绝带路径穿越的恶意 tag。
@@ -596,17 +590,18 @@ def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeyp
 
     def _dl_ok(url: str, dest: Path, limit: int, report) -> None:
         dl_urls.append(url)
-        shutil.copyfile(cond_zip, dest)
+        shutil.copyfile(siracusa_zip, dest)
         report(dest.stat().st_size)
 
-    monkeypatch.setattr(mc, "fetch_runners_manifest", lambda *_a, **_kw: {"cond": dict(valid_info)})
+    monkeypatch.setattr(mc, "fetch_runners_manifest", lambda *_a, **_kw: {"siracusa": dict(valid_info)})
     monkeypatch.setattr(catalog, "download", _dl_ok)
-    msg = lib_ok.community_install("jiyideshenke_alphaark_cond_v031")
-    assert "alphaark_cond_v031" in msg
+    msg = lib_ok.community_install("jayzili_siracusa_v23")
+    assert "siracusa_v23" in msg
     assert dl_urls == [
-        f"https://github.com/{catalog.REPOSITORY}/releases/download/community-runners-v1/runtime-community-cond.zip"
+        f"https://github.com/{catalog.REPOSITORY}/releases/download/community-runners-v1/runtime-community-siracusa.zip"
     ]
-    assert (lib_ok.models / "alphaark_cond_v031" / "alphaark_cpu.exe").is_file()
+    assert not (lib_ok.models / "siracusa_v23" / "alphaark_cpu.exe").exists()
+    assert (lib_ok.models / "siracusa_v23" / "engine_profile.json").is_file()
 
     # 场景 2：远端运行器压缩包 SHA-256 篡改拒绝且零残留
     app_bad_sha = tmp_path / "app_bad_sha"
@@ -615,19 +610,19 @@ def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeyp
     _seed_community_db(lib_bad_sha, raw_comm)
 
     def _dl_tampered(url: str, dest: Path, limit: int, report) -> None:
-        data = bytearray(cond_zip.read_bytes())
+        data = bytearray(siracusa_zip.read_bytes())
         data[-1] ^= 0x01
         dest.write_bytes(bytes(data))
         report(len(data))
 
     monkeypatch.setattr(catalog, "download", _dl_tampered)
     with pytest.raises(ModelError, match="SHA-256"):
-        lib_bad_sha.community_install("jiyideshenke_alphaark_cond_v031")
-    assert not (lib_bad_sha.models / "alphaark_cond_v031").exists()
+        lib_bad_sha.community_install("jayzili_siracusa_v23")
+    assert not (lib_bad_sha.models / "siracusa_v23").exists()
     assert not lib_bad_sha.swap.exists()
     with lib_bad_sha.connect() as db:
-        assert "alphaark_cond_v031" not in lib_bad_sha.active(db)
-        assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
+        assert "siracusa_v23" not in lib_bad_sha.active(db)
+        assert "jayzili_siracusa_v23" not in mc.list_community_installs(db)
 
     # 场景 3：恶意 tag（含 ../）必须在发起下载前拒绝且零残留
     app_bad_tag = tmp_path / "app_bad_tag"
@@ -637,16 +632,16 @@ def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeyp
     monkeypatch.setattr(
         mc,
         "fetch_runners_manifest",
-        lambda *_a, **_kw: {"cond": {**valid_info, "tag": "v1/../evil"}},
+        lambda *_a, **_kw: {"siracusa": {**valid_info, "tag": "v1/../evil"}},
     )
     monkeypatch.setattr(catalog, "download", lambda *a, **kw: pytest.fail("恶意 tag 不应发起下载"))
     with pytest.raises(ModelError, match="标签"):
-        lib_bad_tag.community_install("jiyideshenke_alphaark_cond_v031")
-    assert not (lib_bad_tag.models / "alphaark_cond_v031").exists()
+        lib_bad_tag.community_install("jayzili_siracusa_v23")
+    assert not (lib_bad_tag.models / "siracusa_v23").exists()
     assert not lib_bad_tag.swap.exists()
     with lib_bad_tag.connect() as db:
-        assert "alphaark_cond_v031" not in lib_bad_tag.active(db)
-        assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
+        assert "siracusa_v23" not in lib_bad_tag.active(db)
+        assert "jayzili_siracusa_v23" not in mc.list_community_installs(db)
 
 
 @pytest.mark.parametrize("corrupt_rel", ["data/chess.json", "placement-scorer-v0.1.0.bin"])

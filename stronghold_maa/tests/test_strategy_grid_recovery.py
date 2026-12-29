@@ -208,3 +208,20 @@ def test_coop_locked_strategy_taken_stops_redundant_rescan_and_preserves_candida
     # 换局重置后清空 _taken_strategies
     ctrl.reset_match_state()
     assert not ctrl._taken_strategies
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_masked_portraits_use_only_the_unobstructed_area(tmp_path, taken):
+    vision = _make_controller(tmp_path, [""]).vision
+    bank = vision._load_strategy_portrait_bank()
+    for sid in IDS:
+        image = bank["bgr32"][list(bank["ids"]).index(sid)].copy()
+        if taken:
+            image[23:, :] = (25, 25, 196)
+        else:
+            image[:12, 20:] = (40, 226, 224)
+        hit, score, margin = vision._masked_strategy_portrait(image, 16, 16, 16, bank, taken=taken)
+        assert hit == sid
+        assert score > .7 and margin > .05
+    assert len(bank["overlay_masks"]) <= 2
+    assert not vision._masked_strategy_portrait(image, 4, 16, 16, bank, taken=taken)[0]

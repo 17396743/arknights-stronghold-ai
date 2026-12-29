@@ -90,6 +90,8 @@ class PendingReceipt:
         self.bench_entity_ids = (getattr(state, "bench_entity_ids", {}).copy()
                                  if moving or self.kind in ("buy", "sell", "equip") else {})
         # 伊桑离场可能补回一名干员并立即合成赠品。保留出手前的编号，防止误认同名替换。
+        self.overflow_before = {row["entity_id"]: dict(row) for row in getattr(state, "overflow_bench", ())
+                                if isinstance(row, dict) and type(row.get("entity_id")) is int} if self.kind == "sell" else {}
         ethan = (self.kind == "sell" and slot is not None and origin is None
                  and _rule_name(self.bench.get(slot) or {}) == "伊桑")
         self._ethan_mode = (state.mode_id if ethan and state.roster_known and state.is_rest_phase
@@ -321,6 +323,9 @@ class PendingReceipt:
             old = self.bench.get(self.slot) or {}
             new = state.bench_units.get(self.slot) or {}
             has_gift = self.bag != state.equip_bag
+            if self.overflow_before:
+                return (not has_gift and not old.get("is_summon") and not old.get("equips")
+                        and self._overflow_refill(event, state, new))
             if has_gift and not self._ethan_gift_confirmed(event, state, old, new):
                 return False
             if has_gift or set(self.bench) != set(range(10)):
@@ -352,6 +357,27 @@ class PendingReceipt:
                 return self.slot not in state.equip_bag and (typed or self.slot in self.bag)
             return typed
         return typed
+
+    def _overflow_refill(self, event, state, replacement: dict) -> bool:
+        """A sale can move a previously observed temporary unit into the vacated slot."""
+        before, after = self.bench_entity_ids, state.bench_entity_ids
+        reported = event.payload.get("overflow_bench")
+        if (not isinstance(reported, list) or len(reported) != len(state.overflow_entity_ids)
+                or before.keys() != self.bench.keys() or before.keys() != after.keys()
+                or len(before) != 10 or len(set(before.values())) != 10 or self.slot not in before
+                or set(before.values()) & self.overflow_before.keys()):
+            return False
+        old_id, next_id = before[self.slot], after[self.slot]
+        waiting = self.overflow_before.get(next_id)
+        if (not waiting or not replacement.get("name") or replacement.get("is_summon")
+                or waiting.get("name") != replacement["name"]
+                or bool(waiting.get("elite")) != bool(replacement.get("elite"))
+                or old_id in after.values() or old_id in state.board_entity_ids.values()
+                or set(state.overflow_entity_ids) != self.overflow_before.keys() - {next_id}
+                or self.inventory_id(event, "bench", self.slot, replacement) != next_id):
+            return False
+        return all(before[i] == after[i] and self.bench[i] == state.bench_units[i]
+                   for i in before if i != self.slot)
 
     def _ethan_gift_confirmed(self, event, state, old, new) -> bool:
         """同一帧只接受一件已知赠品，或该赠品与原有的一件普通装备合成。"""

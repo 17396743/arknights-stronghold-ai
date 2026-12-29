@@ -501,38 +501,31 @@ class TestTier5Adversarial(unittest.TestCase):
 
             only_aa = (MAA_ROOT / "alphaark.only").is_file()
             virtual = [m["id"] for m in meta["models"] if m.get("virtual")]
-            expected_virtual: list[str] = []
-            if meta.get("alphaark", {}).get("available"):
-                expected_virtual.append("alphaark")
-            if (not only_aa) and wctrl.get_alphaark_stable_status().get("available"):
-                expected_virtual.append("alphaark_stable")
-            if (not only_aa) and wctrl.get_alphaark_bloodwolf_status().get("available"):
-                expected_virtual.append("alphaark_bloodwolf")
-            if (not only_aa) and wctrl.get_unified_metav3_status().get("available"):
-                expected_virtual.append("unified_metav3")
-            if (not only_aa) and wctrl.get_unified_metav3_status(carry=True).get("available"):
-                expected_virtual.append("unified_metav3_carry")
-            if (not only_aa) and wctrl.get_alphaark_carry_v2_status().get("available"):
-                expected_virtual.append("alphaark_carry_v2")
-            if (not only_aa) and wctrl.get_alphaark_carry_v23_status().get("available"):
-                expected_virtual.append("alphaark_carry_v23")
-            for key in ("alphaark_carry_v4_amiya", "alphaark_carry_v4_bonus"):
-                if not only_aa and meta["alphaark"].get(key + "_available"):
-                    expected_virtual.append(key)
-            if not only_aa and meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
-                expected_virtual.append("alphaark_rain_hs5")
+            from agent.model_registry import (
+                NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS,
+            )
+            available = {key for key in UNIVERSAL_ALPHAARK_IDS
+                         if (not only_aa or key == "alphaark") and wctrl._native_status(key).get("available")}
+            expected_virtual = sorted(available, key=lambda key: (NATIVE_PROFILES[key].order, key))
+            if "siracusa_v23" in available and set(ROUTE_FALLBACK_IDS) & available:
+                expected_virtual.append("auto_route")
+            s20 = meta["solo20"]
+            from agent.model_registry import LAYOUT_PROFILES
+            if set(LAYOUT_PROFILES) & available and s20["installed_count"] and s20["runtime_ready"]:
+                expected_virtual.append("solo20")
             self.assertEqual(virtual, expected_virtual)
             self.assertNotIn("alphaark_damaztic", virtual)
 
             registered = wctrl.library.onnx_entries()
-            for mode, rows in (("solo", meta["models"]), ("coop", meta["coop_models"])):
-                expected = {name for name, entry in registered.items()
-                            if not only_aa and entry.get("play_mode", "both") in ("both", mode)
-                            and (MAA_ROOT / "models" / name).is_file()}
+            self.assertEqual(meta["models"], meta["coop_models"])
+            self.assertTrue(meta["universal_models"])
+            for rows in (meta["models"], meta["coop_models"]):
+                expected = {name for name in registered if not only_aa and (MAA_ROOT / "models" / name).is_file()}
                 shown = {r["name"]: r for r in rows if not r.get("virtual")}
                 self.assertEqual(set(shown), expected)
                 self.assertFalse(set(shown) & {key + ".onnx" for key in RETIRED_PACKAGE_IDS})
                 self.assertEqual([r["id"] for r in rows if r.get("virtual")], expected_virtual)
+                self.assertTrue(all(r["supports_solo"] and r["supports_coop"] for r in rows))
                 for item in shown.values():
                     self.assertTrue(item["exists"])
                     self.assertIn((item["obs_dim"], item["num_actions"]), ((879, 28), (1227, 56), (2119, 56)))

@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from .drag_shop import closure_drawer_observation, pc_closure_camera
+
 if TYPE_CHECKING:
     from .packet_fast import PacketFastTrace, PacketMatchState
     from .packet_receipts import PendingReceipt
@@ -581,14 +583,20 @@ def _checked_review_frame(
             or vis.has_detail_panel(img)):
         return None
     ready, expanded = vis.is_rest_ui_ready_fast(img, k=k)
-    if not ready or (expected_expanded is not None and expanded != expected_expanded):
+    if not ready:
         return None
-    need_open = not expanded and require_expanded
-    if need_open and not allow_open:
-        return None
-    # Full controls-only mode reads the phase and round without a shop scan.
-    trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
+        checked_toggle = (context is not None and pc_closure_camera(actor)
+                          and vis.detect_shop_theme(img) == "closure")
+        if checked_toggle:
+            expanded = closure_drawer_observation(vis, context, img, expanded, trace)
+        if expanded is None or (expected_expanded is not None and expanded != expected_expanded):
+            return None
+        need_open = not expanded and require_expanded
+        if need_open and not allow_open:
+            return None
+        # Full controls-only mode reads the phase and round without a shop scan.
+        trace.ocr_calls += 1
         phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=k,
                                preserve_camera=not expanded)
         if (not phase.is_rest_phase or phase.is_battle or phase.is_ready or phase.in_promo_pick
@@ -597,7 +605,7 @@ def _checked_review_frame(
                 or vis.has_facing_prompt(context, img, include_sell=True)):
             return None
         if need_open:
-            if (vis.shop_toggle_expanded(context, img) is not False
+            if ((not checked_toggle and vis.shop_toggle_expanded(context, img) is not False)
                     or vis.read_equip_replace_cancel(context, img) is not None):
                 return None
     return img, expanded

@@ -117,6 +117,8 @@ MAA_ROOT_FILES: tuple[str, ...] = (
     "web_ui.py",
     "model_library.py",
     "run_live.py",
+    "mcp_server.py",
+    "slim_workbench.py",
     "interface.json",
     "requirements.txt",
 )
@@ -282,6 +284,13 @@ def _replace_once(text: str, old: str, new: str, label: str) -> str:
     return text.replace(old, new, 1)
 
 
+def _replace_or_verify(text: str, old: str, new: str, label: str) -> str:
+    """The public checkout may already contain a sanitized block."""
+    if old not in text and text.count(new) == 1:
+        return text
+    return _replace_once(text, old, new, label)
+
+
 def _replace_at_least(text: str, old: str, new: str, min_count: int, label: str) -> str:
     cnt = text.count(old)
     if cnt < min_count:
@@ -320,6 +329,26 @@ def _stage_local_node(maa_src: Path, maa_dst: Path) -> None:
     )
 
 
+def _stage_workbench(source: Path, target: Path) -> str:
+    """Ship the calibration page and match monitor without the developer editor."""
+    _copy_tree_filtered(
+        source, target,
+        skip_dir=lambda d: d.name == "__pycache__",
+        skip_file=lambda f: f.name.startswith(".") or _is_log_file(f) or f.name == "editor.js",
+    )
+    index = (target / "index.html").read_text(encoding="utf-8")
+    if 'id="panelEditor"' in index:
+        start = index.index('  <div id="panelEditor"')
+        end = index.index('  <!-- end-source-editor -->', start) + len('  <!-- end-source-editor -->\n')
+        index = index[:start] + index[end:]
+    index = "".join(line for line in index.splitlines(keepends=True)
+                    if 'id="dtabEditor"' not in line and 'src="/ui/editor.js"' not in line)
+    if any(key in index for key in ('id="panelEditor"', 'id="dtabEditor"', '/ui/editor.js', '纠错')):
+        raise ValueError("便携版不应包含记忆编辑器")
+    (target / "index.html").write_text(index, encoding="utf-8")
+    return index
+
+
 def _stage_project_files(
     repo_root: Path,
     stage_root: Path,
@@ -336,6 +365,14 @@ def _stage_project_files(
 
     for fname in MAA_ROOT_FILES:
         _copy_file(maa_src / fname, maa_dst / fname)
+    if full_experience or on_demand or alphaark or complete:
+        app_path = str(Path(__file__).resolve().parents[1])
+        if app_path not in sys.path:
+            sys.path.insert(0, app_path)
+        from agent.engine_profiles import REGISTRY, validate_engine
+        engine = validate_engine(force=True)
+        _copy_file(engine, maa_dst / "bin" / engine.name)
+        _copy_file(REGISTRY, maa_dst / "alphaark" / REGISTRY.name)
     if full_experience:
         _copy_file(maa_src / "desktop_app.py", maa_dst / "desktop_app.py")
         _copy_file(maa_src / "overlay_window.py", maa_dst / "overlay_window.py")
@@ -353,15 +390,9 @@ def _stage_project_files(
         skip_dir=lambda d: d.name == "__pycache__",
         skip_file=lambda f: f.suffix.lower() != ".py",
     )
-    _copy_tree_filtered(
-        maa_src / "ui",
-        maa_dst / "ui",
-        skip_dir=lambda d: d.name == "__pycache__",
-        skip_file=lambda f: f.name.startswith(".") or _is_log_file(f),
-    )
-    # The console runs offline. A missing generated asset would leave the main view empty.
     ui_dir = maa_dst / "ui"
-    index = (ui_dir / "index.html").read_text(encoding="utf-8")
+    index = _stage_workbench(maa_src / "ui", ui_dir)
+    # The console runs offline. A missing generated asset would leave the main view empty.
     for name in re.findall(r'(?:src|href)="/ui/([A-Za-z0-9_-]+\.(?:js|css))"', index):
         asset = ui_dir / name
         if not asset.is_file() or not asset.stat().st_size:
@@ -584,6 +615,16 @@ def _alphaark_release(maa_root: Path, *, stable: bool = False) -> dict[str, str]
     }
 
 
+# 实机输入后端对应的上游源码和分发声明。独立于决策引擎选择，打包时逐个核对。
+_ALPHAARK_LICENSE_DIGESTS = {
+    "MaaFramework-5.16.1-source.zip": "40a94b103f5874b4b03b5de941cba6f503318c88a55f6aac6960bdca2f5f25c1",
+    "MaaTouch-1.1.0-source.zip": "0a2669e0dc31423bf2c821aa937d3c32d48c6aa457dc15c106e1011199fa754e",
+    "StrongholdAssistant/NOTICE": "63a12f05556f089bfbf6e680480d8df8c6003e8bb202f036f19de2479a2d6709",
+    "StrongholdAssistant/LICENSE": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
+    "StrongholdAssistant/LICENSE.upstream": "1c6e9e030528f12221da1095d0ce87886ac4c48f8a553c4ab978cf37178e9b18",
+}
+
+
 def _stage_alphaark(maa_src: Path, maa_dst: Path, *, exclusive: bool = True) -> None:
     """No training artifacts, user configuration, or extra files beside the runner."""
     import json
@@ -597,15 +638,7 @@ def _stage_alphaark(maa_src: Path, maa_dst: Path, *, exclusive: bool = True) -> 
         _copy_file(path, dst / name)
     for name in ("manifest.json", "AlphaArk-source.zip"):
         _copy_file(src / name, dst / name)
-    # Match the versions of the bundled input backend. The archives are the
-    # unmodified GitHub codeload ZIPs for the revisions in alphaark/README.md.
-    for file, digest in {
-        "MaaFramework-5.16.1-source.zip": "40a94b103f5874b4b03b5de941cba6f503318c88a55f6aac6960bdca2f5f25c1",
-        "MaaTouch-1.1.0-source.zip": "0a2669e0dc31423bf2c821aa937d3c32d48c6aa457dc15c106e1011199fa754e",
-        "StrongholdAssistant/NOTICE": "63a12f05556f089bfbf6e680480d8df8c6003e8bb202f036f19de2479a2d6709",
-        "StrongholdAssistant/LICENSE": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
-        "StrongholdAssistant/LICENSE.upstream": "1c6e9e030528f12221da1095d0ce87886ac4c48f8a553c4ab978cf37178e9b18",
-    }.items():
+    for file, digest in _ALPHAARK_LICENSE_DIGESTS.items():
         original = src / "licenses" / file
         if hashlib.sha256(original.read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"分发声明或依赖源码校验失败 {file}")
@@ -691,13 +724,13 @@ def _enable_portable_high_risk_verification(stage_root: Path) -> None:
     """便携版只调整棋盘回核范围。遇障强制继续沿用控制台与执行器的共同默认值。"""
     p_web = stage_root / "stronghold_maa" / "web_ui.py"
     txt_web = p_web.read_text(encoding="utf-8")
-    txt_web = _replace_once(
+    txt_web = _replace_or_verify(
         txt_web,
         '"board_verify_mode": "full",',
         '"board_verify_mode": "high_risk",',
         "便携版 web_ui 默认开启仅高危格回核(默认值)",
     )
-    txt_web = _replace_once(
+    txt_web = _replace_or_verify(
         txt_web,
         'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
         'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
@@ -707,13 +740,13 @@ def _enable_portable_high_risk_verification(stage_root: Path) -> None:
 
     p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
     txt_main = p_main.read_text(encoding="utf-8")
-    txt_main = _replace_once(
+    txt_main = _replace_or_verify(
         txt_main,
         '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
         '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
         "便携版 main 默认开启仅高危格回核(默认值)",
     )
-    txt_main = _replace_once(
+    txt_main = _replace_or_verify(
         txt_main,
         'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
         'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
@@ -906,8 +939,10 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         'if errorlevel 1 pause\r\n'
     )
     (stage_root / "启动桌面端控制台.bat").write_bytes(bat_desktop.encode("utf-8"))
-    for label, flag in (("花屏兼容", "--software-gpu"), ("硬件加速", "--hardware-gpu")):
+    for label, flag in (("花屏兼容", "--software-gpu"), ("硬件加速", "--hardware-gpu"), ("轻量极速版", "--light")):
         launch = bat_desktop.replace('desktop_app.py" %*', f'desktop_app.py" {flag} %*')
+        if flag == "--light":
+            launch = launch.replace("内嵌窗口，无需外部浏览器", "使用系统 Edge 或浏览器")
         (stage_root / f"启动桌面端控制台({label}).bat").write_bytes(launch.encode("utf-8"))
 
     bat_overlay = (
@@ -989,15 +1024,15 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
 1. 请使用新的可写目录，保留原版本和已有预设。可以先双击「离线自检.bat」，没有安装模型也能完成。
 2. 双击「启动桌面端控制台.bat」。默认采用兼容渲染。如果窗口有黑块或残影，可退出后运行「启动桌面端控制台(花屏兼容).bat」。需要硬件加速时，改用「启动桌面端控制台(硬件加速).bat」。如果只用单人规则脚本，可直接选择 Astra 或奈奈。
 3. 使用 AI 时，打开「模型库 → 检查更新」，安装一款模型并点「选用」。本地 ONNX 或可信 .shmodel 文件可通过「本地导入」添加。安装后可离线使用。
-4. 断网安装时，请将 R3 目录 catalog.json 和所有组件 ZIP 放在同一个文件夹。从程序根目录运行下方命令，将路径和模型 ID 换成自己的选择。阿米娅 S62 IT64 用 alphaark_carry_v4_amiya，复奏 S54 IT24 用 alphaark_carry_v4_bonus。两套可以分别安装和选用，切换策略不会替换已选模型。
+4. 离线安装时，将 catalog.json 和对应组件 ZIP 放在同一目录，选用仍在目录中提供的模型。例如
 
 ```powershell
-.\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\\StrongholdModels
+.\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install metav3_split_d2 --from-dir D:\\StrongholdModels
 ```
 
 5. 更新程序时，点作战台右上角「程序更新 → 检查更新」，选择 GitHub 上的版本和文件，下载后确认校验结果。安装包需要再次确认启动，便携 ZIP 只解压到新目录。旧版本可能没有模型库和更新入口。
 
-6. 联机请先选好联合模拟、难度和搜寻方式。自动托管开启「自动连打」后会自动搜寻队友，关闭后请手动匹配。已发起的搜寻需在游戏内取消。出现联机重连或限制提示时，工作台会等待，限制提示请自行查看。
+6. 联机请先选好联合模拟、难度和搜寻方式。自动托管在开局时会核实大厅后搜寻队友，关闭「自动连打」后只启动首局。已发起的搜寻需在游戏内取消。出现联机重连或限制提示时，工作台会等待，限制提示请自行查看。
 
 ## 作战台设置
 
@@ -1125,6 +1160,42 @@ Node.js 的原始许可见 `runtime/node/LICENSE`。
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
+# The shell uses QWidget + WebEngine and the overlay uses QtSvg. QtQuick
+# and QtQml DLLs are transitive WebEngine dependencies even without any QML UI.
+_QT_MODULES = frozenset("""
+    Core Gui Network OpenGL OpenGLWidgets Pdf Positioning PrintSupport Qml QmlMeta
+    QmlModels QmlWorkerScript Quick QuickWidgets Svg SvgWidgets VirtualKeyboard
+    WebChannel WebEngineCore WebEngineWidgets Widgets
+""".split())
+_QT_PLUGINS = frozenset({
+    "platforms", "styles", "imageformats", "iconengines", "networkinformation", "tls",
+    "platforminputcontexts", "printsupport", "generic", "platformthemes",
+})
+
+
+def _skip_desktop_asset(path: Path, package: Path) -> bool:
+    if package.name.casefold() != "pyside6":
+        return False
+    rel = path.relative_to(package)
+    name = path.name
+    if rel.parts[0] == "qml" or ".debug." in name or name == "qmlcachegen.exe":
+        return True
+    if rel.parts[0] == "plugins" and len(rel.parts) > 1:
+        return rel.parts[1] not in _QT_PLUGINS
+    if rel.parts[0] == "translations":
+        if name.endswith(".pak"):
+            return name not in ("zh-CN.pak", "zh-TW.pak", "en-US.pak", "en-GB.pak")
+        if name.endswith(".qm"):
+            return not re.search(r"_(zh|en)(?:_[A-Z]{2})?\.qm$", name)
+    if len(rel.parts) != 1:
+        return False
+    if name.startswith("Qt6") and name.endswith(".dll"):
+        return path.stem[3:] not in _QT_MODULES
+    if name.startswith("Qt") and name.endswith(".pyd"):
+        return path.stem[2:] not in _QT_MODULES
+    return name.startswith(("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-")) and name.endswith(".dll")
+
+
 def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -> None:
     rt_desc = "完整便携 Python + PySide6/WebEngine 运行时" if include_pyside6 else "隔离脱敏的便携 Python 运行时"
     print(f"[2/5] 正在组装{rt_desc}...", flush=True)
@@ -1191,13 +1262,14 @@ def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -
                 dst_entry,
                 skip_dir=lambda d, _ps=is_pyside_tree: (
                     d.name in ("__pycache__", ".pytest_cache")
-                    or (_ps and d.name.lower() in PYSIDE6_SKIP_DIRS)
+                    or (_ps and (d.name.lower() in PYSIDE6_SKIP_DIRS or _skip_desktop_asset(d, src_entry)))
                 ),
                 skip_file=lambda f, _di=is_dist_info, _ps=is_pyside_tree: (
                     f.suffix.lower() in (".pyc", ".pyo", ".pdb")
                     or _is_log_file(f)
                     or (_di and f.name in DIST_INFO_SKIP_FILES)
-                    or (_ps and (f.suffix.lower() == ".pyi" or f.name.lower() in PYSIDE6_SKIP_EXES))
+                    or (_ps and (f.suffix.lower() == ".pyi" or f.name.lower() in PYSIDE6_SKIP_EXES
+                                 or _skip_desktop_asset(f, src_entry)))
                 ),
             )
 
@@ -1269,13 +1341,11 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     # 4. stronghold_maa/agent/onnx_brain.py 与 alphaark_policy.py
     p = stage_root / "stronghold_maa" / "agent" / "onnx_brain.py"
     txt = p.read_text(encoding="utf-8")
-    txt = _replace_once(
-        txt,
-        "推理 5090 训练好的",
-        "推理离线训练好的",
-        "onnx_brain.py 清除 5090 备注",
-    )
-    p.write_text(txt, encoding="utf-8", newline="\n")
+    if "推理 5090 训练好的" in txt:
+        txt = _replace_once(txt, "推理 5090 训练好的", "推理离线训练好的", "onnx_brain.py 清除 5090 备注")
+        p.write_text(txt, encoding="utf-8", newline="\n")
+    elif "推理离线训练好的" not in txt or "5090" in txt:
+        raise RuntimeError("onnx_brain.py 未识别的训练环境描述")
 
     p_aa = stage_root / "stronghold_maa" / "agent" / "alphaark_policy.py"
     txt_aa = p_aa.read_text(encoding="utf-8")
@@ -1291,13 +1361,13 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
     # 5. stronghold_maa/agent/vision.py（清理社区参考注释以达到最高匿名度）
     p = stage_root / "stronghold_maa" / "agent" / "vision.py"
     txt = p.read_text(encoding="utf-8")
-    txt = _replace_once(
+    txt = _replace_or_verify(
         txt,
         "（融合 MaaAutoReverse & StrongholdAssistant 实机总结；",
         "（融合社区实机识别总结；",
         "vision.py L206 注释脱敏",
     )
-    txt = _replace_once(
+    txt = _replace_or_verify(
         txt,
         "（严禁运行时读取 StrongholdAssistant/ 目录）。",
         "（严禁运行时读取外部目录）。",
@@ -1317,18 +1387,16 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         )
 
     # Source checkouts include the public URL. Portable builds keep the anonymous free-use notice.
-    txt = _replace_once(
-        txt,
-        '项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases',
-        ('PR16 本地验收版，请用随附的 .sha256 文件核对压缩包。'
-         if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file()
-         else '请对照项目发布页核验下载包的 SHA-256。'),
-        "web_ui.py 便携版保留免费提示并去除账号",
-    )
+    release_hint = "请对照项目发布页核验下载包的 SHA-256。"
+    public_url = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
+    txt = _replace_or_verify(txt, public_url, release_hint, "web_ui.py 便携版保留免费提示并去除账号")
+    if (stage_root / "stronghold_maa" / "packet_sidecar" / "dist" / "sidecar.cjs").is_file():
+        txt = _replace_once(txt, release_hint, "PR16 本地验收版，请用随附的 .sha256 文件核对压缩包。",
+                            "web_ui.py 本地验收提示")
 
     # 6a. 清空旧联机模型目录常量（兼容已清空或非空两种源码态）
     coop_cat_re = re.compile(
-        r"COOP_MODEL_DISPLAY_CATALOG:\s*dict\[str,\s*dict\[str,\s*Any\]\]\s*=\s*\{.*?\n\}\n",
+        r"COOP_MODEL_DISPLAY_CATALOG:\s*dict\[str,\s*dict\[str,\s*Any\]\]\s*=\s*\{(?:\n.*?\n)?\}\n",
         re.S,
     )
     if not coop_cat_re.search(txt):
@@ -1360,11 +1428,15 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         txt = _replace_once(
             txt,
             '''    def list_coop_models(self) -> list[dict[str, Any]]:
-        return self._models_for_mode("coop")''',
+        return self.list_available_models()''',
             '''    def list_coop_models(self) -> list[dict[str, Any]]:
         """单人便携版不启用联机模型目录，固定返回空列表。"""
         return []''',
             "web_ui.py list_coop_models 固定空列表",
+        )
+        txt = _replace_once(
+            txt, "        coop_models = models  # Compatibility for older clients.",
+            "        coop_models = []", "web_ui.py 单人包禁用联机"
         )
 
     # 6c. 彻底移除 sync_model_from_5090 方法与内部训练机路径表
@@ -1372,28 +1444,38 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         r"    def sync_model_from_5090\(self\) -> tuple\[bool, str\]:.*?return True, \"已开始从训练机同步 ONNX 模型\"\n",
         re.S,
     )
-    if not sync_re.search(txt):
-        raise RuntimeError("web_ui.py 未找到 sync_model_from_5090 方法块")
-    txt = sync_re.sub(
+    # Public source can already be sanitized. Accept that state only when
+    # both the disabled method and the non-operational handler are present.
+    disabled_method = (
         '    def sync_model_disabled(self) -> tuple[bool, str]:\n'
-        '        return False, "便携离线版未启用远端模型同步"\n',
-        txt,
-        count=1,
+        '        return False, "便携离线版未启用远端模型同步"\n'
     )
-    txt = _replace_once(
-        txt,
-        '''                if path == "/api/sync-model":
-                    ok, msg = ctrl.sync_model_from_5090()
-                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
-                    return''',
-        '''                if path == "/api/sync-model":
-                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)
-                    return''',
-        "web_ui.py 禁用 /api/sync-model 路由",
+    disabled_route = (
+        '                if path == "/api/sync-model":\n'
+        '                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)\n'
+        '                    return'
     )
+    if sync_re.search(txt):
+        txt = sync_re.sub(lambda _: disabled_method, txt, count=1)
+        txt = _replace_once(
+            txt,
+            '                if path == "/api/sync-model":\n'
+            '                    valid, message = self._check_local_origin()\n'
+            '                    if not valid:\n'
+            '                        self._send_json({"error": message}, HTTPStatus.FORBIDDEN)\n'
+            '                        return\n'
+            '                    ok, msg = ctrl.sync_model_from_5090()\n'
+            '                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)\n'
+            '                    return',
+            disabled_route,
+            "web_ui.py 禁用 /api/sync-model 路由",
+        )
+    if (txt.count(disabled_method) != 1 or txt.count(disabled_route) != 1
+            or txt.count('if path == "/api/sync-model":') != 1 or "sync_model_from_5090" in txt):
+        raise RuntimeError("web_ui.py 未安全禁用远端模型同步")
 
     # 6d. main() 增加端口冲突自动回退并输出真实端口 URL
-    txt = _replace_once(
+    txt = _replace_or_verify(
         txt,
         '''    ctrl = StrongholdWebController()  # 只在启动任务时按前端选项清空记忆
     server = create_server(args.host, args.port, controller=ctrl)
@@ -1600,6 +1682,58 @@ _FRONTEND_SOURCE = (
 )
 
 
+def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
+    """Ship rebuildable Rust sources alongside a release, once per distinct input."""
+    maa = stage / "stronghold_maa"
+    if not (maa / "bin" / "stronghold_engine_cpu.exe").is_file():
+        return
+    if __package__:
+        from .build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
+    else:
+        from build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
+    src = repo / "stronghold_maa"
+    for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", *ADAPTERS.values()):
+        _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
+    for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py"):
+        _copy_file(src / "scripts" / name, maa / "engine_build" / name)
+    inputs = inputs or src / "alphaark" / "sources"
+    if not inputs.is_dir():
+        print("[本地开发构建] 缺少 --engine-sources，分发前需附齐三个上游源码包。", flush=True)
+        return
+    dest = maa / "alphaark" / "sources"
+    dest.mkdir(parents=True, exist_ok=True)
+    for family, (name, expected) in INPUTS.items():
+        source = inputs / name
+        checksum = digest(source)
+        target = dest / name
+        if checksum not in {expected, RELEASE_SOURCES.get(family)}:
+            raise ValueError(f"引擎源码校验失败 {name}")
+        if family not in RELEASE_SOURCES or checksum == RELEASE_SOURCES[family]:
+            _copy_file(source, target)
+            continue
+        # Only the old packaging helper contains build-machine paths.
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as clean:
+            for file in old.infolist():
+                data = old.read(file)
+                if file.filename == "build_community_runners.py":
+                    data = (src / "scripts" / file.filename).read_bytes()
+                clean.writestr(file, data)
+        if digest(target) != RELEASE_SOURCES[family]:
+            raise ValueError(f"无法复现去除本机路径的源码包 {name}")
+    (maa / "alphaark" / "构建说明.md").write_text(
+        "# 统一 CPU 引擎及源码\n\n"
+        "本目录保留 Rust 适配层和运行时配置。sources 保留三个上游源码包、供应商依赖及各自的许可声明。"
+        "改编的原生推理引擎按 GPL-3.0-or-later 提供。模型的使用条件见各自声明。\n\n"
+        "在 Windows x64 上准备 Rust 的 x86_64-pc-windows-gnu 工具链和 MinGW GCC。"
+        "从 stronghold_maa 目录执行下列命令，按实际位置修改变量，使用独立的工作目录。\n\n"
+        "```powershell\n"
+        "python engine_build/build_stronghold_engine.py --inputs alphaark/sources --work $work --toolchain $rust --gcc $gcc --dist $dist\n"
+        "```\n\n"
+        "构建脚本验证输入摘要并离线编译。使用本地构建时请先运行随附的 engine_build/verify_stronghold_engine.py，"
+        "核对结果及 agent/engine_profiles.py 中的受信任引擎摘要。\n", encoding="utf8",
+    )
+
+
 def _stage_licenses_and_sources(repo_root: Path, stage_root: Path) -> None:
     """在各版本说明生成后，统一附上许可、署名和作战台源码。"""
     for name in ("LICENSE", "NOTICE.md", "LICENSES/GPL-3.0.txt"):
@@ -1803,6 +1937,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含 AlphaArk、MetaV3 与纯规则引擎的轻量浏览器便携包")
+    parser.add_argument("--engine-sources", type=Path, help="三个受信任的 Rust 源码 ZIP 所在目录")
     parser.add_argument("--full-experience", action="store_true", help=f"生成 V{FULL_EXPERIENCE_VERSION} 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--on-demand", action="store_true", help="生成不附带决策模型的 Windows 桌面按需版")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
@@ -1870,7 +2005,11 @@ def main(argv: list[str] | None = None) -> int:
             _customize_complete(stage_root)
         elif args.alphaark:
             _customize_alphaark(stage_root)
+        _stage_engine_source(repo_root, stage_root, args.engine_sources)
         _stage_licenses_and_sources(repo_root, stage_root)
+        sys.path.insert(0, str(repo_root / "stronghold_maa"))
+        from agent.build_identity import stamp_build
+        stamp_build(stage_root / "stronghold_maa", repo_root / "stronghold_maa")
         file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
         if not args.skip_audit:
             audit_release_zip(out_zip, package, allow_desktop=desktop)

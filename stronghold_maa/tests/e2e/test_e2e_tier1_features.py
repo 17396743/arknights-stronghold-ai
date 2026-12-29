@@ -214,30 +214,23 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
     assert any(m.get("exists") for m in models), f"未发现任何存在的模型文件: {models}"
 
     aa_meta = meta.get("alphaark") or {}
-    expected_virtual_ids = [
-        vid
-        for vid, flag_key in (
-            ("alphaark", "available"),
-            ("alphaark_stable", "stable_available"),
-            ("alphaark_bloodwolf", "bloodwolf_available"),
-            ("unified_metav3", "unified_metav3_available"),
-            ("unified_metav3_carry", "unified_metav3_carry_available"),
-            ("alphaark_carry_v2", "alphaark_carry_v2_available"),
-            ("alphaark_carry_v23", "alphaark_carry_v23_available"),
-            ("alphaark_carry_v4_amiya", "alphaark_carry_v4_amiya_available"),
-            ("alphaark_carry_v4_bonus", "alphaark_carry_v4_bonus_available"),
-            ("alphaark_rain_hs5", "alphaark_rain_hs5_available"),
-        )
-        if aa_meta.get(flag_key)
-    ]
-    assert set(expected_virtual_ids).issubset(set(UNIVERSAL_ALPHAARK_IDS))
+    from agent.model_registry import ARCHIVED_NATIVE_IDS, LAYOUT_PROFILES, NATIVE_PROFILES, ROUTE_FALLBACK_IDS
+    available = {vid for vid in UNIVERSAL_ALPHAARK_IDS if
+                 aa_meta.get(("bloodwolf" if vid == "alphaark_bloodwolf" else vid) + "_available")}
+    expected_virtual_ids = sorted(available, key=lambda key: (NATIVE_PROFILES[key].order, key))
+    if "siracusa_v23" in available and available.intersection(ROUTE_FALLBACK_IDS):
+        expected_virtual_ids.append("auto_route")
+    if meta["solo20"]["available"] and meta["solo20"]["runtime_ready"] and available.intersection(LAYOUT_PROFILES):
+        expected_virtual_ids.append("solo20")
     virtual_items = [m for m in models if m.get("virtual")]
-    assert [m["id"] for m in virtual_items] == expected_virtual_ids, (
-        f"虚拟引擎列表与 alphaark 可用状态不一致: got={[m['id'] for m in virtual_items]}, expected={expected_virtual_ids}"
-    )
+    assert [m["id"] for m in virtual_items] == expected_virtual_ids
+    assert {m["id"] for m in models}.isdisjoint(ARCHIVED_NATIVE_IDS)
+    assert meta["coop_models"] == models
     for item in virtual_items:
-        assert item["exists"] is True and item.get("kind") == "alphaark"
-        assert (item["obs_dim"], item["num_actions"]) == (0, 0), f"虚拟引擎维度应为 0/0: {item}"
+        assert item["exists"] is True
+        if item["id"] in available:
+            assert item.get("kind") == "alphaark"
+            assert (item["obs_dim"], item["num_actions"]) == (0, 0)
 
     onnx_items = [m for m in models if not m.get("virtual")]
     assert len(onnx_items) >= 1, f"默认模型列表缺少真实通用 V8 ONNX 模型: {models}"
@@ -253,11 +246,11 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
 
 
 def test_t1_f2_01_ui_brain_selector_deduplicated(live_server: dict[str, Any], qt_browser: Any) -> None:
-    """T1-F2-01: 真实浏览器渲染首页，#selBrain 仅含 onnx、astra、nana，不含冗余 teacher。"""
+    """T1-F2-01: 真实浏览器渲染首页，#selBrain 包含 onnx、astra、nana 和 mcp，不含冗余 teacher。"""
     assert qt_browser.open(live_server["base_url"] + "/")
-    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length === 3")
+    qt_browser.wait_for("document.querySelectorAll('#selBrain option').length === 4")
     vals = qt_browser.eval_js("[...document.querySelectorAll('#selBrain option')].map(o => o.value)")
-    assert vals == ["onnx", "astra", "nana"], f"#selBrain 存在冗余或缺失选项: {vals}"
+    assert vals == ["onnx", "astra", "nana", "mcp"], f"#selBrain 存在冗余或缺失选项: {vals}"
     assert "rule" not in vals and "teacher" not in vals
 
 

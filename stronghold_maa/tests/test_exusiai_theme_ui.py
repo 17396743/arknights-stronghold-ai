@@ -106,12 +106,12 @@ class TestExusiaiThemeUi(unittest.TestCase):
         self.assertNotIn("transition: all", all_ui, "ui/* 中严禁出现 transition: all")
         self.assertNotIn("aria-controls=", all_ui, "ui/* 中严禁出现 aria-controls=")
 
-        # #selBrain 选项必须严格保持 ["onnx", "astra", "nana"]
+        # #selBrain 选项必须严格保持 ["onnx", "astra", "nana", "mcp"]
         html = (UI_DIR / "index.html").read_text(encoding="utf-8")
         m_sel = re.search(r'<select\s+id="selBrain"[^>]*>(.*?)</select>', html, flags=re.S)
         self.assertIsNotNone(m_sel)
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
-        self.assertEqual(opts, ["onnx", "astra", "nana"])
+        self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
 
         # 精确单次命中锚点与必含/禁含契约
         self.assertIn("卫戍协议强化学习实机助手", html)
@@ -759,7 +759,10 @@ for _ in range(25):
 layout_1440 = run_js('''(() => {
   const imgs = [...document.querySelectorAll('img')].filter(i => i.offsetParent !== null);
   const broken = imgs.filter(i => !i.complete || i.naturalWidth <= 0).map(i => i.id || i.src);
+  const logsHidden = document.getElementById('consoleApp').hidden;
+  document.getElementById('btnLogs').click();
   const log = document.getElementById('terminal').getBoundingClientRect();
+  document.getElementById('btnLogs').click();
   const status = document.querySelector('.session-strip').getBoundingClientRect();
   return {
     scrollW: document.documentElement.scrollWidth,
@@ -770,7 +773,7 @@ layout_1440 = run_js('''(() => {
     avatarSrc: document.getElementById('exusiaiAvatarImg').getAttribute('src'),
     winProb: document.getElementById('advWinProb').textContent,
     advCards: document.querySelectorAll('#advisorList .adv-card').length,
-    logH: log.height,
+    logsHidden, logH: log.height,
     logBelowStatus: status.bottom <= log.top,
     removed: !document.querySelector('#memBoardGrid, #twinAdviceSvg, #btnViewTwin'),
   };
@@ -1002,6 +1005,7 @@ with open(out_path, "w", encoding="utf-8") as _f:
             self.assertIn("exusiai_victory.png", l1440["avatarSrc"])
             self.assertEqual(l1440["winProb"], "92%")
             self.assertEqual(l1440["advCards"], 3)
+            self.assertTrue(l1440["logsHidden"])
             self.assertGreater(l1440["logH"], 400)
             self.assertTrue(l1440["removed"])
             self.assertTrue(l1440["logBelowStatus"])

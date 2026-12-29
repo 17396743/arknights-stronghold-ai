@@ -6,12 +6,12 @@
 
 ## 作战台
 
-[当前公开目录](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v0.8.37-2.8.01-r3)提供 9 个模型包和 10 个配置，涵盖 AlphaArk 和 MetaV3。旧目录中已下架的三款 Tiny3 不再出现在列表中。升级保留原文件和登记记录，旧预设请重新选用其他模型。
+公开目录保留历史版本的安装记录。新版从 `v5/catalog.json` 获取受信任的组件，只展示当前可用的配置。旧版本文件保留在磁盘上，便于回退。若旧预设的 ID 已下架，请重新选模型。
 
 1. 打开模型选择框右侧的 **模型库**，也可以从 **局内详情 → 模型库** 进入。
 2. 0.8.38 作战台启动时自动检查 GitHub，窗口可见时每 30 分钟检查一次。点 **检查更新** 可立即刷新。已发布的 0.8.37 原包仍需手动检查正式目录。
 3. 按名称、引擎或 ID 搜索。点击 **安装** 后，程序复用已校验的组件，下载剩余文件。遇到网络中断可以重试，已缓存的完整组件会保留。
-4. 点击 **选用**。V4 阿米娅特化 S62 IT64（alphaark_carry_v4_amiya）和复奏特化 S54 IT24（alphaark_carry_v4_bonus）可独立安装并同时保留。单人和联机沿用各自的选择记录。MetaV3 一次安装提供上限版、兜底版两个入口。
+4. 点 **选用**。单人和联机共用同一选择。切换大厅不会再加载另一套偏好。已启用自动换模型时，偏好均不可用可临时切换，下局优先回到原选择。
 5. **校验** 检查本机模型和配套文件。安装过多个版本后，可切换至保留在本机的版本。运行中请先停止实机任务。
 
 ### 识别模型更新
@@ -19,7 +19,7 @@
 - **可更新** 显示已安装的正式包与云端版本，例如 `1 → 2`。**模型包** 中的 **新上架** 表示正式目录新增了模型。只有点 **安装** 或 **更新** 才会下载权重。自动检查不会切换当前模型。
 - **社区** 单独展示[社区权重清单](https://github.com/bluenight258/arknights-stronghold-models/blob/main/community/weights_manifest.json)。新收录或版本、权重文件有变化时，模型库入口会亮红点。点击 **社区动态标为已读** 可清除这批提醒，正式包的可用更新仍保留。仅修改说明或重新生成时间不会重复提醒。
 - 社区条目可查看适配要求和复制项目地址。标有 **已有同源权重** 的条目可以定位到本机登记的模型。标有「已就绪」的决策模型可直接选用。视觉识别模型和未适配运行器的权重不能直接用于作战决策。
-- 自动检查仅读取公开的 `v4/catalog.json` 和 `community/weights_manifest.json`，不上传模型文件、配置或设备信息。某个来源失败时保留其上次有效清单，5 分钟后重试。两个来源分别校验。窗口隐藏期间暂停定时请求，恢复显示时补查到期的目录。
+- 自动检查仅读取公开的 `v5/catalog.json` 和 `community/weights_manifest.json`，不上传模型文件、配置或设备信息。某个来源失败时保留其上次有效清单，5 分钟后重试。两个来源分别校验。窗口隐藏期间暂停定时请求，恢复显示时补查到期的目录。
 - 完全离线使用时，可以在启动前设置环境变量 `STRONGHOLD_OFFLINE=1` 关闭自动检查。点击 **检查更新** 仍会主动联网。模型库的本地导入、校验和选用不需要连接 GitHub。
 
 如果原来已有同版本文件，点 **核验并登记** 可保留原件并建立本机记录。文件有差异、缺失，或模型目录中混入额外文件时拒绝替换。请先备份并把该模型完整移至其他目录，或直接在一份新的源码目录试用。原有手工安装的受支持原生模型仍可使用。通用 ONNX 请通过「本地导入」登记。
@@ -43,7 +43,43 @@
 
 文件经本机回环连接交给本地服务处理，无需 GitHub 账号，不会上传到公开库。确认后会用 CPU 试运行模型。文件摘要有助于发现损坏或变动，作者字段由打包者填写，两者都无法证明来源可信。不要导入来历不明的文件。
 
-本地模型统一使用 `local_` 前缀，不占用公开模型的 ID。不同作者请选用不同 ID，例如 `teamname_demo`。相同 ID、不同版本可以离线切换。相同版本若文件内容不同会中止。默认单人和联机均可选用。可限定为「仅单人」或「仅联机」，模型只出现在支持的分区。旧包未标注时按通用处理。请先确认作者使用了对应的游戏规则和动作语义。
+本地模型统一使用 `local_` 前缀，不占用公开模型的 ID。不同作者请选用不同 ID，例如 `teamname_demo`。相同 ID、不同版本可以离线切换。相同版本若文件内容不同会中止。工作台将本机模型作为单人、联机通用选项。请先核实作者使用的规则和动作语义，特别是用单人数据训练的模型在联机下的表现。
+
+### Solo20 盟约专属模型（源码版）
+
+Solo20 是以单人规程 20 为训练背景的盟约专属经济模型。当前适配器可接收单人和联机的局面。使用时需要 Windows x64、GenRS4 摆位器、主盟约权重和配套 Core 编码运行库。联机对局效果仍需实测。
+
+1. 停止正在运行的实机任务，先安装 **MetaV3-Split D2** 或下方列出的其他兼容 GenRS4 模型。已装好摆位器、七份权重和运行库时可跳到第 4 步。
+2. 在 [ArkHarness v0.7.0 发布页](https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.7.0) 获取 `ArkHarness-v0.7.0-windows-x64-portable.zip`。本次适配的原包 SHA-256 为 `b9800b2a9901540f1d62d0283e8405af500ffeaf02605ef245ed159f610424ef`。
+3. 打开 **模型库 → Solo20 盟约专属模型**，选择原版 ZIP，按 **校验并导入**。程序只提取清单中的运行库、数据、许可文件和七份权重，校验通过后才替换本地文件。编码和 CPU 推理在单独的进程中运行。
+4. 回到对局设置选择 **Solo20**，选择目标主盟约和兼容指挥官。请按界面提示在游戏内自选编队中放入莫菲丝和赤刃明霄陈，顺序以该盟约提示为准。萨尔贡只支持对应的萨尔贡指挥官。
+5. 以后可以在同一面板选择单份 `solo20-*.onnx` 更新对应盟约。单份权重不含编码运行库。文件位于 `stronghold_maa/models/solo20/`，与普通本地 ONNX 的注册记录分开。要改回原来的模型，直接在对局设置中选择该模型即可。
+
+支持叙拉古、炎、乌萨斯、谢拉格、维多利亚、萨尔贡和莱塔尼亚。缺少依赖、目标盟约已禁用或指挥官不兼容时，先处理界面提示。上游权重仅供非商业使用，详见[许可与署名](../NOTICE.md)。
+
+## 经济和摆位权重
+
+在「对局设置 → 模型与权重」先选基础模型，再选经济权重和摆位权重。点击「查看与导入权重」查看正在使用的文件。导入的单份文件上限为 24 MiB，必须匹配基础模型的格式、张量、词表和顺序。经济导入使用单独导出的 float32 文件，摆位使用 `.genrs`。工作台会先试跑两类决策，再以内容摘要登记到 `weights/economy` 或 `weights/placement`，保留原装文件。
+
+| 基础模型 | 摆位选项 |
+| --- | --- |
+| MetaV3-Split D2、MetaV3 上限、AlphaArk 兜底 V2、幻雨、通用条件版 | GenRS4。自动档优先选已验证的 D2，可选择原配、已装兼容摆位或自行导入。 |
+| 叙拉古 V23、维多利亚 V1、AlphaArk 血狼电表倒转版 | 保留各自的原配架构，可导入匹配的同架构权重。 |
+| Solo20 | 主盟约决定经济网络，可选兼容的 GenRS4 摆位器。 |
+
+上述 8 个原生配置使用程序目录内同一个 `bin/stronghold_engine_cpu.exe`。叙拉古 V23 的铃兰参数 `suzuran.*` 位于 `models/siracusa_v23/siracusa-v23.bin`。Solo20 的 `solo20-siracusa.onnx` 是另一套网络。
+
+### 可选的经济重排器
+
+在「模型库 → 本机」选择「搭配当前模型」，或在「经济权重」下选择已安装的重排器。Garrison SP3 和 AlphaStronghold v440 使用 CPU ONNX 重新评估原生模型已确认可执行的经济候选。原模型继续处理摆位、装备和未经重排的动作。识别不全、编码失败或候选不足时保留原顺序。安装社区原始训练文件不会自动启用重排。
+
+- [Garrison SP3](https://github.com/CarlosDJY/garrison-rl/tree/v0.1) 用 `scripts/export_garrison_sp3.py` 转换，文件为 `weights/economy/garrison_sp3/garrison-sp3.onnx`。
+- [AlphaStronghold v440](https://github.com/bmryggdrasil/AlphaStronghold/tree/7847ac20f547b8d2d8e9d9efd186c699499883c0) 只接入 Actor 的准备和奖励决策。用原版编码器处理可见局面，权重文件是 `weights/economy/alpha_stronghold_v440/v440.onnx`。程序按需加载随包的 QuickJS 和词表，不执行训练脚本。
+- 转换环境使用 PyTorch 2.16.0 CPU、ONNX 1.24.0 和 NumPy 2.5.5。准备上游指定提交源码、`coevo1_macro_v440_actor_fp16.pt` 所在目录、[quickjs-ng 0.18.0.2](https://pypi.org/project/quickjs-ng/0.18.0.2/) 的 Windows x64 稳定 ABI wheel。完整示例如下。输出为新目录，校验通过后再将其中的 `stronghold_maa` 子目录和许可文件合并到**新构建**中。
+
+```powershell
+python -B -X utf8 stronghold_maa/scripts/export_alpha_stronghold.py ./AlphaStronghold ./weights ./quickjs_ng-0.18.0.2-cp310-abi3-win_amd64.whl ./v440-output
+```
 
 ## 命令行
 
@@ -61,10 +97,10 @@ python -X utf8 stronghold_maa/model_library.py use unified_metav3 8.3.5.4
 
 ### 离线安装
 
-[R3](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v0.8.37-2.8.01-r3) 新增两个 V4 组件，沿用 [R2](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/models-v8.3.5.4-2.8.01-r2) 的 11 个组件。把两版共 13 个组件 ZIP 和 R3 的 catalog.json、SHA256SUMS 放在同一个目录，保留文件名。只安装 V4 时，可只取 R2 的 shared-data.zip、runtime-alphaark_carry_v2.zip 和所需 V4 ZIP。离线安装只读取此目录和已校验缓存。首次离线使用支持 R2、R3，已登记高版本目录不能降级。
+离线安装请将版本匹配的 `catalog.json` 和其 `parts` 中对应的组件 ZIP 放在同一目录，保留文件名。安装时复用经过校验的本地缓存。历史 R2、R3 的离线安装器说明见下文。
 
 ```powershell
-python -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\StrongholdModels
+python -X utf8 stronghold_maa/model_library.py install metav3_split_d2 --from-dir D:\StrongholdModels
 ```
 
 组件按内容去重。一个 ZIP 可能只包含采购网络，也可能含有多个模型共享的文件。请使用安装命令还原路径。
@@ -135,10 +171,12 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 
 ## 构建按需版
 
+原生程序请先准备已验证的统一 CPU 引擎。引擎构建脚本 `scripts/build_stronghold_engine.py` 列出 3 个上游源码包的名称和固定摘要。编译使用 Windows GNU Rust 工具链和 MinGW GCC，详见 `--help`。发行包要附上相同输入的源码和构建说明。
+
 在 Windows x64 发布环境中准备项目运行依赖、PySide6、OCR 文件、干员头像和原有桌面构建所需资源。干员头像位于 `stronghold_maa/data/operator_avatars/`，OCR 位于 `stronghold_maa/resource/base/model/ocr/`，可以从同版公开安装目录取得。按需版构建不读取开发目录中的 `models/` 或 `model_library/`。在仓库根目录运行以下命令。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand --engine-sources D:\EngineSources
 python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.38-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
@@ -165,18 +203,18 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 ## 0.8.38 完整便携包
 
-完整版预装 R3 的 9 个正式包，另有 AlphaArk 条件版、叙拉古 V23 和维多利亚 V1 共 3 个社区包。社区中的原版 AlphaArk 复用正式库文件。单人可选 13 个配置，联机可选 11 个。叙拉古和维多利亚限单人规程 20，维多利亚以模拟评测为主。社区列表也收录识别模型和需独立引擎的权重，请根据可用状态选择。
+当前完整版只预装 5 个正式原生包和 3 个社区原生包，单人联机通用。首次打开会校验并恢复权重路径。在支持硬链接的磁盘上让相同内容共用磁盘空间，其他磁盘使用复制。请勿在资源管理器中直接改写既有权重文件。历史发行版的清单可能不同。
 
-1. 按前文生成干净的按需 ZIP 与同名校验文件。将 R3 的 catalog.json 和 13 个组件放入 release-r3。准备正式模型仓库的 LICENSE 和 NOTICE.md。
+1. 按前文生成干净的按需 ZIP 与同名校验文件。将内置校验对应的 `v5/catalog.json` 和所需组件存入 `release-v5`，包括 `metav3_split_d2.zip`。准备正式模型仓库的 LICENSE 和 NOTICE.md。
 2. 从[社区清单快照](https://github.com/bluenight258/arknights-stronghold-models/tree/6c11ee00f9a1c5801adcb371b9b2334bb12b1bce/community)保存原始 weights_manifest.json 和 runners_manifest.json 到 community-inputs。从[运行器发布页](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/community-runners-v1)下载两个运行器和两份对应源码 ZIP 到同一目录。
 3. 按清单中的下载地址和相对路径把 jiyideshenke_alphaark_cond_v031、jayzili_siracusa_v23、jayzili_victoria_v1 的文件放到 community-inputs 下各自同名子目录。保留所有许可和署名，权重仅供非商业使用。
 4. 脚本校验清单和文件，创建新的登记库，验证运行器和已安装配置。运行器源码归档中仅将构建工具的本机默认路径和代理改为通用设置。上游原始摘要见包内「模型许可/社区/upstream-runners.json」。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.38-OnDemand-Portable-win64.zip --assets release-r3 --notices D:\ModelRepo --community community-inputs --out dist/full
+python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.38-OnDemand-Portable-win64.zip --assets release-v5 --notices D:\ModelRepo --community community-inputs --out dist/full
 ```
 
-请先在新目录完整解压，断网运行「离线自检.bat」。从「模型库 → 社区」分别选择单人和联机配置。发布时仅上传完整版 ZIP、按需安装 EXE 及相应校验文件，保留旧版。
+请先在新目录完整解压，断网运行「离线自检.bat」。从「模型库 → 本机」选用模型，切换单人和联机确认模型与权重保持一致。可选运行库和经济重排器须另外准备。发布时请保留旧版和校验文件。
 
 ## 构建 R3 模型目录
 

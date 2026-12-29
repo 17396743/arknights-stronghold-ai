@@ -1,4 +1,4 @@
-"""单人开局 1/3 简报盟约组选择与「智能自动路由」引擎。
+"""开局简报盟约组选择与单人、联机智能自动路由。
 
 核心职责：
   1. 维护 10 个核心盟约的官方 ID 与中文名称双向映射；
@@ -217,7 +217,7 @@ class MatchModelRouter:
         self.route_reason = ""
         self.briefing_resolved = False
 
-    def resolve_from_briefing(
+    def preview_briefing(
         self,
         groups: tuple[Iterable[str], Iterable[str]] | list[Iterable[str]],
         *,
@@ -225,7 +225,7 @@ class MatchModelRouter:
         avoid_bonds: Iterable[str] = (),
         require_target_bond: bool = False,
     ) -> BriefingDecision:
-        dec = choose_briefing_group(
+        return choose_briefing_group(
             groups,
             target_bond=self.target_bond,
             auto_route=self.is_auto_route,
@@ -236,16 +236,39 @@ class MatchModelRouter:
             avoid_bonds=avoid_bonds,
             require_target_bond=require_target_bond,
         )
+
+    def commit_briefing(self, dec: BriefingDecision) -> None:
+        if dec.blocked:
+            raise ValueError(dec.block_message)
         self.briefing_resolved = True
+        self.resolved_model = dec.routed_model
+        self.resolved_strategy = dec.routed_strategy
+        self.resolved_bond = dec.selected_bond
+        self.route_reason = dec.reason
+
+    def resolve_from_briefing(self, groups, **kwargs) -> BriefingDecision:
+        dec = self.preview_briefing(groups, **kwargs)
         if not dec.blocked:
-            if dec.routed_model:
-                self.resolved_model = dec.routed_model
-            if dec.routed_strategy:
-                self.resolved_strategy = dec.routed_strategy
-            if dec.selected_bond:
-                self.resolved_bond = dec.selected_bond
-            self.route_reason = dec.reason
+            self.commit_briefing(dec)
         return dec
+
+    def preview_coop_route(self, banned: Iterable[str], *, confirmed: bool = False) -> tuple[str, str, str]:
+        """联机不操作单人简报。只有完整的禁用表才能证明叙拉古可用。"""
+        if self.briefing_resolved:
+            return self.resolved_model, self.resolved_strategy, self.route_reason
+        raw = set(banned)
+        disabled = _normalize_group(raw)
+        complete = len(disabled) == len(raw) and (confirmed or len(disabled) == 5)
+        if self.siracusa_available and complete and "siracusaShip" not in disabled:
+            return SIRACUSA_V23_ID, "band_gain", "联机已确认叙拉古可用，优先 V23 和铃兰"
+        why = "叙拉古被禁用" if "siracusaShip" in disabled else "未确认叙拉古可用"
+        return self.fallback_model, self.fallback_strategy, f"联机{why}，使用 {self.fallback_model}"
+
+    def commit_coop_route(self, route: tuple[str, str, str]) -> None:
+        if self.is_auto_route and not self.briefing_resolved:
+            self.resolved_model, self.resolved_strategy, self.route_reason = route
+            self.resolved_bond = "siracusaShip" if self.resolved_model == SIRACUSA_V23_ID else ""
+            self.briefing_resolved = True
 
     def effective_model(self) -> str:
         """返回本局生效模型：自动路由未经过简报时直接回退备选模型。"""
