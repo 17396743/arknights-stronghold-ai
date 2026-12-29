@@ -63,10 +63,10 @@ def test_missing_npcap_guidance_recheck_and_running_state(tmp_path, live_server_
       setPerceptionMode("ocr", {silent:true});
       if (!badge.textContent.includes("抓包受限")) return false;
       syncPacketTask({status:"idle"});
-      if (!badge.textContent.includes("OCR")) return false;
+      if (!badge.textContent.includes("AI 识图")) return false;
       setPerceptionMode("packet_fast", {silent:true});
       syncPacketTask({status:"running",config:{perception_mode:"ocr"}});
-      if (!badge.textContent.includes("OCR")) return false;
+      if (!badge.textContent.includes("AI 识图")) return false;
       syncPacketTask({...state,live_packet_status:{state:"active_plaintext",plaintext_events:2}});
       return badge.textContent.includes("抓包快速") && !badge.classList.contains("is-warn");
     })()""")

@@ -339,7 +339,7 @@ def _stage_workbench(source: Path, target: Path) -> str:
     index = (target / "index.html").read_text(encoding="utf-8")
     if 'id="panelEditor"' in index:
         start = index.index('  <div id="panelEditor"')
-        end = index.index('  <dialog id="programUpdates"', start)
+        end = index.index('  <!-- end-source-editor -->', start) + len('  <!-- end-source-editor -->\n')
         index = index[:start] + index[end:]
     index = "".join(line for line in index.splitlines(keepends=True)
                     if 'id="dtabEditor"' not in line and 'src="/ui/editor.js"' not in line)
@@ -1024,15 +1024,15 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
 1. 请使用新的可写目录，保留原版本和已有预设。可以先双击「离线自检.bat」，没有安装模型也能完成。
 2. 双击「启动桌面端控制台.bat」。默认采用兼容渲染。如果窗口有黑块或残影，可退出后运行「启动桌面端控制台(花屏兼容).bat」。需要硬件加速时，改用「启动桌面端控制台(硬件加速).bat」。如果只用单人规则脚本，可直接选择 Astra 或奈奈。
 3. 使用 AI 时，打开「模型库 → 检查更新」，安装一款模型并点「选用」。本地 ONNX 或可信 .shmodel 文件可通过「本地导入」添加。安装后可离线使用。
-4. 断网安装时，请将 R3 目录 catalog.json 和所有组件 ZIP 放在同一个文件夹。从程序根目录运行下方命令，将路径和模型 ID 换成自己的选择。阿米娅 S62 IT64 用 alphaark_carry_v4_amiya，复奏 S54 IT24 用 alphaark_carry_v4_bonus。两套可以分别安装和选用，切换策略不会替换已选模型。
+4. 离线安装时，将 catalog.json 和对应组件 ZIP 放在同一目录，选用仍在目录中提供的模型。例如
 
 ```powershell
-.\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install alphaark_carry_v23 --from-dir D:\\StrongholdModels
+.\\runtime\\python\\python.exe -X utf8 stronghold_maa/model_library.py install metav3_split_d2 --from-dir D:\\StrongholdModels
 ```
 
 5. 更新程序时，点作战台右上角「程序更新 → 检查更新」，选择 GitHub 上的版本和文件，下载后确认校验结果。安装包需要再次确认启动，便携 ZIP 只解压到新目录。旧版本可能没有模型库和更新入口。
 
-6. 联机请先选好联合模拟、难度和搜寻方式。自动托管开启「自动连打」后会自动搜寻队友，关闭后请手动匹配。已发起的搜寻需在游戏内取消。出现联机重连或限制提示时，工作台会等待，限制提示请自行查看。
+6. 联机请先选好联合模拟、难度和搜寻方式。自动托管在开局时会核实大厅后搜寻队友，关闭「自动连打」后只启动首局。已发起的搜寻需在游戏内取消。出现联机重连或限制提示时，工作台会等待，限制提示请自行查看。
 
 ## 作战台设置
 
@@ -1160,6 +1160,42 @@ Node.js 的原始许可见 `runtime/node/LICENSE`。
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
 
 
+# The shell uses QWidget + WebEngine and the overlay uses QtSvg. QtQuick
+# and QtQml DLLs are transitive WebEngine dependencies even without any QML UI.
+_QT_MODULES = frozenset("""
+    Core Gui Network OpenGL OpenGLWidgets Pdf Positioning PrintSupport Qml QmlMeta
+    QmlModels QmlWorkerScript Quick QuickWidgets Svg SvgWidgets VirtualKeyboard
+    WebChannel WebEngineCore WebEngineWidgets Widgets
+""".split())
+_QT_PLUGINS = frozenset({
+    "platforms", "styles", "imageformats", "iconengines", "networkinformation", "tls",
+    "platforminputcontexts", "printsupport", "generic", "platformthemes",
+})
+
+
+def _skip_desktop_asset(path: Path, package: Path) -> bool:
+    if package.name.casefold() != "pyside6":
+        return False
+    rel = path.relative_to(package)
+    name = path.name
+    if rel.parts[0] == "qml" or ".debug." in name or name == "qmlcachegen.exe":
+        return True
+    if rel.parts[0] == "plugins" and len(rel.parts) > 1:
+        return rel.parts[1] not in _QT_PLUGINS
+    if rel.parts[0] == "translations":
+        if name.endswith(".pak"):
+            return name not in ("zh-CN.pak", "zh-TW.pak", "en-US.pak", "en-GB.pak")
+        if name.endswith(".qm"):
+            return not re.search(r"_(zh|en)(?:_[A-Z]{2})?\.qm$", name)
+    if len(rel.parts) != 1:
+        return False
+    if name.startswith("Qt6") and name.endswith(".dll"):
+        return path.stem[3:] not in _QT_MODULES
+    if name.startswith("Qt") and name.endswith(".pyd"):
+        return path.stem[2:] not in _QT_MODULES
+    return name.startswith(("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-")) and name.endswith(".dll")
+
+
 def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -> None:
     rt_desc = "完整便携 Python + PySide6/WebEngine 运行时" if include_pyside6 else "隔离脱敏的便携 Python 运行时"
     print(f"[2/5] 正在组装{rt_desc}...", flush=True)
@@ -1226,13 +1262,14 @@ def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -
                 dst_entry,
                 skip_dir=lambda d, _ps=is_pyside_tree: (
                     d.name in ("__pycache__", ".pytest_cache")
-                    or (_ps and d.name.lower() in PYSIDE6_SKIP_DIRS)
+                    or (_ps and (d.name.lower() in PYSIDE6_SKIP_DIRS or _skip_desktop_asset(d, src_entry)))
                 ),
                 skip_file=lambda f, _di=is_dist_info, _ps=is_pyside_tree: (
                     f.suffix.lower() in (".pyc", ".pyo", ".pdb")
                     or _is_log_file(f)
                     or (_di and f.name in DIST_INFO_SKIP_FILES)
-                    or (_ps and (f.suffix.lower() == ".pyi" or f.name.lower() in PYSIDE6_SKIP_EXES))
+                    or (_ps and (f.suffix.lower() == ".pyi" or f.name.lower() in PYSIDE6_SKIP_EXES
+                                 or _skip_desktop_asset(f, src_entry)))
                 ),
             )
 
@@ -1645,6 +1682,58 @@ _FRONTEND_SOURCE = (
 )
 
 
+def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
+    """Ship rebuildable Rust sources alongside a release, once per distinct input."""
+    maa = stage / "stronghold_maa"
+    if not (maa / "bin" / "stronghold_engine_cpu.exe").is_file():
+        return
+    if __package__:
+        from .build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
+    else:
+        from build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
+    src = repo / "stronghold_maa"
+    for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", *ADAPTERS.values()):
+        _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
+    for name in ("build_stronghold_engine.py", "build_community_runners.py", "verify_stronghold_engine.py"):
+        _copy_file(src / "scripts" / name, maa / "scripts" / name)
+    inputs = inputs or src / "alphaark" / "sources"
+    if not inputs.is_dir():
+        print("[本地开发构建] 缺少 --engine-sources，分发前需附齐三个上游源码包。", flush=True)
+        return
+    dest = maa / "alphaark" / "sources"
+    dest.mkdir(parents=True, exist_ok=True)
+    for family, (name, expected) in INPUTS.items():
+        source = inputs / name
+        checksum = digest(source)
+        target = dest / name
+        if checksum not in {expected, RELEASE_SOURCES.get(family)}:
+            raise ValueError(f"引擎源码校验失败 {name}")
+        if family not in RELEASE_SOURCES or checksum == RELEASE_SOURCES[family]:
+            _copy_file(source, target)
+            continue
+        # Only the old packaging helper contains build-machine paths.
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as clean:
+            for file in old.infolist():
+                data = old.read(file)
+                if file.filename == "build_community_runners.py":
+                    data = (src / "scripts" / file.filename).read_bytes()
+                clean.writestr(file, data)
+        if digest(target) != RELEASE_SOURCES[family]:
+            raise ValueError(f"无法复现去除本机路径的源码包 {name}")
+    (maa / "alphaark" / "构建说明.md").write_text(
+        "# 统一 CPU 引擎及源码\n\n"
+        "本目录保留 Rust 适配层和运行时配置。sources 保留三个上游源码包、供应商依赖及各自的许可声明。"
+        "改编的原生推理引擎按 GPL-3.0-or-later 提供。模型的使用条件见各自声明。\n\n"
+        "在 Windows x64 上准备 Rust 的 x86_64-pc-windows-gnu 工具链和 MinGW GCC。"
+        "从 stronghold_maa 目录执行下列命令，按实际位置修改变量，使用独立的工作目录。\n\n"
+        "```powershell\n"
+        "python scripts/build_stronghold_engine.py --inputs alphaark/sources --work $work --toolchain $rust --gcc $gcc --dist $dist\n"
+        "```\n\n"
+        "构建脚本验证输入摘要并离线编译。使用本地构建时请先运行随附的 verify_stronghold_engine.py，"
+        "核对结果及 agent/engine_profiles.py 中的受信任引擎摘要。\n", encoding="utf8",
+    )
+
+
 def _stage_licenses_and_sources(repo_root: Path, stage_root: Path) -> None:
     """在各版本说明生成后，统一附上许可、署名和作战台源码。"""
     for name in ("LICENSE", "NOTICE.md", "LICENSES/GPL-3.0.txt"):
@@ -1848,6 +1937,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含 AlphaArk、MetaV3 与纯规则引擎的轻量浏览器便携包")
+    parser.add_argument("--engine-sources", type=Path, help="三个受信任的 Rust 源码 ZIP 所在目录")
     parser.add_argument("--full-experience", action="store_true", help=f"生成 V{FULL_EXPERIENCE_VERSION} 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--on-demand", action="store_true", help="生成不附带决策模型的 Windows 桌面按需版")
     parser.add_argument("--local-node", action="store_true", help="仅供本地验证，附带已构建的 Node.js 辅助程序与固定版本数据，禁止用于自动发布")
@@ -1915,7 +2005,11 @@ def main(argv: list[str] | None = None) -> int:
             _customize_complete(stage_root)
         elif args.alphaark:
             _customize_alphaark(stage_root)
+        _stage_engine_source(repo_root, stage_root, args.engine_sources)
         _stage_licenses_and_sources(repo_root, stage_root)
+        sys.path.insert(0, str(repo_root / "stronghold_maa"))
+        from agent.build_identity import stamp_build
+        stamp_build(stage_root / "stronghold_maa", repo_root / "stronghold_maa")
         file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
         if not args.skip_audit:
             audit_release_zip(out_zip, package, allow_desktop=desktop)

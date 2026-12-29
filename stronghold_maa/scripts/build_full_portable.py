@@ -209,6 +209,19 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
 """
 
 
+def reuse_included_sources(src: zipfile.ZipFile, original: dict, extra: dict[str, Path]) -> None:
+    """Avoid a second copy of community sources when the program already ships them."""
+    for filename in ("AlphaArk-cond-source.zip", "Siracusa-AI-source.zip"):
+        old_name = "模型许可/社区/" + filename
+        existing = original.get("stronghold_maa/alphaark/sources/" + filename)
+        if existing is None or old_name not in extra:
+            continue
+        with src.open(existing) as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() == digest(extra[old_name]),
+                    "社区源码和程序内附源码不同")
+        del extra[old_name]
+
+
 def build(program: Path, assets: Path, notices: Path, out: Path, community: Path | None = None) -> Path:
     version = (MAA / "VERSION").read_text("ascii").strip()
     require(program.with_suffix(".zip.sha256").read_text("utf8").split()
@@ -225,6 +238,7 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
         tmp = Path(tmp)
         original = check_program(src, version)
         extra = stage(tmp / "stronghold_maa", assets, doc, community)
+        reuse_included_sources(src, original, extra)
         extra.update({"模型许可/" + name: notices / name for name in ("LICENSE", "NOTICE.md")})
         extra["模型许可/catalog.json"] = assets / "catalog.json"
         extra["模型许可/build_full_portable.py"] = Path(__file__)

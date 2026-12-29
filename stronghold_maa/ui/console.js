@@ -510,6 +510,7 @@ async function loadMeta() {
   if (!res.ok) throw new Error(String(res.status));
   const data = await res.json();
 
+  updateBuildInfo(data);
   allStrategies = Array.isArray(data.strategies) ? data.strategies : [];
   rulePrefMap = data.rule_preferences || {};
   allMaps = Array.isArray(data.maps) ? data.maps : [];

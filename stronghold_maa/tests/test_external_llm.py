@@ -1,7 +1,7 @@
 """Real local HTTP + child stdin pipe. Never touch a provider or device."""
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
@@ -18,46 +18,6 @@ from agent.main import StrongholdAgentController
 import web_ui
 
 ROOT = Path(__file__).resolve().parents[1]
-SECRET = "local_test_credential_never_persist"
-
-
-@pytest.fixture
-def provider():
-    state = NS(calls=[], content=None, status=200)
-
-    class Endpoint(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def do_GET(self):
-            self.reply({"data": [{"id": "tiny-local"}, {"id": "tiny-local"}]})
-
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            data = json.loads(body["messages"][-1]["content"])
-            state.calls.append((self.path, self.headers.get("Authorization"), data))
-            content = state.content or json.dumps({"actionId": data["legalActions"][0]["id"]})
-            self.reply({"choices": [{"message": {"content": content}}]})
-
-        def reply(self, body):
-            self.send_response(state.status)
-            if state.status == 302:
-                self.send_header("Location", state.base + "/redirect")
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(body).encode())
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
-    state.base = "http://127.0.0.1:" + str(server.server_port) + "/v1"
-    state.settings = dict(base=state.base, model="tiny-local", key=SECRET, timeout=5)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield state
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
 
 
 def test_commands_and_stdio(tmp_path):
@@ -77,7 +37,9 @@ def test_reject_ambiguous_or_insecure_endpoints(bad):
         Profile.from_input({"base": bad, "model": "tiny"})
 
 
-def test_api_actions_match_real_mcp_mask_and_cancel(tmp_path, provider, monkeypatch):
+def test_api_actions_match_real_mcp_mask_and_cancel(tmp_path, local_api_provider, monkeypatch):
+    provider = local_api_provider
+    SECRET = provider.settings["key"]
     core = StrongholdAgentController(preview_path=tmp_path / "preview.png")
     brain = core._get_brain("mcp", "mcp:agent")
     st = NS(round_num=2, money=5, level=2, shop_cards={})
@@ -122,7 +84,9 @@ def test_api_actions_match_real_mcp_mask_and_cancel(tmp_path, provider, monkeypa
         adapter.request_decision({}, actions)
 
 
-def test_workbench_and_real_child_pipe(tmp_path, provider):
+def test_workbench_and_real_child_pipe(tmp_path, local_api_provider):
+    provider = local_api_provider
+    SECRET = provider.settings["key"]
     ctrl = web_ui.StrongholdWebController(tmp_path)
     server = web_ui.create_server("127.0.0.1", 0, controller=ctrl)
     origin = f"http://127.0.0.1:{server.server_address[1]}"

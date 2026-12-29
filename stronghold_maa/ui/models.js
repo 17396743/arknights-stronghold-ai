@@ -1054,8 +1054,8 @@ function renderSelectedModelInfo() {
     const modeLabel = ruleFocus ? `专精阵营 · ${ruleFocus}` : "通才全自动（按 Ban 表动态择优）";
     const engineName = selBrain && selBrain.selectedOptions[0] ? selBrain.selectedOptions[0].textContent : brain;
     const hint = brain === "astra"
-      ? "单人 +20 · 无需模型。按地形和敌情试摆，保留预设锁位，首领回合可重排。"
-      : "单人 +20 纯规则全接管 · 无需模型。4本5精锐运营 + 奈奈V4纯规则联合摆位，保留预设锁位与在场朝向。";
+      ? "无需权重。按地形和敌情试摆，保留预设锁位，首领回合可重排。"
+      : "纯规则全接管，无需权重。4本5精锐运营 + 奈奈V4纯规则联合摆位，保留预设锁位与在场朝向。";
     box.innerHTML = `<div>当前大脑：<b>${escHtml(engineName)}</b><span class="info-pill is-ok">纯规则引擎</span></div>
       <div>阵营策略：<b>${escHtml(modeLabel)}</b></div>
       <div>推荐策略：<b>${escHtml(rulePref.slice(0, 5).join(" / "))}</b></div>
@@ -1176,7 +1176,7 @@ function renderSelectedModelInfo() {
     renderCoopInlineCard(null);
     renderAlphaArkInlineCard();
     box.innerHTML = `<div class="model-info-status is-amber">当前分区暂无可用模型</div>
-      <div>可在 <b>单人模式</b> 下选择 Astra 或奈奈，无需模型即可运行。要使用 AI，请打开「模型库」，安装或导入模型后点「选用」。</div>`;
+      <div>可选择 <b>Astra 或奈奈</b>，无需模型即可运行。要使用 AI，请打开「模型库」，安装或导入模型后点「选用」。</div>`;
     renderCoopModels();
     return;
   }

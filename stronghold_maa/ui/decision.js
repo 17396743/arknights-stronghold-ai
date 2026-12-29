@@ -279,3 +279,30 @@ function savePriority() {
   saveLaunchChoices();
   showToast(selected.length ? "已应用备选模型顺位" : "已恢复自动匹配");
 }
+
+function updateBuildInfo(data) {
+  const build = data.build || {};
+  const version = build.version ? "V" + build.version : "本地版";
+  const tag = byId("btnBuildInfo");
+  const changed = build.state === "changed";
+  tag.textContent = version + (changed ? " · 文件已变动 ›" : " · 本版改动 ›");
+  tag.classList.toggle("build-warning", changed);
+  byId("buildInfoTitle").textContent = version + " · 本版改动";
+  byId("buildDetails").textContent = [
+    build.folder && "目录 " + build.folder,
+    build.revision && "源码 " + build.revision,
+    build.code_id && "构建 " + build.code_id,
+  ].filter(Boolean).join("  /  ") || "本地开发工作区";
+  const models = Array.isArray(data.models) ? data.models : [];
+  const summary = byId("buildHealth");
+  summary.classList.toggle("build-warning", changed);
+  summary.textContent = changed
+    ? "启动时检测到程序文件与打包清单不符，部分功能可能来自其他版本。"
+    : [build.state === "matched" ? "程序文件与构建清单一致" : "开发目录",
+       "可选 " + models.length + " 项", ...models.filter(item => item.bundled).map(item => item.display_name || item.name)
+      ].join(" · ");
+}
+
+function openBuildInfo() {
+  byId("buildInfoDialog").showModal();
+}

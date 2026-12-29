@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
@@ -29,7 +30,10 @@ def layout(active: dict) -> dict[str, tuple[str, list[str]]]:
             meta = econ.removesuffix(".bin") + ".json"
             labels = {econ: "economy", meta: "economy", place: "placement"}
         for rel, sha in item["files"].items():
-            require(_safe_path(rel) and not rel.lower().endswith((".exe", ".dll")),
+            require(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{64}", sha),
+                    "预装模型摘要无效")
+            require(isinstance(rel, str) and _safe_path(rel) and rel.startswith(key + "/")
+                    and not rel.lower().endswith((".exe", ".dll")),
                     "预装模型路径无效")
             names[sha].append("models/" + rel)
             inner = rel.removeprefix(key + "/")

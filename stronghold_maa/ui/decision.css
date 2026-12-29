@@ -212,3 +212,23 @@
 .handoff-line .link:hover { color:var(--accent-hi); }
 #priorityRows label { display:grid; gap:5px; margin-bottom:12px; }
 #priorityRows select { text-overflow:ellipsis; }
+
+#btnBuildInfo {
+  padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer;
+  font: 600 11px/1.4 var(--sans); letter-spacing: .25px;
+}
+#btnBuildInfo:hover { text-decoration: underline; }
+#buildInfoDialog {
+  box-sizing: border-box; width: min(588px, 94vw); max-height: 88dvh; overflow: auto;
+  padding: 20px 24px; border: 1px solid var(--line-hi); border-radius: 14px;
+  background: var(--surface); color: var(--ink); font-size: 13px; line-height: 1.6;
+}
+#buildInfoDialog .section-title { justify-content: space-between; margin: 0 0 12px; }
+#buildInfoDialog h2 { font-size: 18px; }
+#buildDetails, #buildHealth { margin: 3px 0; overflow-wrap: anywhere; color: var(--ink-sub); }
+#buildHealth { color: #69dbc1; }
+#buildInfoDialog dl { margin: 16px 0; padding-top: 14px; border-top: 1px solid var(--line); }
+#buildInfoDialog dt { font-weight: 700; }
+#buildInfoDialog dd { color: var(--ink-sub); margin: 2px 0 13px; }
+#buildInfoDialog .build-shortcuts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+#buildHealth.build-warning, #btnBuildInfo.build-warning { color: #ffad68; }

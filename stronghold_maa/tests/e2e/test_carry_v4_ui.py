@@ -1,4 +1,4 @@
-"""Select both independent V4 models without initiating a live task."""
+"""A locally retained historical export must not reappear in either selector."""
 import pytest
 
 from .harness import MAA_ROOT
@@ -17,20 +17,8 @@ def test_v4_workbench(live_server, qt_browser, suffix, title, band):
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
     for zone in ("solo", "coop"):
         page.eval_js(f"setBrainZone('{zone}', '{key}')")
-        page.wait_for(f"byId('selModel').value === '{key}'")
-        assert page.eval_js("selectedBrainConfig().model_path") == key
+        assert page.eval_js("selectedBrainConfig().model_path") != key
         assert page.eval_js("selectedBrainConfig().play_mode") == zone
-        assert title in page.eval_js("byId('alphaArkInlineTitle').textContent")
-        if zone == "solo":
-            assert title.split("特化")[0] in page.eval_js("byId('modelInfo').textContent.split('开局选策：').pop()")
-        assert "就绪" in page.eval_js("byId('alphaArkInlineState').textContent")
-        assert page.eval_js("validateAlphaArkStart(selectedBrainConfig())") == ""
-    assert page.eval_js("selectedBrainConfig().strategy_fallbacks[0]") == band
-    for sid in ("band_amiya", "band_bonus"):
-        assert page.set_value("#selStrategy", sid)
-        assert page.eval_js("selectedBrainConfig().model_path") == key
-    assert page.eval_js(f"alphaArkMeta.{key}_available = false") is False
-    page.eval_js("renderAlphaArkInlineCard()")
-    assert "不可用" in page.eval_js("byId('alphaArkInlineState').textContent")
-    assert page.eval_js("validateAlphaArkStart(selectedBrainConfig())")
+        assert key not in page.eval_js("Array.from(byId('selModel').options, o => o.value)")
+        assert page.eval_js("launchSnapshot().lastModelId") != key
     assert not page.console_errors

@@ -25,7 +25,7 @@
         <img id="plBrandEmblem" class="brand-emblem" src="/api/theme-asset?name=pl_halo_emblem.svg" alt="能天使光环徽标" width="38" height="38" onerror="onThemeImgError(this, 'pl_halo_emblem')" />
         <div>
           <h1>卫戍协议</h1>
-          <small>EXUSIAI // PENGUIN LOGISTICS</small>
+          <small><button type="button" id="btnBuildInfo" title="查看正在运行的版本与改动" onclick="openBuildInfo()">本版改动 ›</button></small>
         </div>
       </div>
 
@@ -174,9 +174,9 @@
           <div id="statusMetrics"></div>
         </section>
         <div id="previewSlot"></div>
-        <section id="decisionSettings" class="card" aria-labelledby="settingsTitle">
+        <section id="decisionSettings" class="card" aria-labelledby="decisionTitle">
           <div class="decision-header">
-            <h2 id="settingsTitle">对局设置</h2>
+            <h2 id="decisionTitle">对局设置</h2>
             <div class="decision-actions">
               <button type="button" class="btn library-open" onclick="switchDockTab('model')"><i data-icon="layers"></i>模型库</button>
               <button type="button" class="btn external-entry" id="btnExternalEntry" onclick="openExternalDialog()"><i data-icon="bolt"></i>外部大模型接入</button>
@@ -748,6 +748,32 @@
       </div>
     </div>
   </div>
+  <!-- end-source-editor -->
+  <dialog id="buildInfoDialog" aria-labelledby="buildInfoTitle">
+    <div class="section-title">
+      <h2 id="buildInfoTitle">本版改动</h2>
+      <button type="button" class="icon-btn" aria-label="关闭版本详情" onclick="byId('buildInfoDialog').close()"><i data-icon="close"></i></button>
+    </div>
+    <p id="buildDetails"></p>
+    <p id="buildHealth" role="status"></p>
+    <dl>
+      <dt>共用模型和策略</dt>
+      <dd>切换个人或联合模拟时保留模型和操作偏好。开局可用全部 61 个策略，偏好被禁时按顺位换模型。</dd>
+      <dt>经济和摆位权重</dt>
+      <dd>在右侧选择兼容的模型，点「查看与导入权重」。深度思考的三档摆位偏好移到了左侧「操作偏好」。</dd>
+      <dt>外部大模型</dt>
+      <dd>在右侧配置 Codex、Antigravity 或 Claude Code 的 MCP 接入，也可填 API 地址、模型和密钥。</dd>
+      <dt>识图和联机</dt>
+      <dd>在「校准」里点「AI 校准」试读卡面与资金。选奖可辨认两种六格布局，等待队友时暂停选择。</dd>
+      <dt>日志和运行</dt>
+      <dd>右侧默认显示设置。点「展开日志」查看记录。原生权重共用 Rust 引擎，识图和对局模块按需加载。</dd>
+    </dl>
+    <div class="build-shortcuts">
+      <button type="button" class="btn btn-sm" onclick="byId('buildInfoDialog').close();switchMainTab('calibration')">打开校准</button>
+      <button type="button" class="btn btn-sm" onclick="byId('buildInfoDialog').close();openExternalDialog()">外部接入</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick="byId('buildInfoDialog').close();switchMainTab('main');toggleLogs(false)">查看对局设置</button>
+    </div>
+  </dialog>
   <dialog id="programUpdates" aria-labelledby="updatesTitle">
     <div class="section-title">
       <h2 id="updatesTitle">程序更新</h2>

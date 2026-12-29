@@ -400,6 +400,7 @@ from agent.runtime import (
     live_task_running, write_control,
 )
 from agent.roi_preview import RoiPreview  # noqa: E402
+from agent.build_identity import build_info
 from agent.debug_cache import cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
 from agent.model_catalog import ModelError  # noqa: E402
@@ -2757,6 +2758,7 @@ class StrongholdWebController:
             "solo20": solo20_summary(self.root_dir),
             "auto_route_available": any(m["id"] == AUTO_ROUTE_ID for m in models),
             "model": default_model,
+            "build": build_info(self.root_dir),
             "models": models,
             "coop_models": coop_models,
             "universal_models": [m["id"] for m in models] == [m["id"] for m in coop_models],

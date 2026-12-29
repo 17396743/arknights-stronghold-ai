@@ -24,7 +24,7 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     # Link the parent so the installed native engines retain their verified paths.
     # The community runner rejects junctions at the individual model root.
     root = make_isolated_root(models_mode="junction")
-    for key in ("alphaark", "siracusa_v23", "metav3_split_d2"):
+    for key in ("alphaark_bloodwolf", "siracusa_v23", "metav3_split_d2"):
         if not (root / "models" / key / "manifest.json").exists():
             pytest.skip(f"Optional {key} package not installed")
     live_server = live_server_factory(root)
@@ -33,8 +33,8 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
     page.eval_js("setBrainZone('solo', 'siracusa_v23')")
     assert page.eval_js("selectedBrainConfig().target_bond") == "siracusaShip"
-    page.eval_js("setBrainZone('solo', 'alphaark')")
-    assert page.eval_js("selectedBrainConfig().model_path") == "alphaark"
+    page.eval_js("setBrainZone('solo', 'alphaark_bloodwolf')")
+    assert page.eval_js("selectedBrainConfig().model_path") == "alphaark_bloodwolf"
     assert page.eval_js("!selectedBrainConfig().target_bond && !launchSnapshot().targetBond")
     page.eval_js("setBrainZone('solo', 'siracusa_v23')")
     page.eval_js("setBrainZone('solo', 'auto_route')")
@@ -115,20 +115,21 @@ def test_link_and_restore_ui_on_isolated_disposable_files(make_isolated_root, li
 
 
 @pytest.mark.parametrize("active, coop_id, expected", [
-    ("solo", "siracusa_v23", "alphaark"),
+    ("solo", "siracusa_v23", "metav3_split_d2"),
     ("coop", "siracusa_v23", "siracusa_v23"),
-    ("coop", "models/missing.onnx", "alphaark"),
+    ("coop", "models/missing.onnx", "metav3_split_d2"),
 ])
 def test_migrate_split_preferences_keeps_one_existing_selection(
         active, coop_id, expected, make_isolated_root, live_server_factory, qt_browser):
     from agent.launch_preferences import save_launch_choices
 
     root = make_isolated_root(models_mode="junction")
-    if not (root / "models/siracusa_v23/manifest.json").is_file():
-        pytest.skip("Optional Siracusa V23 package not installed")
+    for model in ("metav3_split_d2", "siracusa_v23"):
+        if not (root / "models" / model / "manifest.json").is_file():
+            pytest.skip(f"Optional {model} package not installed")
     server = live_server_factory(root)
     path = server["controller"].launch_file
-    save_launch_choices(path, dict(brainZone=active, lastSoloModelId="alphaark", lastCoopModelId=coop_id))
+    save_launch_choices(path, dict(brainZone=active, lastSoloModelId="metav3_split_d2", lastCoopModelId=coop_id))
     page = qt_browser
     assert page.open(server["base_url"] + "/")
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")

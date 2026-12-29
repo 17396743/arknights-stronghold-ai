@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Mapping
 
@@ -72,14 +73,31 @@ def _write_bytes(path: Path, data: bytes) -> None:
     path.write_bytes(data)
 
 
+@pytest.fixture(autouse=True)
+def offline_engine(monkeypatch, tmp_path):
+    """源码检出不含编译产物。用临时文件的真实摘要运行打包校验。"""
+    from agent import engine_profiles
+    if not engine_profiles.ENGINE.exists():
+        stub = tmp_path / "stronghold_engine_cpu.exe"
+        stub.write_bytes(b"stand-in, never executed")
+        monkeypatch.setattr(engine_profiles, "ENGINE", stub)
+        monkeypatch.setattr(engine_profiles, "ENGINE_SHA256", hashlib.sha256(stub.read_bytes()).hexdigest())
+
+
 @pytest.fixture(scope="module")
-def cached_alphaark_licenses(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def cached_alphaark_licenses(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     cache_dir = tmp_path_factory.mktemp("alphaark_licenses_cache")
-    for rel in ALPHAARK_LICENSE_REL_PATHS:
-        real_file = REAL_LICENSES_DIR / rel
-        assert real_file.is_file(), f"缺少 AlphaArk 许可证基准文件：{real_file}"
-        _link_or_copy(real_file, cache_dir / rel)
-    return cache_dir
+    with pytest.MonkeyPatch.context() as patch:
+        for rel in ALPHAARK_LICENSE_REL_PATHS:
+            real_file = REAL_LICENSES_DIR / rel
+            if REAL_LICENSES_DIR.exists():
+                assert real_file.is_file(), f"缺少 AlphaArk 许可证基准文件：{real_file}"
+                _link_or_copy(real_file, cache_dir / rel)
+            else:
+                data = f"test-only {rel}".encode()
+                _write_bytes(cache_dir / rel, data)
+                patch.setitem(bpr._ALPHAARK_LICENSE_DIGESTS, rel, hashlib.sha256(data).hexdigest())
+        yield cache_dir
 
 
 def _build_minimal_repo(
@@ -87,7 +105,7 @@ def _build_minimal_repo(
     licenses_cache: Path,
     proto_files: Mapping[str, bytes] | None,
 ) -> Path:
-    """在临时目录构造满足 _stage_project_files 真实执行的最小隔离仓库（零 monkeypatch）。"""
+    """在临时目录构造满足 _stage_project_files 真实执行的最小隔离仓库。"""
     maa_src = repo_root / "stronghold_maa"
 
     for fname in bpr.MAA_ROOT_FILES:
