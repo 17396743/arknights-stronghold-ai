@@ -106,7 +106,7 @@ const refreshModelLibrary = (() => {
     cloud.classList.toggle("failed", failed);
     seen.hidden = checking || !(filter === "community" ? changes : filter === "all" && added);
     seen.textContent = filter === "community" ? "社区动态标为已读" : "新模型标为已读";
-    search.placeholder = filter === "community" ? "搜索社区模型、项目或类型" : "搜索名称、引擎或 ID";
+    search.placeholder = filter === "community" ? "搜索社区模型、项目或类型" : "搜索系列、名称、引擎或 ID";
     byId("libraryTools").hidden = !models.length && tab.hidden;
     if (!importer.hidden) return;
     say(actionMessage || (filter === "community"
@@ -132,6 +132,27 @@ const refreshModelLibrary = (() => {
     actions.append(button(label, () => choose(base, item.id)));
   }
 
+  function matchesModel(model, term, ...fields) {
+    const family = modelFamily(model);
+    // 直接搜索系列名时，避免把共用同一引擎的其他系列也列出来。
+    if (modelFamilies.some(([known]) => known.toLowerCase() === term)) {
+      return family.toLowerCase() === term;
+    }
+    return [family, model.name, model.id, ...fields].join(" ").toLowerCase().includes(term);
+  }
+
+  function arrangeRows() {
+    const groups = groupModels(rows.children, row => row.dataset.family);
+    const content = document.createDocumentFragment();
+    for (const {label, items} of groups) {
+      const title = element("h3", label, "model-family");
+      title.append(element("span", String(items.length)));
+      items[0].prepend(title);
+      content.append(...items);
+    }
+    rows.replaceChildren(content);
+  }
+
   function showLocalAdapters(term) {
     const entries = [
       ...availableModels.filter(m => m.bundled).map(m => ({
@@ -143,8 +164,9 @@ const refreshModelLibrary = (() => {
       })),
     ];
     for (const entry of entries) {
-      if (![entry.name, entry.id, entry.info, entry.detail].join(" ").toLowerCase().includes(term)) continue;
+      if (!matchesModel(entry, term, entry.info, entry.detail)) continue;
       const row = element("article", "", "library-row");
+      row.dataset.family = modelFamily(entry);
       row.dataset.modelId = entry.id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
@@ -162,8 +184,9 @@ const refreshModelLibrary = (() => {
     const packs = [...community()].sort((a, b) => Number(!!b.change) - Number(!!a.change));
     for (const p of packs) {
       const type = p.status === "ready_selectable" ? "原生模型" : modesCommunity[p.mode] || "需另行适配";
-      if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes, p.status_label || ""].join(" ").toLowerCase().includes(term)) continue;
+      if (!matchesModel(p, term, type, p.mode, p.repo, p.version, p.notes, p.status_label)) continue;
       const row = element("article", "", "library-row");
+      row.dataset.family = modelFamily(p);
       row.dataset.communityId = p.id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
@@ -208,6 +231,7 @@ const refreshModelLibrary = (() => {
       row.append(summary, actions);
       rows.append(row);
     }
+    arrangeRows();
     if (!rows.childElementCount) rows.append(element("p", term ? "没有匹配的社区模型。" : "暂无社区清单。"));
   }
 
@@ -276,8 +300,9 @@ const refreshModelLibrary = (() => {
       const {id, name, description, adapter, installed, published, version, present} = model;
       const upgrade = updates(model);
       if (filter === "local" && !present || filter === "updates" && !upgrade) continue;
-      if (![name, description, adapter, id, model.author].join(" ").toLowerCase().includes(term)) continue;
+      if (!matchesModel(model, term, description, adapter, model.author)) continue;
       const row = element("article", "", "library-row");
+      row.dataset.family = modelFamily(model);
       row.dataset.modelId = id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
@@ -318,6 +343,7 @@ const refreshModelLibrary = (() => {
       row.append(summary, actions);
       rows.append(row);
     }
+    arrangeRows();
     if ((models.length || term) && !rows.childElementCount) {
       rows.append(element("p", filter === "updates" ? "当前没有匹配的更新。" : "没有匹配的模型。"));
     }

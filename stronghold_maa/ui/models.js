@@ -20,6 +20,53 @@ function isMcpEngine(brain) {
   return brain === "mcp";
 }
 
+// 只分组展示，不改 availableModels、路由候选顺位或已保存的模型 ID。
+// 云端和随包名称可能不同（如“幻雨之秋”），用同一套别名归类。
+const modelFamilies = [
+  ["AlphaArk", /^alpha[\s_-]*ark(?=$|[^a-z])/i],
+  ["MetaV3", /^(?:unified[_-])?meta[\s_-]*v?3(?=$|[^0-9])/i],
+  ["UABQ-GF", /^uabq[\s_-]*gf(?=$|[^a-z])/i],
+  ["Siracusa AI", /^(?:siracusa(?:[\s_-]*ai)?|victoria[_-]v\d+)(?=$|[^a-z])/i],
+  ["Solo20", /^solo[\s_-]*20(?=$|[^0-9])/i],
+  ["智能路由", /^(?:auto_route|智能自动路由|智能路由)/i],
+  ["AlphaStronghold", /^alpha[\s_-]*stronghold(?=$|[^a-z])/i],
+];
+
+function modelFamily(model) {
+  const name = String(model.display_name || model.name || "").trim().normalize("NFKC");
+  const id = String(model.id || "").split(/[\\/]/).pop();
+  const known = modelFamilies.find(([, match]) => match.test(name) || match.test(id));
+  if (known) return known[0];
+  // 新收录的项目也能按前缀聚合。保留项目名中的连字符，去掉模型版本和文件扩展名。
+  const prefix = (name || id).replace(/\.(onnx|npz|genrs)$/i, "")
+    .split(/[\s·_（(【/]|-(?=v?\d)/i, 1)[0];
+  return prefix && prefix.length <= 32 ? prefix : "其他模型";
+}
+
+function groupModels(items, familyOf = modelFamily) {
+  const groups = new Map();
+  for (const item of items) {
+    const label = familyOf(item);
+    const key = label.toLowerCase();
+    if (!groups.has(key)) groups.set(key, {label, items: []});
+    groups.get(key).items.push(item);
+  }
+  const rank = label => {
+    const index = modelFamilies.findIndex(([known]) => known === label);
+    return index < 0 ? modelFamilies.length : index;
+  };
+  return [...groups.values()].sort((a, b) => rank(a.label) - rank(b.label));
+}
+
+function modelOptionGroups(models, title = m => m.display_name || m.name || m.id) {
+  return groupModels(models).map(({label, items}) => {
+    const group = document.createElement("optgroup");
+    group.label = label + " · " + items.length;
+    group.append(...items.map(m => new Option(title(m), m.id)));
+    return group;
+  });
+}
+
 function isValidModelId(id) {
   return Boolean(id && availableModels.some(x => x.id === id));
 }
@@ -716,14 +763,8 @@ function renderAvoidChips(covenants) {
 function populateModelOptionsForZone(preferredId) {
   const selModel = byId("selModel");
   if (!selModel) return;
-  selModel.innerHTML = "";
   const list = availableModels;
-  list.forEach(item => {
-    const opt = document.createElement("option");
-    opt.value = item.id;
-    opt.textContent = item.display_name;
-    selModel.appendChild(opt);
-  });
+  selModel.replaceChildren(...modelOptionGroups(list));
   const target = isValidModelId(preferredId) ? preferredId : lastModelId;
   if (target && list.some(x => x.id === target)) {
     selModel.value = target;
@@ -934,14 +975,8 @@ function syncOpeningRouteUI() {
     const candidates = (availableModels || []).filter(m =>
       m && m.id && m.route_fallback === true
     );
-    selFb.innerHTML = "";
+    selFb.replaceChildren(...modelOptionGroups(candidates));
     if (candidates.length) {
-      candidates.forEach(m => {
-        const opt = document.createElement("option");
-        opt.value = m.id;
-        opt.textContent = m.display_name || m.id;
-        selFb.appendChild(opt);
-      });
       if (prevFb && candidates.some(m => m.id === prevFb)) selFb.value = prevFb;
       else if (candidates.some(m => m.id === "metav3_split_d2")) selFb.value = "metav3_split_d2";
     }
@@ -1262,7 +1297,7 @@ function renderCoopModels() {
     return;
   }
 
-  grid.innerHTML = list.map(m => {
+  const card = m => {
     const selected = curId === m.id;
     const tagTxt = m.id === SOLO20_MODEL_ID ? "盟约专属" : m.id === AUTO_ROUTE_ID ? "智能路由"
       : m.bundled ? m.display_name : CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
@@ -1287,7 +1322,10 @@ function renderCoopModels() {
       <div class="coop-desc">${escHtml(m.desc || m.name)}</div>
       <div class="coop-strats">${escHtml(stratTxt)}</div>
     </article>`;
-  }).join("");
+  };
+  grid.innerHTML = groupModels(list).map(({label, items}) =>
+    `<h3 class="model-family">${escHtml(label)}<span>${items.length}</span></h3>` + items.map(card).join("")
+  ).join("");
 }
 
 function selectedBrainConfig() {

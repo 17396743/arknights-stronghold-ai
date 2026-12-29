@@ -29,7 +29,10 @@ function setWeightOptions(id, entries, value, fallback) {
   const key = JSON.stringify(entries);
   if (el.dataset.choices !== key) {
     el.dataset.choices = key;
-    el.replaceChildren(...entries.map(([v, text]) => new Option(text, v)));
+    const models = entries.filter(([v]) => v !== "original" && v !== "auto")
+      .map(([id, name]) => ({id, name}));
+    const defaults = entries.filter(([v]) => v === "original" || v === "auto");
+    el.replaceChildren(...defaults.map(([v, text]) => new Option(text, v)), ...modelOptionGroups(models));
   }
   el.value = entries.some(row => row[0] === value) ? value : fallback;
   syncCustomSelect(el);
@@ -259,7 +262,7 @@ function fillPriority(list) {
   const native = availableModels.filter(m => weightIndex.bases[m.id]);
   const own = byId("selModel").value;
   document.querySelectorAll("#priorityRows select").forEach((sel, i) => {
-    const choices = native.map(m => new Option(m.display_name + (m.id === own ? "（当前主选，跳过）" : ""), m.id));
+    const choices = modelOptionGroups(native, m => m.display_name + (m.id === own ? "（当前主选，跳过）" : ""));
     sel.replaceChildren(new Option("不指定", ""), ...choices);
     if (list[i] && !native.some(m => m.id === list[i])) sel.add(new Option("未安装 · " + list[i], list[i]));
     sel.value = list[i] || "";

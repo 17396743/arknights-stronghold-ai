@@ -29,6 +29,16 @@
   font-size: 13px; color: var(--ink-sub); background: var(--accent-soft); overflow-wrap: anywhere;
 }
 #libraryNotice.failed { background: var(--danger-soft); border-left-color: var(--danger); }
+.model-family {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 8px;
+  margin: 5px 0 0; color: var(--accent); font-size: 13px; font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.model-family span {
+  padding: 1px 6px; border-radius: 8px; color: var(--ink-sub);
+  font-size: 11px; font-variant-numeric: tabular-nums; background: var(--surface-2);
+}
+.model-family::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .library-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
   padding: 14px 2px; border-bottom: 1px solid var(--line);
