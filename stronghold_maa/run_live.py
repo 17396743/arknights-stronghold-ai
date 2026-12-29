@@ -35,7 +35,7 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from agent import generic_adb, ldplayer9, ldplayer14
+from agent import generic_adb, ldplayer9, ldplayer14, mumu_nx
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
@@ -130,7 +130,7 @@ def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any
         adb_devices = list(Toolkit.find_adb_devices() or [])
     except Exception:
         pass
-    return windows, ldplayer14.supplement(adb_devices)
+    return windows, mumu_nx.supplement(ldplayer14.supplement(adb_devices))
 
 
 def _is_mumu_adb_target(target_obj: Any) -> bool:
@@ -166,6 +166,8 @@ def _mumu_at_address(devices, address: str) -> list[Any]:
     """用在线序列号找回增强配置。多条记录指向同一地址时不能猜实例编号。"""
     matches = []
     address = generic_adb.local_address(address)
+    if not address:
+        return []
     for device in devices:
         try:
             other = generic_adb.local_address(str(getattr(device, "address", "") or ""))

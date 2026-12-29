@@ -239,3 +239,117 @@ def test_reuse_exact_title_only_after_occupancy_and_patch_check(demo, monkeypatc
     assert inspect.call_count == 3
     t._inspect_once({**p, "name":"其它"}, eq, img // 2, inspect)
     assert inspect.call_count == 4
+
+
+def evidence(t):
+    """使用可变缓冲区复现头像相同但装备已更换的情况。"""
+    img = np.random.default_rng(16).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+    piece = dict(slot=9, uid=109, name="慕斯", elite=False)
+    t.current = Mock(return_value=img)
+    t._hand = Mock(return_value={9})
+    t._packet_operator_at = Mock(return_value=None)
+    t.owner.live_bench_meta[9] = dict(name="慕斯", elite=False, equips=["盟约之币"])
+    t.owner.inspect_point_via_detail = Mock(return_value=reading("慕斯", equips=["盟约之币"]))
+    t._confirm(piece)
+    return piece, img, t.owner.inspect_point_via_detail
+
+
+@pytest.mark.parametrize("change", ["same", "next_decision", "pixels", "other_review", "sale_attempt"])
+def test_sale_only_reuses_its_own_immediate_confirmation(demo, monkeypatch, change):
+    t = live_turn(demo, monkeypatch)
+    piece, img, inspect = evidence(t)
+    t._confirm(piece, sale=True)
+    assert inspect.call_count == 2  # 不能用先前的普通查名代替卖前确认
+    if change == "next_decision":
+        t._review_round = (t.st.round_num, t.st.is_question_round)
+        t._step = Mock()
+        t.step(t.actor, t.st, img, set(), set(), None, lambda: True)
+    elif change == "pixels":
+        img[:] = 0
+    elif change == "other_review":
+        t._confirm(piece)
+    elif change == "sale_attempt":
+        t._invalidate_inventory_details(all_slots=True)
+    t._confirm(piece, sale=True)
+    assert inspect.call_count == (2 if change == "same" else 3)
+
+
+@pytest.mark.parametrize("change", ["same", "ledger", "items", "sale", "manual", "pending", "elite", "expired"])
+def test_detail_cache_checks_ledger_and_sale_even_when_avatar_is_unchanged(demo, monkeypatch, change):
+    t = live_turn(demo, monkeypatch)
+    now = [100.]
+    monkeypatch.setattr("agent.alphaark_live.time.monotonic", lambda: now[0])
+    p, img, read = evidence(t)
+    if change == "ledger":
+        t.owner.live_bench_meta[9] = dict(name="慕斯", elite=False, equips=["精准狙击镜"])
+        read.return_value = reading("慕斯", equips=["精准狙击镜"])
+    if change == "items":
+        p["items"] = [dict(name="精准狙击镜")]
+        read.return_value = reading("慕斯", equips=["精准狙击镜"])
+    if change == "manual":
+        t.owner._override_locked_fields = {"bench"}
+    if change == "pending":
+        t.owner._pending_board_merges["慕斯"] = ((3, 3),)
+    if change == "elite":
+        p["elite"] = True
+        read.return_value = reading("慕斯", elite=1)
+    if change == "expired":
+        now[0] += 12.01
+    rd = t._confirm(p, sale=change == "sale")
+    assert read.call_count == (1 if change == "same" else 2)
+    if change == "ledger":
+        assert rd.equips == t.owner.live_bench_meta[9]["equips"] == ["精准狙击镜"]
+
+
+@pytest.mark.parametrize("outcome", ["ok", "pending", "offer", "same_name"])
+def test_purchase_retains_only_unrelated_confirmed_board_details(demo, monkeypatch, outcome):
+    from types import SimpleNamespace as Obj
+    t = live_turn(demo, monkeypatch)
+    p, img, inspect = evidence(t)
+    kept = dict(name="霜叶", cell=[4, 3], elite=False)
+    check = Mock(return_value=reading("霜叶"))
+    t._inspect_once(kept, False, img, check)
+    eq = dict(name="盟约之币", slot=2)
+    t._inspect_once(eq, True, img, Mock(return_value=reading(eq["name"], kind="equipment")))
+    t.st.in_promo_pick = outcome == "offer"
+    if outcome == "same_name":
+        t.st.shop_cards[3] = replace(t.st.shop_cards[3], name="霜叶")
+    order = Mock()
+    order.run.return_value = Obj(confirmed=outcome != "pending", full=False, unbuyable=False, debit=True)
+    order.sell_muelsyse.return_value = None
+    monkeypatch.setattr("agent.alphaark_live._ShopPurchase", lambda *a: order)
+    t._purchase(Obj(raw={"price": 2}, slot=3, label="买"), img, set())
+    assert ("bench", 9) not in t._verified_details
+    assert ("equip_bag", 2) not in t._verified_details
+    t._inspect_once(kept, False, img, check)
+    assert check.call_count == (1 if outcome == "ok" else 2)
+
+
+def test_gear_target_and_bag_invalidated_before_first_drag(demo, monkeypatch):
+    t = live_turn(demo, monkeypatch)
+    p, img, read = evidence(t)
+    eq = dict(name="精准狙击镜", slot=2, elite=False, uid=202)
+    t._inspect_once(eq, True, img, Mock(return_value=reading(eq["name"], kind="equipment")))
+    t._confirm = Mock(return_value=reading("慕斯"))
+    t._bag = Mock(return_value={2})
+    t.owner.vision.consumed_on_equip = Mock(return_value=False)
+    class Finish(Exception):
+        pass
+    def drag(*a, **kw):
+        assert not t._verified_details
+        raise Finish
+    t.owner._checked_equip_drag = drag
+    with pytest.raises(Finish):
+        t._equip(eq, p)
+
+
+def test_detail_capture_uses_pre_click_pixels_not_live_buffer_after_detail(demo, monkeypatch):
+    t = live_turn(demo, monkeypatch)
+    p = dict(name="慕斯", slot=9)
+    img = np.random.default_rng(97).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+    before = img.copy()
+    def inspect():
+        img.fill(0)
+        return reading("慕斯")
+    t._inspect_once(p, False, img, inspect)
+    t._inspect_once(p, False, before, Mock(side_effect=AssertionError("不应重复查名")))

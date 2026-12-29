@@ -30,6 +30,35 @@ def local_address(value: str) -> str:
     return f"{prefix}{int(match[2])}"
 
 
+def inventory_output(exe: Path, *args: str) -> str:
+    try:
+        proc = subprocess.run(
+            [str(exe), *args], cwd=exe.parent, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=4, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode:
+        return ""
+    try:
+        return proc.stdout.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return proc.stdout.decode("gb18030", "replace")
+
+
+def local_listener_pids(netstat: str) -> dict[int, set[int]]:
+    """只接受监听中的本机 TCP 端口。已建立的 ADB 连接和远端端口都不能证明归属。"""
+    owners: dict[int, set[int]] = {}
+    for line in netstat.splitlines():
+        fields = line.split()
+        if len(fields) != 5 or fields[0] != "TCP" or fields[3] != "LISTENING":
+            continue
+        host, _, port = fields[1].rpartition(":")
+        if host in ("127.0.0.1", "0.0.0.0") and port.isdecimal() and fields[4].isdecimal():
+            owners.setdefault(int(port), set()).add(int(fields[4]))
+    return owners
+
+
 def _running_windows_adb() -> str:
     """有些模拟器只启动自带的 adb.exe，没有将它加入 PATH。"""
     if os.name != "nt" or os.environ.get("STRONGHOLD_TEST_NO_DEVICES") == "1":

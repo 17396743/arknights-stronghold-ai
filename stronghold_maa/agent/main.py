@@ -216,6 +216,15 @@ KJERAG_SNOW_GIANT_STRATEGIES: tuple[str, ...] = (
 )
 
 
+class _ReconcileDeadlineReached(_AutoInputStopped):
+    reason_code = "coop_reconcile_timeout"
+
+
+def _check_reconcile_time(deadline_mono: float | None) -> None:
+    if deadline_mono is not None and time.monotonic() >= deadline_mono:
+        raise _ReconcileDeadlineReached("联机休整即将结束，停止全盘查名，丢弃未完成的对账结果")
+
+
 class _CardChangedBeforeTouch(_AutoInputStopped):
     """还没有触碰商店，可以丢弃本次选卡并重新读屏。"""
 
@@ -5151,6 +5160,7 @@ class StrongholdAgentController:
         label: str = "",
         avoid_cells: Any = None,
         occluded: bool = False,
+        deadline_mono: float | None = None,
     ) -> DetailPanelReading:
         """点击装备槽查看详情；若前方整备干员遮挡导致误点到 operator，则上移至装备格上半部再试探一次。"""
         pt = self.geo.equip_slot_point(slot, actor.w, actor.h, shop_expanded=shop_expanded)
@@ -5164,6 +5174,7 @@ class StrongholdAgentController:
             shop_expanded=shop_expanded,
             label=label or f"装备#{slot}",
             avoid_cells=avoid_cells,
+            deadline_mono=deadline_mono,
         )
         is_occ = occluded or any(
             int(getattr(r, "slot", -1)) == int(slot) and getattr(r, "occluded", False)
@@ -5171,6 +5182,7 @@ class StrongholdAgentController:
         )
         if rd is not None and rd.kind == "operator" and shop_expanded and is_occ:
             up_pt = type(pt)(pt.x, max(2, pt.y - int(round(12 * actor.h / 720.0))))
+            _check_reconcile_time(deadline_mono)
             retry_before = before_image
             if controller is not None and hasattr(controller, "post_screencap"):
                 try:
@@ -5189,6 +5201,7 @@ class StrongholdAgentController:
                 shop_expanded=shop_expanded,
                 label=f"{label or f'装备#{slot}'}(避让干员上移)",
                 avoid_cells=avoid_cells,
+                deadline_mono=deadline_mono,
             )
             if rd2 is not None and (rd2.kind == "equipment" or (rd2.panel_opened is False and not rd2.name)):
                 return rd2
@@ -7869,6 +7882,7 @@ class StrongholdAgentController:
         retry_blank_operator: bool = False,
         retry_operator_level: bool = False,
         landing_operator: str | None = None,
+        deadline_mono: float | None = None,
     ) -> DetailPanelReading:
         """
         识别不确定时，单击目标角色/装备弹出详情栏 → 差分定位并 OCR 读取精准官方名称与装备职能 → 点空白关闭详情栏！
@@ -7876,6 +7890,7 @@ class StrongholdAgentController:
         """
         before = before_image if before_image is not None else controller.post_screencap().wait().get()
         may_dismiss = validate_detail_frame is None
+        _check_reconcile_time(deadline_mono)
         actor.click(tap_pt, f"点击查详情:{label or '未知目标'}")
         reading = DetailPanelReading(name=None, kind=None, confidence=0.0)
         try:
@@ -7898,8 +7913,11 @@ class StrongholdAgentController:
                 if second:
                     may_dismiss = False
                     check_reread()
+                _check_reconcile_time(deadline_mono)
                 actor._sleep(180 if second else 240)
+                _check_reconcile_time(deadline_mono)
                 after = controller.post_screencap().wait().get()
+                _check_reconcile_time(deadline_mono)
                 if second:
                     if not getattr(after, "size", 0) or after.shape != before.shape:
                         if retry_operator_level:
@@ -7982,6 +8000,7 @@ class StrongholdAgentController:
                 else bool(getattr(self._last_live_state, "shop_expanded", False))
             )
             try:
+                _check_reconcile_time(deadline_mono)
                 if may_dismiss and hasattr(actor, "dismiss_detail_safe"):
                     occupied = self.occupied_board_cells if avoid_cells is None else avoid_cells
                     actor.dismiss_detail_safe(occupied, self.geo, shop_expanded=eff_expanded)
@@ -7991,6 +8010,7 @@ class StrongholdAgentController:
                     actor._sleep(100)
                 # 若关闭后真实画面仍残留左侧详情蓝血条（如点击落在了边缘/被动画吞掉），改用顶部安全空白补关一次！
                 if may_dismiss and controller is not None and not getattr(actor, "dry_run", False):
+                    _check_reconcile_time(deadline_mono)
                     chk_dis = controller.post_screencap().wait().get()
                     if (
                         chk_dis is not None
@@ -7999,6 +8019,7 @@ class StrongholdAgentController:
                         and self.vision.has_detail_panel(chk_dis)
                         and (validate_detail_frame is None or validate_detail_frame(chk_dis))
                     ):
+                        _check_reconcile_time(deadline_mono)
                         actor.dismiss_detail()
                         actor._sleep(120)
             except (_AutoInputStopped, InputChannelError):
@@ -12082,6 +12103,11 @@ class StrongholdAgentController:
                     or (self._locked_runtime_cfg or {}).get("play_mode", PLAY_MODE_COOP) != PLAY_MODE_COOP):
                 return {"step": step, "clicked": False, "reason": "coop_search_disabled"}
 
+        if not dry_run and step in ("start_sim", "search_coop", "confirm_info"):
+            defer = getattr(self._packet_bridge, "defer_opening", None)
+            if callable(defer) and defer() is True:
+                return {"step": step, "clicked": False, "reason": "capturer_starting"}
+
         image = controller.post_screencap().wait().get()
         if image is None or getattr(image, "size", 0) == 0:
             return {"step": step, "clicked": False, "reason": "empty_frame"}
@@ -13815,6 +13841,7 @@ class StrongholdAgentController:
             return False
         if getattr(exc, "reason_code", None) in {
             "unsupported_version_entry", "unconfirmed_shop_action", "shop_price_conflict",
+            "rest_phase_ended", "coop_reconcile_timeout",
         }:
             return False
         msg = str(exc)
@@ -13836,10 +13863,11 @@ class StrongholdAgentController:
         heal_idx: int,
         review=None,
         recovery: Any = None,
+        deadline_mono: float | None = None,
     ) -> bool:
         """
         自动全盘对账自愈：清理残留遮罩后，通过实机详情栏重新核验场上干员/精锐/装备、整备区与装备栏，
-        原子刷新控制器与影子大脑账本后交还 AlphaArk 继续决策；任何阶段无法核实均返回 False 转人工安全暂停。
+        核实完成后一次性更新账本。联机截止时不提交局部读数，不触发提前准备。
         """
         if self._packet_in_rest_fresh():
             try:
@@ -13861,13 +13889,18 @@ class StrongholdAgentController:
                     return True
             except Exception as _pk_heal_exc:
                 _safe_print(f"  [抓包自愈异常] 同步协议账本失败，回退常规核对：{_pk_heal_exc}")
-        try:
+        def check_scan():
             self._check_auto_input("click_inspect_uncertain")
+            _check_reconcile_time(deadline_mono)
+
+        try:
+            check_scan()
             actor._sleep(450)
 
             def _capture():
-                self._check_auto_input("click_inspect_uncertain")
+                check_scan()
                 img = controller.post_screencap().wait().get()
+                _check_reconcile_time(deadline_mono)
                 if img is None or not getattr(img, "size", 0) or img.shape[:2] != (actor.h, actor.w):
                     return None
                 return img
@@ -13880,6 +13913,7 @@ class StrongholdAgentController:
             for _ in range(2):
                 eq_cancel = self.vision.read_equip_replace_cancel(context, frame)
                 if eq_cancel is not None:
+                    check_scan()
                     actor.click(eq_cancel, "自动对账：关闭装备已满替换弹窗")
                     actor._sleep(260)
                     frame = _capture()
@@ -13896,6 +13930,7 @@ class StrongholdAgentController:
                     cancel = self.vision.read_facing_cancel(context, frame)
                     if cancel is None:
                         return False
+                    check_scan()
                     actor.click(cancel, "自动对账：取消残留遮罩")
                     actor._sleep(260)
                     frame = _capture()
@@ -13903,6 +13938,7 @@ class StrongholdAgentController:
                         return False
                     continue
                 if detail:
+                    check_scan()
                     actor.dismiss_detail_safe(
                         self.occupied_board_cells | set(self.summon_board_cells),
                         shop_expanded=True,
@@ -13922,6 +13958,7 @@ class StrongholdAgentController:
                 and not now.is_ready
                 and self.vision.is_shop_collapsed(context, frame)
             ):
+                check_scan()
                 actor.ensure_shop_open(False)
                 actor._sleep(350)
                 frame = _capture()
@@ -13982,7 +14019,7 @@ class StrongholdAgentController:
 
             def _inspect_slot(pt: Any, label: str, kind: str = "operator", *, key=None):
                 nonlocal frame
-                self._check_auto_input("click_inspect_uncertain")
+                check_scan()
                 sample = review.snapshot(key, frame) if review is not None and key is not None else None
                 rd = self.inspect_point_via_detail(
                     context,
@@ -13996,7 +14033,9 @@ class StrongholdAgentController:
                     avoid_cells=avoid,
                     retry_blank_operator=kind == "operator",
                     retry_operator_level=kind == "operator",
+                    deadline_mono=deadline_mono,
                 )
+                _check_reconcile_time(deadline_mono)
                 if sample is not None:
                     review.capture(key, sample, rd)
                 frame = _capture()
@@ -14009,6 +14048,7 @@ class StrongholdAgentController:
                     if frame is None:
                         return None
                     if self.vision.has_detail_panel(frame):
+                        check_scan()
                         actor.dismiss_detail_safe(avoid, self.geo, shop_expanded=True)
                         actor._sleep(180)
                         frame = _capture()
@@ -14253,7 +14293,7 @@ class StrongholdAgentController:
                         return False
                     equipment[slot] = rd
                 for slot in occluded_eq:
-                    self._check_auto_input("click_inspect_uncertain")
+                    check_scan()
                     rd = self._inspect_equip_slot_via_detail(
                         context,
                         controller,
@@ -14264,6 +14304,7 @@ class StrongholdAgentController:
                         label=f"自动对账遮挡装备#{slot}",
                         avoid_cells=avoid,
                         occluded=True,
+                        deadline_mono=deadline_mono,
                     )
                     frame = _capture()
                     if frame is None:
@@ -14286,6 +14327,7 @@ class StrongholdAgentController:
             if frame is None:
                 return False
             final = self.read_live_state(context, frame, read_shop=True, controls_only=False, k=ui_scale)
+            check_scan()
             if not _still_same_rest(final, frame):
                 return False
             if remaining is not None and final.remaining_deploy is not None and final.remaining_deploy != remaining:
@@ -14309,6 +14351,7 @@ class StrongholdAgentController:
             if "equip_bag" not in locked:
                 roster["equip_bag"] = [dict(slot=s, name=rd.name, elite=rd.elite == 1) for s, rd in equipment.items()]
 
+            check_scan()
             brain.sync_live_state(final, map_id=mid)
             if roster:
                 brain.apply_memory_override(roster)
@@ -15194,7 +15237,11 @@ class StrongholdAgentController:
                     return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": "spectator"}
                 if self.read_manual_control()["paused"]:
                     raise
-                is_unsupported_entry = getattr(exc, "reason_code", None) == "unsupported_version_entry"
+                code = getattr(exc, "reason_code", None)
+                if code in ("coop_reconcile_timeout", "rest_phase_ended"):
+                    _safe_print(f"[{engine} · 结束复核] {exc}")
+                    return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": code}
+                is_unsupported_entry = code == "unsupported_version_entry"
                 if not isinstance(exc, _AutoInputStopped):
                     if is_unsupported_entry:
                         _safe_print(f"[{engine} · 版本未收录条目停手] {exc}")
@@ -16913,6 +16960,7 @@ class StrongholdAgentController:
                                 reason=str(conflict_exc),
                                 heal_idx=alpha_heal_count,
                                 review=review,
+                                deadline_mono=prep_budget.heal_deadline if prep_budget is not None else None,
                             )
                             if healed:
                                 alpha.reset_after_reconcile()
@@ -17097,6 +17145,7 @@ class StrongholdAgentController:
                             reason=str(exc),
                             heal_idx=alpha_heal_count,
                             review=review,
+                            deadline_mono=prep_budget.heal_deadline if prep_budget is not None else None,
                             recovery=cfg.get("_packet_recovery_turn"),
                         )
                         if healed:

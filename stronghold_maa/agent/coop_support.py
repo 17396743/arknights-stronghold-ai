@@ -141,6 +141,7 @@ COOP_MAX_AUTO_HEALS = 1
 COOP_ONNX_RESERVE_SEC = 18.0
 COOP_ALPHAARK_RESERVE_SEC = 0.0  # 随采购实时部署，游戏倒计时结束自动开战。
 COOP_SELF_HEAL_MIN_REMAINING_SEC = 35.0
+COOP_SELF_HEAL_END_MARGIN_SEC = 5.0  # 仅限制耗时的全盘详情扫描，正常决策不预留时间。
 COOP_SKIP_REPOSITION_REMAINING_SEC = 14.0
 
 
@@ -158,6 +159,12 @@ class CoopPrepBudget:
 
     def status(self, now: float, *, is_alphaark: bool) -> dict[str, Any]:
         return coop_turn_budget_status(self.round_num, now - self.started_mono, is_alphaark=is_alphaark)
+
+    @property
+    def heal_deadline(self) -> float | None:
+        if not self.known_start:
+            return None
+        return self.started_mono + coop_turn_prep_limit_sec(self.round_num) - COOP_SELF_HEAL_END_MARGIN_SEC
 
     def reserve_heal(self, now: float) -> bool:
         # 计次在真正开始扫描前完成。扫描失败、切回抓包和再次进 OCR 都不退还。

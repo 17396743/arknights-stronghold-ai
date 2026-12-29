@@ -7581,6 +7581,8 @@ class BackgroundPacketBridge:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._started = False
+        self._opening_capture_deadline: float | None = None
+        self._opening_wait_logged = False
         self._last_ready_round: int | None = None
         self._held_rest_turn: tuple[int, int | None] | None = None
         # Pin an interrupted turn to recovery. Never send its economic action again
@@ -7688,12 +7690,35 @@ class BackgroundPacketBridge:
             self._started = True
             self.source.open()
             self._stop_event.clear()
+            # 原生启动器此时就可能显示 listening，管理员确认和实际监听还没完成。
+            self._opening_capture_deadline = (time.monotonic() + 20.0
+                                              if callable(getattr(self.source, "capturer_runtime_info", None))
+                                              else None)
+            self._opening_wait_logged = False
             self._thread = threading.Thread(
                 target=self._poll_loop,
                 name="stronghold-packet-bridge",
                 daemon=True,
             )
             self._thread.start()
+
+    def defer_opening(self) -> bool:
+        """只推迟自动开局本次点击，下一次调度重新读连打设置和画面。"""
+        if self._stop_event.is_set():
+            return True
+        deadline = self._opening_capture_deadline
+        if deadline is None:
+            return False
+        if time.monotonic() >= deadline:
+            self._opening_capture_deadline = None
+            if self.on_status is not None:
+                self.on_status("[开局等待超时] 抓包尚未就绪，继续开局，缺少协议时由 OCR 兜底")
+            return False
+        if not self._opening_wait_logged:
+            self._opening_wait_logged = True
+            if self.on_status is not None:
+                self.on_status("[开局等待] 正在启动抓包，如有管理员确认请允许，最多等待 20 秒")
+        return True
 
     def close(self) -> None:
         self._stop_event.set()
@@ -8231,7 +8256,9 @@ class BackgroundPacketBridge:
         events = self.source.poll_events(timeout=0.0)
         unreadable = self.pf._check_source_unreadable()
         cur_st = self.source.status()
-        self.pf._emit_capturer_ready_if_needed(self.on_status, self.pf._announced_status)
+        running = self.pf._emit_capturer_ready_if_needed(self.on_status, self.pf._announced_status)
+        if running or unreadable is not None or cur_st.state in ("active_plaintext", "stopped"):
+            self._opening_capture_deadline = None
         if events:
             self._last_published_state = cur_st.state
             was_spectating = self.pf.state.is_spectating
