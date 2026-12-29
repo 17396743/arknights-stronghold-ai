@@ -21,7 +21,7 @@ _CHOICES = {
     "scale": ("0.9", "1.0"),
 }
 _SWITCHES = {"hotkeys", "resetMemory", "autoNext", "farmBadges", "manualLockStrategy"}
-_NAMES = {"lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus", "targetBond", "routeFallbackModel"}
+_NAMES = {"lastModelId", "lastSoloModelId", "lastCoopModelId", "preferredManualStrategy", "mapId", "ruleFocus", "targetBond", "routeFallbackModel"}
 _VALID_NAME = re.compile(r"[\w.\-·（）() ]{0,120}")
 
 
@@ -48,7 +48,7 @@ def launch_choices(data) -> dict:
             settings[k] = v
         elif k in _SWITCHES and isinstance(v, bool):
             settings[k] = v
-        elif k in ("lastSoloModelId", "lastCoopModelId") and _model_id(v):
+        elif k in ("lastModelId", "lastSoloModelId", "lastCoopModelId") and _model_id(v):
             settings[k] = v
         elif k in _NAMES and _name(v):
             settings[k] = v
@@ -82,6 +82,9 @@ def save_launch_choices(path: Path, patch) -> dict:
     with control_lock(path):
         prefs = load_launch_choices(path)
         prefs.update(changes)
+        if "lastModelId" in changes:
+            prefs.pop("lastSoloModelId", None)
+            prefs.pop("lastCoopModelId", None)
         if prefs.get("farmBadges"):
             prefs["autoNext"] = True
         doc = {"version": 1, "settings": prefs}

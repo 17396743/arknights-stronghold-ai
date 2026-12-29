@@ -53,19 +53,31 @@ def test_worker_checks_core_bytes_before_import(tmp_path, monkeypatch):
         Solo20Engine(tmp_path, "siracusaShip")
 
 
-def test_no_commander_or_auto_route_substitution(tmp_path):
+def test_no_commander_or_auto_route_substitution(tmp_path, monkeypatch):
     ctrl = StrongholdAgentController(preview_path=tmp_path / "preview.png")
     ctrl.configure_model_router(configured_model="solo20", target_bond="sargonShip")
     assert ctrl._opening_strategy({"model_path": "solo20"}) == "band_sargon"
     with pytest.raises(ValueError, match="不支持"):
         ctrl._opening_strategy(dict(model_path="solo20", strategy_id="band_gain"))
+    from unittest.mock import MagicMock
+
+    make_brain = MagicMock(side_effect=lambda **kw: MagicMock(**kw))
+    monkeypatch.setattr("agent.solo20_live.Solo20Brain", make_brain)
+    solo = ctrl._get_brain("onnx", "solo20")
     ctrl.set_play_mode("coop")
-    with pytest.raises(ValueError, match="单人"):
-        ctrl._get_brain("onnx", "solo20")
+    coop = ctrl._get_brain("onnx", "solo20")
+    assert solo is not coop and solo.bond == coop.bond == "sargonShip"
+    assert solo.difficulty_mode == "mode_single_20" and coop.difficulty_mode == "mode_multi_abyss"
+    assert ctrl._get_brain("onnx", "solo20", difficulty_mode="mode_multi_abyss") is coop
+    with pytest.raises(ValueError, match="难度模式"):
+        Solo20Runner(tmp_path, "sargonShip", "unknown")
+    with pytest.raises(ValueError, match="阵营脚本"):
+        ctrl._get_brain("onnx", "solo20", focus_faction="炎")
 
 
 @pytest.mark.parametrize("bond", SOLO20_SPECS)
-def test_installed_policy_decides_on_real_core_without_any_input(bond, tmp_path):
+@pytest.mark.parametrize("mode", ["solo", "coop"])
+def test_installed_policy_decides_on_real_core_without_any_input(bond, tmp_path, mode):
     # A Windows Core bundle and the original layout runner are optional user assets.
     spec = SOLO20_SPECS[bond]
     if (not assets.runtime_ready(ROOT) or not (solo20_dir(ROOT) / spec.filename).is_file()
@@ -74,15 +86,28 @@ def test_installed_policy_decides_on_real_core_without_any_input(bond, tmp_path)
     from test_alphaark_live import scene
 
     ctrl = StrongholdAgentController(preview_path=tmp_path / "preview.png")
+    ctrl.set_play_mode(mode)
     ctrl.configure_model_router(configured_model="solo20", target_bond=bond)
     brain = ctrl._get_brain("onnx", "solo20")
     try:
-        assert brain.runner.request("status")["bond"] == bond
+        status = brain.runner.request("status")
+        assert status["bond"] == bond
+        expected = "mode_multi_abyss" if mode == "coop" else "mode_single_20"
+        assert status["mode"] == expected == brain.env.difficulty_mode
         assert brain.env.strategy_id == spec.commanders[0]
         st = scene(ctrl, brain)
         for card in st.shop_cards.values():
             card.price = 1
         seat = brain.observe(ctrl, st)
+        if mode == "coop" and bond == "siracusaShip":
+            from types import SimpleNamespace
+            for difficulty in ("mode_multi_hard", "mode_multi_normal", "mode_multi_funny"):
+                ctrl._packet_bridge = SimpleNamespace(pf=SimpleNamespace(state=SimpleNamespace(mode_id=difficulty)))
+                observed = brain.observe(ctrl, st)
+                assert brain.runner.request("rank", observed.state)["mode"] == difficulty
+            ctrl._packet_bridge = None
+            with pytest.raises(AlphaArkError, match="模式与启动配置"):
+                brain.runner.request("rank", dict(seat.state, difficulty_mode="mode_single_20"))
         choice = brain.decide(seat, st, preview=True)
         assert choice.kind and choice.label
         if choice.kind == "buy":
@@ -132,16 +157,20 @@ def test_controller_launches_only_valid_routes(tmp_path, monkeypatch):
     })
     cfg = dict(brain="onnx", model_path="auto_route", mode="dry", device="win32",
                play_mode="solo", win32_input="window_pos", auto_next=False)
-    for change in ({"route_fallback_model": "models/local.onnx"}, {"play_mode": "coop"},
+    for change in ({"route_fallback_model": "models/local.onnx"}, {"route_fallback_model": "siracusa_v23"},
                    {"model_path": "solo20"}, {"model_path": "solo20", "target_bond": "yanShip"},
                    {"model_path": "solo20", "target_bond": "sargonShip", "strategy_id": "band_bonus"}):
         assert not web.start_task(dict(cfg, **change))[0]
         assert not starts
     for model, additional in (("auto_route", {"target_bond": "sargonShip"}), ("solo20", {"target_bond": "sargonShip"}),
+                              ("auto_route", {"play_mode": "coop"}),
+                              ("solo20", {"target_bond": "sargonShip", "play_mode": "coop"}),
                               ("mcp:agent", {"brain": "mcp"})):
         ok, reason = web.start_task(dict(cfg, **additional, model_path=model))
         assert ok, reason
         cmd, env = starts[-1]
+        if additional.get("play_mode") == "coop":
+            assert cmd[cmd.index("--play-mode") + 1] == "coop"
         assert cmd[cmd.index("--model") + 1] == model
         assert cmd[cmd.index("--win32-input") + 1] == "window_pos"
         if model == "auto_route":
@@ -153,7 +182,7 @@ def test_controller_launches_only_valid_routes(tmp_path, monkeypatch):
         else:
             assert cmd[cmd.index("--brain") + 1] == "mcp" and env["STRONGHOLD_MCP_SESSION"]
             web._mcp_bridge.close()
-    assert len(starts) == 3
+    assert len(starts) == 5
 
 
 def test_runtime_check_rejects_extra_importable_files(tmp_path, monkeypatch):

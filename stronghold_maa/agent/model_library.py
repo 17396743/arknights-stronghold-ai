@@ -17,7 +17,7 @@ from .model_community import (
 )
 from .model_feeds import COMMUNITY_URL, ModelFeeds, apply_catalog, parse_community
 from .model_packages import read_package, stage_onnx
-from .model_registry import package_profiles
+from .model_registry import COMMUNITY_DESCRIPTIONS, LEGACY_SOLO_NATIVE_IDS, NATIVE_PROFILES, package_profiles
 from .model_store import ModelStore, _matches, _plain, _validated
 
 _PACK_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}")
@@ -71,8 +71,10 @@ class ModelLibrary(ModelStore):
                 installed = active.get(key, {}).get("version")
                 present = self.exists(key, item)
                 parts = _parts(doc, item, cached)
+                legacy = key in LEGACY_SOLO_NATIVE_IDS and item.get("play_mode") == "solo"
                 result.append({
-                    "id": key, "name": item["name"], "description": item["description"],
+                    "id": key, "name": NATIVE_PROFILES[key].display_name if legacy else item["name"],
+                    "description": COMMUNITY_DESCRIPTIONS[key] if legacy else item["description"],
                     "adapter": item["adapter"], "version": item["version"],
                     "installed": installed if present else None,
                     "present": present, "versions": list(versions),
@@ -81,7 +83,7 @@ class ModelLibrary(ModelStore):
                     "profiles": package_profiles(key, item["adapter"]),
                     "interface": active.get(key, {}).get("interface") if present else None,
                     "author": item.get("author", ""),
-                    "play_mode": (active.get(key) or item).get("play_mode", "both"),
+                    "play_mode": "both",
                     "facing": key + ".facing.npz" in (active.get(key) or item)["files"],
                     "items": key + ".item.npz" in (active.get(key) or item)["files"],
                 })

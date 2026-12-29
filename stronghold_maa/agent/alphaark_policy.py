@@ -1964,7 +1964,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         seat = Seat(q)
         seat.layout_control = LayoutControl(
             read_control=getattr(owner, "read_manual_control", None),
-            is_coop=(getattr(e, "difficulty_mode", "") == "mode_multi_abyss"
+            is_coop=(str(getattr(e, "difficulty_mode", "")).startswith("mode_multi_")
                      or getattr(owner, "_play_mode", "") == "coop"),
         )
         self._read_roster(seat, owner, locked)

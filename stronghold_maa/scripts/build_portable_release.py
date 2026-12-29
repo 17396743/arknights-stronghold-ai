@@ -1367,11 +1367,15 @@ def _sanitize_staged_files(stage_root: Path, *, keep_coop: bool = False) -> None
         txt = _replace_once(
             txt,
             '''    def list_coop_models(self) -> list[dict[str, Any]]:
-        return self._models_for_mode("coop")''',
+        return self.list_available_models()''',
             '''    def list_coop_models(self) -> list[dict[str, Any]]:
         """单人便携版不启用联机模型目录，固定返回空列表。"""
         return []''',
             "web_ui.py list_coop_models 固定空列表",
+        )
+        txt = _replace_once(
+            txt, "        coop_models = models  # Compatibility for older clients.",
+            "        coop_models = []", "web_ui.py 单人包禁用联机"
         )
 
     # 6c. 彻底移除 sync_model_from_5090 方法与内部训练机路径表

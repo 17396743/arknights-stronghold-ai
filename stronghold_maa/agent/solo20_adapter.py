@@ -15,6 +15,15 @@ import numpy as np
 from .model_router import CORE_BOND_ID_TO_NAME, normalize_bond_key
 
 
+SOLO20_COOP_MODES = frozenset({"mode_multi_normal", "mode_multi_hard", "mode_multi_abyss", "mode_multi_funny"})
+
+
+def solo20_difficulty(mode: str) -> str:
+    if mode != "mode_single_20" and mode not in SOLO20_COOP_MODES:
+        raise ValueError(f"不支持的 Solo20 难度模式 {mode}")
+    return mode
+
+
 # Solo20 core 输入索引（1-based，顺序与训练期核心盟约表保持一致）
 SOLO20_CORE_ORDER: tuple[str, ...] = (
     "yanShip",

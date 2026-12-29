@@ -46,3 +46,15 @@ def test_launch_choices_restrict_types_and_paths(tmp_path):
         "farmBadges": True, "autoNext": True, "ldAddress": "127.0.0.1:5555",
     }
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_single_model_preference_migrates_only_on_save(tmp_path):
+    path = tmp_path / "prefs.json"
+    legacy = dict(brainZone="coop", lastSoloModelId="alphaark", lastCoopModelId="victoria_v1")
+    assert save_launch_choices(path, legacy) == legacy
+    with pytest.raises(ValueError):
+        save_launch_choices(path, {"lastModelId": "models/../bad.onnx"})
+    assert save_launch_choices(path, {"lastModelId": "models/local_team.onnx"}) == {
+        "brainZone": "coop", "lastModelId": "models/local_team.onnx",
+    }
+    assert load_launch_choices(path)["lastModelId"] == "models/local_team.onnx"

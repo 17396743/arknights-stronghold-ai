@@ -168,11 +168,10 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
                        for key in COMMUNITY_NATIVE_PACK_MAP.values()})
     ids = [profile["id"] for key, m in models.items() for profile in package_profiles(key, m["adapter"])]
     count = len(ids)
-    coop_count = sum(NATIVE_PROFILES[key].universal if key in NATIVE_PROFILES else True for key in ids)
     official = len(doc["models"])
     entries = "\n".join(f"  · {item['name']}" for item in models.values())
-    detail = (f"\n其中 {official} 个正式包、{len(models) - official} 个社区包。单人 {count} 个配置，联机 {coop_count} 个。条件版两种玩法通用。"
-              "\n叙拉古 V23（铃兰）与维多利亚 V1（变形者集群）仅供单人规程 20。维多利亚以模拟评测为主，请留意实机表现。"
+    detail = (f"\n其中 {official} 个正式包、{len(models) - official} 个社区包。所有配置单人、联机通用。"
+              "\n叙拉古 V23 优先铃兰，维多利亚 V1 优先变形者集群。维多利亚以模拟评测为主，请留意实机表现。"
               "\n社区页还会列出非决策类及需独立引擎的项目。启动时自动检查公开模型清单，离线可直接使用已装模型。"
               if community else "")
     return f"""卫戍协议助手 {version} 测试版  |  含模型完整版  |  Windows 64 位  |  游戏 {GAME}
@@ -181,7 +180,7 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
 
 1. 请完整解压到新的可写目录，例如 D:\\Games。不要在压缩包里运行，也不要覆盖旧版本。
 2. 先双击「离线自检.bat」。通过后双击「启动桌面端控制台.bat」。
-3. 打开「模型库」，在已安装模型旁点「选用」。单人和联机可以分别选模型。
+3. 打开「模型库」，在已安装模型旁点「选用」。切换单人和联机时沿用所选模型。
 4. 首次操作请核对设备、游戏模式和画面识别结果。联机时请先在游戏中选好难度和搜寻方式。
    遇到游戏限制提示请停止托管，按提示处理。仅使用 OCR 可以普通启动。
 5. 默认使用兼容渲染。退出后可改用「启动桌面端控制台(硬件加速).bat」对照显示效果。

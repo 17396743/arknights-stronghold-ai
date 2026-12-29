@@ -9,7 +9,7 @@ if __name__ == "__main__":
     # Python -I ignores cwd, user site and PYTHONPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent.solo20_adapter import SOLO20_SPECS, Solo20PolicyRuntime, append_active_command_candidates, solo20_dir
+from agent.solo20_adapter import SOLO20_SPECS, Solo20PolicyRuntime, append_active_command_candidates, solo20_difficulty, solo20_dir
 from agent.solo20_assets import CORE_PACKAGES, GAME_DATA, RUNTIME_DIR, SOURCE, runtime_ready
 
 
@@ -23,7 +23,8 @@ ENEMY_SCALE = (
 
 
 class Solo20Engine:
-    def __init__(self, root: Path, bond: str):
+    def __init__(self, root: Path, bond: str, difficulty_mode: str = "mode_single_20"):
+        self.default_mode = solo20_difficulty(difficulty_mode)
         if not runtime_ready(root, verify=True):
             raise ValueError("Solo20 运行库校验失败，请重新导入 ArkHarness v0.7.0 原版包")
         base = solo20_dir(root) / RUNTIME_DIR
@@ -35,7 +36,10 @@ class Solo20Engine:
         ).resolve():
             raise ValueError("加载的 Core 路径与已验证的运行库不一致")
         source, data = base / SOURCE, base / GAME_DATA
-        self.core = LiveEngine(source, data, mode="mode_single_20")
+        self._live_engine = LiveEngine
+        self._source, self._data = source, data
+        self.mode = self.default_mode
+        self.core = LiveEngine(source, data, mode=self.mode)
         self.policy = Solo20PolicyRuntime(solo20_dir(root) / SOLO20_SPECS[bond].filename, bond_id=bond)
         self.bonds = {r["name"]: key for key, r in json.loads((data / "bonds.json").read_bytes()).items()}
         self.labels = {}
@@ -127,8 +131,16 @@ class Solo20Engine:
     def rank(self, q):
         phase = "card" if q.get("op") == "card" else ("offer" if q.get("promo") else "econ")
         view = self.state(q, phase)
+        mode = solo20_difficulty(q.get("difficulty_mode", self.default_mode))
+        if mode != self.mode:
+            if "mode_single_20" in (mode, self.default_mode):
+                raise ValueError("Solo20 对局模式与启动配置不一致")
+            self.core = self._live_engine(self._source, self._data, mode=mode)
+            self.mode = mode
+        # ArkHarness applies the measured +20 multipliers only in solo.
+        scale = ENEMY_SCALE[q["round"] - 1] if mode == "mode_single_20" else None
         inputs, actions = self.core.inputs(
-            view, phase, enemyScale=ENEMY_SCALE[q["round"] - 1], exclude=["chess_item_5_06"],
+            view, phase, enemyScale=scale, exclude=["chess_item_5_06"],
             stats={key: q.get(key, 0) for key in ("steps", "buys", "sells", "refreshes")},
             frozen=bool(q.get("froze")), fielded=q.get("fielded", []), benched=q.get("benched", []),
         )
@@ -152,12 +164,12 @@ class Solo20Engine:
                 row.update(kind="strategy_skill", target_uid=row["targetUid"])
             rows.append(row)
         return dict(phase=phase, ranked=rows, value=prediction["value"], tokens=len(inputs["ti"]),
-                    bond=self.policy.bond_id)
+                    bond=self.policy.bond_id, mode=mode)
 
 
-def main(root, bond):
+def main(root, bond, difficulty_mode="mode_single_20"):
     try:
-        engine = Solo20Engine(Path(root), bond)
+        engine = Solo20Engine(Path(root), bond, difficulty_mode)
         error = None
     except Exception as exc:
         error = str(exc)
@@ -167,7 +179,7 @@ def main(root, bond):
                 raise RuntimeError(error)
             q = json.loads(line)
             if q["op"] == "status":
-                result = {"bond": bond, "device": "cpu", "engine": "solo20"}
+                result = {"bond": bond, "device": "cpu", "engine": "solo20", "mode": engine.default_mode}
             elif q["op"] in ("rank", "card"):
                 result = engine.rank(q)
             else:

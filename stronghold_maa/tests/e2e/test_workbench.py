@@ -928,10 +928,6 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
           {id:"pivot_solo", display_name:PIVOT_MODEL_META.pivot_solo.display_name, exists:true},
           {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
         ];
-        coopModels = [
-          {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
-          {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
-        ];
         setBrainZone("solo", "models/test.onnx");
     })()""")
     get_config = lambda: page.eval_js("selectedBrainConfig()")
@@ -994,7 +990,6 @@ def test_switch_model_modes_and_independent_engines(workbench, monkeypatch):
           {id:"models/test.onnx", name:"test.onnx", display_name:"测试模型", exists:true, obs_dim:2119},
           {id:ALPHAARK_MODEL_ID, display_name:"AlphaArk", exists:true}
         ];
-        coopModels = [...availableModels];
         setBrainZone("coop", "models/test.onnx");
     })()""")
     solo_pkg_cfg = get_config()

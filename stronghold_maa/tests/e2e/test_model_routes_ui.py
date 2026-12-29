@@ -44,7 +44,20 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     )
     assert page.eval_js("selectedBrainConfig().route_fallback_model") == "metav3_split_d2"
     assert page.eval_js("!supportsDecisionMode()")
-    assert page.eval_js("!Array.from(byId('selRouteFallbackModel').options).some(o => o.value.endsWith('.onnx'))")
+    assert page.eval_js("!Array.from(byId('selRouteFallbackModel').options).some(o => o.value.endsWith('.onnx') || o.value === 'siracusa_v23')")
+    solo_ids = page.eval_js("Array.from(byId('selModel').options, o => o.value)")
+    assert page.click("#btnZoneCoop")
+    assert page.eval_js("Array.from(byId('selModel').options, o => o.value)") == solo_ids
+    config = page.eval_js("selectedBrainConfig()")
+    assert config["model_path"] == "auto_route" and config["coop"] and config["play_mode"] == "coop"
+    assert config["route_fallback_model"] == "metav3_split_d2"
+    assert page.eval_js("!byId('openingRouteRow').hidden && !byId('fieldRouteFallback').hidden")
+    page.eval_js("setBrainZone('coop', 'siracusa_v23')")
+    assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"
+    assert page.click("#btnZoneSolo")
+    assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"
+    assert page.eval_js("launchSnapshot().lastModelId") == "siracusa_v23"
+    assert page.eval_js("!('lastSoloModelId' in launchSnapshot()) && !('lastCoopModelId' in launchSnapshot())")
     assert not page.console_errors
 
 
@@ -66,6 +79,14 @@ def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
     assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
     assert page.eval_js("!supportsDecisionMode()")
     assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
+    assert page.click("#btnZoneCoop")
+    cfg = page.eval_js("selectedBrainConfig()")
+    assert cfg["model_path"] == "solo20" and cfg["target_bond"] == "sargonShip"
+    assert cfg["coop"] and cfg["play_mode"] == cfg["zone"] == "coop"
+    assert page.eval_js("!byId('openingRouteRow').hidden && !byId('fieldTargetBond').hidden")
+    assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
+    assert page.click("#btnZoneSolo")
+    assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
     assert not page.console_errors
 
 
@@ -90,4 +111,29 @@ def test_link_and_restore_ui_on_isolated_disposable_files(make_isolated_root, li
     page.eval_js("byId('btnRestoreModels').click()")
     page.wait_for("byId('slimActionStatus').textContent.includes('已还原 1')")
     assert not a.samefile(b) and a.read_bytes() == b.read_bytes() == b"K" * MIN_DEDUP_BYTES
+    assert not page.console_errors
+
+
+@pytest.mark.parametrize("active, coop_id, expected", [
+    ("solo", "siracusa_v23", "alphaark"),
+    ("coop", "siracusa_v23", "siracusa_v23"),
+    ("coop", "models/missing.onnx", "alphaark"),
+])
+def test_migrate_split_preferences_keeps_one_existing_selection(
+        active, coop_id, expected, make_isolated_root, live_server_factory, qt_browser):
+    from agent.launch_preferences import save_launch_choices
+
+    root = make_isolated_root(models_mode="junction")
+    if not (root / "models/siracusa_v23/manifest.json").is_file():
+        pytest.skip("Optional Siracusa V23 package not installed")
+    server = live_server_factory(root)
+    path = server["controller"].launch_file
+    save_launch_choices(path, dict(brainZone=active, lastSoloModelId="alphaark", lastCoopModelId=coop_id))
+    page = qt_browser
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    assert page.eval_js("brainZone") == active
+    assert page.eval_js("selectedBrainConfig().model_path") == expected
+    assert page.click("#btnZoneSolo" if active == "coop" else "#btnZoneCoop")
+    assert page.eval_js("selectedBrainConfig().model_path") == expected
     assert not page.console_errors

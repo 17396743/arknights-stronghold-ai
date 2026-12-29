@@ -103,7 +103,7 @@ def test_onnx_explicit_strategy_does_not_reenable_disabled_fallback(live_server,
     url = live_server["base_url"] + "/"
     assert qt_browser.open(url)
     qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
-    qt_browser.eval_js("setBrainZone('coop', coopModels.find(m => m.id.endsWith('.onnx')).id)")
+    qt_browser.eval_js("setBrainZone('coop', availableModels.find(m => m.id.endsWith('.onnx')).id)")
     qt_browser.eval_js("resetCoopFallbacks()")
     defaults = qt_browser.eval_js("selectedBrainConfig()")
     assert "band_kjerag2" not in defaults["strategy_fallbacks"]

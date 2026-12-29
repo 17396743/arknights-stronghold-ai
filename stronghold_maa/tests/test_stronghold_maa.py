@@ -817,11 +817,11 @@ class StrongholdMaaTests(unittest.TestCase):
             expected_names["alphaark_carry_v4_bonus"] = "AlphaArk V4 · 复奏特化 S54 IT24"
         if meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
             expected_names["alphaark_rain_hs5"] = RAIN_DISPLAY_NAME
-        from agent.model_registry import COMMUNITY_NATIVE_IDS, NATIVE_PROFILES, UNIVERSAL_ALPHAARK_IDS
+        from agent.model_registry import COMMUNITY_NATIVE_IDS, NATIVE_PROFILES, ROUTE_FALLBACK_IDS
         for key in ("metav3_split_d2", *COMMUNITY_NATIVE_IDS):
             if meta["alphaark"].get(key + "_available"):
                 expected_names[key] = NATIVE_PROFILES[key].display_name
-        if "siracusa_v23" in expected_names and set(UNIVERSAL_ALPHAARK_IDS) & expected_names.keys():
+        if "siracusa_v23" in expected_names and set(ROUTE_FALLBACK_IDS) & expected_names.keys():
             expected_names["auto_route"] = "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）"
         s20 = meta["solo20"]
         if s20["installed_count"] and s20["runtime_ready"] and "alphaark" in expected_names:

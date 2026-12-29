@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from agent.model_catalog import ModelError, RUNNERS
 from agent.model_library import ModelLibrary
 from agent.model_registry import (
-    NATIVE_IDS, NATIVE_PROFILES, SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS,
+    NATIVE_IDS, NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS,
     native_intent, package_profiles,
 )
 from agent.onnx_adapter import PolicySession, load_policy
@@ -20,8 +20,9 @@ from policy_fixture import policy_bytes
 
 def test_native_catalog_profiles_are_complete_and_stay_code_owned():
     profile_ids = [r["id"] for key in RUNNERS for r in package_profiles(key, "alphaark")]
-    assert sorted(profile_ids) == sorted(SELECTABLE_SOLO_NATIVE_IDS)
-    assert set(profile_ids) - set(UNIVERSAL_ALPHAARK_IDS) == {"siracusa_v23", "victoria_v1"}
+    assert sorted(profile_ids) == sorted(UNIVERSAL_ALPHAARK_IDS)
+    assert {"siracusa_v23", "victoria_v1"} <= set(profile_ids)
+    assert set(profile_ids) - set(ROUTE_FALLBACK_IDS) == {"siracusa_v23"}
     assert "alphaark_cond_v031" in UNIVERSAL_ALPHAARK_IDS
     assert set(NATIVE_IDS) - set(profile_ids) == {"alphaark_damaztic"}
     assert len(package_profiles("unified_metav3", "alphaark")) == 2

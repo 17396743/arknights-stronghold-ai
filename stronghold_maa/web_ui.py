@@ -405,8 +405,8 @@ from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
-    COMMUNITY_NATIVE_IDS, COMMUNITY_SOLO_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
-    SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED,
+    UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
     ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.model_router import (  # noqa: E402
@@ -1966,18 +1966,15 @@ class StrongholdWebController:
             return {"available": False, "error": f"{key} 状态检查异常：{exc}"}
 
     def _build_community_native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
-        """构建社区原生模型的前端展示条目，严格标注单人/通用边界与模拟器评测提示。"""
-        is_solo_only = key in COMMUNITY_SOLO_NATIVE_IDS
+        """展示通用社区模型的默认策略和评测说明。"""
+        desc = COMMUNITY_DESCRIPTIONS[key]
         preferred = COMMUNITY_NATIVE_PREFERRED.get(key, ("band_bonus",))
         labels = [LABELS.get(b, b) for b in preferred]
         if key == ALPHAARK_COND_V031_ID:
-            desc = "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。"
             econ, placement, size_mb = "0.3.1-cond", "0.2.0", 16.0
         elif key == SIRACUSA_V23_ID:
-            desc = "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），仅支持单人规程 20。"
             econ, placement, size_mb = "siracusa-v23", "gen3", 13.5
         else:
-            desc = "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），仅支持单人规程 20。原作者仅完成模拟器评测，实机运行请留意观察。"
             econ, placement, size_mb = "victoria-v1", "vic1", 13.5
         econ = str(status.get("econ") or econ)
         placement = str(status.get("placement") or placement)
@@ -1985,16 +1982,16 @@ class StrongholdWebController:
             "exists": True,
             "virtual": True,
             "kind": ALPHAARK_MODEL_ID,
-            "category": "solo" if is_solo_only else "universal",
+            "category": "universal",
             "supports_solo": True,
-            "supports_coop": not is_solo_only,
+            "supports_coop": True,
             "model_facing": False,
             "model_items": False,
             "id": key,
             "display_name": NATIVE_PROFILES[key].display_name,
             "desc": desc,
             "preferred_strategies": labels,
-            "coop_fallback_ids": [] if is_solo_only else list(default_coop_fallbacks_for_model(key)),
+            "coop_fallback_ids": list(default_coop_fallbacks_for_model(key)),
             "first_choice": labels[0],
             "name": key,
             "size_mb": size_mb,
@@ -2294,12 +2291,6 @@ class StrongholdWebController:
             if "coop" in norm_parts:
                 return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus、metav3_split_d2 或 alphaark_rain_hs5。"
             return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus、metav3_split_d2 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
-        eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
-        if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
-            return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
-        if raw_model in COMMUNITY_SOLO_NATIVE_IDS and eff_play_mode == PLAY_MODE_COOP:
-            label = NATIVE_PROFILES[raw_model].display_name
-            return f"{label} 仅支持单人模式，联机请选用原版 AlphaArk 或 alphaark_cond_v031。"
         valid_game_modes = {
             "",
             "mode_single_20",
@@ -2326,7 +2317,7 @@ class StrongholdWebController:
     def _resolve_allowed_model_rel(self, raw: str) -> str | None:
         """
         严格白名单校验模型相对路径，仅允许：
-          - 虚拟单人 AlphaArk 标识：精确小写 alphaark（仅在引擎可用时放行，绝不拼接 models/ 或 .onnx）
+          - 虚拟 AlphaArk 标识：精确小写 alphaark（仅在引擎可用时放行，绝不拼接 models/ 或 .onnx）
           - 虚拟动态转型接力标识：pivot_coop / pivot_solo（兼容 models/pivot_* 与 models/coop/pivot_coop）
           - models/<name>.onnx（或单段文件名 <name>.onnx 映射至 models/<name>.onnx）
           - models/coop/<name>.onnx
@@ -2535,28 +2526,19 @@ class StrongholdWebController:
         return True, "已开始模型库任务"
 
     def list_available_models(self) -> list[dict[str, Any]]:
-        return self._models_for_mode("solo")
-
-    def _models_for_mode(self, mode: str) -> list[dict[str, Any]]:
-        """Offer installed native profiles and registered ONNX policies for this mode."""
+        """Return the same installed decision models and routes for both play modes."""
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        if only_aa:
-            native_keys = (ALPHAARK_MODEL_ID,)
-        elif mode == PLAY_MODE_COOP:
-            native_keys = UNIVERSAL_ALPHAARK_IDS
-        else:
-            native_keys = SELECTABLE_SOLO_NATIVE_IDS
-        for key in native_keys:
+        for key in ((ALPHAARK_MODEL_ID,) if only_aa else UNIVERSAL_ALPHAARK_IDS):
             status = self._native_status(key)
             if status.get("available"):
                 entry = self._native_entry(key, status)
-                entry["route_fallback"] = key in UNIVERSAL_ALPHAARK_IDS
+                entry["route_fallback"] = key in ROUTE_FALLBACK_IDS
                 items.append((NATIVE_PROFILES[key].order, entry))
-        if (not only_aa) and mode != PLAY_MODE_COOP:
+        if not only_aa:
             sir_avail = bool(self._community_native_status(SIRACUSA_V23_ID).get("available"))
-            has_fallback = any(entry["id"] in UNIVERSAL_ALPHAARK_IDS for _, entry in items)
+            has_fallback = any(entry["id"] in ROUTE_FALLBACK_IDS for _, entry in items)
             if sir_avail and has_fallback:
                 # Keep the existing default model on fresh installations.
                 items.append((6, {
@@ -2564,11 +2546,8 @@ class StrongholdWebController:
                     "virtual": True,
                     "name": AUTO_ROUTE_ID,
                     "display_name": "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）",
-                    "desc": "单人开局读取 1/3 简报：叙拉古可用自动走 Siracusa V23 + 铃兰，叙拉古双禁无缝切换备选通用模型与指挥官。",
+                    "desc": "开局确认叙拉古可用时选 V23 和铃兰。被禁或未确认时使用备选模型与指挥官。",
                     "exists": True,
-                    "category": "solo",
-                    "supports_solo": True,
-                    "supports_coop": False,
                     "engine": "auto_route",
                     "kind": "auto_route",
                     "obs_dim": 0,
@@ -2586,9 +2565,6 @@ class StrongholdWebController:
                     "display_name": f"Solo20 · 盟约专属 ONNX（已装 {s20['installed_count']}/7）",
                     "desc": f"按主盟约切换专属 ONNX 权重（已装：{bond_names}），自选编队建议带赤刃明霄陈与莫菲丝。",
                     "exists": True,
-                    "category": "solo",
-                    "supports_solo": True,
-                    "supports_coop": False,
                     "engine": "solo20",
                     "kind": "solo20",
                     "obs_dim": 0,
@@ -2601,25 +2577,21 @@ class StrongholdWebController:
                 # Keep the bundled list available even on a damaged library database.
                 registered = {}
             for fname, entry in registered.items():
-                scope = entry.get("play_mode", "both")
-                if scope not in (mode, "both"):
-                    continue
                 fp = models_dir / fname
                 if not fp.is_file():
                     continue
                 info = self.inspect_model(fp)
                 info.update(display_name=entry["name"], desc=entry["description"])
-                info["category"] = "universal" if scope == "both" else scope
-                info["supports_solo"] = scope != "coop"
-                info["supports_coop"] = scope != "solo"
                 info["coop_fallback_ids"] = list(COOP_ONNX_DEFAULT_FALLBACKS)
                 order = MODEL_DISPLAY_CATALOG.get(fname, (fp.stem, "", 50, ()))[2]
                 items.append((order, info))
         items.sort(key=lambda pair: (pair[0], pair[1]["name"]))
+        for _, info in items:
+            info.update(category="universal", supports_solo=True, supports_coop=True)
         return [info for _, info in items]
 
     def list_coop_models(self) -> list[dict[str, Any]]:
-        return self._models_for_mode("coop")
+        return self.list_available_models()
 
     def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
@@ -2735,7 +2707,7 @@ class StrongholdWebController:
         community_st = {key: self._community_native_status(key) for key in COMMUNITY_NATIVE_IDS}
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
-        coop_models = self.list_coop_models()
+        coop_models = models  # Compatibility for older clients.
         default_model = models[0] if models else self.inspect_model()
         presets_state = self._ensure_preset_store().load_state()
         return {
@@ -3284,8 +3256,6 @@ class StrongholdWebController:
             if is_virtual_route:
                 if brain != "onnx" or focus_faction:
                     return False, "路由模型不能搭配阵营脚本。"
-                if play_mode == PLAY_MODE_COOP:
-                    return False, "智能自动路由与 Solo20 仅支持单人模式。"
                 if model_sel == SOLO20_MODEL_ID:
                     s20 = solo20_summary(self.root_dir)
                     req_bond = normalize_bond_key(payload.get("target_bond"))
@@ -3299,13 +3269,13 @@ class StrongholdWebController:
                         return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
             target_bond = (
                 normalize_bond_key(payload.get("target_bond"))
-                if brain == "onnx" and play_mode != PLAY_MODE_COOP and model_sel != AUTO_ROUTE_ID else ""
+                if brain == "onnx" and model_sel != AUTO_ROUTE_ID else ""
             )
             route_fallback_model = str(payload.get("route_fallback_model") or "").strip()
             if model_sel == AUTO_ROUTE_ID:
                 if not self._community_native_status(SIRACUSA_V23_ID).get("available"):
                     return False, "智能自动路由需要先安装叙拉古 V23。"
-                candidates = [key for key in UNIVERSAL_ALPHAARK_IDS if self._native_status(key).get("available")]
+                candidates = [key for key in ROUTE_FALLBACK_IDS if self._native_status(key).get("available")]
                 if not route_fallback_model and candidates:
                     route_fallback_model = "metav3_split_d2" if "metav3_split_d2" in candidates else candidates[0]
                 if route_fallback_model not in candidates:
@@ -3343,7 +3313,7 @@ class StrongholdWebController:
                 if not model_sel:
                     avail = [
                         m
-                        for m in (self.list_coop_models() if play_mode == PLAY_MODE_COOP else self.list_available_models())
+                        for m in self.list_available_models()
                         if m.get("exists") and int(m.get("obs_dim") or 0) > 0
                     ]
                     v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
@@ -5100,8 +5070,9 @@ class StrongholdWebController:
             )
         eff_diff = "mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None
         if raw_cfg_brain == "mcp" or cfg_mp in VIRTUAL_ROUTE_IDS:
-            if eff_play_mode == PLAY_MODE_COOP or (self.root_dir / "alphaark.only").is_file():
-                raise ValueError("当前模式不支持此单人决策引擎")
+            if (self.root_dir / "alphaark.only").is_file():
+                raise ValueError("精简版仅支持 AlphaArk 原版")
+            route_options = {"difficulty_mode": eff_diff} if eff_diff else {}
             if raw_cfg_brain == "mcp":
                 return ctrl._get_brain("mcp", "mcp:agent")
             if raw_cfg_brain != "onnx":
@@ -5115,21 +5086,21 @@ class StrongholdWebController:
                     if ctrl is self._attached_controller:
                         raise ValueError("当前对局的 Solo20 主盟约与启动配置不一致")
                     ctrl.configure_model_router(configured_model=cfg_mp, target_bond=bond)
-                return ctrl._get_brain("onnx", SOLO20_MODEL_ID)
+                return ctrl._get_brain("onnx", SOLO20_MODEL_ID, **route_options)
             fallback = cfg.get("route_fallback_model") or METAV3_SPLIT_D2_ID
-            if fallback not in UNIVERSAL_ALPHAARK_IDS:
+            if fallback not in ROUTE_FALLBACK_IDS:
                 raise ValueError("自动路由备选必须是通用原生模型")
             # An idle preview must never reuse the previous game's chosen model.
             target = fallback
             if running:
                 if ctrl is self._attached_controller:
-                    return ctrl._get_brain("onnx", AUTO_ROUTE_ID)
+                    return ctrl._get_brain("onnx", AUTO_ROUTE_ID, **route_options)
                 route = snap_match.get("model_route")
                 if isinstance(route, dict) and route.get("configured_model") == AUTO_ROUTE_ID:
                     current = route.get("active_route_model")
                     if current in (SIRACUSA_V23_ID, fallback):
                         target = current
-            return ctrl._get_brain("onnx", target)
+            return ctrl._get_brain("onnx", target, **route_options)
         if raw_cfg_brain.lower() == ALPHAARK_MODEL_ID or self._is_alphaark_model_intent(cfg_mp):
             err_msg = self._validate_alphaark_request(
                 raw_brain=raw_cfg_brain,
@@ -5185,7 +5156,7 @@ class StrongholdWebController:
         if selected is None and self.model_path.is_file() and self.model_path.name != "best.onnx":
             selected = self.model_path
         if selected is None:
-            entries = self.list_coop_models() if eff_play_mode == PLAY_MODE_COOP else self.list_available_models()
+            entries = self.list_available_models()
             avail = [m for m in entries if m.get("exists") and int(m.get("obs_dim") or 0) > 0]
             v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
             if v7_avail:

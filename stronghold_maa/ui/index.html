@@ -208,7 +208,7 @@
               </div>
               <div class="field" id="fieldRouteFallback" hidden>
                 <label for="selRouteFallbackModel">被禁备选模型</label>
-                <select id="selRouteFallbackModel" onchange="onRouteFallbackChange()" title="当智能自动路由遇到叙拉古双禁时无缝切换的通用单人模型。">
+                <select id="selRouteFallbackModel" onchange="onRouteFallbackChange()" title="未确认叙拉古可用时使用此备选模型。">
                   <option value="metav3_split_d2">MetaV3-Split D2</option>
                   <option value="alphaark">AlphaArk 原版</option>
                 </select>
@@ -478,13 +478,6 @@
               <label>显示名称<input id="libraryName" maxlength="80" autocomplete="off" /></label>
               <label>模型 ID<input id="librarySlug" maxlength="46" placeholder="小写英文、数字、_ 或 -" autocomplete="off" /></label>
               <label>版本号<input id="libraryVersion" maxlength="64" value="1" autocomplete="off" /></label>
-              <label>适用玩法
-                <select id="libraryMode" data-native-select>
-                  <option value="both">单人和联机</option>
-                  <option value="solo">仅单人</option>
-                  <option value="coop">仅联机</option>
-                </select>
-              </label>
             </div>
             <div id="libraryPreview" aria-live="polite"></div>
             <div id="libraryTarget"></div>

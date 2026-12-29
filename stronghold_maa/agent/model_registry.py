@@ -32,7 +32,19 @@ CARRY_V4_PREFERRED = {
 }
 NATIVE_CARRY_IDS = (ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, *CARRY_V4_PREFERRED)
 COMMUNITY_NATIVE_IDS = (ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID)
-COMMUNITY_SOLO_NATIVE_IDS = frozenset({SIRACUSA_V23_ID, VICTORIA_V1_ID})
+# Legacy manifests for these two profiles used play_mode="solo".
+LEGACY_SOLO_NATIVE_IDS = frozenset({SIRACUSA_V23_ID, VICTORIA_V1_ID})
+COMMUNITY_NATIVE_PACK_MAP = {
+    "jiyideshenke_alphaark_cond_v031": ALPHAARK_COND_V031_ID,
+    "jayzili_siracusa_v23": SIRACUSA_V23_ID,
+    "jayzili_victoria_v1": VICTORIA_V1_ID,
+}
+ALPHAARK_COMPAT_PACK_ID = "archettto_alphaark_v032"
+COMMUNITY_DESCRIPTIONS = {
+    ALPHAARK_COND_V031_ID: "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。",
+    SIRACUSA_V23_ID: "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），支持单人与联机。",
+    VICTORIA_V1_ID: "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），支持单人与联机。原作者仅完成模拟器评测，实机运行请留意观察。",
+}
 COMMUNITY_NATIVE_PREFERRED = {
     SIRACUSA_V23_ID: ("band_gain",),
     VICTORIA_V1_ID: ("band_damaztic",),
@@ -46,9 +58,8 @@ class NativeProfile:
     order: int
     select_label: str = "选用"
     package: str = ""
-    # Legacy single-player routes may still be referenced by saved configurations.
-    universal: bool = True
-    play_mode: str = "both"
+    # Unlisted legacy IDs remain valid in saved configurations.
+    listed: bool = True
 
     @property
     def package_id(self) -> str:
@@ -61,23 +72,22 @@ _PROFILES = (
     NativeProfile(ALPHAARK_BLOODWOLF_ID, "AlphaArk · 血狼电表倒转版（单人/联机通用）", 2),
     NativeProfile(UNIFIED_METAV3_ID, "MetaV3 · 血狼版（上限）", 3, "选上限版"),
     NativeProfile(UNIFIED_CARRY_ID, "MetaV3 · 兜底版（V6.1）", 3, "选兜底版", UNIFIED_METAV3_ID),
-    NativeProfile(METAV3_SPLIT_D2_ID, "MetaV3-Split D2 · 复奏/阿米娅（单人终极+20）", 3),
+    NativeProfile(METAV3_SPLIT_D2_ID, "MetaV3-Split D2 · 复奏/阿米娅", 3),
     NativeProfile(ALPHAARK_CARRY_V2_ID, "AlphaArk · 原版999层兜底V2（终极模拟3倍波）", 4),
     NativeProfile(ALPHAARK_CARRY_V23_ID, "AlphaArk · 四策略兜底 V2.3 IT64（999 层）", 4),
     NativeProfile(ALPHAARK_CARRY_V4_AMIYA_ID, "AlphaArk V4 · 阿米娅特化 S62 IT64", 4),
     NativeProfile(ALPHAARK_CARRY_V4_BONUS_ID, "AlphaArk V4 · 复奏特化 S54 IT24", 4),
     NativeProfile(RAIN_ID, "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）", 5),
-    NativeProfile(ALPHAARK_COND_V031_ID, "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）", 5, "选用", universal=True, play_mode="both"),
-    NativeProfile(SIRACUSA_V23_ID, "Siracusa AI · 叙拉古 V23（铃兰 · 单人 20）", 5, "单人选用", universal=False, play_mode="solo"),
-    NativeProfile(VICTORIA_V1_ID, "Siracusa AI · 维多利亚 V1（变形者集群 · 单人 20）", 5, "单人选用", universal=False, play_mode="solo"),
-    NativeProfile(ALPHAARK_DAMAZTIC_ID, "AlphaArk · 血狼变形者集群专精版（单人 20）", 6, universal=False, play_mode="solo"),
+    NativeProfile(ALPHAARK_COND_V031_ID, "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）", 5),
+    NativeProfile(SIRACUSA_V23_ID, "Siracusa AI · 叙拉古 V23（铃兰）", 5),
+    NativeProfile(VICTORIA_V1_ID, "Siracusa AI · 维多利亚 V1（变形者集群）", 5),
+    NativeProfile(ALPHAARK_DAMAZTIC_ID, "AlphaArk · 血狼变形者集群专精版", 6, listed=False),
 )
 NATIVE_PROFILES = {p.id: p for p in _PROFILES}
 NATIVE_IDS = tuple(NATIVE_PROFILES)
-UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.universal)
-SELECTABLE_SOLO_NATIVE_IDS = tuple(
-    p.id for p in _PROFILES if p.universal or p.id in COMMUNITY_SOLO_NATIVE_IDS
-)
+UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.listed)
+# A ban on the primary route must never select that same route as its fallback.
+ROUTE_FALLBACK_IDS = tuple(key for key in UNIVERSAL_ALPHAARK_IDS if key != SIRACUSA_V23_ID)
 # Catalog revision 1 also distributed these policies. Keep their files and
 # history on upgrade, but never offer them through cached or saved selections.
 RETIRED_PACKAGE_IDS = frozenset({
@@ -104,5 +114,5 @@ def package_profiles(key: str, adapter: str) -> list[dict[str, str]]:
     if adapter == "alphaark":
         return [{"id": p.id, "label": p.select_label}
                 for p in _PROFILES
-                if (p.universal or p.id in COMMUNITY_SOLO_NATIVE_IDS) and p.package_id == key]
+                if p.listed and p.package_id == key]
     return []

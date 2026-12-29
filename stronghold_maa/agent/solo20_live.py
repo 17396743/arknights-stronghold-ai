@@ -8,18 +8,20 @@ import sys
 from .alphaark_policy import AlphaArkBrain
 from .alphaark_runtime import AlphaArkError, AlphaArkRuntime, runtime
 from .model_router import SOLO20_MODEL_ID
-from .solo20_adapter import SOLO20_SPECS, solo20_dir
+from .solo20_adapter import SOLO20_COOP_MODES, SOLO20_SPECS, solo20_difficulty, solo20_dir
 from .solo20_assets import runtime_ready
 
 
 class Solo20Runner(AlphaArkRuntime):
     """Use our framed child-process protocol to isolate Core's process-wide environment."""
 
-    def __init__(self, root: Path, bond: str):
+    def __init__(self, root: Path, bond: str, difficulty_mode: str = "mode_single_20"):
         if bond not in SOLO20_SPECS:
             raise AlphaArkError("Solo20 需要先选择已安装的主盟约")
         self.spec = SOLO20_SPECS[bond]
-        super().__init__(root=root, checker=self._check_assets, expected_version={"bond": bond})
+        self.difficulty_mode = solo20_difficulty(difficulty_mode)
+        super().__init__(root=root, checker=self._check_assets,
+                         expected_version={"bond": bond, "mode": self.difficulty_mode})
         atexit.register(self.close)
 
     def _check_assets(self, *, force):
@@ -30,7 +32,7 @@ class Solo20Runner(AlphaArkRuntime):
 
     def _command(self) -> list[str]:
         return [sys.executable, "-I", "-B", "-u", str(Path(__file__).with_name("solo20_worker.py")),
-                str(self._root), self.spec.bond_id]
+                str(self._root), self.spec.bond_id, self.difficulty_mode]
 
     def request(self, op, state=None):
         if op in ("catalog", "layout"):
@@ -41,10 +43,10 @@ class Solo20Runner(AlphaArkRuntime):
 
 
 class Solo20Brain(AlphaArkBrain):
-    def __init__(self, *, root: Path, bond: str, data_dir=None):
-        runner = Solo20Runner(root, bond)
+    def __init__(self, *, root: Path, bond: str, data_dir=None, difficulty_mode: str = "mode_single_20"):
+        runner = Solo20Runner(root, bond, difficulty_mode)
         try:
-            super().__init__(runner=runner, data_dir=data_dir, difficulty_mode="mode_single_20")
+            super().__init__(runner=runner, data_dir=data_dir, difficulty_mode=difficulty_mode)
         except Exception:
             runner.close()
             raise
@@ -76,6 +78,14 @@ class Solo20Brain(AlphaArkBrain):
 
     def observe(self, owner, st, locked=(), *, map_id=None):
         seat = super().observe(owner, st, locked, map_id=map_id)
+        # The exact co-op difficulty may arrive after the worker starts. Use only
+        # a known co-op mode and never reuse a previous game's mode in solo.
+        if self.runner.difficulty_mode in SOLO20_COOP_MODES:
+            bridge = getattr(owner, "_packet_bridge", None)
+            packet = getattr(getattr(bridge, "pf", None), "state", None)
+            mode = getattr(packet, "mode_id", None)
+            if mode in SOLO20_COOP_MODES:
+                seat.state["difficulty_mode"] = mode
         view = self._layout_live_context
         seat.state["boss_id"] = view.get("boss_id")
         seat.state["wave_enemies"] = [row["id"] for row in view.get("wave_enemies", [])]

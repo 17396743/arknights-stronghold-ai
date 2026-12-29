@@ -419,8 +419,8 @@ def test_dual_source_assembly_rollback_on_bad_runner_or_handshake_failure(tmp_pa
     assert _snapshot_tree_hashes(base_alpha) == before_alpha
 
 
-def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monkeypatch):
-    """玩法隔离红线：siracusa_v23 / victoria_v1 仅单人；联机拒绝启动；alphaark.only 全量隐藏拦截。"""
+def test_community_native_shared_in_coop_but_blocked_in_alphaark_only(tmp_path, monkeypatch):
+    """所有可选社区模型通用，alphaark.only 仍须隐藏和拒绝使用社区模型。"""
     app_root = tmp_path / "app"
     base_alpha = app_root / "models" / "alphaark"
     shutil.copytree(SOURCE_ALPHAARK_ROOT, base_alpha)
@@ -444,40 +444,24 @@ def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monke
 
     for mid in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
         assert mid in solo_models, f"单人列表缺少 {mid}"
-    assert "alphaark_cond_v031" in coop_models
-    assert "siracusa_v23" not in coop_models
-    assert "victoria_v1" not in coop_models
+    assert solo_models == coop_models
+    assert coop_models["siracusa_v23"]["coop_fallback_ids"][0] == "band_gain"
+    assert coop_models["victoria_v1"]["coop_fallback_ids"][0] == "band_damaztic"
+    assert not coop_models["siracusa_v23"]["route_fallback"]
+    assert all(row["supports_solo"] and row["supports_coop"] for row in coop_models.values())
+    assert all(row["play_mode"] == "both" for row in lib.list()["models"])
 
     # victoria_v1 文案须包含模拟器评测提醒
     assert "原作者仅完成模拟器评测，实机运行请留意观察" in solo_models["victoria_v1"]["desc"]
 
-    # 联机启动拒绝 siracusa_v23 / victoria_v1，且不启动子进程
-    for solo_id in ("siracusa_v23", "victoria_v1"):
-        ok, msg = ctrl.start_task({
-            "mode": "dry",
-            "brain": "onnx",
-            "play_mode": "coop",
-            "model_path": solo_id,
-        })
-        assert not ok
-        assert "仅支持单人" in msg
-        assert ctrl._proc is None
-
-    # 联机启动放行 alphaark_cond_v031
-    import io
-    dummy_proc = mock.MagicMock()
-    dummy_proc.stdout = io.StringIO("")
-    dummy_proc.poll.return_value = 0
-    dummy_proc.wait.return_value = 0
-    with mock.patch("web_ui.subprocess.Popen", return_value=dummy_proc) as popen_mock:
-        ok_cond, msg_cond = ctrl.start_task({
-            "mode": "dry",
-            "brain": "onnx",
-            "play_mode": "coop",
-            "model_path": "alphaark_cond_v031",
-        })
-        assert ok_cond, msg_cond
-        popen_mock.assert_called_once()
+    from test_alphaark_web import _DummyProc
+    for key in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
+        with mock.patch("web_ui.subprocess.Popen", return_value=_DummyProc()) as popen_mock:
+            ok, msg = ctrl.start_task(dict(mode="dry", brain="onnx", play_mode="coop", model_path=key))
+            assert ok, msg
+            cmd = popen_mock.call_args.args[0]
+            assert cmd[cmd.index("--model") + 1] == key
+            assert cmd[cmd.index("--play-mode") + 1] == "coop"
 
     # alphaark.only 精简版隐藏全部社区原生模型、拒绝 start_task 启动并拦截安装与校验
     (app_root / "alphaark.only").touch()
@@ -502,7 +486,7 @@ def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monke
         lib.community_verify("jayzili_siracusa_v23")
 
 
-def test_catalog_check_model_enforces_solo_mode_and_runner_pin():
+def test_catalog_check_model_accepts_legacy_mode_and_enforces_runner_pin():
     """校验 RUNNERS 硬编码 SHA-256 钉死值、solo 玩法约束与拒绝未钉死 exe / 附加 dll。"""
     assert catalog.RUNNERS["alphaark_cond_v031"] == EXPECTED_COND_EXE_SHA
     assert catalog.RUNNERS["siracusa_v23"] == EXPECTED_SIRACUSA_EXE_SHA
@@ -525,10 +509,13 @@ def test_catalog_check_model_enforces_solo_mode_and_runner_pin():
             "files": files,
         }
 
-    # siracusa_v23 / victoria_v1 拒绝 both，放行 solo
+    # 旧版 solo 清单和新版 both 清单必须验证同一组受信任的文件。
     for solo_key in ("siracusa_v23", "victoria_v1"):
-        with pytest.raises(ModelError, match="单人"):
-            catalog.check_model(solo_key, _item(solo_key, exe_sha=EXPECTED_SIRACUSA_EXE_SHA, play_mode="both"))
+        current = _item(solo_key, exe_sha=EXPECTED_SIRACUSA_EXE_SHA, play_mode="both")
+        catalog.check_model(solo_key, current)
+        assert catalog.same_version_data(current, dict(current, play_mode="solo"))
+        with pytest.raises(ModelError, match="玩法"):
+            catalog.check_model(solo_key, dict(current, play_mode="unknown"))
         catalog.check_model(solo_key, _item(solo_key, exe_sha=EXPECTED_SIRACUSA_EXE_SHA, play_mode="solo"))
         with pytest.raises(ModelError, match="引擎"):
             catalog.check_model(solo_key, _item(solo_key, exe_sha="0" * 64, play_mode="solo"))

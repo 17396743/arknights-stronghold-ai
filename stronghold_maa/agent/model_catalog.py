@@ -11,7 +11,7 @@ import zipfile
 
 from .model_registry import (
     ALPHAARK_COND_V031_ID,
-    COMMUNITY_SOLO_NATIVE_IDS,
+    LEGACY_SOLO_NATIVE_IDS,
     NATIVE_CARRY_IDS,
     SIRACUSA_V23_ID,
     VICTORIA_V1_ID,
@@ -80,8 +80,8 @@ def _safe_path(name: str) -> bool:
 
 
 def same_version_data(a: dict, b: dict) -> bool:
-    return (a["files"] == b["files"] and a["adapter"] == b["adapter"]
-            and a.get("play_mode", "both") == b.get("play_mode", "both"))
+    # play_mode was a display/selection hint in old packages, not a change of weights.
+    return a["files"] == b["files"] and a["adapter"] == b["adapter"]
 
 
 def check_model(key: str, item: dict) -> None:
@@ -102,10 +102,9 @@ def check_model(key: str, item: dict) -> None:
             key + ".onnx", key + ".facing.npz", key + ".item.npz"})
         require(key + ".item.npz" not in files or key + ".facing.npz" in files)
         return
-    if key in COMMUNITY_SOLO_NATIVE_IDS:
-        require(item.get("play_mode", "both") == "solo", "此社区原生模型仅支持单人模式")
-    else:
-        require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
+    mode = item.get("play_mode", "both")
+    require(mode == "both" or (mode == "solo" and key in LEGACY_SOLO_NATIVE_IDS),
+            "原生配置的玩法由客户端确定")
     require(item["adapter"] == "alphaark" and key in RUNNERS, "此版本不支持该模型适配器")
     require(key + "/manifest.json" in files)
     engines = {key + "/alphaark_cpu.exe"}

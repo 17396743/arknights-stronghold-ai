@@ -142,7 +142,7 @@ class ModelStore:
                     if item["adapter"] == "onnx" and not self.protected(key)}
 
     def check_play_mode(self, path: str | Path, mode: str, *, verify_files: bool = False):
-        """Apply mode restrictions to registered ONNX files, including saved selections."""
+        """Verify registered ONNX files in either mode, including legacy saved selections."""
         model = Path(path)
         if model.suffix.lower() != ".onnx":
             return
@@ -162,9 +162,6 @@ class ModelStore:
         except (sqlite3.Error, OSError, KeyError, TypeError, ValueError) as exc:
             raise ModelError("无法读取本机模型登记信息，请检查模型库") from exc
         if item and item["adapter"] == "onnx":
-            if item.get("play_mode", "both") not in ("both", mode):
-                supported = "单人" if item["play_mode"] == "solo" else "联机"
-                raise ModelError(f"{item['name']} 仅支持{supported}模式，请切换玩法或选择其他模型")
             if verify_files:
                 try:
                     matches = _matches(self.models, key, item)

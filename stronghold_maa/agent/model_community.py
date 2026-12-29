@@ -17,20 +17,13 @@ from functools import partial
 
 from . import model_catalog as catalog
 from .model_catalog import ModelError, digest, require
-from .model_feeds import apply_catalog, fetch_runners_manifest, parse_community_installable
+from .model_feeds import community_play_mode, apply_catalog, fetch_runners_manifest, parse_community_installable
 from .model_registry import (
     COMMUNITY_NATIVE_IDS,
-    COMMUNITY_SOLO_NATIVE_IDS,
+    ALPHAARK_COMPAT_PACK_ID, COMMUNITY_NATIVE_PACK_MAP, COMMUNITY_DESCRIPTIONS,
     NATIVE_PROFILES,
 )
 from .model_store import ModelStore, _matches, _plain, _validated
-
-COMMUNITY_NATIVE_PACK_MAP: dict[str, str] = {
-    "jiyideshenke_alphaark_cond_v031": "alphaark_cond_v031",
-    "jayzili_siracusa_v23": "siracusa_v23",
-    "jayzili_victoria_v1": "victoria_v1",
-}
-ALPHAARK_COMPAT_PACK_ID = "archettto_alphaark_v032"
 
 _HEX64_RE = re.compile(r"[a-f0-9]{64}")
 _PACK_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}")
@@ -60,17 +53,6 @@ _INSTALL_DDL = """
 
 def _silent(_message: str) -> None:
     pass
-
-
-def _play_mode(pack_id: str, mode: str) -> str:
-    """根据包 ID 与接入模式返回适用玩法标识。"""
-    if pack_id in ("jayzili_siracusa_v23", "jayzili_victoria_v1"):
-        return "solo"
-    if pack_id in (ALPHAARK_COMPAT_PACK_ID, "jiyideshenke_alphaark_cond_v031"):
-        return "both"
-    if mode == "onnx_maa_classify":
-        return "aux"
-    return "aux"
 
 
 def _memo_digest(path: Path) -> str:
@@ -424,7 +406,7 @@ def _build_install_body(
         "name": pack["name"],
         "repo": pack["repo"],
         "mode": pack["mode"],
-        "play_mode": _play_mode(pack["id"], pack["mode"]),
+        "play_mode": community_play_mode(pack["id"]),
         "target": target,
         "selectable_profile_id": selectable_profile_id,
         "files": {f["local_relpath"]: f["sha256"] for f in pack["files"]},
@@ -473,7 +455,7 @@ def inspect_community_packs(store: ModelStore, db: sqlite3.Connection, raw: byte
         files = pack["files"]
         auto_download = bool(pack["auto_download"])
         total_bytes = int(pack["size"])
-        play_mode = _play_mode(pack_id, pack["mode"])
+        play_mode = community_play_mode(pack_id)
 
         if not auto_download:
             result[pack_id] = _status_dict(
@@ -827,12 +809,8 @@ def _derive_native_version(release_tag: str, primary_weight_sha: str) -> str:
 
 def _native_description(profile_id: str, pack: dict) -> str:
     """返回社区原生模型的简体中文描述（含 victoria_v1 模拟器评测提醒）。"""
-    if profile_id == "alphaark_cond_v031":
-        return "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。"
-    if profile_id == "siracusa_v23":
-        return "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），仅支持单人规程 20。"
-    if profile_id == "victoria_v1":
-        return "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），仅支持单人规程 20。原作者仅完成模拟器评测，实机运行请留意观察。"
+    if profile_id in COMMUNITY_DESCRIPTIONS:
+        return COMMUNITY_DESCRIPTIONS[profile_id]
     return str(pack.get("notes") or pack.get("name") or profile_id)[:400]
 
 
@@ -1205,13 +1183,12 @@ def assemble_community_native_pack(
         manifest_path.write_bytes(manifest_bytes)
         manifest_sha = digest(manifest_path)
 
-        play_mode = "solo" if profile_id in COMMUNITY_SOLO_NATIVE_IDS else "both"
         item = {
             "name": NATIVE_PROFILES[profile_id].display_name,
             "description": _native_description(profile_id, pack),
             "version": version,
             "adapter": "alphaark",
-            "play_mode": play_mode,
+            "play_mode": "both",
             "author": pack["repo"].split("/")[0],
             "files": {
                 f"{profile_id}/manifest.json": manifest_sha,

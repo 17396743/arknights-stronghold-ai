@@ -385,8 +385,7 @@ function launchSnapshot() {
   return {
     mode: currentMode, brainZone,
     soloBrain: brainZone === "solo" ? engine.value : (engine.dataset.solo || "onnx"),
-    lastSoloModelId: brainZone === "solo" && selected ? selected : lastSoloModelId,
-    lastCoopModelId: brainZone === "coop" && selected ? selected : lastCoopModelId,
+    lastModelId: selected || lastModelId,
     manualLockStrategy, preferredManualStrategy, coopCustomFallbacks,
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
@@ -593,7 +592,6 @@ async function loadMeta() {
     solo20Summary.textContent = "已装 " + solo20Meta.installed_count + "/7 · " + ready + layout;
   }
   document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
-  coopModels = data.coop_models || availableModels;
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
     defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS, ...data.default_coop_fallbacks };
   }
@@ -633,30 +631,26 @@ async function loadMeta() {
   }
 
   const selModel = byId("selModel");
+  // The model list is now available to validate legacy local preferences.
+  if (!initialModelSelectionApplied && !userExplicitModelSelection) loadCoopUiPrefs();
   launchRestore(data.launch_preferences);
   const oldModel = selModel ? selModel.value : "";
-  if (brainZone === "coop" && isValidCoopModelId(oldModel)) {
-    lastCoopModelId = oldModel;
-  } else if (isValidSoloModelId(oldModel)) {
-    lastSoloModelId = oldModel;
-  }
+  if (isValidModelId(oldModel)) lastModelId = oldModel;
   const selBrainEl = byId("selBrain");
   if (
     !initialModelSelectionApplied &&
     !userExplicitModelSelection &&
     !oldModel &&
-    !lastSoloModelId &&
-    !lastCoopModelId &&
-    brainZone === "solo" &&
+    !isValidModelId(lastModelId) &&
     (!selBrainEl || selBrainEl.value === "onnx") &&
     alphaArkMeta.available &&
     alphaArkMeta.portable_default &&
-    isValidSoloModelId(ALPHAARK_MODEL_ID)
+    isValidModelId(ALPHAARK_MODEL_ID)
   ) {
-    lastSoloModelId = ALPHAARK_MODEL_ID;
+    lastModelId = ALPHAARK_MODEL_ID;
   }
   initialModelSelectionApplied = true;
-  setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId, { fromSync: true, skipSave: true });
+  setBrainZone(brainZone, lastModelId, { fromSync: true, skipSave: true });
   if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
   if (!launchLoaded && data.launch_preferences) {
     for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {

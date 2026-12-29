@@ -209,8 +209,10 @@ def test_shadow_preview_uses_route_or_fallback_and_keeps_live_config(tmp_path):
     s20 = dict(cfg, model_path="solo20", target_bond="sargonShip")
     assert web._resolve_predict_brain(ctrl, s20) == ("onnx", "solo20")
     assert ctrl._model_router.target_bond == "sargonShip"
-    with pytest.raises(ValueError):
-        web._resolve_predict_brain(ctrl, dict(s20, play_mode="coop"))
+    assert web._resolve_predict_brain(ctrl, dict(s20, play_mode="coop")) == ("onnx", "solo20")
+    ctrl._get_brain.assert_called_with("onnx", "solo20", difficulty_mode="mode_multi_abyss")
+    assert web._resolve_predict_brain(ctrl, dict(cfg, play_mode="coop")) == ("onnx", "alphaark")
+    ctrl._get_brain.assert_called_with("onnx", "alphaark", difficulty_mode="mode_multi_abyss")
     with pytest.raises(ValueError):
         web._resolve_predict_brain(ctrl, dict(cfg, route_fallback_model="outside.onnx"))
     web._current_cfg = cfg

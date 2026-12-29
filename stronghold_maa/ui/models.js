@@ -1,4 +1,4 @@
-// ── 决策大脑、单人/联机模型池、ONNX 决策模式、AlphaArk 独立路由与避开阵营 ──
+// ── 决策大脑、通用模型池、ONNX 决策模式、AlphaArk 独立路由与避开阵营 ──
 
 const soloPackage = document.body.dataset.soloPackage === "true";
 
@@ -19,11 +19,7 @@ function isMcpEngine(brain) {
   return brain === "mcp";
 }
 
-function isValidCoopModelId(id) {
-  return Boolean(id && coopModels.some(x => x.id === id));
-}
-
-function isValidSoloModelId(id) {
+function isValidModelId(id) {
   return Boolean(id && availableModels.some(x => x.id === id));
 }
 
@@ -110,8 +106,7 @@ function saveCoopUiPrefs() {
         : {},
       manualLockStrategy: Boolean(manualLockStrategy),
       preferredManualStrategy: String(preferredManualStrategy || ""),
-      lastSoloModelId: String(lastSoloModelId || ""),
-      lastCoopModelId: String(lastCoopModelId || ""),
+      lastModelId: String(lastModelId || ""),
     };
     localStorage.setItem(COOP_UI_STORAGE_KEY, JSON.stringify(payload));
   } catch (_e) {
@@ -154,12 +149,13 @@ function loadCoopUiPrefs(saved) {
       });
     }
     coopCustomFallbacks = nextBuckets;
-    if (typeof parsed.lastSoloModelId === "string" && parsed.lastSoloModelId.trim()) {
-      lastSoloModelId = parsed.lastSoloModelId.trim();
-    }
-    if (typeof parsed.lastCoopModelId === "string" && parsed.lastCoopModelId.trim()) {
-      lastCoopModelId = parsed.lastCoopModelId.trim();
-    }
+    // Migrate a split preference once, preferring the last active mode.
+    const legacy = brainZone === "coop"
+      ? [parsed.lastCoopModelId, parsed.lastSoloModelId]
+      : [parsed.lastSoloModelId, parsed.lastCoopModelId];
+    const ids = [parsed.lastModelId, ...legacy]
+      .filter(id => typeof id === "string" && id.trim()).map(id => id.trim());
+    if (ids.length) lastModelId = ids.find(isValidModelId) || ids[0];
   } catch (_e) {
     // 忽略损坏的本地持久化内容
   }
@@ -693,7 +689,8 @@ function renderStrategyOptions(prefNames) {
   const selModel = byId("selModel");
   const curModelId = selModel ? selModel.value : "";
   const prefList = Array.isArray(prefNames) ? prefNames : [];
-  const enabled = (brainZone === "coop" && !manualLockStrategy) ? new Set(activeCoopFallbacks(curModelId)) : null;
+  const useFallbacks = brainZone === "coop" && !manualLockStrategy && ![AUTO_ROUTE_ID, SOLO20_MODEL_ID].includes(curModelId);
+  const enabled = useFallbacks ? new Set(activeCoopFallbacks(curModelId)) : null;
   const defaults = new Set(defaultFallbacksForModelId(curModelId));
   const canSelect = sid => !enabled || enabled.has(sid) || !defaults.has(sid);
   const soloSpec = curModelId === SOLO20_MODEL_ID && byId("selBrain")?.value === "onnx"
@@ -765,21 +762,20 @@ function populateModelOptionsForZone(preferredId) {
   const selModel = byId("selModel");
   if (!selModel) return;
   selModel.innerHTML = "";
-  const list = brainZone === "coop" ? coopModels : availableModels;
+  const list = availableModels;
   list.forEach(item => {
     const opt = document.createElement("option");
     opt.value = item.id;
     opt.textContent = item.display_name;
     selModel.appendChild(opt);
   });
-  const target = preferredId || (brainZone === "coop" ? (lastCoopModelId || lastSoloModelId) : (lastSoloModelId || lastCoopModelId));
+  const target = isValidModelId(preferredId) ? preferredId : lastModelId;
   if (target && list.some(x => x.id === target)) {
     selModel.value = target;
   } else if (list.length > 0) {
     selModel.value = list[0].id;
   }
-  if (brainZone === "coop") lastCoopModelId = selModel.value;
-  else lastSoloModelId = selModel.value;
+  if (selModel.value) lastModelId = selModel.value;
   syncCustomSelect(selModel);
 }
 
@@ -795,13 +791,7 @@ function setBrainZone(zone, preferredModelId, opts) {
     userExplicitCoopConfigChange = true;
   }
   const selModel = byId("selModel");
-  if (selModel && selModel.value) {
-    if (brainZone === "coop" && isValidCoopModelId(selModel.value)) {
-      lastCoopModelId = selModel.value;
-    } else if (brainZone === "solo" && isValidSoloModelId(selModel.value)) {
-      lastSoloModelId = selModel.value;
-    }
-  }
+  if (isValidModelId(selModel?.value)) lastModelId = selModel.value;
   const engine = byId("selBrain");
   if (engine) {
     if (brainZone === "solo") engine.dataset.solo = engine.value;
@@ -823,7 +813,7 @@ function setBrainZone(zone, preferredModelId, opts) {
     bCoop.setAttribute("aria-pressed", next === "coop" ? "true" : "false");
   }
   const lbl = byId("lblModelSelect");
-  if (lbl) lbl.textContent = next === "coop" ? "联机通用 AI 模型" : "单人通用 AI 模型";
+  if (lbl) lbl.textContent = "通用 AI 模型";
   if ((exclusive || next === "coop") && engine && engine.value !== "onnx") {
     engine.value = "onnx";
     syncCustomSelect(engine);
@@ -942,8 +932,7 @@ function onModelChange() {
   userExplicitModelSelection = true;
   userExplicitCoopConfigChange = true;
   if (selModel && selModel.value) {
-    if (brainZone === "coop") lastCoopModelId = selModel.value;
-    else lastSoloModelId = selModel.value;
+    lastModelId = selModel.value;
   }
   syncOpeningRouteUI();
   saveCoopUiPrefs();
@@ -969,9 +958,10 @@ function syncOpeningRouteUI() {
   const hint = byId("routeHintBanner");
   const brain = byId("selBrain")?.value || "onnx";
   const modelId = byId("selModel")?.value || "";
-  const isSoloOnnx = brainZone === "solo" && brain === "onnx";
-  if (row) row.hidden = !isSoloOnnx;
-  if (!isSoloOnnx) {
+  const showRoute = brain === "onnx" && (brainZone === "solo" ||
+    modelId === AUTO_ROUTE_ID || modelId === SOLO20_MODEL_ID);
+  if (row) row.hidden = !showRoute;
+  if (!showRoute) {
     if (hint) hint.hidden = true;
     return;
   }
@@ -1049,13 +1039,15 @@ function syncOpeningRouteUI() {
 
   if (hint) {
     if (isAuto) {
-      hint.textContent = "自动路由：1/3 简报优先保留「叙拉古」并启用 Siracusa V23 + 铃兰；叙拉古双禁时无缝切至备选模型与指挥官。";
+      hint.textContent = brainZone === "coop"
+        ? "确认叙拉古可用时优先选 V23 和铃兰。被禁或信息不足时使用备选模型。"
+        : "1/3 简报优先保留叙拉古，选 V23 和铃兰。两组均被禁时使用备选模型。";
       hint.hidden = false;
     } else if (isSolo20) {
       const curBond = selBond?.value || "";
       const info = (solo20Meta.bonds || []).find(b => b.bond_id === curBond);
       hint.textContent = info
-        ? `Solo20 · ${info.bond_name}：开局自动保留该主盟约，自选编队建议携带 ${info.squad_picks.join(" / ")}。`
+        ? `Solo20 · ${info.bond_name}：${brainZone === "coop" ? "请确认本局可用该盟约" : "开局自动保留该主盟约"}，自选编队建议携带 ${info.squad_picks.join(" / ")}。`
         : "Solo20：请在模型库导入至少一份 solo20-*.onnx 权重后再启动。";
       hint.hidden = false;
     } else {
@@ -1069,10 +1061,10 @@ function renderCoopInlineCard(activeModel) {
   const descEl = byId("coopInlineDesc");
   if (!card) return;
   const selBrain = byId("selBrain");
-  const show = brainZone === "coop" && selBrain && selBrain.value === "onnx";
+  const modelId = activeModel?.id || byId("selModel")?.value || "";
+  const show = brainZone === "coop" && selBrain?.value === "onnx" && ![AUTO_ROUTE_ID, SOLO20_MODEL_ID].includes(modelId);
   card.style.display = show ? "" : "none";
   if (!show) return;
-  const modelId = activeModel?.id || byId("selModel")?.value || "";
   if (descEl) {
     descEl.textContent = isStrategyLockActive()
       ? "锁定期间不自动改选"
@@ -1091,7 +1083,7 @@ function onBrainChange() {
     if (bSolo) { bSolo.classList.add("active"); bSolo.setAttribute("aria-pressed", "true"); }
     if (bCoop) { bCoop.classList.remove("active"); bCoop.setAttribute("aria-pressed", "false"); }
     const lbl = byId("lblModelSelect");
-    if (lbl) lbl.textContent = "单人通用 AI 模型";
+    if (lbl) lbl.textContent = "通用 AI 模型";
     populateModelOptionsForZone();
     renderEdStrategyOptions();
     saveCoopUiPrefs();
@@ -1172,7 +1164,7 @@ function renderSelectedModelInfo() {
     const isCarryV2 = selVal === ALPHAARK_CARRY_V2_ID;
     const isUni = isMetaV3Model(selVal);
     const isCarry = selVal === UNIFIED_CARRY_ID;
-    const activeEntry = availableModels.find(x => x.id === selVal) || coopModels.find(x => x.id === selVal);
+    const activeEntry = availableModels.find(x => x.id === selVal);
     const fbIds = activeCoopFallbacks(selVal);
     const fbLabels = fbIds.slice(0, 5).map(strategyLabelById);
     renderStrategyOptions(fbLabels);
@@ -1188,7 +1180,7 @@ function renderSelectedModelInfo() {
     const { available: engineReady, error: engineErr } = alphaArkEngineStatus(selVal);
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
     const cmInfo = COMMUNITY_NATIVE_META.get(selVal);
-    const modeTag = cmInfo?.soloOnly ? "单人 20 · 专精引擎" : (brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎");
+    const modeTag = "单人/联机通用";
     const stLine = !engineReady
       ? `<div class="model-info-status is-danger">● 引擎不可用：${escHtml(engineErr || "请检查安装状态")}</div>`
       : (presetConflict
@@ -1229,7 +1221,7 @@ function renderSelectedModelInfo() {
     const pm = PIVOT_MODEL_META[selVal];
     const isPivotCoop = selVal === "pivot_coop";
     const poolCount = isPivotCoop
-      ? coopModels.length
+      ? availableModels.length
       : availableModels.filter(x => String(x.name || "").endsWith("_v7_grid.onnx")).length;
     renderStrategyOptions(pm.preferred_strategies || []);
     renderCoopInlineCard(isPivotCoop ? pm : null);
@@ -1263,9 +1255,7 @@ function renderSelectedModelInfo() {
     return;
   }
 
-  const m = (brainZone === "coop"
-    ? (coopModels.find(x => x.id === selVal) || coopModels[0])
-    : (availableModels.find(x => x.id === selVal) || availableModels[0]));
+  const m = availableModels.find(x => x.id === selVal) || availableModels[0];
   if (!m || !m.exists) {
     renderStrategyOptions([]);
     renderCoopInlineCard(null);
@@ -1283,8 +1273,8 @@ function renderSelectedModelInfo() {
   renderCoopInlineCard(brainZone === "coop" ? m : null);
   renderAlphaArkInlineCard();
   const coopTag = brainZone === "coop"
-    ? `<span class="info-pill is-amber">联机模式 · ${m.supports_solo === false ? "联机专用" : "通用 AI"}</span>`
-    : `<span class="info-pill is-accent">单人模式 · ${m.supports_coop === false ? "单人专用" : "通用 AI"}</span>`;
+    ? `<span class="info-pill is-amber">联机模式 · 通用 AI</span>`
+    : `<span class="info-pill is-accent">单人模式 · 通用 AI</span>`;
   const met = m.metrics || {};
   const coopMetricLine = "";
   const firstHtml = dm === "assisted" && m.first_choice ? `<div>出现时优先选择 <b>${escHtml(m.first_choice)}</b></div>` : "";
@@ -1311,7 +1301,7 @@ function renderCoopModels() {
   const selBrain = byId("selBrain");
   const curId = (selBrain && selBrain.value === "onnx" && selModel) ? selModel.value : "";
 
-  const list = soloPackage ? availableModels : coopModels;
+  const list = availableModels;
   if (!list.length) {
     grid.innerHTML = `<div class="coop-empty">暂无通用 AI 模型。请在「模型库」安装或导入模型，再点「选用」。</div>`;
     return;
@@ -1323,11 +1313,13 @@ function renderCoopModels() {
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
       : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
-    const stratTxt = fbIds.slice(0, 4).map(strategyLabelById).join(" → ") || "自动识图选策";
+    const stratTxt = m.id === SOLO20_MODEL_ID ? "按盟约权重选择兼容指挥官"
+      : m.id === AUTO_ROUTE_ID ? "叙拉古可用时优先铃兰"
+      : fbIds.slice(0, 4).map(strategyLabelById).join(" → ") || "自动识图选策";
     return `<article class="coop-card${selected ? " is-selected" : ""}" data-model-id="${escHtml(m.id)}">
       <div class="coop-card-head">
         <div class="coop-card-meta">
-          <span class="coop-tier-tag coop-tier-1">${m.supports_solo === false ? "仅联机" : m.supports_coop === false ? "仅单人" : "单人/联机通用"}</span>
+          <span class="coop-tier-tag coop-tier-1">单人/联机通用</span>
           <span class="coop-sub-badge tnum">${escHtml(tagTxt)}</span>
         </div>
         <div class="coop-card-title" title="${escHtml(m.display_name)}">${escHtml(m.display_name)}</div>
@@ -1359,9 +1351,9 @@ function selectedBrainConfig() {
     };
   }
   const modelPath = byId("selModel").value;
-  const targetBond = brainZone === "solo" && modelPath !== AUTO_ROUTE_ID
+  const targetBond = (brainZone === "solo" || modelPath === SOLO20_MODEL_ID) && modelPath !== AUTO_ROUTE_ID
     ? String(byId("selTargetBond")?.value || "").trim() : "";
-  const routeFallbackModel = (brainZone === "solo" && modelPath === AUTO_ROUTE_ID)
+  const routeFallbackModel = modelPath === AUTO_ROUTE_ID
     ? String(byId("selRouteFallbackModel")?.value || "").trim() : "";
   const explicit = String(byId("selStrategy")?.value || "").trim();
   const lockStrategy = isStrategyLockActive();
@@ -1376,9 +1368,9 @@ function selectedBrainConfig() {
   if (modelPath === AUTO_ROUTE_ID || modelPath === SOLO20_MODEL_ID) {
     return {
       brain,
-      play_mode: "solo",
-      zone: "solo",
-      coop: false,
+      play_mode: playMode,
+      zone: playMode,
+      coop: playMode === "coop",
       model_path: modelPath,
       focus_faction: "",
       lock_strategy: lockStrategy,
@@ -1448,9 +1440,6 @@ function validateAlphaArkStart(brainCfg) {
   }
   if (parts.includes("coop") || !isAlphaArkModelId(mp)) {
     return "AlphaArk 模型标识必须为精确小写原生 ID（如 alphaark、alphaark_cond_v031、siracusa_v23、victoria_v1 等），不能拼接 models/ 或 .onnx 后缀。";
-  }
-  if (brainCfg && brainCfg.play_mode === "coop" && COMMUNITY_NATIVE_META.get(mp)?.soloOnly) {
-    return `${COMMUNITY_NATIVE_META.get(mp).name} 仅支持单人模式，联机请选用原版 AlphaArk 或 alphaark_cond_v031。`;
   }
   if (String((brainCfg && brainCfg.focus_faction) || "").trim()) {
     return "AlphaArk 不支持指定目标阵营参数，请清空后再启动。";

@@ -737,7 +737,7 @@ def run_task(
         atexit.register(cleanup_debug_cache)
         _CLEANUP_EXIT_REGISTERED = True
     eff_play_mode = normalize_play_mode(play_mode)
-    if brain_mode != "onnx" or eff_play_mode == PLAY_MODE_COOP or model_path == AUTO_ROUTE_ID:
+    if brain_mode != "onnx" or model_path == AUTO_ROUTE_ID:
         eff_target_bond = ""
     eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
     if (Path(__file__).parent / "alphaark.only").is_file() and (
@@ -752,12 +752,10 @@ def run_task(
     from agent.alphaark_community import community_native_status
     siracusa_ok = bool(community_native_status("siracusa_v23").get("available"))
     if model_path == AUTO_ROUTE_ID:
-        from agent.model_registry import UNIVERSAL_ALPHAARK_IDS
+        from agent.model_registry import ROUTE_FALLBACK_IDS
 
-        if eff_fallback_model not in UNIVERSAL_ALPHAARK_IDS:
+        if eff_fallback_model not in ROUTE_FALLBACK_IDS:
             raise ValueError("智能自动路由只支持通用原生模型作为备选")
-        if eff_play_mode == PLAY_MODE_COOP:
-            raise ValueError("智能自动路由仅支持单人模式")
         core.configure_model_router(
             configured_model=AUTO_ROUTE_ID,
             fallback_model=eff_fallback_model,
@@ -797,8 +795,8 @@ def run_task(
     if model_path == AUTO_ROUTE_ID:
         preview_model_path = eff_fallback_model
     elif model_path == SOLO20_MODEL_ID:
-        if brain_mode != "onnx" or eff_play_mode == PLAY_MODE_COOP or not eff_target_bond:
-            raise ValueError("Solo20 仅支持单人模式，请先选择已安装的主盟约")
+        if brain_mode != "onnx" or not eff_target_bond:
+            raise ValueError("Solo20 需要先选择已安装的主盟约")
         strategy_id = core._opening_strategy({"model_path": model_path, "strategy_id": strategy_id})
         lock_strategy = True
     if brain_mode == "onnx" and model_path == "auto":

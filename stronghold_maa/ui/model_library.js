@@ -15,8 +15,6 @@ const refreshModelLibrary = (() => {
   const slug = byId("librarySlug");
   const version = byId("libraryVersion");
   const nameField = byId("libraryName");
-  const playMode = byId("libraryMode");
-  const modes = {both: "单人和联机", solo: "仅单人", coop: "仅联机"};
   let selection = null;
   let models = [], filter = "all", timer = null, generation = 0;
 
@@ -40,19 +38,6 @@ const refreshModelLibrary = (() => {
     verify_failed: ["校验异常", "warn"],
   };
   const formatMB = bytes => (Number(bytes || 0) / 1e6).toFixed(1) + " MB";
-  function findCommunityTargetZone(p) {
-    const id = p.selectable_profile_id;
-    if (!id) return "";
-    const has = (list, target) => list.some(m => m.id === target);
-    if (p.play_mode === "solo") return has(availableModels, id) ? "solo" : "";
-    if (p.play_mode === "coop") return has(coopModels, id) ? "coop" : "";
-    const primary = brainZone === "coop" ? "coop" : "solo";
-    const secondary = primary === "coop" ? "solo" : "coop";
-    const listOf = z => z === "coop" ? coopModels : availableModels;
-    if (has(listOf(primary), id)) return primary;
-    if (has(listOf(secondary), id)) return secondary;
-    return "";
-  }
   function communitySizeSummary(p) {
     if (p.status === "ready_selectable" || p.status === "installed_weights_only") return "已校验落盘";
     if (p.status === "reusable_local") return "可零下载复用 " + formatMB(p.reusable_bytes || p.size);
@@ -150,12 +135,8 @@ const refreshModelLibrary = (() => {
       ].join("  ·  ")));
       const actions = element("div", "", "library-actions");
       if (p.status === "ready_selectable") {
-        const targetZone = findCommunityTargetZone(p);
-        if (targetZone) {
-          actions.append(button(
-            p.play_mode === "solo" ? "单人选用" : "选用",
-            () => choose(p.selectable_profile_id, targetZone),
-          ));
+        if (isValidModelId(p.selectable_profile_id)) {
+          actions.append(button("选用", () => choose(p.selectable_profile_id)));
         }
         actions.append(button("校验", () => submit("community_verify", p.id)));
       } else if (p.status === "installed_weights_only") {
@@ -211,12 +192,13 @@ const refreshModelLibrary = (() => {
     for (const node of rows.querySelectorAll("button")) node.disabled = value;
   }
 
-  function choose(id, zone) {
+  function choose(id) {
     byId("selBrain").value = "onnx";
     syncCustomSelect(byId("selBrain"));
-    if (zone === "solo") byId("selBrain").dataset.solo = "onnx";
-    setBrainZone(zone, id);
+    byId("selBrain").dataset.solo = "onnx";
+    setBrainZone(brainZone, id);
     onModelChange();
+    saveLaunchChoices();
     renderCoopModels();
     byId("utilityDock").close();
     showToast("已选用该模型，下次启动任务时生效");
@@ -248,7 +230,6 @@ const refreshModelLibrary = (() => {
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
                     upgrade ? installed + " → " + version : (installed || version)];
       if (model.author) info.push("作者 " + model.author);
-      if (model.play_mode && model.play_mode !== "both") info.push(modes[model.play_mode]);
       if (model.facing) info.push("自主朝向");
       if (model.items) info.push("检索采购");
       const signature = model.interface;
@@ -271,11 +252,8 @@ const refreshModelLibrary = (() => {
       }
       if (present) {
         for (const profile of model.profiles || []) {
-          const zone = model.play_mode === "solo" || model.play_mode === "coop" ? model.play_mode : brainZone;
-          const options = zone === "coop" ? coopModels : availableModels;
-          if (!options.some(m => m.id === profile.id)) continue;
-          const label = zone === brainZone ? profile.label : (zone === "coop" ? "联机选用" : "单人选用");
-          actions.append(button(label, () => choose(profile.id, zone)));
+          if (!isValidModelId(profile.id)) continue;
+          actions.append(button(profile.label, () => choose(profile.id)));
         }
       }
       row.append(summary, actions);
@@ -451,7 +429,7 @@ const refreshModelLibrary = (() => {
         selection = { id: info.id, header: { kind: "package", sha256: info.sha256 }, parts: [pack] };
         preview.append(
           element("strong", info.name + " · " + info.version + (info.author ? " · 作者 " + info.author : "")),
-          element("div", (modes[info.play_mode] || modes.both) + " · " + info.description),
+          element("div", "单人和联机通用 · " + info.description),
           element("div", info.files.join(" · ")),
           element("code", "SHA-256 " + info.sha256)
         );
@@ -474,7 +452,6 @@ const refreshModelLibrary = (() => {
                          .replace(/^[^a-z0-9]+|_+$/g, "").slice(0, 46);
         nameField.value = stem.slice(0, 80);
         version.value = "1";
-        playMode.value = "both";
         selection = { header: { kind: "onnx", sizes: slots.map(f => f?.size || 0) }, parts };
         preview.textContent = parts.map(f => f.name).join(" · ");
         say("请核对名称、ID 和版本号。同一 ID 的新权重需要使用新版本号。");
@@ -491,7 +468,7 @@ const refreshModelLibrary = (() => {
       header.id = slug.value.trim();
       header.name = nameField.value.trim();
       header.version = version.value.trim();
-      header.play_mode = playMode.value;
+      header.play_mode = "both";
       if (!/^[a-z0-9][a-z0-9_-]{0,45}$/.test(header.id)) {
         say("请输入模型 ID，首位为小写字母或数字，可使用下划线和连字符。", true);
         slug.focus();

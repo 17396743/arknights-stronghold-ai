@@ -502,12 +502,12 @@ class TestTier5Adversarial(unittest.TestCase):
             only_aa = (MAA_ROOT / "alphaark.only").is_file()
             virtual = [m["id"] for m in meta["models"] if m.get("virtual")]
             from agent.model_registry import (
-                COMMUNITY_SOLO_NATIVE_IDS, NATIVE_PROFILES, SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS,
+                NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS,
             )
-            available = {key for key in SELECTABLE_SOLO_NATIVE_IDS
+            available = {key for key in UNIVERSAL_ALPHAARK_IDS
                          if (not only_aa or key == "alphaark") and wctrl._native_status(key).get("available")}
             expected_virtual = sorted(available, key=lambda key: (NATIVE_PROFILES[key].order, key))
-            if "siracusa_v23" in available and set(UNIVERSAL_ALPHAARK_IDS) & available:
+            if "siracusa_v23" in available and set(ROUTE_FALLBACK_IDS) & available:
                 expected_virtual.append("auto_route")
             s20 = meta["solo20"]
             if not only_aa and "alphaark" in available and s20["installed_count"] and s20["runtime_ready"]:
@@ -516,17 +516,15 @@ class TestTier5Adversarial(unittest.TestCase):
             self.assertNotIn("alphaark_damaztic", virtual)
 
             registered = wctrl.library.onnx_entries()
-            for mode, rows in (("solo", meta["models"]), ("coop", meta["coop_models"])):
-                expected = {name for name, entry in registered.items()
-                            if not only_aa and entry.get("play_mode", "both") in ("both", mode)
-                            and (MAA_ROOT / "models" / name).is_file()}
+            self.assertEqual(meta["models"], meta["coop_models"])
+            self.assertTrue(meta["universal_models"])
+            for rows in (meta["models"], meta["coop_models"]):
+                expected = {name for name in registered if not only_aa and (MAA_ROOT / "models" / name).is_file()}
                 shown = {r["name"]: r for r in rows if not r.get("virtual")}
                 self.assertEqual(set(shown), expected)
                 self.assertFalse(set(shown) & {key + ".onnx" for key in RETIRED_PACKAGE_IDS})
-                expected_mode = [key for key in expected_virtual if mode == "solo" or key in UNIVERSAL_ALPHAARK_IDS]
-                self.assertEqual([r["id"] for r in rows if r.get("virtual")], expected_mode)
-                if mode == "coop":
-                    self.assertFalse(set(expected_mode) & (COMMUNITY_SOLO_NATIVE_IDS | {"auto_route", "solo20"}))
+                self.assertEqual([r["id"] for r in rows if r.get("virtual")], expected_virtual)
+                self.assertTrue(all(r["supports_solo"] and r["supports_coop"] for r in rows))
                 for item in shown.values():
                     self.assertTrue(item["exists"])
                     self.assertIn((item["obs_dim"], item["num_actions"]), ((879, 28), (1227, 56), (2119, 56)))

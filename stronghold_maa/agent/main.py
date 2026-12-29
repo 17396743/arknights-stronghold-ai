@@ -10626,8 +10626,19 @@ class StrongholdAgentController:
         brain_mode = self._normalize_brain_mode(cfg.get("brain") or "onnx")
         model_path = str(cfg.get("model_path") or "models/best.onnx")
         focus_faction = str(cfg.get("focus_faction") or "").strip() or None
-        model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
-        cfg_strategy = self._opening_strategy(cfg)
+        coop_route = None
+        router = self._model_router
+        if is_coop and brain_mode == "onnx" and model_path == AUTO_ROUTE_ID and router and router.is_auto_route:
+            packet = getattr(getattr(self._packet_bridge, "pf", None), "state", None)
+            confirmed = (getattr(packet, "banned_core_known", False) is True
+                         and getattr(packet, "is_coop_mode", False) is True
+                         and set(packet.banned_core) == self.match_banned_core)
+            coop_route = router.preview_coop_route(self.match_banned_core, confirmed=confirmed)
+            model_path = coop_route[0]
+        else:
+            model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
+        cfg_strategy = (coop_route[1] if coop_route and not cfg.get("lock_strategy")
+                        else self._opening_strategy(cfg))
         lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
         farm_badges = self.match_loop_settings().get("farm_badges", cfg.get("farm_badges")) is True
 
@@ -10749,6 +10760,8 @@ class StrongholdAgentController:
 
         if (is_coop and not is_page) or (not is_page and fallback_pt is None):
             return {"picked": None, "reason": "not_strategy_page"}
+        if is_coop and self._watching_teammate(image, is_coop=True):
+            return {"picked": None, "reason": "spectating"}
         mc_strat = self.read_manual_control()
         if mc_strat["paused"] or not mc_strat["auto_pick_strategy"]:
             return {"picked": None, "reason": "paused"}
@@ -10789,6 +10802,13 @@ class StrongholdAgentController:
                 brain.set_banned_covenants(self.match_banned_core, self.match_banned_add)
             _safe_print("[新局兜底重置] 检测到新一局选策页，已自动清空上局残留状态（保留本局 Ban）")
 
+        if is_coop and router and not router.briefing_resolved:
+            if coop_route and not dry_run:
+                router.commit_coop_route(coop_route)
+                self._activate_route_brain(brain)
+                _safe_print(f"[联机自动路由] {router.route_reason}")
+            elif model_path == SOLO20_MODEL_ID and CORE_BOND_ID_TO_NAME.get(router.target_bond) in self.match_banned_core:
+                missing_alphaark_strategy("本局禁用了 Solo20 所选主盟约，请手动复核")
         if farm_badges and not dry_run and time.monotonic() < self._badge_retry_after:
             return {"picked": None, "confirmed": False, "reason": "badge_wait"}
         self._strategy_attempts += 1
@@ -12312,7 +12332,8 @@ class StrongholdAgentController:
             return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
         if step == "confirm_info":
-            if self._model_router and (self._model_router.target_bond or self._model_router.is_auto_route):
+            if (self._resolve_play_mode(cfg) != PLAY_MODE_COOP and self._model_router
+                    and (self._model_router.target_bond or self._model_router.is_auto_route)):
                 # A generic ready-template hit must never bypass an outstanding target selection.
                 return {"step": step, "clicked": False, "reason": "await_briefing"}
             hit, _, _ = self.detect_and_store_bans(context, image, force=True)
@@ -12486,8 +12507,6 @@ class StrongholdAgentController:
     def _effective_model_path(self, mode: str, path: str, focus: str | None) -> str:
         """Resolve per-match routes only after validating the original launcher parameters."""
         if mode == "onnx" and path == AUTO_ROUTE_ID:
-            if self._play_mode == PLAY_MODE_COOP:
-                raise ValueError("智能自动路由仅支持单人模式")
             router = self._model_router
             if router is None or not router.is_auto_route:
                 raise ValueError("智能自动路由尚未配置备选模型")
@@ -13377,16 +13396,18 @@ class StrongholdAgentController:
         eff_diff = str(difficulty_mode or "").strip() if not is_rule else ""
         solo_bond = ""
         if model_path == SOLO20_MODEL_ID:
-            if norm_mode != "onnx" or eff_diff not in ("", "mode_single_20") or self._play_mode == PLAY_MODE_COOP:
-                raise ValueError("Solo20 只支持单人规程 20")
+            if norm_mode != "onnx" or focus_faction:
+                raise ValueError("Solo20 需要通用 AI 引擎且不能搭配阵营脚本")
             solo_bond = self._model_router.target_bond if self._model_router else ""
-            eff_diff = "mode_single_20"
+            eff_diff = eff_diff or ("mode_multi_abyss" if self._play_mode == PLAY_MODE_COOP else "mode_single_20")
+        elif not is_rule and not eff_diff and self._play_mode == PLAY_MODE_COOP:
+            eff_diff = "mode_multi_abyss"
         key = (norm_mode, "" if is_rule else model_path, solo_bond or eff_focus or "", selected_mode, eff_diff)
         if key not in self._brains:
             if model_path == SOLO20_MODEL_ID:
                 from agent.solo20_live import Solo20Brain
 
-                br = Solo20Brain(root=_PROJECT_DIR, bond=solo_bond, data_dir=self.data_dir)
+                br = Solo20Brain(root=_PROJECT_DIR, bond=solo_bond, data_dir=self.data_dir, difficulty_mode=eff_diff)
             elif model_path in NATIVE_IDS:
                 from agent.alphaark_policy import AlphaArkBrain
                 br = AlphaArkBrain(
