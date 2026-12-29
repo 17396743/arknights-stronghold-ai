@@ -329,6 +329,26 @@ def _stage_local_node(maa_src: Path, maa_dst: Path) -> None:
     )
 
 
+def _stage_workbench(source: Path, target: Path) -> str:
+    """Ship the calibration page and match monitor without the developer editor."""
+    _copy_tree_filtered(
+        source, target,
+        skip_dir=lambda d: d.name == "__pycache__",
+        skip_file=lambda f: f.name.startswith(".") or _is_log_file(f) or f.name == "editor.js",
+    )
+    index = (target / "index.html").read_text(encoding="utf-8")
+    if 'id="panelEditor"' in index:
+        start = index.index('  <div id="panelEditor"')
+        end = index.index('  <dialog id="programUpdates"', start)
+        index = index[:start] + index[end:]
+    index = "".join(line for line in index.splitlines(keepends=True)
+                    if 'id="dtabEditor"' not in line and 'src="/ui/editor.js"' not in line)
+    if any(key in index for key in ('id="panelEditor"', 'id="dtabEditor"', '/ui/editor.js', '纠错')):
+        raise ValueError("便携版不应包含记忆编辑器")
+    (target / "index.html").write_text(index, encoding="utf-8")
+    return index
+
+
 def _stage_project_files(
     repo_root: Path,
     stage_root: Path,
@@ -370,15 +390,9 @@ def _stage_project_files(
         skip_dir=lambda d: d.name == "__pycache__",
         skip_file=lambda f: f.suffix.lower() != ".py",
     )
-    _copy_tree_filtered(
-        maa_src / "ui",
-        maa_dst / "ui",
-        skip_dir=lambda d: d.name == "__pycache__",
-        skip_file=lambda f: f.name.startswith(".") or _is_log_file(f),
-    )
-    # The console runs offline. A missing generated asset would leave the main view empty.
     ui_dir = maa_dst / "ui"
-    index = (ui_dir / "index.html").read_text(encoding="utf-8")
+    index = _stage_workbench(maa_src / "ui", ui_dir)
+    # The console runs offline. A missing generated asset would leave the main view empty.
     for name in re.findall(r'(?:src|href)="/ui/([A-Za-z0-9_-]+\.(?:js|css))"', index):
         asset = ui_dir / name
         if not asset.is_file() or not asset.stat().st_size:

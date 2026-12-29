@@ -1154,7 +1154,7 @@ function applyManualState(mc) {
   const qBtn = byId("btnQuickPause");
   const badge = byId("manualBadge");
   if (btn) {
-    btn.textContent = manualPaused ? "纠正完毕 · 交还 AI" : "暂停接管（我来手操）";
+    btn.textContent = manualPaused ? "交还 AI" : "暂停接管（我来手操）";
     btn.className = manualPaused ? "btn btn-ok" : "btn btn-warn";
   }
   if (qBtn) {
@@ -1434,7 +1434,7 @@ let statusPollTick = 0;
 Workbench.mount(() => switchDockTab("shadow"));
 hydrateIcons();
 enhanceAllSelects();
-initMemEditor();
+if (typeof initMemEditor === "function") initMemEditor();
 initMainTabs();
 if (typeof loadCoopUiPrefs === "function") loadCoopUiPrefs();
 if (typeof initExusiaiThemeUI === "function") initExusiaiThemeUI();

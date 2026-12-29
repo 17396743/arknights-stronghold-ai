@@ -1,6 +1,6 @@
 // 预览直接使用后端下发的原图像素框。拖动时只做临时投影，松手后重算。
 const ROI_GUIDE_KEYS = {
-  all: "viewport", labels: "classic_cards", confirm: "classic_cards", controls: "right_controls",
+  all: "viewport", ai: "classic_cards", labels: "classic_cards", confirm: "classic_cards", controls: "right_controls",
   board: "board_area", hand: "hand_area", equip: "equip_row",
 };
 
@@ -95,7 +95,8 @@ function roiStepKey(ev) {
 // 试读只针对一个确定的帧和草稿。拖动、换帧或关窗后，迟到的结果不得贴回新框。
 let roiReadout = null;
 function roiReadKey() {
-  return JSON.stringify({frame_id: roiState.frameId, config: roiDraftConfig()});
+  return JSON.stringify({frame_id: roiState.frameId, config: roiDraftConfig(),
+    mode: roiState.guide === "ai" ? "ai" : "full"});
 }
 
 async function readRoiDraft() {
@@ -124,7 +125,7 @@ function renderRoiReadout(hasImage, mode) {
   const summary = document.getElementById("roiReadSummary");
   const busy = Boolean(roiReadout?.busy);
   button.disabled = !hasImage || !roiState.shopExpanded || busy;
-  button.textContent = busy ? "试读中…" : "试读本帧";
+  button.textContent = busy ? "试读中…" : mode === "ai" ? "AI 试读" : "试读本帧";
   summary.hidden = true;
   summary.textContent = "";
   if (!hasImage || !roiState.shopExpanded || !roiReadout || mode === "all") return;
@@ -136,6 +137,15 @@ function renderRoiReadout(hasImage, mode) {
     summary.textContent = !same ? "画面或识别区已改变，请重新试读。" :
       roiReadout.error || "正在本地试读当前草稿，不保存也不操作游戏。";
     return;
+  }
+  if (mode === "ai") {
+    const n = data.slots.filter(s => s.name).length;
+    const faces = !data.faces_ready ? "未安装卡面模型" : !data.stable ? "画面在移动，请重新抓帧" : "识别 " + n + " / 6 格";
+    const money = !data.digits_ready ? "未安装数字模型" : data.money == null ? "资金待核对" :
+      "资金 " + data.money + "（" + Math.round(data.money_confidence * 100) + "%）";
+    summary.textContent = faces + " · " + money + " · 空位和低置信度结果留空";
+    summary.classList.toggle("is-warning", !data.stable || !data.faces_ready || data.money == null);
+    return data;
   }
   if (mode === "board") {
     const map = data.map_id ? data.map_id.toUpperCase() + " · " : "";
@@ -247,6 +257,25 @@ function renderRoiGuides() {
   };
   const title = document.getElementById("roiDetailTitle");
   const hint = document.getElementById("roiDetailHint");
+  if (mode === "ai") {
+    title.textContent = "AI 校准 · 本地试读";
+    hint.textContent = "拖动六卡区域，或在左侧选择右下资金数字，调整后点 AI 试读。";
+    for (const c of info.cards) {
+      const slot = reading?.slots[c.slot];
+      const label = "#" + c.slot;
+      const face = slot?.face || c.card;
+      outline(face, "name", label);
+      const item = add(label, [[face, "face"]]);
+      if (slot && item) {
+        addRoiValue(item, slot.name ? slot.name + " " + Math.round(slot.confidence * 100) + "%" : "—", false);
+      }
+    }
+    if (reading?.money_box) {
+      outline(reading.money_box, "price");
+      add("资金", [[reading.money_box, "number"]]);
+    }
+    return;
+  }
   if (mode === "board") {
     const cells = roiState.guides?.board || [];
     drawBoardRoi(layer, cells, project, reading?.board, reading?.board_overlaps);

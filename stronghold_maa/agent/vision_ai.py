@@ -204,6 +204,21 @@ def _build_label_name_lookup(root_dir: Path) -> dict[str, tuple[str, str]]:
     return lookup
 
 
+def shop_face_box(rect: Any, w: int, h: int, *, shift_x: int = 0,
+                  reward_phase: bool = False, calibrated: bool = False) -> tuple[int, int, int, int]:
+    """720p source crop for both live recognition and frozen-frame calibration."""
+    sx, sy = 1280 / max(1, w), 720 / max(1, h)
+    center = rect.center.x if hasattr(rect, "center") else rect.x + rect.w * .5
+    # The original model was trained around a 139 × 168 tile on the
+    # standard panel. Only transform that crop with an explicit user ROI.
+    rx = rect.w * sx / 139 if calibrated else 1.
+    ry = rect.h * sy / 168 if calibrated else 1.
+    y = rect.y * sy - 3 * ry if calibrated else 540
+    left = max(0, round((center + shift_x) * sx) - round(38 * rx))
+    top = max(0, round(y + (8 * ry if reward_phase else 0)))
+    return left, top, min(1280, left + round(108 * rx)), min(720, top + round(104 * ry))
+
+
 def detect_shop_gutter_shift(bgr_image: np.ndarray, card_rects: list[Any]) -> tuple[bool, int]:
     """检测商店卡缝边缘，返回 (卡排是否稳定完整, 水平像素偏移量)。
 
@@ -304,6 +319,7 @@ class ShopFaceRecognizer:
         *,
         sold_flags: list[bool] | None = None,
         reward_phase: bool = False,
+        calibrated: bool = False,
     ) -> tuple[bool, dict[int, dict[str, Any]]]:
         """批量识别商店卡槽，返回 (画面是否稳定, {slot: hit})。"""
         stable, shift_x = detect_shop_gutter_shift(bgr_image, card_rects)
@@ -311,19 +327,13 @@ class ShopFaceRecognizer:
             return False, {}
         rgb_720 = _to_rgb_720(bgr_image, is_bgr=True)
         h, w = bgr_image.shape[:2]
-        sx = 1280.0 / max(1, w)
-        sy = 720.0 / max(1, h)
-        top_720 = 540 + (8 if reward_phase else 0)
         hits: dict[int, dict[str, Any]] = {}
         for slot, rect in enumerate(card_rects):
             if sold_flags and slot < len(sold_flags) and sold_flags[slot]:
                 continue
-            cx_orig = float(rect.center.x if hasattr(rect, "center") else (rect.x + rect.w * 0.5))
-            cx_720 = int(round((cx_orig + shift_x) * sx))
-            x0 = max(0, cx_720 - 38)
-            y0 = max(0, top_720)
-            x1 = min(1280, x0 + 108)
-            y1 = min(720, y0 + 104)
+            x0, y0, x1, y1 = shop_face_box(
+                rect, w, h, shift_x=shift_x, reward_phase=reward_phase, calibrated=calibrated,
+            )
             if x1 - x0 < 32 or y1 - y0 < 32:
                 continue
             crop = rgb_720[y0:y1, x0:x1]
@@ -933,12 +943,13 @@ class VisionAiEngine:
         *,
         sold_flags: list[bool] | None = None,
         reward_phase: bool = False,
+        calibrated: bool = False,
     ) -> tuple[bool, dict[int, dict[str, Any]]]:
         rec = self.get_shop()
         if rec is None:
             return True, {}
         stable, hits = rec.recognize_slots(
-            bgr_image, card_rects, sold_flags=sold_flags, reward_phase=reward_phase,
+            bgr_image, card_rects, sold_flags=sold_flags, reward_phase=reward_phase, calibrated=calibrated,
         )
         self.stats["shop_ai_hits"] += len(hits)
         return stable, hits

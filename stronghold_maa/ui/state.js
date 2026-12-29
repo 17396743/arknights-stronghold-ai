@@ -267,28 +267,6 @@ let latestAdvisorData = null;
 let overlayAvailable = false;
 let overlayRunning = false;
 
-// ── AI 记忆可视化纠错状态 ──
-let memEditorDirty = false;
-let memEditorLoadedOnce = false;
-let edBoardItems = [];
-let edBoardTouched = false;
-let edBenchTouched = false;
-let edEquipTouched = false;
-let edShopTouched = false;
-let edFrozenTouched = false;
-let edFrozenBaseline = null;
-let edLayersTouched = false;
-let edLayersBaseline = "";
-let edTarget = { kind: "board", col: 0, row: 0 };
-let edPickerKind = "op";
-let edPickerOpDim = "core";
-let edPickerEqDim = "role";
-let edPickerSubCat = "all";
-let edPickerPool = "all";
-let edBenchSlots = Array.from({ length: 10 }, () => null);
-let edEquipSlots = Array.from({ length: 5 }, () => null);
-let edDragPayload = null;
-
 // ── 预设阵容编辑器状态 ──
 let presetsState = { version: 1, active_id: "", enabled: false, presets: [] };
 let activePresetLive = null;

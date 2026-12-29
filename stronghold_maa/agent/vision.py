@@ -6395,6 +6395,7 @@ class StrongholdVision:
                         card_rects,
                         sold_flags=sold_flags,
                         reward_phase=bool(st.in_promo_pick),
+                        calibrated=bool(classic_cards and self.geo.get_roi_config().get("rois", {}).get("classic_cards")),
                     )
                     if ai_stable and ai_hits:
                         for s_ai, hit_ai in ai_hits.items():

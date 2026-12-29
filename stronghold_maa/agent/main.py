@@ -8008,7 +8008,6 @@ class StrongholdAgentController:
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
-                    state["vision_ai_enabled"] = bool(raw.get("vision_ai_enabled", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -16253,7 +16252,6 @@ class StrongholdAgentController:
             # 每步决策前实时响应控制台「人工暂停接管 / 手动纠正热指令 / 预设阵容热切换」
             brain.set_custom_preset(self.read_active_preset())
             mc_step = self.read_manual_control()
-            self.vision.vision_ai_enabled = bool(mc_step.get("vision_ai_enabled", True))
             if mc_step["pending_commands"] and not dry_run:
                 if alpha is not None:
                     alpha.clear_review_memory()

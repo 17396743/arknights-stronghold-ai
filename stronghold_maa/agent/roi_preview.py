@@ -40,11 +40,15 @@ class RoiPreview:
         cfg, err = normalize_and_validate_roi_config(raw.get("config"))
         if err or cfg is None:
             raise ValueError(err or "无效的识别区草稿")
+        mode = raw.get("mode", "full")
+        if mode not in ("full", "ai"):
+            raise ValueError("未知校准模式")
+        module = "agent.roi_ai" if mode == "ai" else "agent.roi_probe"
         if not self._reading.acquire(blocking=False):
             raise RuntimeError("上一帧尚在识别，请稍后再试")
         try:
             result = subprocess.run(
-                [sys.executable, "-B", "-X", "utf8", "-m", "agent.roi_probe"],
+                [sys.executable, "-B", "-X", "utf8", "-m", module],
                 cwd=Path(__file__).resolve().parents[1],
                 input=json.dumps(cfg).encode() + b"\n" + png, capture_output=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=35,
@@ -56,6 +60,8 @@ class RoiPreview:
                     if not data.get("ok"):
                         raise ValueError(data.get("error") or "无法识别当前帧")
                     return {**data, "frame_id": raw["frame_id"]}
+            if mode == "ai":
+                raise RuntimeError("无法启动 AI 校准，请检查本地识图模型和运行环境")
             raise RuntimeError("无法启动离线识别，请检查 MaaFramework 和 OCR 资源")
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("本帧试读超时，请稍后重试") from exc

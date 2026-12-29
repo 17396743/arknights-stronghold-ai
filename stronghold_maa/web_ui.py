@@ -670,6 +670,19 @@ def _check_overlay_available(root_dir: Path) -> bool:
         return False
 
 
+def _map_selection_only(patch: object) -> bool:
+    """Live map selection shares the patch route with the optional source editor."""
+    return isinstance(patch, dict) and (
+        patch == {"unlock": ["map_id"]} or (
+            set(patch) == {"match"} and isinstance(patch["match"], dict)
+            and set(patch["match"]) == {"map_id"} and isinstance(patch["match"]["map_id"], str)
+        )
+    )
+
+
+_HAS_MEMORY_EDITOR = (Path(__file__).resolve().parent / "ui" / "editor.js").is_file()
+
+
 class StrongholdWebController:
     """前端共享状态管理器：管设备探测、子进程启停、模型检测、同步与实时日志流。"""
 
@@ -945,7 +958,6 @@ class StrongholdWebController:
                     state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
                     state["auto_equip"] = bool(raw.get("auto_equip", True))
                     state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
-                    state["vision_ai_enabled"] = bool(raw.get("vision_ai_enabled", True))
                     state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
                     if isinstance(raw.get("match_loop"), dict):
                         state["match_loop"] = raw["match_loop"]
@@ -1044,7 +1056,6 @@ class StrongholdWebController:
                 "force_continue",
                 "auto_equip",
                 "auto_commander_skill",
-                "vision_ai_enabled",
                 "auto_pick_reward",
                 "auto_pick_strategy",
                 "click_inspect_uncertain",
@@ -1087,7 +1098,7 @@ class StrongholdWebController:
         if "paused" in patch:
             self.append_log("warn" if st["paused"] else "ok", "⏸️ 已切换为人工接管暂停态（AI 立刻让出触控）" if st["paused"] else "▶️ 已交还 AI 自动托管！")
         elif "pause_before_ready" in patch:
-            self.append_log("info", f"🛡️ 每回合摆完暂停等我纠正：{'已开启' if st['pause_before_ready'] else '已关闭'}")
+            self.append_log("info", f"🛡️ 每回合摆完暂停，等我确认：{'已开启' if st['pause_before_ready'] else '已关闭'}")
         elif "force_continue" in patch:
             self.append_log("warn" if st["force_continue"] else "info", f"⚡ 关闭安全遮罩 · 遇障强制继续：{'已开启（跳过安全暂停并自动恢复）' if st['force_continue'] else '已关闭（恢复安全暂停护栏）'}")
         elif "auto_sell_muelsyse" in patch:
@@ -1097,8 +1108,6 @@ class StrongholdWebController:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
         elif "auto_commander_skill" in patch:
             self.append_log("info", f"⚡ 自动施放无目标指挥官主动技（9位）：{'已开启' if st['auto_commander_skill'] else '已关闭'}")
-        elif "vision_ai_enabled" in patch:
-            self.append_log("info", f"👁️ 视觉 AI 加速（低置信度自动回退原 OCR）：{'已开启' if st['vision_ai_enabled'] else '已关闭'}")
         elif "auto_pick_reward" in patch:
             self.append_log("info", f"🎁 自动选择奖励道具与悬赏：{'已开启' if st['auto_pick_reward'] else '已关闭（改为手选）'}")
         elif "auto_pick_strategy" in patch:
@@ -1139,7 +1148,7 @@ class StrongholdWebController:
             "skip_shop_round", "click_ready", "dismiss_detail", "force_continue_now",
         }
         if cmd_name not in allowed:
-            return False, f"不支持的手动纠正指令：{cmd_name}", self.get_manual_control()
+            return False, f"不支持的手动指令：{cmd_name}", self.get_manual_control()
 
         entry: dict[str, Any] = {"cmd": cmd_name, "ts": round(time.time(), 3)}
         if cmd_name == "manual_equip":
@@ -1183,7 +1192,7 @@ class StrongholdWebController:
             "inspect_equips": "🔍 已下发指令：逐格点击详情栏盘点第 4 行装备名称与职能",
             "sync_board": "🔄 已下发指令：重置棋盘与整备区记忆并重新同步",
             "skip_shop_round": "✋ 已下发指令：本回合停止买牌，保留剩余资金",
-            "click_ready": "✅ 已下发指令：纠正完毕，立即准备就绪开打！",
+            "click_ready": "✅ 已下发指令：确认就绪，立即开打！",
             "dismiss_detail": "❎ 已下发指令：安全关闭当前详情栏遮罩",
             "force_continue_now": "⚡ 已下发指令：解除暂停并强制清理遮罩继续执行！",
         }
@@ -6429,6 +6438,9 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     raw_obj, read_err = self._read_json_strict()
                     if read_err is not None:
                         self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    if not _HAS_MEMORY_EDITOR and not _map_selection_only(raw_obj):
+                        self._send_json({"ok": False, "error": "便携版仅支持切换地图"}, HTTPStatus.FORBIDDEN)
                         return
                     _ok, status_code, resp_obj = ctrl.apply_ai_memory_patch(raw_obj)
                     self._send_json(resp_obj, status_code)

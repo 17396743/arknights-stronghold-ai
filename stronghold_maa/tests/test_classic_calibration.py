@@ -385,3 +385,70 @@ def test_guides_follow_actual_perspective_sampling_and_slot_crops(tmp_path, expa
             x, y, w, h = area.to_roi()
             review = cv2.perspectiveTransform(np.float32([cell[field]]), matrix)[0]
             np.testing.assert_allclose(review, [[x, y], [x+w, y], [x+w, y+h], [x, y+h]], atol=.025)
+
+
+def test_ai_calibration_follows_the_actual_manual_boxes_without_ocr_or_writes():
+    from agent.roi_ai import inspect_shop
+    from agent.vision_ai import shop_face_box
+
+    class Engine:
+        def get_shop(self):
+            return self
+
+        def get_digits(self):
+            return self
+
+        def recognize_shop_slots(self, image, cards, *, calibrated):
+            assert calibrated
+            self.box = shop_face_box(cards[2], 1280, 720, calibrated=calibrated)
+            return True, {2: {"name": "拜松", "confidence": .957}}
+
+        def recognize_digits(self, crop, **kw):
+            assert crop.shape == (36, 64, 3)
+            assert kw == {"max_val": 99, "color_filter": "gold_or_light"}
+            return 0, .96
+
+    engine = Engine()
+    img = panel()
+    old = img.copy()
+    cfg = {"rois": {"classic_cards": [.1, .70, .75, .22], "money_box": [.8, .63, .05, .05]}}
+    check = inspect_shop(img, cfg, engine)
+    assert check["money"] == 0 and check["money_confidence"] == .96
+    assert check["slots"][2]["name"] == "拜松" and not check["slots"][0]["name"]
+    x, y, r, b = engine.box
+    assert check["slots"][2]["face"] == [x, y, r - x, b - y]
+    cfg["rois"]["classic_cards"][1] += .05
+    engine.recognize_digits = lambda *a, **kw: (82, .65)
+    second = inspect_shop(img, cfg, engine)
+    assert second["money"] is None and second["slots"][2]["face"][1] == y + 36
+    assert np.array_equal(img, old)
+
+
+def test_ai_calibration_unavailable_and_invalid_modes_are_explicit(tmp_path):
+    from agent.roi_ai import inspect_shop
+    from agent.vision_ai import VisionAiEngine
+
+    snapshot = tmp_path / "panel.png"
+    snapshot.write_bytes(cv2.imencode(".png", panel())[1].tobytes())
+    preview = RoiPreview(resolve_data_dir())
+    token = preview.payload(snapshot, {})["frame"]["id"]
+    with pytest.raises(ValueError, match="未知校准模式"):
+        preview.read_draft({"frame_id": token, "config": {}, "mode": "untrusted"})
+    with pytest.raises(ValueError, match="视觉 AI"):
+        inspect_shop(panel(), {}, VisionAiEngine(tmp_path))
+
+
+def test_ai_calibration_local_model_and_frozen_frame(tmp_path):
+    from agent.vision_ai import VisionAiEngine
+    engine = VisionAiEngine(Path(__file__).resolve().parents[1])
+    if not engine.shop_faces_ready or not engine.digits_ocr_ready:
+        pytest.skip("未安装可选的 AI 数字和卡面模型")
+    snapshot = tmp_path / "panel.png"
+    snapshot.write_bytes(cv2.imencode(".png", panel())[1].tobytes())
+    preview = RoiPreview(resolve_data_dir())
+    token = preview.payload(snapshot, {})["frame"]["id"]
+    snapshot.unlink()
+    result = preview.read_draft({"frame_id": token, "config": {}, "mode": "ai"})
+    assert result["frame_id"] == token and result["mode"] == "ai"
+    assert result["faces_ready"] and result["digits_ready"] and len(result["slots"]) == 6
+    assert not snapshot.exists()

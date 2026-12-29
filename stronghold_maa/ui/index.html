@@ -456,14 +456,14 @@
         <div class="manual-actions">
           <button type="button" id="btnPauseToggle" class="btn btn-warn" onclick="toggleManualPause()">暂停接管（我来手操）</button>
           <button type="button" id="btnForceContinueNow" class="btn btn-ok" onclick="sendManualCmd('force_continue_now')" title="立刻解除暂停、清除残留遮罩并强制继续当前回合">强制继续（跳过卡点）</button>
-          <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">纠正完毕 · 立刻开打</button>
+          <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">确认就绪 · 立刻开打</button>
           <button type="button" class="btn" onclick="sendManualCmd('equip_now')">立刻穿装备</button>
           <button type="button" class="btn" onclick="sendManualCmd('inspect_equips')">查清装备名称</button>
           <button type="button" class="btn" onclick="sendManualCmd('skip_shop_round')">本回合停买留钱</button>
           <button type="button" class="btn" onclick="sendManualCmd('sync_board')">重置棋盘记忆</button>
         </div>
         <div class="toggles inline">
-          <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停等我纠正</label>
+          <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停，等我确认</label>
           <label title="开启后，抓包和 OCR 遇到异常均不会自动暂停。无法确认的交易会跳过，待画面恢复后继续。手动暂停、停止和就绪前暂停仍有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
           <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
           <label title="自动判断费用、冷却与整备区空位，点击施放天空盒、小贾斯汀、雅拉、渡桥、Mechanist、琳琅诗怀雅、拜松、焰尾、怒潮凛冬共 9 位无目标主动指令。"><input type="checkbox" id="chkAutoCommanderSkill" checked onchange="updateManualSetting({auto_commander_skill: this.checked})" /> 自动施放无目标指挥官主动技 (9位)</label>
@@ -1279,6 +1279,7 @@
         </div>
         <nav id="roiGuideBar" class="roi-guides-bar" aria-label="经典主题识别细节">
           <span id="roiThemeHint" class="roi-theme-hint">经典参考</span>
+          <button type="button" class="btn btn-xs" data-guide="ai" onclick="showRoiGuide('ai');readRoiDraft()" title="在当前帧检查卡面和资金，拖动框后可重新试读">AI 校准</button>
           <button type="button" class="btn btn-xs" data-guide="labels" onclick="showRoiGuide('labels')">价签与卡名</button>
           <button type="button" class="btn btn-xs" data-guide="confirm" onclick="showRoiGuide('confirm')">购买确认</button>
           <button type="button" class="btn btn-xs" data-guide="controls" onclick="showRoiGuide('controls')">刷新与人数</button>

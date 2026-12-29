@@ -173,3 +173,7 @@
   .roi-stage-empty { font-size: 11px; }
   .roi-stage-outer:not(.is-zoomed) .roi-box:not(.is-active) .roi-box-tag { display: none; }
 }
+
+#roiCrops[data-layout="ai"] { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+#roiCrops .roi-preview-face { max-width: 100%; width: auto; height: 48px; object-fit: contain; }
+#roiGuideBar [data-guide="ai"] { color: var(--accent-hi); }

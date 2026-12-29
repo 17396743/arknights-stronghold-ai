@@ -227,7 +227,7 @@ const workspacePages = [
   ["preset", "tabPreset", "panelPreset"],
   ["calibration", "btnRoiEditor", "panelCalibration"],
   ["editor", "dtabEditor", "panelEditor"],
-];
+].filter(([, tab, panel]) => byId(tab) && byId(panel));
 const detailPages = [
   ["shadow", "dtabShadow", "dpaneShadow"],
   ["shot", "dtabShot", "dpaneShot"],
