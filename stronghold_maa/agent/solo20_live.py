@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 from .alphaark_policy import AlphaArkBrain
-from .alphaark_runtime import AlphaArkError, AlphaArkRuntime, runtime
+from .alphaark_runtime import AlphaArkError, AlphaArkRuntime
+from .model_registry import LAYOUT_PROFILES, UNIFIED_METAV3_ID, ALPHAARK_CARRY_V2_ID, RAIN_ID
 from .model_router import SOLO20_MODEL_ID
 from .solo20_adapter import SOLO20_COOP_MODES, SOLO20_SPECS, solo20_difficulty, solo20_dir
 from .solo20_assets import runtime_ready
@@ -30,13 +31,33 @@ class Solo20Runner(AlphaArkRuntime):
         if not (solo20_dir(self._root) / self.spec.filename).is_file():
             raise AlphaArkError(f"未安装 Solo20 {self.spec.bond_name} 权重")
 
+    def _assets(self):
+        return self._root
+
+    def _placement(self):
+        from . import alphaark_runtime as aa, weight_bank
+        from .alphaark_rain import rain_runtime
+        from .alphaark_community import community_runtimes
+
+        if not hasattr(self, "_layout_runner"):
+            key = next((k for k in LAYOUT_PROFILES if weight_bank.requested(k)), None)
+            key = key or weight_bank.resolve_layout(self._root, LAYOUT_PROFILES)
+            runtimes = {UNIFIED_METAV3_ID: aa.unified_metav3_runtime,
+                        ALPHAARK_CARRY_V2_ID: aa.carry_v2_runtime, RAIN_ID: rain_runtime,
+                        **aa.carry_v4_runtimes, **community_runtimes}
+            self._layout_runner = runtimes[key]
+        return self._layout_runner
+
+    def _launch_spec(self, expected_version):
+        return self._command(), expected_version
+
     def _command(self) -> list[str]:
         return [sys.executable, "-I", "-B", "-u", str(Path(__file__).with_name("solo20_worker.py")),
                 str(self._root), self.spec.bond_id, self.difficulty_mode]
 
     def request(self, op, state=None):
         if op in ("catalog", "layout"):
-            return runtime.request(op, state)
+            return self._placement().request(op, state)
         if op not in ("status", "rank", "card"):
             raise AlphaArkError(f"Solo20 不支持操作 {op}")
         return super().request(op, state)
@@ -46,7 +67,8 @@ class Solo20Brain(AlphaArkBrain):
     def __init__(self, *, root: Path, bond: str, data_dir=None, difficulty_mode: str = "mode_single_20"):
         runner = Solo20Runner(root, bond, difficulty_mode)
         try:
-            super().__init__(runner=runner, data_dir=data_dir, difficulty_mode=difficulty_mode)
+            super().__init__(runner=runner, variant=runner._placement()._root.name,
+                             data_dir=data_dir, difficulty_mode=difficulty_mode)
         except Exception:
             runner.close()
             raise

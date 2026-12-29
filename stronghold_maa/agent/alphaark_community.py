@@ -12,6 +12,7 @@ import platform
 import stat
 from typing import Any
 
+from . import engine_profiles as profiles
 from .alphaark_runtime import AlphaArkError, AlphaArkRuntime, _verified, _verify_lock
 from .model_catalog import (
     COND_RUNNER_SHA256,
@@ -276,6 +277,9 @@ def check_community_native(
         for rel, expected_sha in hashes.items():
             if not isinstance(rel, str) or not isinstance(expected_sha, str):
                 raise AlphaArkError(f"{variant} 清单条目类型无效")
+            if rel == profiles.OLD_RUNNER and profiles.check_reference(
+                    target_root, variant, expected_sha, force=force):
+                continue
             path = _check_chain_plain(target_root, rel)
             try:
                 st = path.stat()

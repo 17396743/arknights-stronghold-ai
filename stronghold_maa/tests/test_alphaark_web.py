@@ -153,7 +153,9 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 module.stable_status = lambda: {"available": True, "econ": econ, "placement": placement}
                 with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": module}):
                     meta = StrongholdWebController(root_dir=root).get_meta()
-                entry = next(m for m in meta["models"] if m["id"] == "alphaark_stable")
+                self.assertNotIn("alphaark_stable", [m["id"] for m in meta["models"]])
+                entry = StrongholdWebController(root_dir=root)._native_entry(
+                    "alphaark_stable", {"available": True, "econ": econ, "placement": placement})
                 self.assertIn("v" + econ, entry["desc"])
                 self.assertIn("v" + placement, entry["arch_label"])
                 self.assertEqual(entry["alphaark"]["economy_version"], "v" + econ)
@@ -171,7 +173,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": stub_ok}):
                 meta = wctrl.get_meta()
                 ids = [m["id"] for m in meta["models"]]
-                self.assertEqual(ids[0], ALPHAARK_MODEL_ID)
+                self.assertNotIn(ALPHAARK_MODEL_ID, ids)
                 self.assertNotIn("models/solo20_junge_tiny3.onnx", ids)
                 self.assertNotIn("models/generalist_v7_2801.onnx", ids)
                 self.assertEqual([m["id"] for m in meta["coop_models"]], ids)
@@ -179,7 +181,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertFalse(meta["alphaark"]["portable_default"])
                 self.assertEqual(meta["default_model_id"], "")
 
-                aa_entry = next(m for m in meta["models"] if m["id"] == ALPHAARK_MODEL_ID)
+                aa_entry = wctrl._native_entry(ALPHAARK_MODEL_ID, wctrl._native_status(ALPHAARK_MODEL_ID))
                 self.assertEqual(aa_entry["display_name"], ALPHAARK_DISPLAY_NAME)
                 self.assertEqual(aa_entry["preferred_strategies"], ["二重奏(复奏)"])
                 self.assertEqual(aa_entry["first_choice"], "二重奏(复奏)")
@@ -188,14 +190,14 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertEqual(wctrl._model_display_label(ALPHAARK_MODEL_ID), ALPHAARK_DISPLAY_NAME)
                 self.assertEqual(wctrl._resolve_allowed_model_rel(ALPHAARK_MODEL_ID), ALPHAARK_MODEL_ID)
 
-        # B) 分发包存在 portable.default 且引擎可用：返回 portable_default=True 与 default_model_id="alphaark"
+        # B) 旧便携版标记不能让已归档的配置重新出现在常规列表中。
         with tempfile.TemporaryDirectory() as td:
             root = _prepare_temp_root(td, with_onnx=True, portable_default=True)
             wctrl = StrongholdWebController(root_dir=root)
             with mock.patch.dict(sys.modules, {"agent.alphaark_runtime": stub_ok}):
                 meta = wctrl.get_meta()
-                self.assertTrue(meta["alphaark"]["portable_default"])
-                self.assertEqual(meta["default_model_id"], ALPHAARK_MODEL_ID)
+                self.assertFalse(meta["alphaark"]["portable_default"])
+                self.assertEqual(meta["default_model_id"], "")
 
                 # 服务器不改变其他显式选择
                 captured: list[list[str]] = []
@@ -360,9 +362,9 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                     with opener.open(f"http://127.0.0.1:{port}/api/meta", timeout=5) as r:
                         meta = json.loads(r.read().decode("utf-8"))
                     self.assertTrue(meta["alphaark"]["available"])
-                    self.assertTrue(meta["alphaark"]["portable_default"])
-                    self.assertEqual(meta["default_model_id"], "alphaark")
-                    self.assertIn("alphaark", [m["id"] for m in meta["models"]])
+                    self.assertFalse(meta["alphaark"]["portable_default"])
+                    self.assertEqual(meta["default_model_id"], "")
+                    self.assertNotIn("alphaark", [m["id"] for m in meta["models"]])
 
                     # 非法拼接 models/coop/alphaark 返回 409 且明确说明原因
                     req_bad = urllib.request.Request(

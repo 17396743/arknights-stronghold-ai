@@ -23,7 +23,7 @@ from .model_registry import (
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
     COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
-    CARRY_V4_PREFERRED, NATIVE_PROFILES,
+    CARRY_V4_PREFERRED, NATIVE_PROFILES, BUNDLED_POLICIES,
 )
 from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
@@ -549,6 +549,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = STABLE_ROOT
             default_runner = stable_runtime
             init_band = BAND
+        elif variant in BUNDLED_POLICIES:
+            self.variant = variant
+            self._asset_root, default_runner = BUNDLED_POLICIES[variant].open()
+            init_band = BAND
         elif variant in CARRY_V4_PREFERRED:
             self.variant = variant
             self._asset_root = CARRY_V4_ROOTS[variant]
@@ -582,6 +586,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             default_runner = runtime
             init_band = BAND
         self.runner = default_runner if runner is None else runner
+        self._economy_model = None
+        if runner is None and self.variant in NATIVE_PROFILES:
+            from .economy_reranker import for_profile
+            self._economy_model = for_profile(self.variant, self._asset_root)
         self.device_info = self.runner.request("status")
         names = self.runner.request("catalog")
         self.ops = frozenset(names["operators"])
@@ -705,6 +713,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     @property
     def active_engine_name(self):
+        if self.variant in BUNDLED_POLICIES:
+            return BUNDLED_POLICIES[self.variant].label
         if self.variant == DAMAZTIC_ID:
             return DAMAZTIC_LABEL
         if self.variant == STABLE_ID:
@@ -3257,7 +3267,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         defer_on = seat.layout_control.defer_placement_enabled()
         deferred_cells = frozenset(self._deferred_field_cells) if (incoming is None and defer_on) else frozenset()
         deferred_this_round = bool(deferred_cells)
-        if self.variant in (STABLE_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS, *COMMUNITY_NATIVE_IDS):
+        if self.variant in (STABLE_ID, *BUNDLED_POLICIES, *NATIVE_CARRY_IDS, *UNIFIED_IDS, *COMMUNITY_NATIVE_IDS):
             q.update(
                 move_penalty=0.0 if deferred_this_round else STABLE_MOVE_PENALTY,
                 turn_penalty=0.0 if deferred_this_round else STABLE_TURN_PENALTY,
@@ -3275,7 +3285,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_layout_rerank = None
         unit_cache: dict[int, Any] = {}
         if (incoming is None and self.enable_battle_sim_rerank
-                and self.variant in (ID, RAIN_ID, "solo20", *NATIVE_CARRY_IDS, *UNIFIED_IDS)):
+                and self.variant in (ID, RAIN_ID, "solo20", *BUNDLED_POLICIES, *NATIVE_CARRY_IDS, *UNIFIED_IDS)):
             try:
                 meta = self._rerank_layout_candidates(
                     seat, reply, mp, started=started, unit_cache=unit_cache, deferred_cells=deferred_cells
@@ -3550,6 +3560,20 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                               if locked or blocked or rejected_equips else None)
         reasons = list(seat.notes)
         ranked = result["ranked"]
+        reranker = getattr(self, "_economy_model", None)
+        if reranker is not None:
+            try:
+                reordered = reranker.rank(
+                    seat, st, self.env, ranked,
+                    self._ranked_candidates(ranked, seat, st, locked, blocked, auto_equip,
+                                            rejected_equips, check_only=True, record_deferred=False))
+                if reordered is not ranked:
+                    ranked = reordered
+                    reasons.append(f"{reranker.label} 经济重排")
+                else:
+                    reasons.append("可重排的经济动作不足，沿用原排序")
+            except (ValueError, KeyError, IndexError, TypeError, RuntimeError, OverflowError) as exc:
+                reasons.append(f"{reranker.label} 不适用，沿用原排序（{type(exc).__name__}）")
         # Use the normal executor until the first legal selection. A sale or buy
         # ranked ahead of End is not governed by the replacement checklist.
         for first, choice in self._ranked_candidates(

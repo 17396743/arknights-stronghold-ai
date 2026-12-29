@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import zipfile
 
+from . import engine_profiles as profiles
 from .model_catalog import ModelError, require
 from .model_registry import COMMUNITY_NATIVE_IDS, NATIVE_CARRY_IDS
 
@@ -18,10 +19,19 @@ def _native(root: Path, key: str, files: dict) -> None:
     meta = json.loads((directory / "manifest.json").read_bytes())
     # The inner manifest is read by the CPU engine. Check every path before
     # invoking even its file validator. Keep the original bytes unchanged.
-    require(all(files.get(key + "/" + name) == sha and isinstance(sha, str)
-                for name, sha in meta["sha256"].items()), "原生模型清单与发布内容不一致")
+    upper_only = (key == "unified_metav3" and f"{key}/{profiles.PROFILE}" in files)
+    members = dict(files)
+    for rel, model in profiles.bindings(key).items():
+        if rel in files:
+            # 不改上游清单。旧引擎字段只用于核对来源。
+            members[rel.removesuffix(profiles.PROFILE) + profiles.OLD_RUNNER] = profiles.reference(model)
+    require(all(members.get(key + "/" + name) == sha and isinstance(sha, str)
+                for name, sha in meta["sha256"].items()
+                if not (upper_only and name.startswith("carry_v61/"))), "原生模型清单与发布内容不一致")
     if key in COMMUNITY_NATIVE_IDS:
         check_community_native(key, root=directory, force=True)
+    elif upper_only:
+        engine._check_unified_metav3_install(root=directory, profile="upper", force=True)
     elif key in NATIVE_CARRY_IDS:
         engine._check_native_carry_install(directory, key, force=True)
     else:

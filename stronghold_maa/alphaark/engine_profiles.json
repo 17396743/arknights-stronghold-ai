@@ -1,0 +1,219 @@
+{
+  "schema": 1,
+  "profiles": {
+    "alphaark": "standard",
+    "alphaark_stable": "standard",
+    "alphaark_bloodwolf": "bloodwolf",
+    "alphaark_damaztic": "legacy",
+    "alphaark_rain_hs5": "rain",
+    "unified_metav3": "dual",
+    "unified_metav3_carry": "dual",
+    "metav3_split_d2": "dual",
+    "alphaark_carry_v2": "carry",
+    "alphaark_carry_v23": "carry",
+    "alphaark_carry_v4_amiya": "carry",
+    "alphaark_carry_v4_bonus": "carry",
+    "alphaark_cond_v031": "cond",
+    "siracusa_v23": "siracusa",
+    "victoria_v1": "victoria",
+    "original_030": "original_030",
+    "original_031": "original_031"
+  },
+  "compatibility": {
+    "standard": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.2",
+      "placement": "0.2.0",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "bloodwolf": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.0",
+      "placement": "0.1.0",
+      "activation": "gelu",
+      "feature_layer_cap": 999,
+      "offer_lock": false,
+      "allow_link": false,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": true,
+      "legacy_rules": {
+        "feature_layer_cap": 300,
+        "allow_link": true,
+        "classic_layout": true,
+        "legacy_projection": true
+      }
+    },
+    "legacy": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.0",
+      "placement": "0.1.0",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": true,
+      "legacy_rules": {
+        "feature_layer_cap": 300,
+        "allow_link": true,
+        "classic_layout": true,
+        "legacy_projection": true
+      }
+    },
+    "rain": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.2",
+      "placement": "0.2.0",
+      "activation": "gelu",
+      "feature_layer_cap": 999,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "dual": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.2",
+      "placement": "0.2.0",
+      "activation": "relu",
+      "feature_layer_cap": 999,
+      "offer_lock": true,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "carry": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.2",
+      "placement": "0.2.0",
+      "activation": "gelu",
+      "feature_layer_cap": 999,
+      "offer_lock": true,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "cond": {
+      "rule_version": "v3_1_1",
+      "arch": "conditional",
+      "econ": "0.3.1-cond",
+      "placement": "0.2.0",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "siracusa": {
+      "rule_version": "v3_1_1",
+      "arch": "ops15",
+      "econ": "siracusa-v23",
+      "placement": "gen3",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": "band_gain",
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "victoria": {
+      "rule_version": "v3_1_1",
+      "arch": "ops15",
+      "econ": "victoria-v1",
+      "placement": "vic1",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5,
+        6
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "original_030": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.0",
+      "placement": "0.1.0",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false,
+      "legacy_rules": {
+        "feature_layer_cap": 300,
+        "allow_link": true,
+        "classic_layout": true,
+        "legacy_projection": true
+      }
+    },
+    "original_031": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.3.1",
+      "placement": "0.2.0",
+      "activation": "gelu",
+      "feature_layer_cap": 300,
+      "offer_lock": false,
+      "allow_link": true,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "scorer",
+      "strategy_embedding": false
+    }
+  }
+}

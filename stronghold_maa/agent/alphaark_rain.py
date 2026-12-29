@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 
 from .model_registry import NATIVE_PROFILES, RAIN_ID
+from . import engine_profiles as profiles
 from .alphaark_runtime import (AlphaArkError, AlphaArkRuntime, COMMIT, VERSION, WEIGHTS,
                                _REQUIRED, _verified, _verify_lock)
 
@@ -33,6 +34,8 @@ def check_rain(*, force: bool = False, root: Path | None = None):
         raise AlphaArkError("幻雨之秋 999 层组件版本不一致")
     with _verify_lock:
         for name, digest in hashes.items():
+            if name == profiles.OLD_RUNNER and profiles.check_reference(root, RAIN_ID, digest, force=force):
+                continue
             path = root / name
             if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
                 raise AlphaArkError(f"幻雨之秋组件路径无效 {name}")

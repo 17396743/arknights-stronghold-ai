@@ -24,6 +24,16 @@ ALPHAARK_COND_V031_ID = "alphaark_cond_v031"
 SIRACUSA_V23_ID = "siracusa_v23"
 VICTORIA_V1_ID = "victoria_v1"
 
+# Keep the old IDs for reading historical manifests and replaying saved runs.
+# New releases expose a single cross-mode set of economic profiles.
+ARCHIVED_NATIVE_IDS = frozenset({
+    ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, UNIFIED_CARRY_ID,
+    ALPHAARK_CARRY_V23_ID, ALPHAARK_CARRY_V4_AMIYA_ID, ALPHAARK_CARRY_V4_BONUS_ID,
+})
+# Both the standard attention runner and the conditional runner accept GenRS4.
+# The specialised ops15 models need their matching faction features and placement heads.
+LAYOUT_PROFILES = (METAV3_SPLIT_D2_ID, UNIFIED_METAV3_ID, ALPHAARK_CARRY_V2_ID,
+                   RAIN_ID, ALPHAARK_COND_V031_ID)
 UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 CARRY_V4_PREFERRED = {
     ALPHAARK_CARRY_V4_AMIYA_ID: ("band_amiya", "band_takecare"),
@@ -62,6 +72,10 @@ class NativeProfile:
     listed: bool = True
 
     @property
+    def selectable(self) -> bool:
+        return self.listed and self.id not in ARCHIVED_NATIVE_IDS
+
+    @property
     def package_id(self) -> str:
         return self.package or self.id
 
@@ -70,7 +84,7 @@ _PROFILES = (
     NativeProfile(ALPHAARK_MODEL_ID, "AlphaArk · 原版（单人/联机通用）", 0),
     NativeProfile(ALPHAARK_STABLE_ID, "AlphaArk · 原版低换位（单人/联机通用）", 1),
     NativeProfile(ALPHAARK_BLOODWOLF_ID, "AlphaArk · 血狼电表倒转版（单人/联机通用）", 2),
-    NativeProfile(UNIFIED_METAV3_ID, "MetaV3 · 血狼版（上限）", 3, "选上限版"),
+    NativeProfile(UNIFIED_METAV3_ID, "MetaV3 · 血狼版（上限）", 3),
     NativeProfile(UNIFIED_CARRY_ID, "MetaV3 · 兜底版（V6.1）", 3, "选兜底版", UNIFIED_METAV3_ID),
     NativeProfile(METAV3_SPLIT_D2_ID, "MetaV3-Split D2 · 复奏/阿米娅", 3),
     NativeProfile(ALPHAARK_CARRY_V2_ID, "AlphaArk · 原版999层兜底V2（终极模拟3倍波）", 4),
@@ -84,8 +98,16 @@ _PROFILES = (
     NativeProfile(ALPHAARK_DAMAZTIC_ID, "AlphaArk · 血狼变形者集群专精版", 6, listed=False),
 )
 NATIVE_PROFILES = {p.id: p for p in _PROFILES}
-NATIVE_IDS = tuple(NATIVE_PROFILES)
-UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.listed)
+# Extra policies are shipped as application code by a specific build. A model
+# file, a downloaded manifest or a user-provided path cannot register one.
+try:
+    from ._bundled_policy import POLICIES as BUNDLED_POLICIES
+except ModuleNotFoundError as exc:
+    if exc.name != __package__ + "._bundled_policy":
+        raise
+    BUNDLED_POLICIES = {}
+NATIVE_IDS = (*NATIVE_PROFILES, *BUNDLED_POLICIES)
+UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.selectable)
 # A ban on the primary route must never select that same route as its fallback.
 ROUTE_FALLBACK_IDS = tuple(key for key in UNIVERSAL_ALPHAARK_IDS if key != SIRACUSA_V23_ID)
 # Catalog revision 1 also distributed these policies. Keep their files and
@@ -114,5 +136,5 @@ def package_profiles(key: str, adapter: str) -> list[dict[str, str]]:
     if adapter == "alphaark":
         return [{"id": p.id, "label": p.select_label}
                 for p in _PROFILES
-                if p.listed and p.package_id == key]
+                if p.selectable and p.package_id == key]
     return []

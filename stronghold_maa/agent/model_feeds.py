@@ -440,7 +440,7 @@ def _cache(db):
 
 
 def _official_ids(library, doc):
-    return {key: True for key in doc["models"] if not library.protected(key)} if doc else {}
+    return {key: True for key in doc["models"] if not library.hidden(key)} if doc else {}
 
 
 def _community_state(raw):
@@ -576,6 +576,8 @@ class ModelFeeds:
                 if not isinstance(overlay_map, dict):
                     overlay_map = {}
                 for key, item in packs.items():
+                    if key == ALPHAARK_COMPAT_PACK_ID:
+                        continue
                     hashes = set(item.pop("sha"))
                     matches = next((k for k, known in installed.items()
                                     if "" not in hashes and hashes <= known), "")

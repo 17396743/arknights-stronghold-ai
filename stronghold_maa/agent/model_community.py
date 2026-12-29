@@ -1,6 +1,7 @@
 """社区权重包的 SQLite 安装登记、本地零重复下载复用与强校验引擎。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -794,12 +795,14 @@ def verify_community_pack(
     return f"{pack['name']} 校验通过（共 {len(files)} 个文件）"
 
 
-def _derive_native_version(release_tag: str, primary_weight_sha: str) -> str:
-    """生成满足 _VERSION 正则的派生版本号 <release_tag>-<sha8>。"""
+def _derive_native_version(release_tag: str, files: dict[str, str]) -> str:
+    """按完整相对路径排序，经济、摆位、规则、配置及运行组件任一变化均产生新版本。"""
+    require(bool(files), "原生模型缺少文件摘要")
+    encoded = json.dumps(files, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(release_tag or "v1").strip()).strip(".-_")
     if not slug or not slug[0].isalnum():
         slug = "v1"
-    suffix = primary_weight_sha[:8].lower()
+    suffix = hashlib.sha256(encoded).hexdigest()[:16]
     prefix_max = 64 - 1 - len(suffix)
     prefix = slug[:prefix_max].rstrip(".-_") or "v1"
     version = f"{prefix}-{suffix}"
@@ -1053,6 +1056,13 @@ def _extract_community_runner(
                     zi = zf.getinfo(rel)
                     require(not (zi.flag_bits & 1), "运行器压缩包不支持加密条目")
                     require(zi.file_size <= catalog.MAX_PART, "运行器压缩包内文件超出大小上限")
+                    if rel == "alphaark_cpu.exe":
+                        # The old signed ZIP also carries mandatory ops15 data. Never install its binary.
+                        with zf.open(zi) as src:
+                            extracted[rel] = hashlib.file_digest(src, "sha256").hexdigest()
+                        total_written += zi.file_size
+                        require(total_written <= catalog.MAX_MODEL, "运行器压缩包解压总大小超出上限")
+                        continue
                     out_path = dest_dir / rel
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     written = 0
@@ -1082,7 +1092,7 @@ def _install_alphaark_compat_native(
     doc = _ensure_official_catalog(store, db)
     require("alphaark" in doc["models"], "正式目录缺少原版 AlphaArk 条目")
     alpha_item = doc["models"]["alphaark"]
-    _download_missing_parts(store, doc, set(alpha_item["files"].values()), report)
+    _download_missing_parts(store, doc, set(alpha_item["files"].values()) - set(catalog.RUNNERS.values()), report)
     report("正在校验并激活原版 AlphaArk")
     now = int(time.time())
     body = _build_install_body(
@@ -1124,8 +1134,6 @@ def assemble_community_native_pack(
 
     spec = COMMUNITY_RUNNER_SPECS[profile_id]
     files = pack["files"]
-    primary_sha = files[0]["sha256"]
-    version = _derive_native_version(pack["version"], primary_sha)
     weight_rels = {entry["local_relpath"] for entry in files}
     need_placement_v020 = profile_id == "alphaark_cond_v031" and "placement-v0.2.0.genrs" not in weight_rels
 
@@ -1145,8 +1153,11 @@ def assemble_community_native_pack(
             _copy_verified_to_path(src_path, prof_dir / rel, sha)
 
         # 源 3：受信任运行器与配套表（覆盖同路径数据如 runner_data/* 与 data/gain.json）
-        report(f"正在校验并组装受信任运行器 {profile_id}")
-        _extract_community_runner(store, profile_id, prof_dir, report)
+        from . import engine_profiles
+        report(f"正在校验统一引擎和规则数据 {profile_id}")
+        engine_profiles.validate_engine(force=True)
+        if set(spec["zip_files"]) - {engine_profiles.OLD_RUNNER}:
+            _extract_community_runner(store, profile_id, prof_dir, report)
 
         # 源 1：已验证落盘于 objects/ 的社区权重文件
         for entry in files:
@@ -1171,6 +1182,10 @@ def assemble_community_native_pack(
             require(catalog._safe_path(rel), f"拼装产出了不安全路径：{rel}")
             file_hashes[rel] = digest(p)
 
+        file_hashes[engine_profiles.OLD_RUNNER] = catalog.RUNNERS[profile_id]
+        (prof_dir / engine_profiles.PROFILE).write_bytes(engine_profiles.descriptor(profile_id))
+        version = _derive_native_version(
+            pack["version"], {**file_hashes, engine_profiles.PROFILE: digest(prof_dir / engine_profiles.PROFILE)})
         manifest_obj = {
             "api": 1,
             "variant": profile_id,
@@ -1195,6 +1210,7 @@ def assemble_community_native_pack(
                 **{f"{profile_id}/{rel}": sha for rel, sha in file_hashes.items()},
             },
         }
+        item = engine_profiles.local_item(profile_id, item)
         catalog.check_model(profile_id, item)
         check_community_native(profile_id, root=prof_dir, force=True)
 

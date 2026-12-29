@@ -203,16 +203,16 @@ def test_shadow_preview_uses_route_or_fallback_and_keeps_live_config(tmp_path):
     ctrl._get_brain = Mock(side_effect=lambda *args, **kwargs: args)
     route = dict(configured_model="auto_route", active_route_model="siracusa_v23")
     web.get_ai_memory_state = Mock(return_value={"match": {"model_route": route}})
-    cfg = dict(brain="onnx", model_path="auto_route", play_mode="solo", route_fallback_model="alphaark")
-    assert web._resolve_predict_brain(ctrl, cfg) == ("onnx", "alphaark")
+    cfg = dict(brain="onnx", model_path="auto_route", play_mode="solo", route_fallback_model="metav3_split_d2")
+    assert web._resolve_predict_brain(ctrl, cfg) == ("onnx", "metav3_split_d2")
     assert web._resolve_predict_brain(ctrl, dict(brain="mcp")) == ("mcp", "mcp:agent")
     s20 = dict(cfg, model_path="solo20", target_bond="sargonShip")
     assert web._resolve_predict_brain(ctrl, s20) == ("onnx", "solo20")
     assert ctrl._model_router.target_bond == "sargonShip"
     assert web._resolve_predict_brain(ctrl, dict(s20, play_mode="coop")) == ("onnx", "solo20")
     ctrl._get_brain.assert_called_with("onnx", "solo20", difficulty_mode="mode_multi_abyss")
-    assert web._resolve_predict_brain(ctrl, dict(cfg, play_mode="coop")) == ("onnx", "alphaark")
-    ctrl._get_brain.assert_called_with("onnx", "alphaark", difficulty_mode="mode_multi_abyss")
+    assert web._resolve_predict_brain(ctrl, dict(cfg, play_mode="coop")) == ("onnx", "metav3_split_d2")
+    ctrl._get_brain.assert_called_with("onnx", "metav3_split_d2", difficulty_mode="mode_multi_abyss")
     with pytest.raises(ValueError):
         web._resolve_predict_brain(ctrl, dict(cfg, route_fallback_model="outside.onnx"))
     web._current_cfg = cfg
@@ -220,5 +220,5 @@ def test_shadow_preview_uses_route_or_fallback_and_keeps_live_config(tmp_path):
     web._proc.poll.return_value = None
     assert web._resolve_predict_brain(ctrl, s20) == ("onnx", "siracusa_v23")
     route["active_route_model"] = "outside.onnx"
-    assert web._resolve_predict_brain(ctrl, s20) == ("onnx", "alphaark")
+    assert web._resolve_predict_brain(ctrl, s20) == ("onnx", "metav3_split_d2")
     web._proc = None

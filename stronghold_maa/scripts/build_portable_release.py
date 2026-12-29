@@ -345,6 +345,14 @@ def _stage_project_files(
 
     for fname in MAA_ROOT_FILES:
         _copy_file(maa_src / fname, maa_dst / fname)
+    if full_experience or on_demand or alphaark or complete:
+        app_path = str(Path(__file__).resolve().parents[1])
+        if app_path not in sys.path:
+            sys.path.insert(0, app_path)
+        from agent.engine_profiles import REGISTRY, validate_engine
+        engine = validate_engine(force=True)
+        _copy_file(engine, maa_dst / "bin" / engine.name)
+        _copy_file(REGISTRY, maa_dst / "alphaark" / REGISTRY.name)
     if full_experience:
         _copy_file(maa_src / "desktop_app.py", maa_dst / "desktop_app.py")
         _copy_file(maa_src / "overlay_window.py", maa_dst / "overlay_window.py")
@@ -593,6 +601,16 @@ def _alphaark_release(maa_root: Path, *, stable: bool = False) -> dict[str, str]
     }
 
 
+# 实机输入后端对应的上游源码和分发声明。独立于决策引擎选择，打包时逐个核对。
+_ALPHAARK_LICENSE_DIGESTS = {
+    "MaaFramework-5.16.1-source.zip": "40a94b103f5874b4b03b5de941cba6f503318c88a55f6aac6960bdca2f5f25c1",
+    "MaaTouch-1.1.0-source.zip": "0a2669e0dc31423bf2c821aa937d3c32d48c6aa457dc15c106e1011199fa754e",
+    "StrongholdAssistant/NOTICE": "63a12f05556f089bfbf6e680480d8df8c6003e8bb202f036f19de2479a2d6709",
+    "StrongholdAssistant/LICENSE": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
+    "StrongholdAssistant/LICENSE.upstream": "1c6e9e030528f12221da1095d0ce87886ac4c48f8a553c4ab978cf37178e9b18",
+}
+
+
 def _stage_alphaark(maa_src: Path, maa_dst: Path, *, exclusive: bool = True) -> None:
     """No training artifacts, user configuration, or extra files beside the runner."""
     import json
@@ -606,15 +624,7 @@ def _stage_alphaark(maa_src: Path, maa_dst: Path, *, exclusive: bool = True) -> 
         _copy_file(path, dst / name)
     for name in ("manifest.json", "AlphaArk-source.zip"):
         _copy_file(src / name, dst / name)
-    # Match the versions of the bundled input backend. The archives are the
-    # unmodified GitHub codeload ZIPs for the revisions in alphaark/README.md.
-    for file, digest in {
-        "MaaFramework-5.16.1-source.zip": "40a94b103f5874b4b03b5de941cba6f503318c88a55f6aac6960bdca2f5f25c1",
-        "MaaTouch-1.1.0-source.zip": "0a2669e0dc31423bf2c821aa937d3c32d48c6aa457dc15c106e1011199fa754e",
-        "StrongholdAssistant/NOTICE": "63a12f05556f089bfbf6e680480d8df8c6003e8bb202f036f19de2479a2d6709",
-        "StrongholdAssistant/LICENSE": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
-        "StrongholdAssistant/LICENSE.upstream": "1c6e9e030528f12221da1095d0ce87886ac4c48f8a553c4ab978cf37178e9b18",
-    }.items():
+    for file, digest in _ALPHAARK_LICENSE_DIGESTS.items():
         original = src / "licenses" / file
         if hashlib.sha256(original.read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"分发声明或依赖源码校验失败 {file}")

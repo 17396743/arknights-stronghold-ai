@@ -401,12 +401,13 @@ from agent.model_library import ModelLibrary  # noqa: E402
 from agent.model_feeds import ModelFeeds  # noqa: E402
 from agent.program_updates import ProgramUpdates  # noqa: E402
 from agent import model_upload  # noqa: E402
+from agent import weight_bank
 from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
     COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED,
-    UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
+    UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent,
     ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.model_router import (  # noqa: E402
@@ -1767,6 +1768,11 @@ class StrongholdWebController:
     _is_alphaark_model_intent = staticmethod(native_intent)
 
     def _native_status(self, key: str) -> dict[str, Any]:
+        if key in BUNDLED_POLICIES:
+            try:
+                return BUNDLED_POLICIES[key].status(self.root_dir)
+            except Exception as exc:
+                return {"available": False, "error": str(exc)}
         if key in COMMUNITY_NATIVE_IDS:
             return self._community_native_status(key)
         if key in CARRY_V4_PREFERRED:
@@ -1784,6 +1790,13 @@ class StrongholdWebController:
         }[key]()
 
     def _native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        if key in BUNDLED_POLICIES:
+            entry = self._build_alphaark_model_entry(status)
+            entry.update(BUNDLED_POLICIES[key].metadata, id=key, name=key, bundled=True,
+                         display_name=BUNDLED_POLICIES[key].label, supports_coop=True, supports_solo=True)
+            entry["alphaark"].update(variant=key, economy_version=status.get("econ"),
+                                     placement_version=status.get("placement"), portable_default=False)
+            return entry
         if key in COMMUNITY_NATIVE_IDS:
             return self._build_community_native_entry(key, status)
         if key in NATIVE_CARRY_IDS:
@@ -2537,6 +2550,10 @@ class StrongholdWebController:
                 entry["route_fallback"] = key in ROUTE_FALLBACK_IDS
                 items.append((NATIVE_PROFILES[key].order, entry))
         if not only_aa:
+            for key in BUNDLED_POLICIES:
+                status = self._native_status(key)
+                if status.get("available"):
+                    items.append((3, self._native_entry(key, status)))
             sir_avail = bool(self._community_native_status(SIRACUSA_V23_ID).get("available"))
             has_fallback = any(entry["id"] in ROUTE_FALLBACK_IDS for _, entry in items)
             if sir_avail and has_fallback:
@@ -2555,7 +2572,7 @@ class StrongholdWebController:
                 }))
             s20 = solo20_summary(self.root_dir)
             if s20["available"] and s20["runtime_ready"] and any(
-                entry["id"] == ALPHAARK_MODEL_ID for _, entry in items
+                entry["id"] in LAYOUT_PROFILES for _, entry in items
             ):
                 bond_names = " / ".join(b["bond_name"] for b in s20["bonds"] if b["installed"])
                 items.append((6, {
@@ -2705,7 +2722,7 @@ class StrongholdWebController:
         carry_v23_st = self.get_alphaark_carry_v23_status()
         carry_v4 = {key: self._native_carry_status(key) for key in CARRY_V4_PREFERRED}
         community_st = {key: self._community_native_status(key) for key in COMMUNITY_NATIVE_IDS}
-        portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
+        portable_default = bool((self.root_dir / "alphaark.only").is_file() and aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = models  # Compatibility for older clients.
         default_model = models[0] if models else self.inspect_model()
@@ -2720,6 +2737,7 @@ class StrongholdWebController:
             "models": models,
             "coop_models": coop_models,
             "universal_models": [m["id"] for m in models] == [m["id"] for m in coop_models],
+            "weights": weight_bank.list_weights(self.root_dir, (m["id"] for m in models)),
             "models_on_demand": (self.root_dir / "models.on-demand").is_file(),
             "default_coop_fallbacks": {
                 **{key: list(default_coop_fallbacks_for_model(key)) for key in UNIVERSAL_ALPHAARK_IDS},
@@ -2758,7 +2776,8 @@ class StrongholdWebController:
                 "preferred_strategy_id": "band_bonus",
                 "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),
             },
-            "default_model_id": ALPHAARK_MODEL_ID if portable_default else "",
+            "default_model_id": ALPHAARK_MODEL_ID if portable_default else next(
+                (m["id"] for m in models if m["id"] == METAV3_SPLIT_D2_ID), ""),
         }
 
     def _ensure_preset_store(self) -> PresetStoreReader:
@@ -3263,8 +3282,8 @@ class StrongholdWebController:
                         return False, "尚未导入任何 Solo20 权重，请先在模型库导入 solo20-*.onnx。"
                     if not s20["runtime_ready"]:
                         return False, "请从模型库导入 ArkHarness v0.7.0 原版便携包以安装 Solo20 编码运行库。"
-                    if not self._native_status(ALPHAARK_MODEL_ID).get("available"):
-                        return False, "Solo20 的摆位需要安装 AlphaArk 原版。"
+                    if not any(self._native_status(key).get("available") for key in LAYOUT_PROFILES):
+                        return False, "Solo20 需要一个兼容的摆位权重，请在模型库安装 MetaV3 D2 等模型。"
                     if not req_bond or req_bond not in s20["installed_bonds"]:
                         return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
             target_bond = (
@@ -3339,6 +3358,14 @@ class StrongholdWebController:
                 model_sel = "mcp:agent"
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
+            weights = None
+            if "economy_weight" in payload or "placement_weight" in payload:
+                try:
+                    weights = weight_bank.selection(
+                        self.root_dir, model_sel, payload.get("economy_weight", weight_bank.ORIGINAL),
+                        payload.get("placement_weight", weight_bank.DEFAULT))
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+                    return False, f"权重组合不可用，请重新选择。{exc}"
             selectable = brain == "onnx" and model_sel not in NATIVE_IDS and not is_virtual_route
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
@@ -3440,6 +3467,9 @@ class StrongholdWebController:
             env = os.environ.copy()
             env["PYTHONUTF8"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
+            env.pop(weight_bank.ENV, None)
+            if weights:
+                env[weight_bank.ENV] = json.dumps(weights)
             if brain == "mcp":
                 bridge = self.get_mcp_bridge(start=True)
                 bridge.mark_session_active()
@@ -3492,6 +3522,7 @@ class StrongholdWebController:
                 "brain": brain,
                 **({"decision_mode": selected_mode} if selectable else {}),
                 "model_path": model_sel,
+                **({"weights": weights} if weights else {}),
                 **({"target_bond": target_bond} if target_bond else {}),
                 **({"route_fallback_model": route_fallback_model} if route_fallback_model else {}),
                 "focus_faction": focus_faction,
@@ -6149,6 +6180,42 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         return
                     _ok, code, res = ctrl.import_mcp_guides(body)
                     self._send_json(res, code)
+                    return
+                if path == "/api/weights/preferences":
+                    valid, message = self._check_local_origin()
+                    if (not valid or self.headers.get_content_type() != "application/json"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")):
+                        self._send_json({"error": message or "请使用本机工作台"}, HTTPStatus.FORBIDDEN)
+                        return
+                    self._parse_content_length(limit=8192)
+                    body, err = self._read_json_strict()
+                    key = (body or {}).get("model")
+                    if err or not isinstance(key, str) or key not in BUNDLED_POLICIES:
+                        self._send_json({"error": err or "没有对应的本机策略"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(BUNDLED_POLICIES[key].preferences(ctrl.root_dir, body.get("patch")))
+                    return
+                if path == "/api/weights/import":
+                    valid, message = self._check_local_origin()
+                    if (not valid or self.headers.get_content_type() != "application/octet-stream"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")
+                            or self.headers.get("X-Stronghold-Weight") != "1"):
+                        self._send_json({"error": message or "请使用本机工作台导入"}, HTTPStatus.FORBIDDEN)
+                        return
+                    query = parse_qs(urlparse(self.path).query)
+                    args = [query.get(n, [""])[0] for n in ("base", "kind", "name")]
+                    size = self._parse_content_length(limit=weight_bank.MAX_WEIGHT)
+                    try:
+                        if not size:
+                            raise ValueError("没有收到权重文件")
+                        raw = self.rfile.read(size)
+                        if len(raw) != size:
+                            raise ValueError("文件传输不完整")
+                        with ctrl._model_file_job("校验本地权重"):
+                            weight = weight_bank.import_weight(ctrl.root_dir, *args, raw)
+                        self._send_json({"ok": True, "weight": weight})
+                    except (OSError, ValueError, RuntimeError, KeyError, TypeError, RecursionError) as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
                 if path == "/api/solo20/import":
                     self._solo20_upload()

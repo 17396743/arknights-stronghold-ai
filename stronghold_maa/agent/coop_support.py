@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 
 from .model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, CARRY_V4_PREFERRED, COMMUNITY_NATIVE_PREFERRED, UNIVERSAL_ALPHAARK_IDS,
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, CARRY_V4_PREFERRED, COMMUNITY_NATIVE_PREFERRED, NATIVE_IDS,
 )
 
 # Historical callers can still query the bundled ONNX whitelist. New ONNX
@@ -390,7 +390,7 @@ def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     if low in COMMUNITY_NATIVE_PREFERRED:
         preferred = COMMUNITY_NATIVE_PREFERRED[low]
         return preferred + tuple(band for band in COOP_ALPHAARK_DEFAULT_FALLBACKS if band not in preferred)
-    if low in UNIVERSAL_ALPHAARK_IDS:
+    if low in NATIVE_IDS:
         return COOP_ALPHAARK_DEFAULT_FALLBACKS
     return COOP_ONNX_DEFAULT_FALLBACKS
 
