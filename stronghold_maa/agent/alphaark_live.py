@@ -23,7 +23,7 @@ from .board_swap import select_next_board_reposition_move
 from .main import (
     TARGET_ITEMS, _BoardDeployment, _CardChangedBeforeTouch, _ShopPurchase, _safe_print,
 )
-from .alphaark_sim_rerank import format_layout_rerank_note
+from .alphaark_sim_rerank import format_layout_rerank_note, format_layout_source
 from .onnx_brain import ACT_BUY_START, ACT_REFRESH
 from .vision import DetailPanelReading
 
@@ -2538,6 +2538,7 @@ class AlphaArkTurn:
         rerank_note = format_layout_rerank_note(layout)
         if rerank_note:
             _safe_print(f"  {rerank_note}")
+        source_note = format_layout_source(layout)
         if "kept_current" in layout or "current_score" in layout:
             cur_s = layout.get("current_score")
             pick_s = layout.get("picked_raw_score")
@@ -2545,17 +2546,17 @@ class AlphaArkTurn:
             pick_txt = f"{float(pick_s):.3f}" if isinstance(pick_s, (int, float)) else "-"
             if layout.get("kept_current"):
                 _safe_print(
-                    f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组"
+                    f"  [AlphaArk 摆位] {source_note}"
                     f" | 保持当前站位 (current={cur_txt}, picked={pick_txt})"
                 )
             else:
                 _safe_print(
-                    f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组"
+                    f"  [AlphaArk 摆位] {source_note}"
                     f" | 净提升换位 mv={layout.get('moves', 0)} tn={layout.get('turns', 0)} cy={layout.get('cycles', 0)}"
                     f" (current={cur_txt}, picked={pick_txt})"
                 )
         else:
-            _safe_print(f"  [AlphaArk 摆位] {layout['source']} 候选评分 {layout['scored']} 组")
+            _safe_print(f"  [AlphaArk 摆位] {source_note}")
         targets = {x["uid"]: (tuple(x["cell"]), x["dir"]) for x in layout["plan"]}
         pos = {uid: tuple(seat.identity(uid)["cell"]) for uid in targets}
         pending = {uid for uid, (cell, face) in targets.items()

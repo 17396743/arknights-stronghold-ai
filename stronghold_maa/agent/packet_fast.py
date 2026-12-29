@@ -36,7 +36,7 @@ from .board_swap import select_next_board_reposition_move
 from .coop_support import CoopPrepBudget
 from .alphaark_policy import AlphaArkOfferFull, AlphaArkPriceMismatch, equip_capacity
 from .alphaark_ready import live_ready_threshold
-from .alphaark_sim_rerank import format_layout_rerank_note, normalize_battle_sim_preference
+from .alphaark_sim_rerank import format_layout_rerank_note, format_layout_source, normalize_battle_sim_preference
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt
@@ -5011,12 +5011,12 @@ class PacketFastController:
         }
         if not pending:
             if on_status is not None:
-                on_status(f"[抓包摆位] AlphaArk 站位评分 {layout.get('scored', 0)} 组 | 当前站位已最优")
+                on_status(f"[抓包摆位] {format_layout_source(layout)}，沿用当前站位")
             return st, True, False
 
         if on_status is not None:
             on_status(
-                f"[抓包摆位] AlphaArk 终局站位优化（评分 {layout.get('scored', 0)} 组，需调整 {len(pending)} 名干员）"
+                f"[抓包摆位] {format_layout_source(layout)}，需调整 {len(pending)} 名干员"
             )
 
         legal = {(int(c), int(r)) for c, r, _ in (seat.state.get("tiles") or ())}
