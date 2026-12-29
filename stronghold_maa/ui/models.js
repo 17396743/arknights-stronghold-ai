@@ -38,7 +38,21 @@ function fallbackBucketKey(modelId) {
   return id || "onnx";
 }
 
+function currentOpeningModel() {
+  return byId("selBrain")?.value === "onnx" ? byId("selModel")?.value || "" : "";
+}
+
+function fixedOpeningStrategy() {
+  const id = currentOpeningModel();
+  if (id === SOLO20_MODEL_ID) {
+    const spec = (solo20Meta.bonds || []).find(b => b.bond_id === byId("selTargetBond")?.value);
+    return spec?.commanders?.length === 1 ? spec.commanders[0] : "";
+  }
+  return fixedOpenings[id]?.strategy_id || "";
+}
+
 function isStrategyLockActive() {
+  if (fixedOpeningStrategy()) return false;
   const sel = byId("selStrategy");
   const sid = sel ? String(sel.value || "").trim() : String(preferredManualStrategy || "").trim();
   return Boolean(manualLockStrategy && sid && sid !== "auto" && sid !== "default");
@@ -49,7 +63,10 @@ function syncLockStrategyUI() {
   const lbl = byId("lockStrategyLabel");
   const sel = byId("selStrategy");
   const sid = sel ? String(sel.value || "").trim() : "";
-  const hasExplicit = Boolean(sid && sid !== "auto" && sid !== "default");
+  const paired = Boolean(fixedOpeningStrategy());
+  const wrap = byId("lockStrategyWrap");
+  if (wrap) wrap.hidden = paired;
+  const hasExplicit = Boolean(!paired && sid && sid !== "auto" && sid !== "default");
   if (chk) {
     chk.disabled = !hasExplicit;
     chk.checked = Boolean(hasExplicit && manualLockStrategy);
@@ -62,6 +79,7 @@ function syncLockStrategyUI() {
 }
 
 function onStrategyChange() {
+  if (fixedOpeningStrategy()) return;
   const sel = byId("selStrategy");
   preferredManualStrategy = sel ? String(sel.value || "").trim() : "";
   if (!preferredManualStrategy) manualLockStrategy = false;
@@ -79,6 +97,7 @@ function onStrategyChange() {
 }
 
 function onLockStrategyChange() {
+  if (fixedOpeningStrategy()) return;
   const chk = byId("chkLockStrategy");
   const sel = byId("selStrategy");
   const sid = sel ? String(sel.value || "").trim() : "";
@@ -198,7 +217,8 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
     const pktInp = byId("inpPacketSource");
     if (pktInp && document.activeElement !== pktInp) pktInp.value = cfg.packet_source;
   }
-  if (isRunning && typeof cfg.strategy_id === "string" && cfg.strategy_id.trim()) {
+  if (isRunning && !fixedOpenings[cfgModel] && cfgModel !== SOLO20_MODEL_ID
+      && typeof cfg.strategy_id === "string" && cfg.strategy_id.trim()) {
     preferredManualStrategy = cfg.strategy_id.trim();
     manualLockStrategy = Boolean(cfg.lock_strategy);
     syncLockStrategyUI();
@@ -293,6 +313,7 @@ function resetCoopFallbacks() {
   if (coopCustomFallbacks && typeof coopCustomFallbacks === "object") {
     delete coopCustomFallbacks[bucket];
   }
+  if (fixedOpenings[modelId]) syncOpeningRouteUI();
   userExplicitCoopConfigChange = true;
   saveCoopUiPrefs();
   renderSelectedModelInfo();
@@ -307,16 +328,18 @@ function toggleCoopFallbackStrategy(sid) {
   if (!base.includes(targetSid) || isStrategyLockActive()) return;
   const cur = new Set(activeCoopFallbacks(modelId));
   if (cur.has(targetSid)) {
+    if (fixedOpenings[modelId]?.strategy_id === targetSid) return;
     if (cur.size <= 1) {
       showToast("至少保留 1 个备选策略");
       return;
     }
     cur.delete(targetSid);
-    if (preferredManualStrategy === targetSid) preferredManualStrategy = "";
+    if (!fixedOpenings[modelId] && preferredManualStrategy === targetSid) preferredManualStrategy = "";
   } else {
     cur.add(targetSid);
   }
   coopCustomFallbacks[fallbackBucketKey(modelId)] = base.filter(sid => cur.has(sid));
+  if (fixedOpenings[modelId]) syncOpeningRouteUI();
   userExplicitCoopConfigChange = true;
   saveCoopUiPrefs();
   renderSelectedModelInfo();
@@ -469,10 +492,11 @@ function renderCoopFallbackChips(modelId) {
     const manual = ["active", "hybrid"].includes(s?.type) && sid !== "band_closeout" &&
         !(sid === "band_gain" && modelId === SIRACUSA_V23_ID);
     btn.className = "chip" + (rank < 0 ? "" : " active");
-    btn.disabled = locked;
+    const required = fixedOpenings[modelId]?.strategy_id === sid;
+    btn.disabled = locked || (required && rank >= 0);
     btn.dataset.strategy = sid;
     btn.setAttribute("aria-pressed", String(rank >= 0));
-    btn.textContent = (rank === 0 ? "首选 · " : "") + label + (manual ? " · 手动" : "") +
+    btn.textContent = (required ? "固定 · " : rank === 0 ? "首选 · " : "") + label + (manual ? " · 手动" : "") +
         (s?.coop_only ? " · 仅联机" : "");
     btn.title = [sid, rank < 0 ? "已停用" : "顺位 " + (rank + 1), s?.description].filter(Boolean).join("  ");
     btn.onclick = () => toggleCoopFallbackStrategy(sid);
@@ -605,7 +629,18 @@ function onDecisionModeChange() {
 function renderStrategyOptions(prefNames) {
   const selStrat = byId("selStrategy");
   if (!selStrat) return;
-  const oldStrat = String(selStrat.value || preferredManualStrategy || "").trim();
+  const pinned = fixedOpeningStrategy();
+  // A model requirement must never overwrite the player's last manual choice.
+  const oldStrat = String((!selStrat.dataset.pinned && selStrat.value) || preferredManualStrategy || "").trim();
+  selStrat.disabled = Boolean(pinned);
+  if (pinned) {
+    selStrat.dataset.pinned = pinned;
+    selStrat.replaceChildren(new Option(strategyLabelById(pinned) + "（固定）", pinned));
+    syncLockStrategyUI();
+    syncCustomSelect(selStrat);
+    return;
+  }
+  delete selStrat.dataset.pinned;
   const selModel = byId("selModel");
   const curModelId = selModel ? selModel.value : "";
   const prefList = Array.isArray(prefNames) ? prefNames : [];
@@ -888,7 +923,8 @@ function syncOpeningRouteUI() {
 
   const isAuto = modelId === AUTO_ROUTE_ID;
   const isSolo20 = modelId === SOLO20_MODEL_ID;
-  const isSiracusa = modelId === SIRACUSA_V23_ID;
+  const fixed = fixedOpenings[modelId];
+  const bondName = fixed && (coreBondCatalog.find(b => b.id === fixed.bond_id)?.name || fixed.bond_id);
 
   if (fieldFb) fieldFb.hidden = !isAuto;
   if (fieldBond) fieldBond.hidden = isAuto;
@@ -913,10 +949,12 @@ function syncOpeningRouteUI() {
   }
 
   if (selBond) {
-    // A forced bond is local to that model. Switching back to a general
-    // engine must never silently keep V23 or Solo20's previous target.
-    const scope = (isAuto || isSolo20 || isSiracusa) ? modelId : "general";
-    const prev = selBond.dataset.routeScope === scope ? selBond.value : "";
+    // A specialist's forced bond is not a manual preference for general weights.
+    const scope = (isAuto || isSolo20 || fixed) ? modelId : "general";
+    if (selBond.dataset.routeScope === "general") selBond.dataset.generalBond = selBond.value;
+    const prev = selBond.dataset.routeScope === scope ? selBond.value
+      : scope === "general" ? selBond.dataset.generalBond || "" : "";
+    selBond.disabled = Boolean(fixed);
     selBond.dataset.routeScope = scope;
     selBond.innerHTML = "";
     if (isSolo20) {
@@ -935,12 +973,8 @@ function syncOpeningRouteUI() {
         });
         selBond.value = installed.some(b => b.bond_id === prev) ? prev : installed[0].bond_id;
       }
-    } else if (isSiracusa) {
-      const opt = document.createElement("option");
-      opt.value = "siracusaShip";
-      opt.textContent = "叙拉古（V23 固定保留）";
-      selBond.appendChild(opt);
-      selBond.value = "siracusaShip";
+    } else if (fixed) {
+      selBond.appendChild(new Option(bondName + "（固定保留）", fixed.bond_id));
     } else {
       const autoOpt = document.createElement("option");
       autoOpt.value = "";
@@ -962,6 +996,11 @@ function syncOpeningRouteUI() {
       hint.textContent = brainZone === "coop"
         ? "确认叙拉古可用时优先选 V23 和铃兰。被禁或信息不足时使用备选模型。"
         : "1/3 简报优先保留叙拉古，选 V23 和铃兰。两组均被禁时使用备选模型。";
+      hint.hidden = false;
+    } else if (fixed) {
+      hint.textContent = activeCoopFallbacks(modelId).includes(fixed.strategy_id)
+        ? "固定搭配被禁或被队友选走时，按换模设置处理。"
+        : "固定策略已停用，请在备选中重新启用，或切换模型。";
       hint.hidden = false;
     } else if (isSolo20) {
       const curBond = selBond?.value || "";
@@ -990,6 +1029,7 @@ function renderCoopInlineCard(activeModel) {
   if (descEl) {
     descEl.textContent = isStrategyLockActive()
       ? "锁定期间不自动改选"
+      : fixedOpenings[modelId] ? "其他策略仅在换用兼容模型时生效"
       : "只尝试已启用的策略，均不可选时暂停确认";
   }
   renderCoopFallbackChips(modelId);
@@ -1018,6 +1058,7 @@ function onBrainChange() {
 
 function renderSelectedModelInfo() {
   syncWeights();
+  syncControls();
   const selBrain = byId("selBrain");
   const selModel = byId("selModel");
   const brain = selBrain ? selBrain.value : "onnx";
@@ -1094,7 +1135,6 @@ function renderSelectedModelInfo() {
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(selVal);
     const { available: engineReady, error: engineErr } = alphaArkEngineStatus(selVal);
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
-    const cmInfo = COMMUNITY_NATIVE_META.get(selVal);
     const modeTag = "单人/联机通用";
     const stLine = !engineReady
       ? `<div class="model-info-status is-danger">● 引擎不可用：${escHtml(engineErr || "请检查安装状态")}</div>`
@@ -1103,28 +1143,28 @@ function renderSelectedModelInfo() {
         : `<div class="model-info-status is-ok">● ${brainZone === "coop" ? "联机低延时 + 6选项动态选奖 + 禁误进单人" : "单人 20 难默认三选一与正常时序"}，支持画面自检与演练预览</div>`);
     const lockActive = isStrategyLockActive();
     const curStratId = String(byId("selStrategy")?.value || "").trim();
-    const lockArg = lockActive && curStratId ? ` --strategy ${curStratId} --lock-strategy` : "";
+    const fixed = fixedOpenings[selVal];
+    const lockArg = fixed ? ` --target-bond ${fixed.bond_id} --strategy ${fixed.strategy_id}`
+      : lockActive && curStratId ? ` --strategy ${curStratId} --lock-strategy` : "";
     const customBucket = coopCustomFallbacks && typeof coopCustomFallbacks === "object"
       ? coopCustomFallbacks[fallbackBucketKey(selVal)]
       : null;
     const customFbArg = (!lockActive && Array.isArray(customBucket) && customBucket.length)
       ? ` --strategy-fallbacks ${fbIds.join(",")}`
       : "";
-    const stratDesc = lockActive && curStratId
-      ? `人工锁定 <b>${escHtml(strategyLabelById(curStratId))}</b>（<code translate="no">${escHtml(curStratId)}</code>，未刷到或被抢则暂停）`
-      : (brainZone === "coop"
-        ? `自动顺位 <b>${escHtml(fbLabels.join(" → "))}${fbIds.length > fbLabels.length ? " …" : ""}</b>`
-        : cmInfo
-          ? `默认优先 <b>${escHtml(cmInfo.bands.map(strategyLabelById).join(" → "))}</b>，支持人工指定或锁定`
-        : CARRY_V4.has(selVal)
-          ? `默认优先 <b>${escHtml(CARRY_V4.get(selVal).bands.map(strategyLabelById).join(" → "))}</b>，支持人工指定或锁定`
-        : (isBw
-          ? `默认优先 <b>二重奏(复奏)</b>，支持全策略直跑与人工指定/锁定`
-          : `默认优先 <b>二重奏(复奏)</b>，已解除复奏锁定，支持全策略直跑与人工指定/锁定`));
+    const recommendations = activeEntry?.preferred_strategies?.length
+      ? activeEntry.preferred_strategies : fbLabels.slice(0, 2);
+    const stratDesc = fixed
+      ? `固定 <b>${escHtml(strategyLabelById(fixed.strategy_id))}</b>，其他策略仅用于换模`
+      : lockActive && curStratId
+        ? `人工锁定 <b>${escHtml(strategyLabelById(curStratId))}</b>，不可用时暂停`
+        : customFbArg || brainZone === "coop"
+          ? `自动顺位 <b>${escHtml(fbLabels.join(" → "))}${fbIds.length > fbLabels.length ? " …" : ""}</b>`
+          : `优先 <b>${escHtml(recommendations.join(" / "))}</b>，可手选其他策略`;
     box.innerHTML = `<div>当前引擎：<b>${escHtml(disp)}</b><span class="info-pill is-accent">${modeTag}</span></div>
       <div class="model-info-dim">经济决策（${escHtml(ecoVer)}）、摆位（${escHtml(plcVer)}）和评分（v0.1.0）；单人与联机共享通用模型池。</div>
       <div class="tnum">路由参数：<code translate="no">--brain onnx --model ${escHtml(selVal)}${brainZone === "coop" ? " --play-mode coop" : ""}${escHtml(lockArg)}${escHtml(customFbArg)}</code></div>
-      ${cmInfo && selVal === VICTORIA_V1_ID ? '<div class="model-info-status is-amber">● 原作者仅完成模拟器评测，实机运行请留意观察。</div>' : ""}
+      ${selVal === VICTORIA_V1_ID ? '<div class="model-info-status is-amber">● 原作者仅完成模拟器评测，实机运行请留意观察。</div>' : ""}
       ${isUni ? '<div class="model-info-dim">按所选版本固定权重，改选策略或连打时保持当前版本。</div>' : ""}
       <div>开局选策：${stratDesc}</div>
       ${stLine}`;
@@ -1224,13 +1264,18 @@ function renderCoopModels() {
 
   grid.innerHTML = list.map(m => {
     const selected = curId === m.id;
-    const tagTxt = CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
+    const tagTxt = m.id === SOLO20_MODEL_ID ? "盟约专属" : m.id === AUTO_ROUTE_ID ? "智能路由"
+      : m.bundled ? m.display_name : CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
       : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
-    const stratTxt = m.id === SOLO20_MODEL_ID ? "按盟约权重选择兼容指挥官"
-      : m.id === AUTO_ROUTE_ID ? "叙拉古可用时优先铃兰"
-      : fbIds.slice(0, 4).map(strategyLabelById).join(" → ") || "自动识图选策";
+    const fixed = fixedOpenings[m.id];
+    const bond = fixed && coreBondCatalog.find(b => b.id === fixed.bond_id);
+    const preferred = m.preferred_strategies?.length ? m.preferred_strategies : fbIds.map(strategyLabelById);
+    const stratTxt = fixed ? `固定搭配 · ${bond?.name || fixed.bond_id} + ${strategyLabelById(fixed.strategy_id)}`
+      : m.id === SOLO20_MODEL_ID ? "按阵营选权重 · 仅显示兼容指挥官"
+      : m.id === AUTO_ROUTE_ID ? "自动选模 · 叙拉古可用时优先铃兰"
+      : preferred.length ? "优先策略 · " + preferred.slice(0, 4).join(" / ") : "自由选策";
     return `<article class="coop-card${selected ? " is-selected" : ""}" data-model-id="${escHtml(m.id)}">
       <div class="coop-card-head">
         <div class="coop-card-meta">
@@ -1240,7 +1285,7 @@ function renderCoopModels() {
         <div class="coop-card-title" title="${escHtml(m.display_name)}">${escHtml(m.display_name)}</div>
       </div>
       <div class="coop-desc">${escHtml(m.desc || m.name)}</div>
-      <div class="coop-strats">联机策略顺位：${escHtml(stratTxt)}</div>
+      <div class="coop-strats">${escHtml(stratTxt)}</div>
     </article>`;
   }).join("");
 }

@@ -178,11 +178,13 @@ function syncControls() {
   const farm = byId("chkFarmBadges");
   if (farm) {
     const locked = running ? Boolean(matchLoop?.lock_strategy) : !stopping && isStrategyLockActive();
-    if (locked) farm.checked = false;
-    farm.disabled = repeat.disabled || locked || mode !== "auto";
+    const model = running ? matchLoop?.model_path : currentOpeningModel();
+    const paired = Boolean(fixedOpenings[model]) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID;
+    if (locked || paired) farm.checked = false;
+    farm.disabled = repeat.disabled || locked || paired || mode !== "auto";
     const farmHint = byId("badgeFarmHint");
     if (farmHint) {
-      farmHint.textContent = locked ? "请先取消手选锁定" :
+      farmHint.textContent = paired ? "专属搭配不轮换策略" : locked ? "请先取消手选锁定" :
         mode !== "auto" ? "自动托管时生效" :
         farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
         running && !farm.checked ? "已关闭" : "彩标跳过，金标继续";
@@ -399,7 +401,8 @@ function launchSnapshot() {
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
-    targetBond: selected === AUTO_ROUTE_ID ? "" : (byId("selTargetBond")?.value || ""),
+    targetBond: selected === AUTO_ROUTE_ID ? "" : fixedOpenings[selected]
+      ? (byId("selTargetBond")?.dataset.generalBond || "") : (byId("selTargetBond")?.value || ""),
     routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
@@ -601,6 +604,7 @@ async function loadMeta() {
 
   availableModels = data.models || [];
   coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
+  fixedOpenings = data.fixed_openings || {};
   if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
   const solo20Summary = byId("solo20InstallSummary");
   if (solo20Summary) {
@@ -678,6 +682,13 @@ async function loadMeta() {
   if (!launchLoaded && data.launch_preferences) {
     for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
       const el = byId(id), value = data.launch_preferences[key];
+      if (id === "selTargetBond" && fixedOpenings[currentOpeningModel()]) {
+        // Older builds stored the forced bond itself. Do not leak that into a general model.
+        if (value !== fixedOpenings[currentOpeningModel()].bond_id && coreBondCatalog.some(b => b.id === value)) {
+          el.dataset.generalBond = value;
+        }
+        continue;
+      }
       if (el && value && Array.from(el.options).some(opt => opt.value === value)) {
         el.value = value;
         syncCustomSelect(el);

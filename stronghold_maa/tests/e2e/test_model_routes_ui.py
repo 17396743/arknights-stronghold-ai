@@ -141,6 +141,7 @@ def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
     assert page.eval_js("selectedBrainConfig().model_path") == "solo20"
     page.eval_js("(() => { byId('selTargetBond').value = 'sargonShip'; onTargetBondChange(); })()")
     assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
+    assert page.eval_js("byId('selStrategy').value === 'band_sargon' && byId('selStrategy').disabled")
     assert page.eval_js("!supportsDecisionMode()")
     assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
     assert page.click("#btnZoneCoop")
@@ -151,6 +152,12 @@ def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
     assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
     assert page.click("#btnZoneSolo")
     assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
+    page.eval_js("""(() => {
+      const other = solo20Meta.bonds.find(b => b.installed && b.commanders.length > 1);
+      if (other) { byId('selTargetBond').value = other.bond_id; onTargetBondChange(); }
+    })()""")
+    assert page.eval_js("""byId('selTargetBond').value === 'sargonShip' ||
+      (!byId('selStrategy').disabled && byId('selStrategy').options.length > 2)""")
     assert not page.console_errors
 
 
@@ -201,4 +208,43 @@ def test_migrate_split_preferences_keeps_one_existing_selection(
     assert page.eval_js("selectedBrainConfig().model_path") == expected
     assert page.click("#btnZoneSolo" if active == "coop" else "#btnZoneCoop")
     assert page.eval_js("selectedBrainConfig().model_path") == expected
+    assert not page.console_errors
+
+
+def test_fixed_pair_and_manual_choice_are_independent(make_isolated_root, live_server_factory, qt_browser):
+    root = make_isolated_root(models_mode="junction")
+    for key in ("siracusa_v23", "victoria_v1", "metav3_split_d2"):
+        if not (root / "models" / key / "manifest.json").exists():
+            pytest.skip(f"Optional {key} package not installed")
+    page = qt_browser
+    assert page.open(live_server_factory(root)["base_url"] + "/")
+    page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    page.eval_js("""(() => {
+      setBrainZone('solo', 'metav3_split_d2');
+      byId('selTargetBond').value = 'yanShip'; onTargetBondChange();
+      byId('selStrategy').value = 'band_amiya'; onStrategyChange();
+      byId('chkLockStrategy').checked = true; onLockStrategyChange();
+    })()""")
+    assert page.eval_js("isStrategyLockActive()")
+    for key, bond, sid, label in (("victoria_v1", "victoriaShip", "band_damaztic", "变形者集群"),
+                                  ("siracusa_v23", "siracusaShip", "band_gain", "铃兰")):
+        for mode in ("solo", "coop"):
+            page.eval_js(f"setBrainZone('{mode}', '{key}')")
+            cfg = page.eval_js("selectedBrainConfig()")
+            assert (cfg["target_bond"], cfg["strategy_fallbacks"][0]) == (bond, sid)
+            assert len(cfg["strategy_fallbacks"]) == 61
+            assert page.eval_js("byId('selStrategy').value") == sid
+            assert label in page.eval_js("byId('selStrategy').selectedOptions[0].textContent")
+            card = page.eval_js(f"""document.querySelector('#coopModelGrid [data-model-id="{key}"] .coop-strats').textContent""")
+            assert "固定搭配" in card and label in card
+            assert page.eval_js("byId('selTargetBond').disabled && byId('selStrategy').disabled")
+            assert page.eval_js("byId('chkFarmBadges').disabled && byId('lockStrategyWrap').hidden")
+            assert page.eval_js("!isStrategyLockActive() && !byId('chkModelHandoff').disabled")
+            assert page.eval_js("launchSnapshot().preferredManualStrategy") == "band_amiya"
+            assert page.eval_js("launchSnapshot().manualLockStrategy")
+    page.eval_js("setBrainZone('coop', 'metav3_split_d2')")
+    assert page.eval_js("!byId('selTargetBond').disabled && !byId('selStrategy').disabled")
+    assert page.eval_js("byId('selTargetBond').value") == "yanShip"
+    assert page.eval_js("byId('selStrategy').value") == "band_amiya"
+    assert page.eval_js("isStrategyLockActive() && !byId('lockStrategyWrap').hidden")
     assert not page.console_errors

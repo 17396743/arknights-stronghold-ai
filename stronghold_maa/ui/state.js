@@ -16,6 +16,7 @@ const VICTORIA_V1_ID = "victoria_v1";
 const AUTO_ROUTE_ID = "auto_route";
 const SOLO20_MODEL_ID = "solo20";
 let coreBondCatalog = [];
+let fixedOpenings = {};
 let solo20Meta = { available: false, installed_count: 0, total_count: 7, installed_bonds: [], bonds: [] };
 const COMMUNITY_NATIVE_META = new Map([
   [ALPHAARK_COND_V031_ID, {

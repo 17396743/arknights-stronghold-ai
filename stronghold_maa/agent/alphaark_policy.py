@@ -22,7 +22,7 @@ from .model_registry import (
     ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
-    COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
     CARRY_V4_PREFERRED, NATIVE_PROFILES, BUNDLED_POLICIES,
 )
 from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
@@ -904,6 +904,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def predict_opening_strategy(self, candidate_ids, *, preferred_ids=()):
         cands = list(candidate_ids or ())
+        fixed = FIXED_OPENINGS.get(self.variant)
+        if fixed:
+            if fixed.strategy_id not in cands:
+                raise AlphaArkError(f"未找到 {self.variant} 的固定开局策略 {fixed.strategy_id}，请复核或换模")
+            return fixed.strategy_id, 0.0
         if self.variant == DAMAZTIC_ID:
             if DAMAZTIC_BAND not in cands:
                 raise AlphaArkError("未找到变形者集群专精版要求的「变形者集群」策略（band_damaztic），请手动选择")
@@ -913,8 +918,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         for pid in preferred_ids or ():
             if pid in cands:
                 return pid, 0.0
-        preferred_defaults = COMMUNITY_NATIVE_PREFERRED.get(self.variant) or CARRY_V4_PREFERRED.get(self.variant, (BAND,))
-        for sid in preferred_defaults:
+        for sid in CARRY_V4_PREFERRED.get(self.variant, (BAND,)):
             if sid in cands:
                 return sid, 0.0
         for bid in ALPHAARK_DEFAULT_BANDS:

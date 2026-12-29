@@ -20,7 +20,7 @@ import tempfile
 from . import engine_profiles as profiles
 from .model_catalog import digest, require, _safe_path
 from .model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_COND_V031_ID, COMMUNITY_NATIVE_IDS,
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_COND_V031_ID, COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
     LAYOUT_PROFILES, NATIVE_CARRY_IDS, NATIVE_PROFILES, RAIN_ID, SIRACUSA_V23_ID,
     UNIVERSAL_ALPHAARK_IDS, UNIFIED_METAV3_ID, VICTORIA_V1_ID,
 )
@@ -313,7 +313,7 @@ def _probe(key, root: Path, kind: str, data: Path):
                               expected_version=expected, weight_probe=(kind, data))
     try:
         runner.request("status")
-        band = {SIRACUSA_V23_ID: "band_gain", VICTORIA_V1_ID: "band_damaztic"}.get(key, "band_bonus")
+        band = COMMUNITY_NATIVE_PREFERRED.get(key, ("band_bonus",))[0]
         scene = dict(round=6, level=3, money=10, hp=25, cap=6, upgrade=4, free=0, frozen=False,
                      map="m02", boss="boss_1", band=band, bans=[], layers={}, bench=[], bag=[],
                      board=[dict(uid=101, name="角峰", cell=[2, 1], dir="right", items=[])],

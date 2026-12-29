@@ -167,7 +167,7 @@ def test_real_auto_route_reaches_native_strategy_and_rest(tmp_path, monkeypatch)
     core, ctrl, cfg = setup_match(tmp_path)
     monkeypatch.setattr("agent.actions.time.sleep", lambda _: None)
     assert core.execute_pick_briefing(None, ctrl, cfg)["ok"]
-    candidate = StrategyCandidateReading("band_gain", "后勤援助", "铃兰", 25, (243, 232), source="portrait")
+    candidate = StrategyCandidateReading("band_gain", "御守之力", "铃兰", 25, (243, 232), source="portrait")
     monkeypatch.setattr(core.vision, "read_strategy_pick_screen", lambda *a, **kw: (True, [candidate], (1100, 640)))
     strategy = core.execute_pick_strategy(None, ctrl, dict(cfg, dry_run=True))
     assert strategy.get("picked") == "band_gain", strategy
@@ -222,3 +222,38 @@ def test_shadow_preview_uses_route_or_fallback_and_keeps_live_config(tmp_path):
     route["active_route_model"] = "outside.onnx"
     assert web._resolve_predict_brain(ctrl, s20) == ("onnx", "metav3_split_d2")
     web._proc = None
+
+
+@pytest.mark.parametrize("mode", ["solo", "coop"])
+@pytest.mark.parametrize("key,bond,sid", [("siracusa_v23", "siracusaShip", "band_gain"),
+                                          ("victoria_v1", "victoriaShip", "band_damaztic")])
+def test_native_fixed_opening_reaches_rest_without_wrong_strategy(tmp_path, monkeypatch, mode, key, bond, sid):
+    from agent.alphaark_community import community_native_status
+    from agent.strategy_catalog import STRATEGY_LABELS
+    from test_alphaark_live import scene
+
+    if not community_native_status(key).get("available"):
+        pytest.skip(f"Optional {key} package not installed")
+    core, ctrl, cfg = setup_match(tmp_path, model=key, target="")
+    core.set_play_mode(mode)
+    core.configure_runtime_lock(model_path=key, play_mode=mode)
+    cfg.update(play_mode=mode, strategy_id="", strategy_fallbacks=["band_bonus", sid])
+    monkeypatch.setattr("agent.actions.time.sleep", lambda _: None)
+    choice = core.execute_pick_briefing(None, ctrl, cfg)
+    assert choice["ok"] and choice["selected_bond"] == bond
+    assert choice["routed_strategy"] == sid
+    previous = list(ctrl.clicks)
+    cards = [StrategyCandidateReading(s, STRATEGY_LABELS[s], "", 25, (243 + i*100, 232), source="portrait")
+             for i, s in enumerate(("band_bonus", sid))]
+    core.vision.read_strategy_pick_screen = Mock(return_value=(True, cards, (1100, 640)))
+    result = core.execute_pick_strategy(None, ctrl, dict(cfg, dry_run=True))
+    assert result["picked"] == sid and core.match_strategy_id == sid
+    brain = core._get_brain("onnx", key)
+    assert brain.variant == key
+    core.vision.read_state = Mock(return_value=scene(core, brain))
+    core.vision.detect_occupied_bench_slots = Mock(return_value=[9])
+    core.vision.has_detail_panel = Mock(return_value=False)
+    result = core.execute_rest_turn(None, ctrl, dict(cfg, map_id="m10", dry_run=True, auto_ready=False))
+    assert result["gestures"] == 0 and ctrl.clicks == previous
+    assert result["preview"]["decision"]["engine"] == key
+    assert brain.env.strategy_id == sid

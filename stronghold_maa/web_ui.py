@@ -414,7 +414,7 @@ from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
-    COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
     UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent,
     ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
@@ -424,6 +424,7 @@ from agent.model_router import (  # noqa: E402
     SOLO20_MODEL_ID,
     VIRTUAL_ROUTE_IDS,
     normalize_bond_key,
+    resolve_opening,
 )
 from agent.solo20_assets import import_solo20_assets  # noqa: E402
 from agent.solo20_adapter import SOLO20_SPECS, solo20_summary  # noqa: E402
@@ -1016,6 +1017,9 @@ class StrongholdWebController:
             if (not loop_id or patch["loop_id"] != loop_id or cfg.get("mode") != "auto"
                     or self._status != "running" or self._proc is None or self._proc.poll() is not None):
                 return False, "托管任务已变化，请刷新后重试", {}
+            if key == "farm_badges" and enabled and (
+                    cfg.get("model_path") in FIXED_OPENINGS or cfg.get("model_path") in VIRTUAL_ROUTE_IDS):
+                return False, "此模型按专属搭配开局，自动刷角标需要轮换策略，请先选通用模型", {}
             if key == "farm_badges" and enabled and cfg.get("lock_strategy"):
                 return False, "本次已锁定手选策略，无法开启自动刷角标", {}
             flags = {"auto_next": cfg["auto_next"], "farm_badges": cfg["farm_badges"]}
@@ -2755,6 +2759,8 @@ class StrongholdWebController:
             **self._meta_cache,
             "launch_preferences": load_launch_choices(self.launch_file),
             "core_bonds": [{"id": bid, "name": bname} for bid, bname in CORE_BONDS],
+            "fixed_openings": {key: {"bond_id": pair.bond_id, "strategy_id": pair.strategy_id}
+                               for key, pair in FIXED_OPENINGS.items()},
             "solo20": solo20_summary(self.root_dir),
             "auto_route_available": any(m["id"] == AUTO_ROUTE_ID for m in models),
             "model": default_model,
@@ -3323,10 +3329,6 @@ class StrongholdWebController:
                         return False, "Solo20 需要一个兼容的摆位权重，请在模型库安装 MetaV3 D2 等模型。"
                     if not req_bond or req_bond not in s20["installed_bonds"]:
                         return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
-            target_bond = (
-                normalize_bond_key(payload.get("target_bond"))
-                if brain == "onnx" and model_sel != AUTO_ROUTE_ID else ""
-            )
             route_fallback_model = str(payload.get("route_fallback_model") or "").strip()
             if model_sel == AUTO_ROUTE_ID:
                 if not self._community_native_status(SIRACUSA_V23_ID).get("available"):
@@ -3423,6 +3425,13 @@ class StrongholdWebController:
             lock_strategy = bool(payload.get("lock_strategy", False)) and bool(
                 strategy_id and strategy_id.lower() not in ("auto", "default")
             )
+            try:
+                target_bond, strategy_id = resolve_opening(
+                    model_sel, payload.get("target_bond") if brain == "onnx" and model_sel != AUTO_ROUTE_ID else "",
+                    strategy_id, farm_badges=farm_badges, enabled=() if lock_strategy else strategy_fallbacks,
+                )
+            except ValueError as exc:
+                return False, str(exc)
             if model_sel == SOLO20_MODEL_ID:
                 commanders = SOLO20_SPECS[target_bond].commanders
                 if strategy_id.lower() in ("", "auto", "default"):
