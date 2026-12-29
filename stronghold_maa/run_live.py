@@ -364,9 +364,9 @@ def _connect_target(
 def _register_local_resource(core: StrongholdAgentController):
     from maa.custom_action import CustomAction
     from maa.custom_recognition import CustomRecognition
-    from maa.resource import Resource
+    from agent.maa_ocr import create_ocr_resource
 
-    res = Resource()
+    res = create_ocr_resource()
     register_guarded_click(res, core)
     register_coop_emotes(res, core)
 
