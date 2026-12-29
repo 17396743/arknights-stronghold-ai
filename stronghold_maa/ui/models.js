@@ -635,7 +635,7 @@ function renderStrategyOptions(prefNames) {
   selStrat.disabled = Boolean(pinned);
   if (pinned) {
     selStrat.dataset.pinned = pinned;
-    selStrat.replaceChildren(new Option(strategyLabelById(pinned) + "（固定）", pinned));
+    selStrat.replaceChildren(new Option("固定 · " + strategyLabelById(pinned), pinned));
     syncLockStrategyUI();
     syncCustomSelect(selStrat);
     return;
@@ -974,7 +974,7 @@ function syncOpeningRouteUI() {
         selBond.value = installed.some(b => b.bond_id === prev) ? prev : installed[0].bond_id;
       }
     } else if (fixed) {
-      selBond.appendChild(new Option(bondName + "（固定保留）", fixed.bond_id));
+      selBond.appendChild(new Option("固定保留 · " + bondName, fixed.bond_id));
     } else {
       const autoOpt = document.createElement("option");
       autoOpt.value = "";

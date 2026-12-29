@@ -176,10 +176,10 @@ function syncControls() {
   repeat.disabled = stopping || savingLoop || Boolean(pendingTask)
     || (running && (!connected || !metadataReady || mode !== "auto" || !matchLoop));
   const farm = byId("chkFarmBadges");
+  const model = running ? matchLoop?.model_path : currentOpeningModel();
+  const paired = Boolean(fixedOpenings[model]) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID;
   if (farm) {
     const locked = running ? Boolean(matchLoop?.lock_strategy) : !stopping && isStrategyLockActive();
-    const model = running ? matchLoop?.model_path : currentOpeningModel();
-    const paired = Boolean(fixedOpenings[model]) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID;
     if (locked || paired) farm.checked = false;
     farm.disabled = repeat.disabled || locked || paired || mode !== "auto";
     const farmHint = byId("badgeFarmHint");
@@ -194,9 +194,10 @@ function syncControls() {
   const coop = brainZone === "coop";
   repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
     savingLoop ? "正在更新…" : !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
-    coop ? "自动搜寻队友" : "优先沿用上局策略";
+    coop ? "自动搜寻队友" : paired ? "每局重新核对搭配" : "优先沿用上局策略";
   repeatHint.title = repeat.title = (coop
     ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。"
+    : paired ? "每局重新核对主盟约和指挥官，临时换模只影响当局。"
     : "自动选策优先沿用上局实选。手选和锁定策略优先。")
     + "关闭时同时关闭刷角标，打完本局停在战报页。";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "

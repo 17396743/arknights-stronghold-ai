@@ -50,7 +50,9 @@
 #decisionSettings .cselect-trigger, .config-content .cselect-trigger {
   min-height:40px; height:auto; padding:8px 12px; background:var(--surface-2); border-color:var(--line-hi);
 }
-#decisionSettings .cselect-trigger:hover { border-color:var(--accent); }
+#decisionSettings .cselect-trigger:enabled:hover { border-color:var(--accent); }
+#decisionSettings .cselect-trigger:disabled { cursor:default; }
+#decisionSettings .cselect-trigger:disabled .cselect-arrow { display:none; }
 #decisionSettings .cselect-trigger, #decisionSettings .cselect-item { font-size:13px; }
 #decisionSettings .cselect-item { white-space:normal; overflow-wrap:anywhere; }
 #decisionSettings .cselect-menu { scrollbar-gutter:stable; }

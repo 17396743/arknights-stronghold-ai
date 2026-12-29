@@ -219,6 +219,8 @@ def test_fixed_pair_and_manual_choice_are_independent(make_isolated_root, live_s
     page = qt_browser
     assert page.open(live_server_factory(root)["base_url"] + "/")
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    page.eval_js("selectMode('auto')")
+    assert page.set_value("#chkAutoNext", True)
     page.eval_js("""(() => {
       setBrainZone('solo', 'metav3_split_d2');
       byId('selTargetBond').value = 'yanShip'; onTargetBondChange();
@@ -238,6 +240,10 @@ def test_fixed_pair_and_manual_choice_are_independent(make_isolated_root, live_s
             card = page.eval_js(f"""document.querySelector('#coopModelGrid [data-model-id="{key}"] .coop-strats').textContent""")
             assert "固定搭配" in card and label in card
             assert page.eval_js("byId('selTargetBond').disabled && byId('selStrategy').disabled")
+            if mode == "solo":
+                assert page.eval_js("byId('repeatHint').textContent") == "每局重新核对搭配"
+            assert page.eval_js("""['selTargetBond', 'selStrategy'].every(id =>
+                getComputedStyle(byId(id)._cselect.trigger.querySelector('.cselect-arrow')).display === 'none')""")
             assert page.eval_js("byId('chkFarmBadges').disabled && byId('lockStrategyWrap').hidden")
             assert page.eval_js("!isStrategyLockActive() && !byId('chkModelHandoff').disabled")
             assert page.eval_js("launchSnapshot().preferredManualStrategy") == "band_amiya"
