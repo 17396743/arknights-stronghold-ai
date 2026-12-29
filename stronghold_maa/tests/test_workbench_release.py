@@ -134,6 +134,7 @@ from web_ui import StrongholdWebController
 controller = StrongholdWebController(Path(sys.argv[1]))
 assert controller.discover_devices()["ok"]
 _ = controller.get_meta()
+_ = controller.get_overlay_status()
 heavy = {"run_live", "agent.main", "agent.vision", "agent.onnx_brain", "onnxruntime", "cv2", "torch"}
 assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
 """, str(tmp_path)], cwd=Path(__file__).resolve().parents[1], check=True, timeout=45)

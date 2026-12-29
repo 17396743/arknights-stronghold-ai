@@ -675,6 +675,8 @@ def test_t3_11_f1_x_f9_desktop_persists_override_across_close_and_reopen(
     if not app_py.is_file():
         pytest.fail("契约缺失：stronghold_maa/desktop_app.py 尚未合入（M4）")
 
+    # The source editor now loads the controller on its first request.
+    # Surface callback errors immediately instead of leaving Qt running to the outer timeout.
     p1 = find_free_port()
     s1 = tmp_path / "t3_11_s1.py"
     s1.write_text(
@@ -684,15 +686,19 @@ def test_t3_11_f1_x_f9_desktop_persists_override_across_close_and_reopen(
         "import desktop_app\n"
         f"port = {p1}\n"
         "app = QApplication.instance() or QApplication([])\n"
+        "def report_error(t, value, tb):\n"
+        "    sys.__excepthook__(t, value, tb)\n"
+        "    app.exit(1)\n"
+        "sys.excepthook = report_error\n"
         "tries = {'n': 0}\n"
         "def _tick():\n"
         "    tries['n'] += 1\n"
         "    wins = [w for w in app.topLevelWidgets() if isinstance(w, QMainWindow)]\n"
         "    if not wins and tries['n'] < 30:\n"
         "        QTimer.singleShot(150, _tick); return\n"
-        "    r_flat = requests.post(f'http://127.0.0.1:{port}/api/ai-memory', json={'round': 8, 'money': 10, 'strategy_id': 'band_kjerag'}, timeout=2.0)\n"
+        "    r_flat = requests.post(f'http://127.0.0.1:{port}/api/ai-memory', json={'round': 8, 'money': 10, 'strategy_id': 'band_kjerag'}, timeout=10.0)\n"
         "    assert r_flat.status_code == 200, r_flat.text\n"
-        "    r_nest = requests.post(f'http://127.0.0.1:{port}/api/ai-memory', json={'patch': {'ocr': {'money': 19}, 'match': {'strategy_id': 'band_kjerag2'}}}, timeout=2.0)\n"
+        "    r_nest = requests.post(f'http://127.0.0.1:{port}/api/ai-memory', json={'patch': {'ocr': {'money': 19}, 'match': {'strategy_id': 'band_kjerag2'}}}, timeout=10.0)\n"
         "    assert r_nest.status_code == 200, r_nest.text\n"
         "    if wins: wins[0].close()\n"
         "    QTimer.singleShot(300, app.quit)\n"
@@ -714,13 +720,17 @@ def test_t3_11_f1_x_f9_desktop_persists_override_across_close_and_reopen(
         "import desktop_app\n"
         f"port = {p2}\n"
         "app = QApplication.instance() or QApplication([])\n"
+        "def report_error(t, value, tb):\n"
+        "    sys.__excepthook__(t, value, tb)\n"
+        "    app.exit(1)\n"
+        "sys.excepthook = report_error\n"
         "tries = {'n': 0}\n"
         "def _tick():\n"
         "    tries['n'] += 1\n"
         "    wins = [w for w in app.topLevelWidgets() if isinstance(w, QMainWindow)]\n"
         "    if not wins and tries['n'] < 30:\n"
         "        QTimer.singleShot(150, _tick); return\n"
-        "    mem = requests.get(f'http://127.0.0.1:{port}/api/ai-memory', timeout=2.0).json()\n"
+        "    mem = requests.get(f'http://127.0.0.1:{port}/api/ai-memory', timeout=10.0).json()\n"
         "    print('MEM_JSON:' + json.dumps(mem, ensure_ascii=False))\n"
         "    if wins: wins[0].close()\n"
         "    QTimer.singleShot(300, app.quit)\n"
