@@ -18,6 +18,7 @@ import numpy as np
 
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, CARRY_V4_PREFERRED, COMMUNITY_NATIVE_PREFERRED, NATIVE_IDS,
+    UNIVERSAL_ALPHAARK_IDS as UNIVERSAL_ALPHAARK_IDS,  # legacy public import
 )
 
 # Historical callers can still query the bundled ONNX whitelist. New ONNX
@@ -378,11 +379,16 @@ def parse_strategy_fallbacks(raw: Any) -> tuple[str, ...]:
 
 
 def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
+    from .opening_policy import all_openings
+    return all_openings(_ranking_seed(model_path))
+
+
+def _ranking_seed(model_path: str) -> tuple[str, ...]:
     """返回指定模型在联机模式下的默认有序策略表（全为已核实可用策略）。"""
     low = str(model_path or "").strip().lower()
     if low in CARRY_V4_PREFERRED:
         preferred = CARRY_V4_PREFERRED[low]
-        return preferred + tuple(band for band in COOP_CARRY_V23_FALLBACKS if band not in preferred)
+        return preferred + tuple(band for band in COOP_ALPHAARK_DEFAULT_FALLBACKS if band not in preferred)
     if low == ALPHAARK_CARRY_V23_ID:
         return COOP_CARRY_V23_FALLBACKS
     if low == ALPHAARK_BLOODWOLF_ID:
@@ -406,11 +412,11 @@ def build_coop_strategy_priority(
     """
     构造联机选策有序候选链：
       - 原版 alphaark 与血狼电表倒转版均已解除复奏锁定，支持自由组合全部官方 band_* 策略；
-      - allow_model_handoff 形参仅保留向后兼容并忽略，不再锁定复奏或触发跨模型热切；
+      - 此函数只排序，模型切换由实选和禁用证据决定；
       - 若开启 lock_strategy 且提供了具体策略，直接返回 (explicit,)，优先级严格高于一切备选顺位与 AI；
       - 用户提供非空备选列表时：
         * 若显式首选属于该模型默认备选池却未出现在用户列表中（即用户显式停用的默认策略），绝不复活；
-        * 若显式首选不在默认备选池中（其余官方策略），或已包含在用户列表中，则排在首位优先尝试；
+        * 显式首选必须在启用列表中，锁定指定策略除外；
       - 未指定备选时使用模型默认顺位，仍可指定任意其他官方策略作为首选。
     """
     del allow_model_handoff
@@ -422,10 +428,9 @@ def build_coop_strategy_priority(
         return (explicit,)
     parsed_user = parse_strategy_fallbacks(user_fallbacks)
     default_chain = default_coop_fallbacks_for_model(low)
-    default_set = frozenset(default_chain)
     raw_chain: list[str] = []
     if explicit and explicit.startswith("band_"):
-        if (not parsed_user) or (explicit in parsed_user) or (explicit not in default_set):
+        if (not parsed_user) or (explicit in parsed_user):
             raw_chain.append(explicit)
     raw_chain.extend(parsed_user or default_chain)
 
@@ -542,6 +547,33 @@ class CoopRewardClusterResult:
     all_options: list[Any] = field(default_factory=list)
     selectable_options: list[Any] = field(default_factory=list)
     skipped_reasons: list[str] = field(default_factory=list)
+
+
+def infer_reward_grid(result: CoopRewardClusterResult, width: int, height: int) -> str:
+    """Classify a frame without using the lobby choice. Keep ambiguous grids inert."""
+    count = len(result.all_options)
+    if count < 4:
+        return "solo"
+    if count != 6 or result.layout not in ("coop_2x3", "coop_1x6"):
+        return "partial"
+
+    # A three-card reward with a detached description can also give six
+    # clusters. Verify independent, aligned rows before authorizing a tap.
+    centers = [((x0 + x1) / (2 * width), (y0 + y1) / (2 * height))
+               for x0, y0, x1, y1 in (o.bbox for o in result.all_options)]
+    centers.sort(key=lambda point: point[1])
+    n = 3 if result.layout == "coop_2x3" else 6
+    rows = [sorted(centers[i:i + n]) for i in range(0, 6, n)]
+    for row in rows:
+        if max(y for _, y in row) - min(y for _, y in row) > .105:
+            return "partial"
+        gaps = [b[0] - a[0] for a, b in zip(row, row[1:])]
+        if min(gaps) < .42 / n or max(gaps) > min(gaps) * 1.9:
+            return "partial"
+    if n == 3:
+        if any(abs(a[0] - b[0]) > .08 or b[1] - a[1] < .19 for a, b in zip(*rows)):
+            return "partial"
+    return "six"
 
 
 def _rect_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:

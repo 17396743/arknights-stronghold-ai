@@ -419,6 +419,7 @@ from agent.model_router import (  # noqa: E402
 )
 from agent.solo20_assets import import_solo20_assets  # noqa: E402
 from agent.solo20_adapter import SOLO20_SPECS, solo20_summary  # noqa: E402
+from agent import external_llm
 from agent.mcp_bridge import McpDecisionBridge, read_session_url  # noqa: E402
 from agent.vision_ai import install_vision_ai_pack, vision_ai_status  # noqa: E402
 from agent.slim_workbench import (  # noqa: E402
@@ -742,6 +743,7 @@ class StrongholdWebController:
         }
         self._meta_cache = self._load_static_meta()
         self._mcp_bridge: McpDecisionBridge | None = None
+        self.external = external_llm.ExternalSession(self.root_dir)
         self._vision_ai_job_lock = threading.Lock()
         self._vision_ai_job: dict[str, Any] = {"running": False, "pack": "", "message": "", "error": ""}
         self._ensure_manual_control_file()
@@ -1128,7 +1130,7 @@ class StrongholdWebController:
             )
         elif "equip_priority_ops" in patch:
             self.append_log("info", f"🎯 已更新装备优先干员：{st['equip_priority_ops'] or '自动按战力排序'}")
-        return True, "手动纠正配置已实时生效", st
+        return True, "操作偏好已生效", st
 
     def enqueue_manual_command(self, payload: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         cmd_name = str(payload.get("cmd") or "").strip()
@@ -2321,6 +2323,8 @@ class StrongholdWebController:
         if preset_state.get("enabled") and active_preset:
             pname = str(active_preset.get("name") or "当前预设").strip()
             return f"AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「{pname}」后再启动。"
+        if raw_model == ALPHAARK_DAMAZTIC_ID:
+            return "旧版变形者集群专精已停用，请选择维多利亚 V1"
         aa_st = self._native_status(raw_model)
         if not aa_st.get("available"):
             err = str(aa_st.get("error") or "模型或运行时未就绪").strip()
@@ -2741,7 +2745,7 @@ class StrongholdWebController:
             "models_on_demand": (self.root_dir / "models.on-demand").is_file(),
             "default_coop_fallbacks": {
                 **{key: list(default_coop_fallbacks_for_model(key)) for key in UNIVERSAL_ALPHAARK_IDS},
-                "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
+                "onnx": list(default_coop_fallbacks_for_model("onnx")),
             },
             "presets_state": presets_state,
             "alphaark": {
@@ -3258,6 +3262,13 @@ class StrongholdWebController:
                 win32_input = "seize"
             raw_brain = str(payload.get("brain") or "").strip()
             brain = StrongholdAgentController._normalize_brain_mode(payload.get("brain"))
+            provider = payload.get("external_provider", "mcp")
+            if provider not in ("api", "mcp") or (provider == "api" and brain != "mcp"):
+                return False, "外部接入类型无效"
+            direct = self.external.current() if provider == "api" else None
+            if provider == "api" and direct is None:
+                return False, "请先在「外部大模型接入」中测试并连接 API"
+            api_data = direct.pipe_data() if direct else None
             raw_focus = str(payload.get("focus_faction") or "").strip()
             valid_cores = set(self._meta_cache.get("core_covenants") or ())
             focus_faction = raw_focus if raw_focus in valid_cores else ""
@@ -3271,6 +3282,11 @@ class StrongholdWebController:
                 game_mode=payload.get("game_mode"),
             )
             strategy_fallbacks = parse_strategy_fallbacks(payload.get("strategy_fallbacks"))
+            from agent.opening_policy import parse_priority
+            try:
+                model_priority = parse_priority(payload.get("model_priority"))
+            except ValueError as exc:
+                return False, str(exc)
             is_virtual_route = model_sel in VIRTUAL_ROUTE_IDS
             if is_virtual_route:
                 if brain != "onnx" or focus_faction:
@@ -3453,8 +3469,12 @@ class StrongholdWebController:
                 cmd.append("--lock-strategy")
             if play_mode == PLAY_MODE_COOP:
                 cmd.extend(["--play-mode", PLAY_MODE_COOP])
-                if strategy_fallbacks:
-                    cmd.extend(["--strategy-fallbacks", ",".join(strategy_fallbacks)])
+            if strategy_fallbacks:
+                cmd.extend(["--strategy-fallbacks", ",".join(strategy_fallbacks)])
+            if payload.get("allow_model_handoff") is False:
+                cmd.append("--no-model-handoff")
+            elif model_priority:
+                cmd.extend(["--model-priority", ",".join(model_priority)])
             if map_id:
                 cmd.extend(["--map", map_id])
             if packet_engine == "node":
@@ -3470,7 +3490,13 @@ class StrongholdWebController:
             env.pop(weight_bank.ENV, None)
             if weights:
                 env[weight_bank.ENV] = json.dumps(weights)
-            if brain == "mcp":
+            env.pop("STRONGHOLD_MCP_SESSION", None)
+            env.pop(external_llm.ENABLE_API, None)
+            if api_data:
+                env[external_llm.ENABLE_API] = "1"
+                if Path(cmd[0]).name.lower() == "pythonw.exe":
+                    cmd[0] = str(Path(cmd[0]).with_name("python.exe"))
+            elif brain == "mcp":
                 bridge = self.get_mcp_bridge(start=True)
                 bridge.mark_session_active()
                 bridge.handoff()
@@ -3502,7 +3528,7 @@ class StrongholdWebController:
             self._proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.root_dir),
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if api_data else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 # 使用原始二进制管道，避免按行读取时因半行或未关闭的写端永久阻塞。
@@ -3511,6 +3537,16 @@ class StrongholdWebController:
                 creationflags=creationflags,
             )
             self._job_guard.bind(self._proc)
+            if api_data:
+                try:
+                    with self._proc.stdin as pipe:
+                        if pipe.write(api_data) != len(api_data):
+                            raise OSError
+                except (ValueError, OSError):
+                    self._proc.terminate()
+                    self._proc.wait(timeout=5)
+                    self._proc = None
+                    return False, "未能通过进程管道传递 API 配置，已停止任务"
             self._task_started_at = started_at
             self._status = "running"
             self._current_cfg = {
@@ -3520,6 +3556,7 @@ class StrongholdWebController:
                 "device": device,
                 **({"win32_input": win32_input} if device in ("auto", "win32") else {}),
                 "brain": brain,
+                **({"external_provider": provider} if brain == "mcp" else {}),
                 **({"decision_mode": selected_mode} if selectable else {}),
                 "model_path": model_sel,
                 **({"weights": weights} if weights else {}),
@@ -3536,7 +3573,9 @@ class StrongholdWebController:
                 "play_mode": play_mode,
                 "strategy_id": strategy_id,
                 "lock_strategy": lock_strategy,
-                "strategy_fallbacks": list(strategy_fallbacks) if play_mode == PLAY_MODE_COOP else [],
+                "strategy_fallbacks": list(strategy_fallbacks),
+                "allow_model_handoff": payload.get("allow_model_handoff") is not False,
+                "model_priority": list(model_priority),
                 "map_id": map_id,
                 "avoid_covenants": avoid_list,
                 "effective_avoid_covenants": effective_avoid,
@@ -5129,7 +5168,7 @@ class StrongholdWebController:
                 route = snap_match.get("model_route")
                 if isinstance(route, dict) and route.get("configured_model") == AUTO_ROUTE_ID:
                     current = route.get("active_route_model")
-                    if current in (SIRACUSA_V23_ID, fallback):
+                    if current in UNIVERSAL_ALPHAARK_IDS:
                         target = current
             return ctrl._get_brain("onnx", target, **route_options)
         if raw_cfg_brain.lower() == ALPHAARK_MODEL_ID or self._is_alphaark_model_intent(cfg_mp):
@@ -5149,6 +5188,10 @@ class StrongholdWebController:
                 if cfg_mp in NATIVE_IDS
                 else ALPHAARK_MODEL_ID
             )
+            active = snap_match.get("alphaark_handoff_model")
+            if (running and cfg_mp in UNIVERSAL_ALPHAARK_IDS and active in UNIVERSAL_ALPHAARK_IDS
+                    and self._current_cfg.get("model_path") == cfg_mp):
+                target_aa = active
             if eff_diff:
                 return ctrl._get_brain("onnx", target_aa, difficulty_mode=eff_diff)
             return ctrl._get_brain("onnx", target_aa)
@@ -6181,6 +6224,27 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     _ok, code, res = ctrl.import_mcp_guides(body)
                     self._send_json(res, code)
                     return
+                if path == "/api/external":
+                    valid, _ = self._check_local_origin()
+                    if (not valid or self.headers.get_content_type() != "application/json"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")):
+                        self._send_json({"error": "请使用本机工作台"}, HTTPStatus.FORBIDDEN)
+                        return
+                    self._parse_content_length(limit=8192)
+                    body, err = self._read_json_strict()
+                    if err or not isinstance(body, dict):
+                        self._send_json({"error": "连接请求格式错误"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    if (body.get("action") in ("disconnect", "test_api")
+                            and ctrl._proc is not None and ctrl._proc.poll() is None
+                            and ctrl._current_cfg.get("external_provider") == "api"):
+                        self._send_json({"error": "请先停止当前 API 任务"}, HTTPStatus.CONFLICT)
+                        return
+                    try:
+                        self._send_json({"ok": True, **ctrl.external.configure(body)})
+                    except external_llm.ConnectionProblem as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
                 if path == "/api/weights/preferences":
                     valid, message = self._check_local_origin()
                     if (not valid or self.headers.get_content_type() != "application/json"
@@ -6233,7 +6297,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/start":
-                    ok, msg = ctrl.start_task(self._read_json())
+                    body = self._read_json()
+                    if body.get("external_provider") == "api" and (
+                            not self._check_local_origin()[0] or self.headers.get_content_type() != "application/json"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")):
+                        self._send_json({"error": "请使用本机工作台"}, HTTPStatus.FORBIDDEN)
+                        return
+                    ok, msg = ctrl.start_task(body)
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/capture-frame":

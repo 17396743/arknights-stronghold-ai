@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent.coop_support import COOP_ALPHAARK_DEFAULT_FALLBACKS
+from agent.coop_support import default_coop_fallbacks_for_model
 from agent.main import StrongholdAgentController
 from agent.vision import OcrBox, StrongholdVision
 
@@ -318,7 +318,7 @@ def test_packet_fast_three_matches_repeated_settlement_and_strategy_inheritance(
         ("solo", True, {"strategy_id": "band_bonus", "lock_strategy": True}, ("band_bonus", "band_amiya"), "band_bonus"),
         ("solo", True, {}, ("band_bonus",), "band_bonus"),
         ("coop", True, {}, ("band_bonus", "band_amiya"), "band_amiya"),
-        ("coop", True, {"strategy_fallbacks": list(COOP_ALPHAARK_DEFAULT_FALLBACKS)}, ("band_bonus", "band_amiya"), "band_amiya"),
+        ("coop", True, {"strategy_fallbacks": list(default_coop_fallbacks_for_model("alphaark"))}, ("band_bonus", "band_amiya"), "band_amiya"),
         ("coop", True, {"strategy_fallbacks": ["band_bonus", "band_amiya"]}, ("band_bonus", "band_amiya"), "band_bonus"),
         ("coop", True, {}, ("band_bonus", "band_amiya:taken"), "band_bonus"),
         ("coop", True, {"strategy_fallbacks": ["band_bonus"]}, ("band_bonus", "band_amiya"), "band_bonus"),

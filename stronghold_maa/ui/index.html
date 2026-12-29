@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/ui/ready-review.css" />
   <link rel="stylesheet" href="/ui/model_library.css" />
   <link rel="stylesheet" href="/ui/program_updates.css" />
+  <link rel="stylesheet" href="/ui/decision.css" />
 </head>
 <body>
   <a class="skip-link" href="#mainContent">跳至主内容</a>
@@ -68,7 +69,7 @@
 
             <div class="perception-wrap">
               <div id="perceptionSwitch" class="perception-switch" role="group" aria-label="感知模式">
-                <button type="button" id="btnPerceptOcr" class="perception-btn active" data-perception="ocr" aria-pressed="true" onclick="setPerceptionMode('ocr')">OCR 识图</button>
+                <button type="button" id="btnPerceptOcr" class="perception-btn active" data-perception="ocr" aria-pressed="true" onclick="setPerceptionMode('ocr')">AI 识图</button>
                 <button type="button" id="btnPerceptPacket" class="perception-btn" data-perception="packet_fast" aria-pressed="false" onclick="setPerceptionMode('packet_fast')">抓包加速</button>
               </div>
               <div id="packetSourceRow" class="packet-source-row" hidden>
@@ -102,143 +103,39 @@
               </div>
               <div id="packetStatusBar" class="packet-status-bar" hidden>
                 <span class="packet-status-left"><i class="packet-dot"></i><span id="packetStatusText" class="packet-status-txt">待命中</span></span>
-                <button type="button" id="btnFallbackOcr" class="btn btn-xs btn-warn" onclick="switchToOcrMode()" hidden>一键切回 OCR</button>
+                <button type="button" id="btnFallbackOcr" class="btn btn-xs btn-warn" onclick="switchToOcrMode()" hidden>切回 AI 识图</button>
               </div>
             </div>
           </div>
 
-          <div class="rail-section">
-            <div class="section-title">
-              <h2>对局设置</h2>
-              <button class="link" onclick="openSettingsPanel('avoidPanel')">避开阵营 <span id="avoidBadge"></span><i data-icon="right"></i></button>
-            </div>
-
+          <div class="rail-section launch-options">
+            <div class="section-title"><h2>开局方式</h2></div>
             <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
-              <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人模式</button>
-              <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机模式</button>
+              <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人</button>
+              <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机</button>
             </div>
-
-            <div class="field" id="fieldBrainEngine">
-              <label for="selBrain">推理引擎</label>
-              <select id="selBrain" onchange="onBrainChange()">
-                <option value="onnx">通用 AI 模型（AlphaArk / ONNX）</option>
-                <option value="astra">gpt6.3Astra规则脚本</option>
-                <option value="nana">奈奈纯规则脚本</option>
-                <option value="mcp">外部大模型 MCP 接管（Claude / Codex / Antigravity）</option>
-              </select>
-            </div>
-
-            <div class="field" id="fieldModel">
-              <button type="button" class="library-open" onclick="switchDockTab('model')">模型库</button>
-              <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
-              <select id="selModel" onchange="onModelChange()">
-                <option value="">正在读取本地 AI 列表…</option>
-              </select>
-            </div>
-
-            <div class="field" id="fieldDecisionMode">
-              <label for="selDecisionMode">
-                <span>决策模式</span>
-                <span id="decisionModeBadge" class="mode-badge is-model">纯模型</span>
-              </label>
-              <select id="selDecisionMode" onchange="onDecisionModeChange()">
-                <option value="model" selected>AI 原始决策（纯模型 · 仅校验）</option>
-                <option value="assisted">规则辅助模式（保留规则与偏好）</option>
-              </select>
-              <div id="decisionModeNote" class="field-hint">按模型评分选择合法动作，识别不确定时暂停。</div>
-            </div>
-
-            <div class="field" id="fieldRuleFocus" style="display:none">
-              <label for="selRuleFocus">目标阵营</label>
-              <select id="selRuleFocus" onchange="renderSelectedModelInfo()">
-                <option value="">通才全自动</option>
-              </select>
-            </div>
-
-            <div id="mcpInlineCard" class="alphaark-inline-card" hidden>
-              <div class="alphaark-inline-head">
-                <span>MCP 外部大模型接管</span>
-                <span id="mcpStatusBadge" class="alphaark-inline-state tnum">待启动</span>
-              </div>
-              <div id="mcpGuideCountTag" class="alphaark-inline-meta">内置图鉴与本地 BM25 攻略索引已就绪</div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
-                <button type="button" id="btnCopyMcpPrompt" class="btn btn-xs btn-primary" onclick="copyMcpAgentPrompt()">复制 Agent 提示词</button>
-                <button type="button" id="btnImportMcpGuides" class="btn btn-xs" onclick="byId('mcpGuideFileInput').click()">导入攻略 (JSON/MD)</button>
-                <input type="file" id="mcpGuideFileInput" accept=".json,.md,.txt" hidden onchange="onMcpGuideFilePicked(event)" />
-                <span id="mcpCopyStatus" class="field-hint" role="status" aria-live="polite"></span>
-              </div>
-              <textarea id="mcpPromptFallback" readonly hidden rows="4" aria-label="Agent 提示词手动复制框" style="width:100%;margin-top:6px;font-size:12px"></textarea>
-            </div>
-
-            <div id="alphaArkInlineCard" class="alphaark-inline-card" style="display:none">
-              <div class="alphaark-inline-head">
-                <span id="alphaArkInlineTitle">AlphaArk · 原版（单人/联机通用）</span>
-                <span id="alphaArkInlineState" class="alphaark-inline-state tnum">单人/联机就绪</span>
-              </div>
-              <details>
-                <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">正在核对模型版本</summary>
-                <ul class="alphaark-inline-list">
-                  <li>支持单人和联机，默认优先复奏。手选策略可锁定。</li>
-                  <li>使用独立决策，启动前需关闭阵容预设。</li>
-                </ul>
-              </details>
-              <div id="alphaArkInlineWarn" class="alphaark-inline-warn" style="display:none"></div>
-            </div>
-
-            <div class="row-2 rail-row-2">
-              <div class="field">
-                <label for="selStrategy">开局策略</label>
-                <select id="selStrategy" onchange="onStrategyChange()">
-                  <option value="">自动识图选策</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="selMap">本局地图</label>
-                <select id="selMap" onchange="onSelMapChange()">
-                  <option value="">自动识别</option>
-                </select>
-              </div>
-            </div>
-            <div class="row-2 rail-row-2" id="openingRouteRow">
-              <div class="field" id="fieldTargetBond">
-                <label for="selTargetBond">目标主盟约</label>
-                <select id="selTargetBond" onchange="onTargetBondChange()" title="单人 1/3 简报阶段自动保留含此主盟约的盟约组；Solo20 模式按此主盟约切换对应权重。">
-                  <option value="">自动（模型决定）</option>
-                </select>
-              </div>
-              <div class="field" id="fieldRouteFallback" hidden>
-                <label for="selRouteFallbackModel">被禁备选模型</label>
-                <select id="selRouteFallbackModel" onchange="onRouteFallbackChange()" title="未确认叙拉古可用时使用此备选模型。">
-                  <option value="metav3_split_d2">MetaV3-Split D2</option>
-                  <option value="alphaark">AlphaArk 原版</option>
-                </select>
-              </div>
-            </div>
-            <div id="routeHintBanner" class="field-hint" hidden></div>
-            <label id="lockStrategyWrap" style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px">
-              <input type="checkbox" id="chkLockStrategy" onchange="onLockStrategyChange()" />
-              <span id="lockStrategyLabel">锁定手选策略，不可用时暂停</span>
-            </label>
-            <details id="coopInlineCard" class="coop-inline-card" style="display:none">
-              <summary id="coopFallbackTitle">联机备选顺位</summary>
-              <div id="coopFallbackBox" class="coop-fallback-box">
-                <div class="coop-fallback-head">
-                  <span id="coopInlineDesc">全部不可选时停止自动确认</span>
-                  <button type="button" class="coop-link-btn" onclick="resetCoopFallbacks()">恢复默认</button>
-                </div>
-                <div id="coopFallbackChips" class="chips coop-fallback-chips"></div>
-                <div class="coop-extra-row">
-                  <select id="selCoopExtraFallback" class="coop-extra-select" aria-label="追加更多联机备选策略" onchange="onCoopExtraFallbackChange()">
-                    <option value="">+ 追加更多官方策略…</option>
-                  </select>
-                </div>
-              </div>
-            </details>
+            <p class="field-hint" id="zoneNote">从单人大厅开始。局内自动识别奖励选项。</p>
+          </div>
+          <div class="rail-section launch-options">
+            <div class="section-title"><h2>操作偏好</h2></div>
             <label class="repeat-row" for="chkAutoSellMuelsyse" style="margin-block:10px 2px" title="仅卖出刚买入或免费领取的缪尔赛思。抓包确认郁金香是她的补位时也卖出。保留已有干员和合成的精锐。">
               <span><i data-icon="shop"></i>缪尔赛思买后即卖</span>
               <small id="muelsyseHint">含免费领取</small>
               <input type="checkbox" role="switch" id="chkAutoSellMuelsyse" checked aria-label="缪尔赛思买后即卖" aria-describedby="muelsyseHint" onchange="updateManualSetting({auto_sell_muelsyse: this.checked})" />
             </label>
+            <label class="repeat-row sim-toggle" for="chkBattleSimRerank" title="开启后使用战斗推演重排候选站位。思考等级在设置中调整。">
+              <span><i data-icon="sliders"></i>摆位深度思考</span>
+              <input type="checkbox" role="switch" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />
+            </label>
+            <div class="sim-preference">
+              <input id="selBattleSimPreference" type="range" min="0" max="2" step="1" value="1" aria-label="摆位偏好" aria-valuetext="均衡" aria-describedby="simPreferenceNote" />
+              <div class="sim-marks">
+                <button type="button" data-pref="combat">保血</button>
+                <button type="button" data-pref="balanced" class="chosen">均衡</button>
+                <button type="button" data-pref="stack">叠层</button>
+              </div>
+              <small id="simPreferenceNote">先保战果，再争取更多叠层</small>
+            </div>
           </div>
         </div>
         <div class="rail-section rail-bottom">
@@ -277,6 +174,154 @@
           <div id="statusMetrics"></div>
         </section>
         <div id="previewSlot"></div>
+        <section id="decisionSettings" class="card" aria-labelledby="settingsTitle">
+          <div class="decision-header">
+            <h2 id="settingsTitle">对局设置</h2>
+            <div class="decision-actions">
+              <button type="button" class="btn library-open" onclick="switchDockTab('model')"><i data-icon="layers"></i>模型库</button>
+              <button type="button" class="btn external-entry" id="btnExternalEntry" onclick="openExternalDialog()"><i data-icon="bolt"></i>外部大模型接入</button>
+            </div>
+          </div>
+          <div class="decision-body">
+            <div class="setting-line">
+              <h3>模型与权重</h3>
+              <button id="btnWeights" class="link" type="button" onclick="openWeights()" hidden>查看与导入权重 <i data-icon="right"></i></button>
+              <button id="btnBondPrefs" class="link" type="button" onclick="openBondPreferences()" hidden>盟约与保命设置 <i data-icon="right"></i></button>
+            </div>
+            <div class="decision-grid">
+            <div class="field" id="fieldBrainEngine">
+              <label for="selBrain">推理引擎</label>
+              <select id="selBrain" onchange="onBrainChange()">
+                <option value="onnx">本地模型</option>
+                <option value="astra">Astra 规则脚本</option>
+                <option value="nana">奈奈规则脚本</option>
+                <option value="mcp">外部大模型 · MCP / API</option>
+              </select>
+            </div>
+
+            <div class="field" id="fieldModel">
+
+              <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
+              <select id="selModel" onchange="onModelChange()">
+                <option value="">正在读取本地 AI 列表…</option>
+              </select>
+            </div>
+
+            <div class="field" id="fieldEconomy" hidden>
+              <label for="selEconomy">经济权重</label>
+              <select id="selEconomy" onchange="weightChoiceChanged()"></select>
+            </div>
+            <div class="field" id="fieldPlacement" hidden>
+              <label for="selPlacement">摆位权重</label>
+              <select id="selPlacement" onchange="weightChoiceChanged()"></select>
+            </div>
+            <div class="field" id="fieldDecisionMode">
+              <label for="selDecisionMode">
+                <span>决策模式</span>
+                <span id="decisionModeBadge" class="mode-badge is-model">纯模型</span>
+              </label>
+              <select id="selDecisionMode" onchange="onDecisionModeChange()">
+                <option value="model" selected>AI 原始决策（纯模型 · 仅校验）</option>
+                <option value="assisted">规则辅助模式（保留规则与偏好）</option>
+              </select>
+              <div id="decisionModeNote" class="field-hint">按模型评分选择合法动作，识别不确定时暂停。</div>
+            </div>
+
+            <div class="field" id="fieldRuleFocus" style="display:none">
+              <label for="selRuleFocus">目标阵营</label>
+              <select id="selRuleFocus" onchange="renderSelectedModelInfo()">
+                <option value="">通才全自动</option>
+              </select>
+            </div>
+
+            <div id="mcpInlineCard" class="alphaark-inline-card" hidden>
+              <div class="alphaark-inline-head">
+                <span>外部大模型接入</span>
+                <span id="mcpStatusBadge" class="alphaark-inline-state tnum">待启动</span>
+              </div>
+              <div id="mcpGuideCountTag" class="alphaark-inline-meta">内置图鉴与本地 BM25 攻略索引已就绪</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
+                <button type="button" class="btn btn-xs" onclick="openExternalDialog()">配置连接</button>
+                <button type="button" id="btnCopyMcpPrompt" class="btn btn-xs btn-primary" onclick="copyMcpAgentPrompt()">复制 Agent 提示词</button>
+                <button type="button" id="btnImportMcpGuides" class="btn btn-xs" onclick="byId('mcpGuideFileInput').click()">导入攻略 (JSON/MD)</button>
+                <input type="file" id="mcpGuideFileInput" accept=".json,.md,.txt" hidden onchange="onMcpGuideFilePicked(event)" />
+                <span id="mcpCopyStatus" class="field-hint" role="status" aria-live="polite"></span>
+              </div>
+              <textarea id="mcpPromptFallback" readonly hidden rows="4" aria-label="Agent 提示词手动复制框" style="width:100%;margin-top:6px;font-size:12px"></textarea>
+            </div>
+
+            <div id="alphaArkInlineCard" class="alphaark-inline-card" style="display:none">
+              <div class="alphaark-inline-head">
+                <span id="alphaArkInlineTitle">本机模型</span>
+                <span id="alphaArkInlineState" class="alphaark-inline-state tnum">单人/联机就绪</span>
+              </div>
+              <details>
+                <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">正在核对模型版本</summary>
+                <ul class="alphaark-inline-list">
+                  <li>单人和联机共用模型与摆位选择。</li>
+                  <li>使用独立决策，启动前需关闭阵容预设。</li>
+                </ul>
+              </details>
+              <div id="alphaArkInlineWarn" class="alphaark-inline-warn" style="display:none"></div>
+            </div>
+            </div>
+            <div class="setting-line strategy-title"><h3>开局策略与地图</h3><button class="link" onclick="openSettingsPanel('avoidPanel')">避开阵营 <span id="avoidBadge"></span><i data-icon="right"></i></button></div>
+            <div class="opening-grid">
+            <div class="row-2 rail-row-2">
+              <div class="field">
+                <label for="selStrategy">开局策略</label>
+                <select id="selStrategy" onchange="onStrategyChange()">
+                  <option value="">自动识图选策</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="selMap">本局地图</label>
+                <select id="selMap" onchange="onSelMapChange()">
+                  <option value="">自动识别</option>
+                </select>
+              </div>
+            </div>
+            <div class="row-2 rail-row-2" id="openingRouteRow">
+              <div class="field" id="fieldTargetBond">
+                <label for="selTargetBond">目标主盟约</label>
+                <select id="selTargetBond" onchange="onTargetBondChange()" title="出现 1/3 盟约组时优先保留目标。Solo20 会加载对应权重。">
+                  <option value="">自动（模型决定）</option>
+                </select>
+              </div>
+              <div class="field" id="fieldRouteFallback" hidden>
+                <label for="selRouteFallbackModel">被禁备选模型</label>
+                <select id="selRouteFallbackModel" onchange="onRouteFallbackChange()" title="未确认叙拉古可用时使用此备选模型。">
+                  <option value="metav3_split_d2">MetaV3-Split D2</option>
+
+                </select>
+              </div>
+            </div>
+            <div class="opening-switches">
+              <label id="lockStrategyWrap" style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px">
+                <input type="checkbox" id="chkLockStrategy" onchange="onLockStrategyChange()" />
+                <span id="lockStrategyLabel">锁定手选策略，不可用时暂停</span>
+              </label>
+              <div class="handoff-line"><label id="handoffWrap" title="偏好已全部被禁或被占用时，按启用顺位匹配本机已安装的模型。新对局恢复首选。">
+                <input id="chkModelHandoff" type="checkbox" checked onchange="saveCoopUiPrefs()" />
+                偏好被禁时自动换模型
+              </label><button id="btnPriority" type="button" class="link" onclick="openPriority()">调整顺位 ›</button></div>
+            </div>
+            <div id="routeHintBanner" class="field-hint" hidden></div>
+            <details id="coopInlineCard" class="coop-inline-card" style="display:none">
+              <summary id="coopFallbackTitle">备选策略</summary>
+              <div id="coopFallbackBox" class="coop-fallback-box">
+                <div class="coop-fallback-head">
+                  <span id="coopInlineDesc">暂无可选策略时暂停</span>
+                  <button type="button" class="coop-link-btn" onclick="resetCoopFallbacks()">全部启用</button>
+                </div>
+                <input id="strategyFilter" type="search" aria-label="查找策略或发起人" placeholder="搜索策略或发起人" oninput="renderCoopFallbackChips(byId('selModel').value)" />
+                <div id="coopFallbackChips" class="chips coop-fallback-chips"></div>
+                <div class="field-hint">“手动”表示需要自行释放主动技。对局中会跳过被禁、已占用或当前玩法不可用的项。</div>
+              </div>
+            </details>
+            </div>
+          </div>
+        </section>
         <section id="reviewConsole" class="card rr-live" aria-label="实时战斗建议与决策顺序">
           <div id="liveBattleAdvisor">
             <div class="rr-adv-head">
@@ -317,11 +362,12 @@
           </div>
           </div>
         </section>
-        <section id="consoleApp" class="card" aria-label="实时日志"></section>
+        <section id="consoleApp" hidden class="card" aria-label="实时日志"></section>
         <div class="monitor-tools">
+          <button id="btnLogs" class="log-switch" type="button" aria-expanded="false" onclick="toggleLogs()"><i data-icon="terminal"></i><span id="logToggleLabel">展开日志</span></button>
           <span id="manualBadge" class="dock-badge-txt" role="status">待命中</span>
           <span id="activeStrategy"></span>
-          <span id="topPerceptionBadge" class="top-perception-badge">感知: OCR 识图</span>
+          <span id="topPerceptionBadge" class="top-perception-badge">感知: AI 识图</span>
           <button type="button" id="btnViewShot" onclick="switchDockTab('shot')"><i data-icon="camera"></i>实机画面</button>
           <button type="button" id="btnManual" onclick="switchDockTab('manual')"><i data-icon="sliders"></i>人工接管</button>
           <button type="button" id="btnDetails" onclick="switchDockTab('shadow')"><i data-icon="pulse"></i>局内详情</button>
@@ -862,7 +908,7 @@
       </summary>
       <div class="rail-fold-body">
         <div class="toggles">
-          <label class="remember"><input type="checkbox" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />深度思考</label>
+
           <label class="remember" title="采购阶段只跑经济模型并快捷落位，全部采购完成后再一次性切换摆位模型并开启推演，大幅减少多余拖拉与二次换位"><input type="checkbox" id="chkDeferPlacement" checked onchange="updateManualSetting({defer_placement_after_econ: this.checked})" />采购完再统一摆位（减少多余操作）</label>
         </div>
         <div class="field settings-scale-row">
@@ -874,30 +920,17 @@
             <option value="deep">深入 · 400 次 / 10 秒</option>
           </select>
         </div>
-        <div class="field settings-scale-row">
-          <label for="selBattleSimPreference">摆位偏好</label>
-          <select id="selBattleSimPreference" class="sel-inline" onchange="updateManualSetting({battle_sim_preference: this.value})">
-            <option value="balanced">均衡 · 零漏优先叠层</option>
-            <option value="combat">战斗优先 · 纯保血/击杀</option>
-            <option value="stack">叠层优先 · 纯叠层不保血</option>
-          </select>
-        </div>
-        <div class="context-note is-passive">适用于 AlphaArk 原版和 MetaV3 的普通回合。支持局中热切：均衡档在零漏前提下优先对齐华法琳/帕拉斯/阿米娅等站位叠层；叠层优先档不保血直接冲叠层；R15 终局自动切回战斗优先。</div>
+        <div class="context-note is-passive">战斗推演的开关与摆位偏好已移至作战台「操作偏好」。支持推演的模型可在局中调整，终局以战斗为先。</div>
       </div>
     </details>
 
     <details class="rail-fold" id="secVisionAi" open>
       <summary>
-        <span>视觉 AI 加速与轻量 OCR</span>
+        <span>AI 识图模型</span>
         <span class="fold-meta" id="vaiSummaryMeta">ONNX 极速识图<span class="fold-caret" aria-hidden="true">▾</span></span>
       </summary>
       <div class="rail-fold-body">
-        <div class="toggles">
-          <label class="remember" title="使用纯 CPU ONNX 视觉模型直出商店卡面、棋盘/整备小人、装备栏与轻量数字 OCR，置信度不足时自动回退原 OCR 与详情查名。">
-            <input type="checkbox" id="chkVisionAiEnabled" checked onchange="updateManualSetting({vision_ai_enabled: this.checked})" />
-            启用视觉 AI 加速（替代高频 OCR，低置信度自动回退）
-          </label>
-        </div>
+        <p class="field-hint">自动识别商店、棋盘、装备与数字。遇到文字或低置信度结果时由文字识别辅助确认。</p>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;font-size:12px">
           <span id="vaiShopBadge" class="info-pill">商店卡面: 检测中</span>
           <span id="vaiFieldBadge" class="info-pill">棋盘小人: 检测中</span>
@@ -1273,9 +1306,118 @@
     </dialog>
   </div>
 
+  <dialog class="config-modal" id="priorityDialog" aria-labelledby="priorityTitle">
+    <div class="config-heading"><h2 id="priorityTitle">备选模型顺位</h2>
+      <button type="button" class="btn" onclick="byId('priorityDialog').close()">取消</button>
+    </div>
+    <div class="config-content">
+      <p class="field-hint">单人和联机共用。主选模型的偏好全部不可用时，按顺位匹配本局可用的偏好策略。未安装、阵营被禁或已避开的专精模型会跳过。</p>
+      <div id="priorityRows">
+        <label>第 2 顺位<select id="priorityTwo" data-native-select></select></label>
+        <label>第 3 顺位<select id="priorityThree" data-native-select></select></label>
+        <label>最后备选<select id="priorityLast" data-native-select></select></label>
+      </div>
+      <p class="field-hint" id="priorityHint" role="status">全部留空时自动匹配。锁定策略或刷角标时不自动换模型。</p>
+      <div class="ext-buttons">
+        <button type="button" class="btn btn-primary" id="savePriority" onclick="savePriority()">应用顺位</button>
+        <button type="button" class="btn" onclick="fillPriority([])">恢复自动</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog class="config-modal" id="externalDialog" aria-labelledby="extTitle">
+    <div class="config-heading"><h2 id="extTitle">外部大模型接入</h2>
+      <button type="button" class="btn" aria-label="关闭连接设置" onclick="byId('externalDialog').close()">关闭</button>
+    </div>
+    <div class="config-content">
+      <div class="ext-switch" role="group" aria-label="接入方式">
+        <button type="button" id="extMcpTab" onclick="externalTab('mcp')">MCP 客户端</button>
+        <button type="button" id="extApiTab" onclick="externalTab('api')">API 直连</button>
+      </div>
+      <section id="extMcpPanel">
+        <div class="ext-line">
+          <label for="extClient">选择客户端</label>
+          <select data-native-select id="extClient" onchange="showMcpSetup()">
+            <option value="codex">Codex</option>
+            <option value="antigravity">Antigravity（反重力）</option>
+            <option value="claude">Claude Code</option>
+          </select>
+        </div>
+        <p id="extInstructions" class="field-hint"></p>
+        <textarea readonly id="extSnippet" spellcheck="false" rows="4" aria-label="本机 MCP 配置"></textarea>
+        <div class="ext-buttons">
+          <button type="button" class="btn" id="extCopy" onclick="copySetup()">复制配置</button>
+          <button type="button" class="btn" id="extTestMcp" onclick="checkMcpSetup()">本机自检</button>
+        </div>
+        <div class="ext-status">
+          <div id="extLocal" role="status">本机服务未自检</div>
+          <div id="extConnected" role="status">等待客户端调用</div>
+        </div>
+        <p class="field-hint">注册后刷新客户端的工具列表。启用 MCP，复制接管提示词给客户端，让它持续调用 next_decision，然后开始任务。自检不会更改客户端配置。</p>
+        <button type="button" class="btn btn-primary" id="extUseMcp" onclick="useExternal('mcp')">启用 MCP</button>
+      </section>
+      <section id="extApiPanel" hidden>
+        <p class="field-hint">支持兼容 Chat Completions 的云端和本机服务。请使用基础地址（含版本路径）或完整接口地址。</p>
+        <label for="extBase">API 地址</label>
+        <input id="extBase" type="url" placeholder="https://example.com/v1 或 http://127.0.0.1:1234/v1" autocomplete="off" spellcheck="false" maxlength="768" />
+        <label for="extKey">API Key（本机免鉴权服务可留空）</label>
+        <input id="extKey" type="password" autocomplete="off" maxlength="1800" placeholder="仅用于当前工作台会话" />
+        <div class="ext-line">
+          <label for="extModel">模型名称</label>
+          <button type="button" class="btn btn-xs" id="extList" onclick="apiOperation('models')">获取列表</button>
+        </div>
+        <input id="extModel" list="extModels" autocomplete="off" maxlength="196" placeholder="填写服务端的模型 ID" />
+        <datalist id="extModels"></datalist>
+        <div class="ext-line">
+          <label for="extTimeout">单步超时（秒）</label>
+          <input type="number" id="extTimeout" min="2" max="90" value="20" />
+        </div>
+        <div class="ext-status" id="extProfile">尚未连接 API</div>
+        <p class="field-hint">连接测试会发出一次模拟请求，服务商可能收费。启用后只在决策时发送局面摘要与可选动作。不会上传截图、日志或本机路径。密钥仅存于内存，退出工作台后需重连。</p>
+        <div class="ext-buttons">
+          <button type="button" class="btn btn-primary" id="extTestApi" onclick="apiOperation('test_api')">测试并启用 API</button>
+          <button type="button" class="btn" id="extUseApi" hidden onclick="useExternal('api')">使用已测连接</button>
+          <button type="button" class="btn" id="extForget" hidden onclick="apiOperation('disconnect')">断开并清除密钥</button>
+        </div>
+      </section>
+      <p id="extMessage" role="status" aria-live="polite"></p>
+    </div>
+  </dialog>
+  <dialog id="weightsDialog" class="config-modal" aria-labelledby="weightsTitle">
+    <div class="config-heading"><h2 id="weightsTitle">权重管理</h2><button type="button" class="btn" aria-label="关闭权重管理" onclick="byId('weightsDialog').close()">关闭</button></div>
+    <div class="config-content">
+      <p id="weightBaseName"></p>
+      <dl class="asset-paths" id="weightPaths"></dl>
+      <section id="weightUpload">
+        <h3>导入本机权重</h3>
+        <div class="settings-pair">
+          <label>权重类型<select data-native-select id="weightKind" onchange="updateWeightHelp()"><option value="economy">经济</option><option value="placement">摆位</option></select></label>
+          <label>显示名称<input id="weightName" maxlength="64" placeholder="如：我的经济模型"></label>
+        </div>
+        <p class="field-hint" id="weightHelp"></p>
+        <input type="file" id="weightFile" aria-label="选择权重文件" onchange="suggestWeightName()">
+        <p id="weightUploadState" class="feedback" role="status"></p>
+        <button id="weightConfirm" type="button" class="btn btn-primary" onclick="submitWeight()">校验并导入</button>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="bondDialog" class="config-modal" aria-labelledby="bondTitle">
+    <div class="config-heading"><h2 id="bondTitle">盟约与保命设置</h2><button type="button" class="btn" aria-label="关闭偏好" onclick="byId('bondDialog').close()">关闭</button></div>
+    <div class="config-content">
+      <h3>偏好盟约</h3><p class="field-hint">可多选。留空时由模型决定。</p>
+      <div id="prefBonds"></div>
+      <div class="settings-pair">
+        <label>策略<select data-native-select id="prefSafety"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
+        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" /></label>
+        <label>摆位候选数<input id="prefCandidates" type="number" min="1" max="16" /></label>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="saveBondPreferences()">保存并应用</button>
+    </div>
+  </dialog>
   <script src="/ui/state.js"></script>
   <script src="/ui/selects.js"></script>
   <script src="/ui/models.js"></script>
+  <script src="/ui/decision.js"></script>
+  <script src="/ui/external.js"></script>
   <script src="/ui/model_library.js"></script>
   <script src="/ui/program_updates.js"></script>
   <script src="/ui/board.js"></script>

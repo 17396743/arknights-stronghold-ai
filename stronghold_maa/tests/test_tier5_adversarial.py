@@ -510,7 +510,8 @@ class TestTier5Adversarial(unittest.TestCase):
             if "siracusa_v23" in available and set(ROUTE_FALLBACK_IDS) & available:
                 expected_virtual.append("auto_route")
             s20 = meta["solo20"]
-            if not only_aa and "alphaark" in available and s20["installed_count"] and s20["runtime_ready"]:
+            from agent.model_registry import LAYOUT_PROFILES
+            if set(LAYOUT_PROFILES) & available and s20["installed_count"] and s20["runtime_ready"]:
                 expected_virtual.append("solo20")
             self.assertEqual(virtual, expected_virtual)
             self.assertNotIn("alphaark_damaztic", virtual)

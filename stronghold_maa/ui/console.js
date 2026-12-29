@@ -262,6 +262,11 @@ async function startTask() {
     return;
   }
   const brainCfg = selectedBrainConfig();
+  if (brainCfg.external_provider === "api" && !externalProfile) {
+    openExternalDialog();
+    showToast("请测试并启用 API 后再启动任务");
+    return;
+  }
   if (currentMode !== "check" && document.body.classList.contains("models-on-demand")
       && brainCfg.brain === "onnx" && !brainCfg.model_path) {
     switchDockTab("model");
@@ -291,6 +296,8 @@ async function startTask() {
     ...brainCfg,
     strategy_id: byId("selStrategy").value,
     lock_strategy: isStrategyLockActive(),
+    allow_model_handoff: byId("chkModelHandoff").checked && !isStrategyLockActive(),
+    model_priority: byId("handoffWrap").hidden ? [] : modelPriority.filter(Boolean),
     map_id: byId("selMap").value,
     avoid_covenants: [...avoidSet],
     prefer_hotkeys: byId("chkHotkeys").checked,
@@ -384,9 +391,11 @@ function launchSnapshot() {
   const selected = byId("selModel").value;
   return {
     mode: currentMode, brainZone,
-    soloBrain: brainZone === "solo" ? engine.value : (engine.dataset.solo || "onnx"),
+    soloBrain: engine.value, directApi: externalProvider === "api",
+    economyWeight: byId("selEconomy").value, placementWeight: byId("selPlacement").value,
     lastModelId: selected || lastModelId,
     manualLockStrategy, preferredManualStrategy, coopCustomFallbacks,
+    allowModelHandoff: byId("chkModelHandoff").checked, modelPriority,
     perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
@@ -411,8 +420,15 @@ function launchRestore(p) {
     syncCustomSelect(el);
   };
   loadCoopUiPrefs(p);
+  if (p.directApi === true) {
+    externalProvider = "api";
+    externalRequestData("describe").then(data => {
+      externalProfile = data.api;
+      showExternalSummary();
+    }).catch(() => showExternalSummary());
+  }
   if (typeof p.soloBrain === "string") byId("selBrain").dataset.solo = p.soloBrain;
-  choose("selBrain", brainZone === "solo" ? p.soloBrain : "onnx");
+  choose("selBrain", p.soloBrain);
   choose("selDecisionMode", p.decisionMode);
   choose("selRuleFocus", p.ruleFocus);
   choose("selScale", p.scale);
@@ -477,7 +493,7 @@ function watchLaunchChoices() {
   launchLoaded = true;
   const fields = new Set(["selBrain", "selModel", "selRuleFocus", "selDecisionMode", "selStrategy",
     "selMap", "selTargetBond", "selRouteFallbackModel", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
-    "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "selCoopExtraFallback"]);
+    "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "chkModelHandoff"]);
   document.addEventListener("change", e => {
     if (lastTaskStatus === "running" && ["chkAutoNext", "chkFarmBadges"].includes(e.target.id)) return;
     if (fields.has(e.target.id)) setTimeout(saveLaunchChoices, 0);
@@ -632,6 +648,7 @@ async function loadMeta() {
 
   const selModel = byId("selModel");
   // The model list is now available to validate legacy local preferences.
+  bindWeightIndex(data);
   if (!initialModelSelectionApplied && !userExplicitModelSelection) loadCoopUiPrefs();
   launchRestore(data.launch_preferences);
   const oldModel = selModel ? selModel.value : "";
@@ -648,6 +665,9 @@ async function loadMeta() {
     isValidModelId(ALPHAARK_MODEL_ID)
   ) {
     lastModelId = ALPHAARK_MODEL_ID;
+  }
+  if (!initialModelSelectionApplied && !isValidModelId(lastModelId) && isValidModelId(data.default_model_id)) {
+    lastModelId = data.default_model_id;
   }
   initialModelSelectionApplied = true;
   setBrainZone(brainZone, lastModelId, { fromSync: true, skipSave: true });
@@ -673,7 +693,7 @@ async function loadMeta() {
   renderEmptySlotsPlaceholders();
 
   if (latestAiMemory && byId("utilityDock").open && activeDockTab === "shadow") renderSupplies(latestAiMemory);
-  renderEdAllVisual();
+  if (typeof renderEdAllVisual === "function") renderEdAllVisual();
 }
 
 async function loadConfiguration() {
@@ -720,6 +740,11 @@ async function refreshMcpStatus() {
     const res = await fetch("/api/mcp/status", { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return;
     const data = await res.json();
+    byId("extConnected").textContent = data.connected ? "客户端已连接" : "尚未收到客户端调用";
+    if (externalProvider === "api") {
+      showExternalSummary();
+      return;
+    }
     const badge = byId("mcpStatusBadge");
     if (badge) {
       const stMap = {
@@ -1147,7 +1172,6 @@ function applyManualState(mc) {
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
   setC("chkAutoCommanderSkill", mc.auto_commander_skill !== false);
-  setC("chkVisionAiEnabled", mc.vision_ai_enabled !== false);
   setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
@@ -1165,16 +1189,7 @@ function applyManualState(mc) {
       syncCustomSelect(simLevel);
     }
   }
-  const simPref = byId("selBattleSimPreference");
-  if (simPref) {
-    const pref = mc.battle_sim_preference || "balanced";
-    const disabled = mc.battle_sim_rerank === false;
-    if (simPref.value !== pref || simPref.disabled !== disabled) {
-      simPref.value = pref;
-      simPref.disabled = disabled;
-      syncCustomSelect(simPref);
-    }
-  }
+  syncPlacementPreference(mc.battle_sim_preference, mc.battle_sim_rerank !== false);
   setC("chkBoardVerifyHighRisk", mc.board_verify_mode === "high_risk");
   const inp = byId("inpEquipPriority");
   if (inp && document.activeElement !== inp && !equipPrioritySynced) {
@@ -1193,9 +1208,9 @@ async function updateManualSetting(patch) {
     const data = await res.json();
     applyManualState(data.manual);
     syncControls();
-    showToast(data.message || "已更新手动纠正配置");
+    showToast(data.message || "已更新操作偏好");
   } catch (_e) {
-    showToast("更新手动纠正配置失败");
+    showToast("更新操作偏好失败");
   }
 }
 
@@ -1353,7 +1368,8 @@ async function pollStatus() {
     if (typeof pollOverlayStatus === "function" && (tick % 4 === 0)) {
       pollOverlayStatus();
     }
-    if (typeof refreshMcpStatus === "function" && byId("selBrain")?.value === "mcp" && (tick % 2 === 0)) {
+    if (typeof refreshMcpStatus === "function" && (externalDialog.open ||
+        (byId("selBrain")?.value === "mcp" && externalProvider === "mcp")) && tick % 2 === 0) {
       refreshMcpStatus();
     }
     syncScreenshot(d.screenshot_ts, d.screenshot_time);

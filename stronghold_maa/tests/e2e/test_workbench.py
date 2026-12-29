@@ -316,6 +316,13 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     while controller.get_manual_control()["battle_sim_level"] != "deep" and time.monotonic() < deadline:
         page.pump_events(50)
     assert controller.get_manual_control()["battle_sim_level"] == "deep"
+    page.eval_js("byId('settingsDialog').close()")
+    for index, pref in enumerate(("combat", "balanced", "stack")):
+        assert page.click(f".sim-marks button[data-pref={pref}]")
+        page.wait_for(f"!writingPlacement && Number(placementSlider.value) === {index}")
+        assert controller.get_manual_control()["battle_sim_preference"] == pref
+    page.eval_js("setBrainZone('coop')")
+    assert page.eval_js("placementSlider.value") == "2"
     assert page.click("#chkBattleSimRerank")
     page.wait_for("!byId('chkBattleSimRerank').checked")
     # Wait for the POST to reach the controller, not only the browser's native checkbox update.
@@ -326,8 +333,7 @@ def test_alphaark_battle_sim_setting_survives_reload(workbench):
     assert page.open(page.eval_js("location.href"))
     page.wait_for("connected && metadataReady && !byId('chkBattleSimRerank').checked")
     page.wait_for("byId('selBattleSimLevel').value === 'deep' && byId('selBattleSimLevel')._cselect.trigger.disabled")
-    assert page.click("#openSettings")
-    page.wait_for("byId('settingsDialog').open")
+    assert page.eval_js("placementSlider.disabled && placementSlider.value === '2'")
     assert page.click("#chkBattleSimRerank")
     deadline = time.monotonic() + 5
     while not controller.get_manual_control()["battle_sim_rerank"] and time.monotonic() < deadline:

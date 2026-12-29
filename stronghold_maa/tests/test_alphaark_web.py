@@ -678,8 +678,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertTrue(ok_solo, msg_solo)
                 solo_cmd = captured[-1]
                 self.assertNotIn("--play-mode", solo_cmd)
-                self.assertNotIn("--strategy-fallbacks", solo_cmd)
-                self.assertNotIn("--no-model-handoff", solo_cmd)
+                self.assertEqual(solo_cmd[solo_cmd.index("--strategy-fallbacks") + 1], "band_bonus,band_amiya")
+                self.assertIn("--no-model-handoff", solo_cmd)
                 self.assertEqual(solo_cmd[solo_cmd.index("--strategy") + 1], "band_amiya")
                 self.assertIn("--lock-strategy", solo_cmd)
 
@@ -701,7 +701,7 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertEqual(coop_cmd[coop_cmd.index("--strategy-fallbacks") + 1], "band_bonus,band_amiya")
                 self.assertEqual(coop_cmd[coop_cmd.index("--strategy") + 1], "band_damaztic")
                 self.assertIn("--lock-strategy", coop_cmd)
-                self.assertNotIn("--no-model-handoff", coop_cmd)
+                self.assertIn("--no-model-handoff", coop_cmd)
 
                 # capture_frame 透传 play_mode=coop 给 check 任务
                 ok_cap, msg_cap = wctrl.capture_frame("auto", "", "auto", play_mode="coop")
@@ -1023,7 +1023,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
         ui = Path(__file__).resolve().parents[1] / "ui"
         self.assertIn('id="chkBattleSimRerank"', (ui / "index.html").read_text(encoding="utf-8"))
         section = (ui / "index.html").read_text(encoding="utf-8").split('id="chkBattleSimRerank"', 1)[1].split("</details>", 1)[0]
-        self.assertIn("MetaV3", section)
+        self.assertIn('id="selBattleSimPreference"', section)
+        self.assertIn('type="range"', section)
         self.assertNotIn("仅原版", section)
         self.assertIn('setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);',
                       (ui / "console.js").read_text(encoding="utf-8"))

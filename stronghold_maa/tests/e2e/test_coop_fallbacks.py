@@ -9,7 +9,7 @@ def test_coop_notice_only_shows_during_active_fresh_task(live_server, qt_browser
     monkeypatch.setattr(controller, "get_ai_memory_state", lambda: state.copy())
     with controller._lock:
         monkeypatch.setattr(controller, "_proc", SimpleNamespace(poll=lambda: None))
-        controller._current_cfg = {"mode": "auto", "play_mode": "coop", "model_path": "alphaark"}
+        controller._current_cfg = {"mode": "auto", "play_mode": "coop", "model_path": "metav3_split_d2"}
         controller._task_started_at = time.time() - 90
         controller._status = "running"
     assert qt_browser.open(live_server["base_url"] + "/")
@@ -38,14 +38,14 @@ def test_coop_repeat_hint_tracks_mode_and_switch(live_server, qt_browser):
     assert ui.open(live_server["base_url"] + "/")
     ui.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
     ui.eval_js("selectMode('auto')")
-    ui.eval_js("setBrainZone('coop', 'alphaark')")
+    ui.eval_js("setBrainZone('coop', 'metav3_split_d2')")
     assert ui.set_value("#chkAutoNext", True)
     ui.wait_for("byId('repeatHint').textContent === '自动搜寻队友'")
     assert ui.eval_js("byId('chkAutoNext').title.includes('当前难度')")
     assert ui.set_value("#chkAutoNext", False)
     ui.wait_for("byId('repeatHint').textContent === '结算后停止'")
     assert ui.set_value("#chkAutoNext", True)
-    ui.eval_js("setBrainZone('solo', 'alphaark')")
+    ui.eval_js("setBrainZone('solo', 'metav3_split_d2')")
     ui.wait_for("byId('repeatHint').textContent === '优先沿用上局策略'")
     assert not ui.console_errors
 
@@ -53,9 +53,9 @@ def test_coop_repeat_hint_tracks_mode_and_switch(live_server, qt_browser):
 def test_coop_disabled_strategy_stays_disabled(live_server, qt_browser):
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
-    qt_browser.eval_js("setBrainZone('coop', 'alphaark')")
+    qt_browser.eval_js("setBrainZone('coop', 'metav3_split_d2')")
     qt_browser.eval_js("resetCoopFallbacks()")
-    assert qt_browser.eval_js("selectedBrainConfig().model_path") == "alphaark"
+    assert qt_browser.eval_js("selectedBrainConfig().model_path") == "metav3_split_d2"
     assert qt_browser.click("#coopFallbackTitle")
     assert qt_browser.eval_js("byId('coopInlineCard').open && byId('coopFallbackChips').offsetHeight > 0")
     assert qt_browser.set_value("#selStrategy", "band_amiya")
@@ -65,7 +65,7 @@ def test_coop_disabled_strategy_stays_disabled(live_server, qt_browser):
     assert not qt_browser.eval_js("Boolean(byId('selStrategy').querySelector('[value=band_amiya]'))")
     assert "band_amiya" not in qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
 
-    # 取消勾选复奏后，原版 AlphaArk 仍正常运行其余启用策略，且不强锁复奏；重新启用需点击恢复默认
+    # 取消勾选复奏后，MetaV3 Split 仍正常运行其余启用策略，且不强锁复奏；重新启用需点击恢复默认
     assert qt_browser.click("#coopFallbackChips button[title^='band_bonus']")
     saved = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
     assert saved and "band_bonus" not in saved
@@ -83,7 +83,7 @@ def test_coop_disabled_strategy_stays_disabled(live_server, qt_browser):
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
     qt_browser.eval_js("""syncCoopConfigFromStatus({
-        play_mode: "coop", model_path: "alphaark", strategy_fallbacks: ["band_bonus"]
+        play_mode: "coop", model_path: "metav3_split_d2", strategy_fallbacks: ["band_bonus"]
     }, false)""")
     assert qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks") == saved
 
@@ -106,7 +106,7 @@ def test_onnx_explicit_strategy_does_not_reenable_disabled_fallback(live_server,
     qt_browser.eval_js("setBrainZone('coop', availableModels.find(m => m.id.endsWith('.onnx')).id)")
     qt_browser.eval_js("resetCoopFallbacks()")
     defaults = qt_browser.eval_js("selectedBrainConfig()")
-    assert "band_kjerag2" not in defaults["strategy_fallbacks"]
+    assert "band_kjerag2" in defaults["strategy_fallbacks"]
     assert qt_browser.click("#coopFallbackChips button[title^='band_amiya']")
     assert qt_browser.set_value("#selStrategy", "band_kjerag2")
     cfg = qt_browser.eval_js("selectedBrainConfig()")
@@ -126,19 +126,19 @@ def test_onnx_explicit_strategy_does_not_reenable_disabled_fallback(live_server,
     assert reloaded["model_path"] == defaults["model_path"]
     assert qt_browser.eval_js("byId('selStrategy').value") == "band_kjerag2"
     assert "band_amiya" not in reloaded["strategy_fallbacks"]
-    assert reloaded["strategy_fallbacks"] == ["band_kjerag2", *expected_without_amiya]
+    assert reloaded["strategy_fallbacks"] == ["band_kjerag2", *(s for s in expected_without_amiya if s != "band_kjerag2")]
     assert qt_browser.set_value("#selStrategy", "")
     assert qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks") == expected_without_amiya
 
 
-def test_coop_extra_fallback_selector_persistence_and_grouped_all_61_strategies(live_server, qt_browser):
+def test_shared_fallback_search_persistence_and_grouped_all_61_strategies(live_server, qt_browser):
     """验证全 61 策略 <optgroup> 分组展示、单人仅联机标注、联机通过 #selCoopExtraFallback 追加/持久化/移出/恢复默认。"""
     url = live_server["base_url"] + "/"
     assert qt_browser.open(url)
     qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
 
     # 1) 单人模式下 #selStrategy 与 #edStrategyId 均按 <optgroup> 完整展示全 61 官方策略，且 band_protect 标注「仅联机」
-    qt_browser.eval_js("setBrainZone('solo', 'alphaark')")
+    qt_browser.eval_js("setBrainZone('solo', 'metav3_split_d2')")
     solo_groups = qt_browser.eval_js(
         "Array.from(byId('selStrategy').querySelectorAll('optgroup'), g => g.label)"
     )
@@ -156,8 +156,8 @@ def test_coop_extra_fallback_selector_persistence_and_grouped_all_61_strategies(
     )
     assert "仅联机" in protect_solo_text
 
-    # 2) 切联机模式：band_protect 不再显示「仅联机」；通过 #selCoopExtraFallback 追加非默认策略 band_ursus 与 band_closeout
-    qt_browser.eval_js("setBrainZone('coop', 'alphaark')")
+    # 2) 切联机模式：band_protect 不再显示「仅联机」；搜索、停用和恢复共享顺位
+    qt_browser.eval_js("setBrainZone('coop', 'metav3_split_d2')")
     qt_browser.eval_js("resetCoopFallbacks()")
     protect_coop_text = qt_browser.eval_js(
         "byId('selStrategy').querySelector('option[value=\"band_protect\"]')?.textContent || ''"
@@ -165,39 +165,19 @@ def test_coop_extra_fallback_selector_persistence_and_grouped_all_61_strategies(
     assert protect_coop_text and "仅联机" not in protect_coop_text
 
     base_fallbacks = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
-    assert "band_ursus" not in base_fallbacks and "band_closeout" not in base_fallbacks
-
-    assert qt_browser.set_value("#selCoopExtraFallback", "band_ursus")
-    assert qt_browser.set_value("#selCoopExtraFallback", "band_closeout")
-
-    after_add = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
-    assert after_add[-2:] == ["band_ursus", "band_closeout"]
-    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_ursus\"]'))")
-    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_closeout\"]'))")
-    assert not qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_ursus\"]'))")
-    assert not qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_closeout\"]'))")
-
-    # 3) 跨重载持久化（且不被已结束旧任务状态覆盖）
-    assert qt_browser.open(url)
+    assert len(base_fallbacks) == 61 and set(base_fallbacks) == set(solo_opts)
+    assert qt_browser.click("#coopFallbackTitle")
+    assert qt_browser.eval_js("byId('coopFallbackChips').childElementCount") == 61
+    qt_browser.eval_js("(()=>{byId('strategyFilter').value='band_ursus';byId('strategyFilter').dispatchEvent(new Event('input'))})()")
+    assert qt_browser.eval_js("byId('coopFallbackChips').childElementCount") == 1
+    assert qt_browser.click("#coopFallbackChips button[data-strategy=band_ursus]")
+    assert "band_ursus" not in qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    qt_browser.eval_js("setBrainZone('solo')")
+    assert "band_ursus" not in qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    assert qt_browser.eval_js("byId('fieldTargetBond').offsetHeight > 0")
+    assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
-    qt_browser.eval_js("""syncCoopConfigFromStatus({
-        play_mode: "coop", model_path: "alphaark", strategy_fallbacks: ["band_bonus"]
-    }, false)""")
-    reloaded_fb = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
-    assert "band_ursus" in reloaded_fb and "band_closeout" in reloaded_fb
-    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_ursus\"]'))")
-    assert qt_browser.eval_js("Boolean(document.querySelector('#coopFallbackChips button.is-extra[title^=\"band_closeout\"]'))")
-
-    # 4) 点击额外芯片移出 band_closeout，剩余 band_ursus 保留且 band_closeout 回到追加下拉器
-    assert qt_browser.click("#coopFallbackChips button.is-extra[title^='band_closeout']")
-    after_remove = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
-    assert "band_closeout" not in after_remove
-    assert "band_ursus" in after_remove
-    assert qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_closeout\"]'))")
-
-    # 5) 点击「恢复默认」清空全部额外策略，恢复模型默认顺位
-    assert qt_browser.click("#coopFallbackBox button.coop-link-btn")
-    after_reset = qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
-    assert after_reset == base_fallbacks
-    assert qt_browser.eval_js("document.querySelectorAll('#coopFallbackChips button.is-extra').length") == 0
-    assert qt_browser.eval_js("Boolean(byId('selCoopExtraFallback').querySelector('option[value=\"band_ursus\"]'))")
+    assert "band_ursus" not in qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks")
+    qt_browser.eval_js("(()=>{resetCoopFallbacks();setBrainZone('coop')})()")
+    assert qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks") == base_fallbacks
+    assert not qt_browser.console_errors

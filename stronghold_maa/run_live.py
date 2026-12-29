@@ -534,7 +534,8 @@ def _at_opening_screen(tasker: Any) -> bool:
         if image is None or not image.size:
             return False
         # 首页和终端有各自的二次校验。进入活动后仍须通过独立模拟和已选等级检查。
-        for name in (*_OPENING_NODES, "Stronghold_FlowArknightsTerminal", "Stronghold_FlowEnterStrongholdEvent"):
+        for name in (*_OPENING_NODES, "Stronghold_FlowArknightsTerminal", "Stronghold_FlowEnterStrongholdEvent",
+                     "Stronghold_FlowCoopSearch"):
             recognition = tasker.resource.get_node_data(name)["recognition"]
             if recognition["type"] not in recognizers:
                 continue
@@ -642,13 +643,13 @@ def _auto_flow_override(
                 "custom_action_param": {"step": "settlement", "auto_next": False},
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
-        nodes["Stronghold_PickBriefing"] = {"enabled": False}
-        if auto_next:
+        if auto_next or at_opening:
             nodes["Stronghold_FlowCoopSearch"] = {
                 "enabled": True,
                 "custom_action_param": {"step": "search_coop", "play_mode": PLAY_MODE_COOP,
-                                        "auto_next": True},
+                                        "auto_next": auto_next},
             }
+        if auto_next:
             # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
             # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
             for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
@@ -684,6 +685,7 @@ def run_task(
     lock_strategy: bool = False,
     strategy_fallbacks: list[str] | tuple[str, ...] | str | None = None,
     allow_model_handoff: bool = True,
+    model_priority: str = "",
     play_mode: str = PLAY_MODE_SOLO,
     map_id: str | None = None,
     avoid_covenants: list[str] | None = None,
@@ -820,7 +822,16 @@ def run_task(
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
     if brain_mode == "mcp":
-        print("🤖 [MCP 接管] 已启用外部大模型 MCP 决策模式，请将作战台复制的提示词发给 Agent 接入。", flush=True)
+        from agent.external_llm import ApiDecisions, ConnectionProblem, ENABLE_API
+        if os.environ.pop(ENABLE_API, "") == "1":
+            try:
+                core._mcp_bridge = ApiDecisions.receive(getattr(sys.stdin, "buffer", None))
+            except ConnectionProblem as exc:
+                print(str(exc), flush=True)
+                return 4
+            print("[API 接管] 已连接，等待合法动作列表。", flush=True)
+        else:
+            print("🤖 [MCP 接管] 已启用外部大模型 MCP 决策模式，请将作战台复制的提示词发给 Agent 接入。", flush=True)
     if (mode != "check" and brain_mode == "onnx" and (_ROOT / "models.on-demand").is_file()
             and str(preview_model_path).lower().endswith(".onnx") and brain.session is None):
         print("按需版未加载决策模型，未连接设备。请先在模型库安装，并用 --model 指定模型。", flush=True)
@@ -912,6 +923,7 @@ def run_task(
         "strategy_fallbacks": eff_fallbacks,
         "farm_badges": bool(farm_badges),
         "allow_model_handoff": bool(allow_model_handoff),
+        "model_priority": model_priority,
         "map_id": map_id,
         "avoid_covenants": avoid_list,
         "info_source": "packet" if use_node else "vision",
@@ -975,8 +987,8 @@ def run_task(
             at_opening=at_opening,
             play_mode=eff_play_mode,
         )
+        core.single_opening = at_opening
         if core.match_loop_id:
-            core.single_opening = at_opening
             if eff_play_mode == PLAY_MODE_SOLO:
                 core._solo_report_enabled = not auto_next
                 override["Stronghold_SettlementReport"] = {
@@ -1318,12 +1330,13 @@ def main() -> int:
     parser.add_argument(
         "--strategy-fallbacks",
         default="",
-        help="联机备选策略顺位（逗号分隔，支持全部 61 个官方 band_* 策略；留空使用模型默认列表；默认池内停用策略不会被 --strategy 复活，默认池外显式 --strategy 自动排首位，如 band_bonus,band_amiya,band_ursus）",
+        help="开局备选策略顺位（逗号分隔，留空启用全部官方策略，锁定策略优先）",
     )
+    parser.add_argument("--model-priority", default="", help="偏好被禁时的备选模型，至多三个，用逗号分隔")
     parser.add_argument(
         "--no-model-handoff",
         action="store_true",
-        help=argparse.SUPPRESS,
+        help="偏好策略被禁用时保留所选模型",
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
     parser.add_argument("--farm-badges", action="store_true", help="自动托管时跳过彩标策略，金标和无标继续刷")
@@ -1378,6 +1391,7 @@ def main() -> int:
         lock_strategy=bool(args.lock_strategy),
         strategy_fallbacks=args.strategy_fallbacks,
         allow_model_handoff=not args.no_model_handoff,
+        model_priority=args.model_priority,
         play_mode=args.play_mode,
         map_id=args.map,
         avoid_covenants=avoid_list,

@@ -490,20 +490,15 @@ class McpDecisionBridge:
     def connection_prompt(self) -> str:
         """生成面向 Claude Code / Codex / Antigravity 的一键接入提示词。"""
         self.ensure_started()
-        py = Path(sys.executable)
-        if py.name.lower() == "pythonw.exe":
-            py = py.with_name("python.exe")
-        server_script = (self.root_dir / "mcp_server.py").resolve()
-        args = ["-X", "utf8", "-u", str(server_script)]
-        ps_cmd = " ".join("'" + a.replace("'", "''") + "'" for a in [str(py), *args])
-        cfg = {"mcpServers": {"stronghold-ai": {"command": str(py), "args": args}}}
+        from .external_llm import client_instructions
+        instructions = client_instructions(self.root_dir)
         return (
             "请作为我的《明日方舟·卫戍协议》作战台 MCP 决策 Agent 参与本局。\n"
             "先检查你当前原生 MCP 工具列表中是否已有 stronghold-ai 的 next_decision；如已挂载请直接使用。\n"
             "若尚未挂载，请按你的宿主任选一种方式注册本机 stdio MCP 服务（PowerShell）：\n"
-            f"- Codex：codex mcp add stronghold-ai -- {ps_cmd}\n"
-            f"- Claude Code：claude mcp add --transport stdio --scope user stronghold-ai '--' {ps_cmd}\n"
-            f"- 其他支持 mcpServers 的客户端：{json.dumps(cfg, ensure_ascii=False)}\n\n"
+            f"- Codex：{instructions['codex']}\n"
+            f"- Claude Code：{instructions['claude']}\n"
+            f"- Antigravity 等支持 mcpServers 的客户端：{instructions['antigravity']}\n\n"
             "工作流程：\n"
             "1. 持续调用 next_decision(wait=20) 等待局面；若返回 idle 或 waiting 请继续轮询，返回 ended 或我要求停止时结束。\n"
             "2. 拿到 decisionId 后，先阅读 brief 中的资金、本数、合精锐机会、盟约进度与敌情。\n"

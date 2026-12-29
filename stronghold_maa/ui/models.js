@@ -8,7 +8,8 @@ function isHybridSelection() {
 }
 
 function isAlphaArkModelId(id) {
-  return Boolean(id && ALPHAARK_MODEL_IDS.has(String(id).trim()));
+  return Boolean(id && (ALPHAARK_MODEL_IDS.has(String(id).trim()) ||
+    availableModels.some(m => m.id === id && m.bundled)));
 }
 
 function isRuleEngine(brain) {
@@ -104,6 +105,7 @@ function saveCoopUiPrefs() {
       coopCustomFallbacks: (coopCustomFallbacks && typeof coopCustomFallbacks === "object" && !Array.isArray(coopCustomFallbacks))
         ? coopCustomFallbacks
         : {},
+      allowModelHandoff: byId("chkModelHandoff").checked, modelPriority,
       manualLockStrategy: Boolean(manualLockStrategy),
       preferredManualStrategy: String(preferredManualStrategy || ""),
       lastModelId: String(lastModelId || ""),
@@ -127,6 +129,8 @@ function loadCoopUiPrefs(saved) {
     if (typeof parsed.preferredManualStrategy === "string") {
       preferredManualStrategy = parsed.preferredManualStrategy.trim();
     }
+    byId("chkModelHandoff").checked = parsed.allowModelHandoff !== false;
+    if (Array.isArray(parsed.modelPriority)) modelPriority = parsed.modelPriority.slice(0, 3);
     if (typeof parsed.manualLockStrategy === "boolean") {
       manualLockStrategy = parsed.manualLockStrategy && Boolean(preferredManualStrategy);
     }
@@ -199,11 +203,10 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
     manualLockStrategy = Boolean(cfg.lock_strategy);
     syncLockStrategyUI();
   }
-  if (cfgZone === "coop") {
+  if (cfgModel && isRunning) {
     // 已结束的旧任务不能覆盖本地已取消的备选策略。
     const bucket = fallbackBucketKey(cfgModel);
-    const syncChoices = isRunning || !coopCustomFallbacks[bucket]?.length;
-    if (syncChoices && !Boolean(cfg.lock_strategy) && Array.isArray(cfg.strategy_fallbacks) && cfg.strategy_fallbacks.length) {
+    if (!Boolean(cfg.lock_strategy) && Array.isArray(cfg.strategy_fallbacks) && cfg.strategy_fallbacks.length) {
       const base = defaultFallbacksForModelId(cfgModel);
       const allowed = knownStrategyIdSet(cfgModel);
       const seen = new Set();
@@ -225,7 +228,7 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
     }
   }
   const selBrain = byId("selBrain");
-  if (selBrain && cfgZone === "solo" && (isRuleEngine(cfgBrain) || isMcpEngine(cfgBrain))) {
+  if (selBrain && (isRuleEngine(cfgBrain) || isMcpEngine(cfgBrain) || cfgBrain === "onnx")) {
     selBrain.value = cfgBrain;
     syncCustomSelect(selBrain);
     const selFocus = byId("selRuleFocus");
@@ -239,14 +242,12 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
 
 function defaultFallbacksForModelId(modelId) {
   const id = String(modelId || "").trim();
-  if (id === ALPHAARK_MODEL_ID) return [...(defaultCoopFallbacks.alphaark || DEFAULT_COOP_FALLBACKS.alphaark)];
-  if (id === ALPHAARK_COND_V031_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
-  if (id === RAIN_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
-  if (id === ALPHAARK_STABLE_ID) return [...(defaultCoopFallbacks.alphaark_stable || DEFAULT_COOP_FALLBACKS.alphaark_stable)];
-  if (id === ALPHAARK_BLOODWOLF_ID) return [...(defaultCoopFallbacks.alphaark_bloodwolf || DEFAULT_COOP_FALLBACKS.alphaark_bloodwolf)];
-  if (id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID || CARRY_V4.has(id)) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS[id])];
-  if (isMetaV3Model(id)) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.unified_metav3)];
-  return [...(defaultCoopFallbacks.onnx || DEFAULT_COOP_FALLBACKS.onnx)];
+  const seed = defaultCoopFallbacks[id] || defaultCoopFallbacks.onnx || [];
+  const other = allStrategies.filter(s => s?.id).sort((a, b) =>
+    Number(a.type !== "passive") - Number(b.type !== "passive") || a.sort_id - b.sort_id
+  );
+  const known = new Set(other.map(s => s.id));
+  return [...new Set([...seed, ...known])].filter(sid => !known.size || known.has(sid));
 }
 
 function knownStrategyIdSet(modelId) {
@@ -303,56 +304,22 @@ function toggleCoopFallbackStrategy(sid) {
   const selModel = byId("selModel");
   const modelId = selModel ? selModel.value : "";
   const base = defaultFallbacksForModelId(modelId);
-  const baseSet = new Set(base);
-  const allowed = knownStrategyIdSet(modelId);
-  if (!allowed.has(targetSid)) return;
-
-  const prevActive = activeCoopFallbacks(modelId);
-  const cur = new Set(prevActive);
+  if (!base.includes(targetSid) || isStrategyLockActive()) return;
+  const cur = new Set(activeCoopFallbacks(modelId));
   if (cur.has(targetSid)) {
     if (cur.size <= 1) {
-      showToast("联机至少保留 1 个备选策略");
+      showToast("至少保留 1 个备选策略");
       return;
     }
     cur.delete(targetSid);
+    if (preferredManualStrategy === targetSid) preferredManualStrategy = "";
   } else {
     cur.add(targetSid);
   }
-  const nextDefaults = base.filter(x => cur.has(x));
-  const nextExtras = prevActive.filter(x => !baseSet.has(x) && cur.has(x));
-  if (!baseSet.has(targetSid) && cur.has(targetSid) && !nextExtras.includes(targetSid)) {
-    nextExtras.push(targetSid);
-  }
-  if (!coopCustomFallbacks || typeof coopCustomFallbacks !== "object" || Array.isArray(coopCustomFallbacks)) {
-    coopCustomFallbacks = {};
-  }
-  coopCustomFallbacks[fallbackBucketKey(modelId)] = [...nextDefaults, ...nextExtras];
+  coopCustomFallbacks[fallbackBucketKey(modelId)] = base.filter(sid => cur.has(sid));
   userExplicitCoopConfigChange = true;
   saveCoopUiPrefs();
   renderSelectedModelInfo();
-}
-
-function addCoopExtraFallbackStrategy(sid) {
-  const targetSid = String(sid || "").trim();
-  if (!targetSid) return;
-  const selModel = byId("selModel");
-  const modelId = selModel ? selModel.value : "";
-  const allowed = knownStrategyIdSet(modelId);
-  if (!allowed.has(targetSid)) return;
-  const cur = new Set(activeCoopFallbacks(modelId));
-  if (!cur.has(targetSid)) {
-    toggleCoopFallbackStrategy(targetSid);
-  }
-}
-
-function onCoopExtraFallbackChange() {
-  const sel = byId("selCoopExtraFallback");
-  if (!sel) return;
-  const sid = String(sel.value || "").trim();
-  if (!sid) return;
-  sel.value = "";
-  syncCustomSelect(sel);
-  addCoopExtraFallbackStrategy(sid);
 }
 
 function strategyLabelById(sid) {
@@ -480,86 +447,39 @@ function populateGroupedStrategySelect(sel, strategies, opts) {
   });
 }
 
-function renderCoopExtraFallbackSelect(modelId, base, active) {
-  const sel = byId("selCoopExtraFallback");
-  if (!sel) return;
-  const baseList = Array.isArray(base) ? base : defaultFallbacksForModelId(modelId);
-  const activeList = Array.isArray(active) ? active : activeCoopFallbacks(modelId);
-  const inChips = new Set([...baseList, ...activeList]);
-  const remaining = allStrategies.filter(s => s && s.id && !inChips.has(s.id));
-  if (!allStrategies.length) {
-    sel.innerHTML = '<option value="">正在读取官方策略列表…</option>';
-    sel.value = "";
-    sel.disabled = true;
-    syncCustomSelect(sel);
-    return;
-  }
-  if (!remaining.length) {
-    sel.innerHTML = '<option value="">已添加全部官方策略</option>';
-    sel.value = "";
-    sel.disabled = true;
-    syncCustomSelect(sel);
-    return;
-  }
-  sel.disabled = false;
-  populateGroupedStrategySelect(sel, remaining, {
-    placeholder: `+ 追加更多官方策略（剩余 ${remaining.length} 项）`,
-    prefList: [],
-    markCoopOnly: false,
-  });
-  sel.value = "";
-  syncCustomSelect(sel);
-}
-
 function renderCoopFallbackChips(modelId) {
   const box = byId("coopFallbackChips");
   if (!box) return;
-  const id = String(modelId || "").trim();
-  const base = defaultFallbacksForModelId(id);
-  const baseSet = new Set(base);
-  const active = activeCoopFallbacks(id);
-  const extraActive = active.filter(sid => !baseSet.has(sid));
-  const titleEl = byId("coopFallbackTitle");
-  if (titleEl) {
-    if (isStrategyLockActive()) {
-      const lockSid = String(byId("selStrategy")?.value || preferredManualStrategy || "").trim();
-      titleEl.textContent = `已锁定 · ${strategyLabelById(lockSid)}`;
-    } else if (extraActive.length) {
-      titleEl.textContent = `联机备选顺位 · ${active.length} 项（含新增 ${extraActive.length} 项）`;
-    } else {
-      titleEl.textContent = `联机备选顺位 · 已启用 ${active.length}/${base.length} 项`;
-    }
+  const base = defaultFallbacksForModelId(modelId);
+  const active = activeCoopFallbacks(modelId);
+  const filter = byId("strategyFilter").value.trim().toLowerCase();
+  const labels = new Map(allStrategies.map(s => [s.id, s]));
+  const locked = isStrategyLockActive();
+  byId("coopFallbackTitle").textContent = locked
+    ? "已锁定 · " + strategyLabelById(byId("selStrategy").value)
+    : "备选策略 · 已启用 " + active.length + " / " + base.length;
+  const frag = document.createDocumentFragment();
+  for (const sid of base) {
+    const s = labels.get(sid);
+    const label = strategyLabelById(sid);
+    if (filter && ![sid, label, s?.initiator].join(" ").toLowerCase().includes(filter)) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const rank = active.indexOf(sid);
+    const manual = ["active", "hybrid"].includes(s?.type) && sid !== "band_closeout" &&
+        !(sid === "band_gain" && modelId === SIRACUSA_V23_ID);
+    btn.className = "chip" + (rank < 0 ? "" : " active");
+    btn.disabled = locked;
+    btn.dataset.strategy = sid;
+    btn.setAttribute("aria-pressed", String(rank >= 0));
+    btn.textContent = (rank === 0 ? "首选 · " : "") + label + (manual ? " · 手动" : "") +
+        (s?.coop_only ? " · 仅联机" : "");
+    btn.title = [sid, rank < 0 ? "已停用" : "顺位 " + (rank + 1), s?.description].filter(Boolean).join("  ");
+    btn.onclick = () => toggleCoopFallbackStrategy(sid);
+    frag.appendChild(btn);
   }
-  box.innerHTML = "";
-  base.forEach(sid => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    const rank = active.indexOf(sid);
-    const isOn = rank >= 0;
-    btn.className = "chip" + (isOn ? " active" : "");
-    btn.disabled = false;
-    btn.setAttribute("aria-pressed", String(isOn));
-    const prefix = rank === 0 ? "首选·" : (rank === 1 ? "1备·" : "");
-    btn.textContent = `${prefix}${strategyLabelById(sid)}`;
-    btn.title = `${sid}（点击启用/停用联机备选）`;
-    btn.onclick = () => toggleCoopFallbackStrategy(sid);
-    box.appendChild(btn);
-  });
-  extraActive.forEach(sid => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    const rank = active.indexOf(sid);
-    btn.className = "chip active is-extra";
-    btn.dataset.extra = "1";
-    btn.disabled = false;
-    btn.setAttribute("aria-pressed", "true");
-    const prefix = rank === 0 ? "首选·" : (rank === 1 ? "1备·" : "");
-    btn.textContent = `${prefix}${strategyLabelById(sid)} ×`;
-    btn.title = `${sid}（额外追加 · 点击移出联机备选）`;
-    btn.onclick = () => toggleCoopFallbackStrategy(sid);
-    box.appendChild(btn);
-  });
-  renderCoopExtraFallbackSelect(id, base, active);
+  if (!frag.childNodes.length) frag.append("没有匹配的策略");
+  box.replaceChildren(frag);
 }
 
 function supportsDecisionMode() {
@@ -689,7 +609,7 @@ function renderStrategyOptions(prefNames) {
   const selModel = byId("selModel");
   const curModelId = selModel ? selModel.value : "";
   const prefList = Array.isArray(prefNames) ? prefNames : [];
-  const useFallbacks = brainZone === "coop" && !manualLockStrategy && ![AUTO_ROUTE_ID, SOLO20_MODEL_ID].includes(curModelId);
+  const useFallbacks = byId("selBrain").value === "onnx" && !manualLockStrategy && curModelId !== SOLO20_MODEL_ID;
   const enabled = useFallbacks ? new Set(activeCoopFallbacks(curModelId)) : null;
   const defaults = new Set(defaultFallbacksForModelId(curModelId));
   const canSelect = sid => !enabled || enabled.has(sid) || !defaults.has(sid);
@@ -793,14 +713,6 @@ function setBrainZone(zone, preferredModelId, opts) {
   const selModel = byId("selModel");
   if (isValidModelId(selModel?.value)) lastModelId = selModel.value;
   const engine = byId("selBrain");
-  if (engine) {
-    if (brainZone === "solo") engine.dataset.solo = engine.value;
-    if (brainZone === "coop" && next === "solo") {
-      const savedSolo = engine.dataset.solo;
-      engine.value = (isRuleEngine(savedSolo) || isMcpEngine(savedSolo)) ? savedSolo : "onnx";
-      syncCustomSelect(engine);
-    }
-  }
   brainZone = next;
   const bSolo = byId("btnZoneSolo");
   const bCoop = byId("btnZoneCoop");
@@ -813,8 +725,11 @@ function setBrainZone(zone, preferredModelId, opts) {
     bCoop.setAttribute("aria-pressed", next === "coop" ? "true" : "false");
   }
   const lbl = byId("lblModelSelect");
-  if (lbl) lbl.textContent = "通用 AI 模型";
-  if ((exclusive || next === "coop") && engine && engine.value !== "onnx") {
+  if (lbl) lbl.textContent = "基础模型";
+  byId("zoneNote").textContent = next === "coop"
+    ? "从联合模拟大厅搜寻队友。旁观时不操作。"
+    : "从单人大厅开始。局内自动识别奖励选项。";
+  if (exclusive && engine && engine.value !== "onnx") {
     engine.value = "onnx";
     syncCustomSelect(engine);
   }
@@ -826,6 +741,7 @@ function setBrainZone(zone, preferredModelId, opts) {
 
 // 所有入口共用一次型号映射，缺失的新权重不能借用原版的就绪状态。
 function alphaArkEngineStatus(id) {
+  if (availableModels.some(m => m.id === id && m.bundled)) return {available:true, error:""};
   let prefix = "";
   if (id === ALPHAARK_STABLE_ID) prefix = "stable_";
   else if (id === ALPHAARK_BLOODWOLF_ID) prefix = "bloodwolf_";
@@ -899,6 +815,11 @@ function renderAlphaArkInlineCard() {
           : (isBw ? `经济 ${ecoVer} · 摆位与评分 ${plcVer}` : `经济 ${ecoVer} · 摆位 ${plcVer} · 评分 v0.1.0`)));
   }
 
+  const bundled = availableModels.find(m => m.id === curId && m.bundled);
+  if (bundled) {
+    titleEl.textContent = bundled.display_name;
+    metaEl.textContent = bundled.desc;
+  }
   const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
   document.body.classList.toggle("alphaark-conflict", presetConflict);
   const { available: engineReady, error: engineErr } = alphaArkEngineStatus(curId);
@@ -917,7 +838,7 @@ function renderAlphaArkInlineCard() {
       stateEl.textContent = "与预设冲突";
       stateEl.style.color = "var(--amber)";
     } else {
-      stateEl.textContent = brainZone === "coop" ? "联机 · 就绪" : "单人 20 · 就绪";
+      stateEl.textContent = "已就绪";
       stateEl.style.color = "var(--ok)";
     }
   }
@@ -958,8 +879,7 @@ function syncOpeningRouteUI() {
   const hint = byId("routeHintBanner");
   const brain = byId("selBrain")?.value || "onnx";
   const modelId = byId("selModel")?.value || "";
-  const showRoute = brain === "onnx" && (brainZone === "solo" ||
-    modelId === AUTO_ROUTE_ID || modelId === SOLO20_MODEL_ID);
+  const showRoute = brain === "onnx";
   if (row) row.hidden = !showRoute;
   if (!showRoute) {
     if (hint) hint.hidden = true;
@@ -1062,7 +982,9 @@ function renderCoopInlineCard(activeModel) {
   if (!card) return;
   const selBrain = byId("selBrain");
   const modelId = activeModel?.id || byId("selModel")?.value || "";
-  const show = brainZone === "coop" && selBrain?.value === "onnx" && ![AUTO_ROUTE_ID, SOLO20_MODEL_ID].includes(modelId);
+  const show = selBrain?.value === "onnx" && modelId !== SOLO20_MODEL_ID;
+  byId("handoffWrap").hidden = !show || (modelId !== AUTO_ROUTE_ID && !weightIndex.bases[modelId]);
+  byId("chkModelHandoff").disabled = isStrategyLockActive();
   card.style.display = show ? "" : "none";
   if (!show) return;
   if (descEl) {
@@ -1076,23 +998,8 @@ function renderCoopInlineCard(activeModel) {
 function onBrainChange() {
   const selBrain = byId("selBrain");
   const brain = selBrain ? selBrain.value : "onnx";
-  if (isRuleEngine(brain) && brainZone === "coop") {
-    brainZone = "solo";
-    const bSolo = byId("btnZoneSolo");
-    const bCoop = byId("btnZoneCoop");
-    if (bSolo) { bSolo.classList.add("active"); bSolo.setAttribute("aria-pressed", "true"); }
-    if (bCoop) { bCoop.classList.remove("active"); bCoop.setAttribute("aria-pressed", "false"); }
-    const lbl = byId("lblModelSelect");
-    if (lbl) lbl.textContent = "通用 AI 模型";
-    populateModelOptionsForZone();
-    renderEdStrategyOptions();
-    saveCoopUiPrefs();
-  }
   const isRule = isRuleEngine(brain);
   const isMcp = isMcpEngine(brain);
-  const isCoop = brainZone === "coop" && !isRule && !isMcp;
-  const engField = byId("fieldBrainEngine");
-  if (engField) engField.style.display = isCoop ? "none" : "";
   const modelField = byId("fieldModel");
   if (modelField) modelField.style.display = (isRule || isMcp) ? "none" : "";
   const focusField = byId("fieldRuleFocus");
@@ -1100,13 +1007,17 @@ function onBrainChange() {
   const mcpCard = byId("mcpInlineCard");
   if (mcpCard) {
     mcpCard.hidden = !isMcp;
-    if (isMcp && typeof refreshMcpStatus === "function") refreshMcpStatus();
+    if (isMcp && typeof refreshMcpStatus === "function") {
+      showExternalSummary();
+      refreshMcpStatus();
+    }
   }
   if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
   renderSelectedModelInfo();
 }
 
 function renderSelectedModelInfo() {
+  syncWeights();
   const selBrain = byId("selBrain");
   const selModel = byId("selModel");
   const brain = selBrain ? selBrain.value : "onnx";
@@ -1126,6 +1037,10 @@ function renderSelectedModelInfo() {
     renderCoopInlineCard(null);
     renderAlphaArkInlineCard();
     renderStrategyOptions([]);
+    if (externalProvider === "api") {
+      box.textContent = "API 直连 · 仅接受本步合法动作，局面变化或超时时停止执行。";
+      return;
+    }
     box.innerHTML = `<div>当前大脑：<b>外部大模型 MCP 接管</b><span class="info-pill is-accent">stdio JSON-RPC 2.0</span></div>
       <div>接入方式：支持 <b>Claude Code / Codex / Antigravity</b> 通过本机私密桥接长轮询决策</div>
       <div class="model-info-status is-ok">● 内置干员/盟约/敌怪/装备图鉴、本地 BM25 攻略检索与实战模拟器方案推演（evaluate_lineup）。</div>`;
@@ -1168,7 +1083,7 @@ function renderSelectedModelInfo() {
     const fbIds = activeCoopFallbacks(selVal);
     const fbLabels = fbIds.slice(0, 5).map(strategyLabelById);
     renderStrategyOptions(fbLabels);
-    renderCoopInlineCard(brainZone === "coop" ? (activeEntry || { id: selVal }) : null);
+    renderCoopInlineCard(activeEntry || { id: selVal });
     renderAlphaArkInlineCard();
     const disp = (activeEntry && activeEntry.display_name) || (selVal === RAIN_ID && RAIN_TITLE)
       || CARRY_V4.get(selVal)?.name
@@ -1192,7 +1107,7 @@ function renderSelectedModelInfo() {
     const customBucket = coopCustomFallbacks && typeof coopCustomFallbacks === "object"
       ? coopCustomFallbacks[fallbackBucketKey(selVal)]
       : null;
-    const customFbArg = (brainZone === "coop" && !lockActive && Array.isArray(customBucket) && customBucket.length)
+    const customFbArg = (!lockActive && Array.isArray(customBucket) && customBucket.length)
       ? ` --strategy-fallbacks ${fbIds.join(",")}`
       : "";
     const stratDesc = lockActive && curStratId
@@ -1270,7 +1185,7 @@ function renderSelectedModelInfo() {
     ? m.preferred_strategies
     : (brainZone === "coop" ? activeCoopFallbacks(m.id).slice(0, 5).map(strategyLabelById) : []);
   renderStrategyOptions(onnxPref);
-  renderCoopInlineCard(brainZone === "coop" ? m : null);
+  renderCoopInlineCard(m);
   renderAlphaArkInlineCard();
   const coopTag = brainZone === "coop"
     ? `<span class="info-pill is-amber">联机模式 · 通用 AI</span>`
@@ -1335,33 +1250,33 @@ function selectedBrainConfig() {
   const playMode = brainZone === "coop" ? "coop" : "solo";
   if (isMcpEngine(brain)) {
     return {
-      brain, play_mode: "solo", zone: "solo", coop: false,
-      model_path: "mcp:agent", focus_faction: "", decision_mode: "assisted",
+      brain, play_mode: playMode, zone: playMode, coop: playMode === "coop",
+      model_path: "mcp:agent", focus_faction: "", decision_mode: "assisted", external_provider:externalProvider,
     };
   }
   if (isRuleEngine(brain)) {
     const focus = byId("selRuleFocus").value;
     return {
       brain,
-      play_mode: "solo",
-      zone: "solo",
-      coop: false,
+      play_mode: playMode,
+      zone: playMode,
+      coop: playMode === "coop",
       model_path: `${brain}:${focus || "auto"}`,
       focus_faction: focus,
     };
   }
   const modelPath = byId("selModel").value;
-  const targetBond = (brainZone === "solo" || modelPath === SOLO20_MODEL_ID) && modelPath !== AUTO_ROUTE_ID
+  const targetBond = modelPath !== AUTO_ROUTE_ID
     ? String(byId("selTargetBond")?.value || "").trim() : "";
   const routeFallbackModel = modelPath === AUTO_ROUTE_ID
     ? String(byId("selRouteFallbackModel")?.value || "").trim() : "";
   const explicit = String(byId("selStrategy")?.value || "").trim();
   const lockStrategy = isStrategyLockActive();
-  let fallbacks = playMode === "coop" ? activeCoopFallbacks(modelPath) : [];
-  if (playMode === "coop" && explicit) {
+  let fallbacks = activeCoopFallbacks(modelPath);
+  if (explicit) {
     if (lockStrategy) {
       fallbacks = [explicit];
-    } else if (!defaultFallbacksForModelId(modelPath).includes(explicit)) {
+    } else if (fallbacks.includes(explicit)) {
       fallbacks = [explicit, ...fallbacks.filter(sid => sid !== explicit)];
     }
   }
@@ -1372,10 +1287,12 @@ function selectedBrainConfig() {
       zone: playMode,
       coop: playMode === "coop",
       model_path: modelPath,
+      ...selectedWeights(modelPath),
       focus_faction: "",
       lock_strategy: lockStrategy,
       ...(targetBond ? { target_bond: targetBond } : {}),
       ...(routeFallbackModel ? { route_fallback_model: routeFallbackModel } : {}),
+      ...(modelPath === AUTO_ROUTE_ID && coopCustomFallbacks[modelPath]?.length ? {strategy_fallbacks: fallbacks} : {}),
       decision_mode: "assisted",
     };
   }
@@ -1386,6 +1303,7 @@ function selectedBrainConfig() {
       zone: playMode,
       coop: playMode === "coop",
       model_path: modelPath,
+      ...selectedWeights(modelPath),
       focus_faction: "",
       lock_strategy: lockStrategy,
       ...(targetBond ? { target_bond: targetBond } : {}),

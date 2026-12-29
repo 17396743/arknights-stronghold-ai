@@ -1631,3 +1631,49 @@ def test_backup_operator_level_rules_include_reserve_sniper_medic_and_tulip():
         assert vis.get_operator_level_rule(op_name) == (1, 60)
     assert vis.get_operator_level_rule("甄选干员") is None
     assert vis.get_operator_level_rule("表外未知新干员XYZ") is None
+
+
+@pytest.mark.parametrize("fault", ["ok", "other", "wrong_id", "mismatch", "still_waiting", "partial", "seat", "cash"])
+def test_overflow_refill_follows_a_known_temporary_entity_only(fault):
+    from agent.packet_fast import PacketMatchState
+    st = PacketMatchState()
+    bench_rows = [dict(bench("拜松", i), entity_id=i+11, elite=False, equip_items=[], equips=[]) for i in range(10)]
+    waiting = [{"entity_id": 71, "name": "阿米娅", "y": -10, "elite": False}]
+    st.apply_event(r15(1, 2, "", my_seat=3, seat=3, round_num=11, bench=bench_rows,
+                       units=[], equip_bag=[], shop_cards=[], overflow_bench=waiting))
+    assert st.overflow_entity_ids == {71} and st.to_live_screen_state().hand_full
+    assert 71 not in st.bench_entity_ids.values()
+    receipt = PendingReceipt(st, "sell", slot=2)
+    moved = bench_rows.copy()
+    moved[2] = dict(bench("阿米娅" if fault != "mismatch" else "星源", 2), entity_id=72 if fault == "wrong_id" else 71,
+                    elite=False, equip_items=[], equips=[])
+    if fault == "other":
+        moved[0] = dict(moved[0], entity_id=30)
+    update = r15(2, 4 if fault == "cash" else 3, "", my_seat=3, seat=1 if fault == "seat" else 3,
+                 round_num=11, bench=moved, units=[], equip_bag=[], shop_cards=[],
+                 overflow_bench=waiting if fault == "still_waiting" else [])
+    if fault == "partial":
+        update.payload.pop("overflow_bench")
+    st.apply_event(update)
+    assert receipt.matches(update, st) == (fault == "ok")
+
+
+def test_temporary_cells_are_never_projected_to_a_tappable_slot():
+    from agent.stronghold_proto import StrongholdBinaryDecoder, UnitPos, Roster, RosterChar
+    from unittest.mock import Mock
+    decoder = StrongholdBinaryDecoder.__new__(StrongholdBinaryDecoder)
+    decoder._resolve_char = Mock(return_value=("阿米娅", False))
+    decoder.roster = Roster(tuple(RosterChar(i, 1) for i in range(1, 13)), (), 0, 0)
+    slots = tuple(UnitPos(i+1, 0, -i, 0, 0) for i in range(10))
+    waiting = (UnitPos(12, 0, -11, 0, 0), UnitPos(11, 0, -10, 0, 0))
+    decoder.layout = slots + waiting
+    decoder.layout_known = True
+    assert decoder._layout_observed(decoder.layout)
+    assert decoder._layout_observed(slots)
+    assert not decoder._layout_observed(slots[:-1])
+    assert not decoder._layout_observed(slots + (UnitPos(11, 0, -11, 0, 0),))
+    rows = decoder._project_overflow_bench(decoder.roster, decoder.layout)
+    assert [x["entity_id"] for x in rows] == [11, 12]
+    assert all("slot" not in x for x in rows)
+    decoder.layout_known = False
+    assert not decoder._layout_observed(slots)

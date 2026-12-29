@@ -26,7 +26,7 @@ installed = pytest.mark.skipif(
 
 
 def test_two_slots_are_independent_and_have_separate_preferences():
-    assert {CID, PREVIOUS}.issubset(UNIVERSAL_ALPHAARK_IDS)
+    assert CID not in UNIVERSAL_ALPHAARK_IDS and PREVIOUS in UNIVERSAL_ALPHAARK_IDS
     assert rt.carry_v23_runtime is not rt.carry_v2_runtime
     assert rt.CARRY_V2_ROOT != ROOT
     assert route_decision_mode("onnx", CID, "model") == ASSISTED
@@ -106,22 +106,17 @@ def test_wrong_checkpoint_rejected_even_with_consistent_manifest(tmp_path, monke
 
 
 @installed
-def test_workbench_exposes_four_choices_and_rejects_invalid_names():
+def test_workbench_archives_v23_but_keeps_old_preferences_readable():
     import web_ui
 
     controller = web_ui.StrongholdWebController(root_dir=ROOT.parents[1])
     meta = controller.get_meta()
     assert meta["alphaark"][CID + "_available"]
     assert not meta["alphaark"][CID + "_error"]
-    assert tuple(meta["default_coop_fallbacks"][CID][:4]) == BANDS
+    assert CID not in meta["default_coop_fallbacks"]
     for key, mode, level in (("models", "solo", "mode_single_20"), ("coop_models", "coop", "mode_multi_abyss")):
-        entry, = [m for m in meta[key] if m["id"] == CID]
-        assert entry["alphaark"]["variant"] == CID
-        assert "V2.3 IT64" in entry["display_name"]
-        assert entry["preferred_strategies"] == [web_ui.LABELS[b] for b in BANDS]
-        assert tuple(entry["coop_fallback_ids"][:4]) == BANDS
+        assert CID not in {m["id"] for m in meta[key]}
         opts = dict(raw_brain="onnx", raw_focus="", play_mode=mode, game_mode=level)
-        assert controller._validate_alphaark_request(raw_model=CID, **opts) is None
         for bad in (CID.upper(), CID + ".onnx", "models/coop/" + CID):
             assert controller._validate_alphaark_request(raw_model=bad, **opts)
 

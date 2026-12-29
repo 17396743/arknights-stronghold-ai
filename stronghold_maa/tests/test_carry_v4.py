@@ -21,7 +21,7 @@ def test_profile_and_own_preferences(key, first, second):
     assert set(CARRY_V4_PREFERRED) == set(rt.CARRY_V4_MANIFESTS) == {AMIYA, BONUS, "metav3_split_d2"}
     assert RUNNERS[key] == rt.CARRY_V2_ENGINE_SHA256
     assert rt.carry_v4_runtimes[AMIYA] is not rt.carry_v4_runtimes[BONUS]
-    assert package_profiles(key, "alphaark") == [{"id": key, "label": "选用"}]
+    assert not package_profiles(key, "alphaark")
     assert route_decision_mode("onnx", key, "model") == ASSISTED
     assert default_coop_fallbacks_for_model(key)[:2] == (first, second)
     saved = {"lastSoloModelId": key, "lastCoopModelId": AMIYA if key == BONUS else BONUS}
@@ -60,9 +60,7 @@ def test_independent_real_cpu_inference(tmp_path, mode):
         for key, first, second in CASES:
             assert meta["alphaark"][key + "_available"]
             for field in ("models", "coop_models"):
-                entry, = [m for m in meta[field] if m["id"] == key]
-                assert entry["alphaark"]["preferred_strategy_id"] == first
-                assert entry["coop_fallback_ids"][:2] == [first, second]
+                assert key not in {m["id"] for m in meta[field]}
             brain = ctrl._get_brain("onnx", key, difficulty_mode=mode)
             runner = rt.carry_v4_runtimes[key]
             assert brain._asset_root == rt.CARRY_V4_ROOTS[key]

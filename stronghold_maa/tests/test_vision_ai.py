@@ -217,7 +217,8 @@ def test_vision_ai_status_web_api_and_ui() -> None:
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "ui" / "console.js").read_text(encoding="utf-8")
     assert 'id="secVisionAi"' in html
-    assert 'id="chkVisionAiEnabled"' in html
+    assert 'id="chkVisionAiEnabled"' not in html
+    assert 'id="btnPerceptOcr"' in html and "AI 识图" in html
     assert 'id="btnInstallVisionAi"' in html
     assert 'id="btnInstallOcrV6"' in html
     assert 'id="vaiInstallStatus"' in html and 'role="status"' in html

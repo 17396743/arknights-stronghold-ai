@@ -53,9 +53,10 @@ class GameCatalogLookup:
 
     def __init__(self, root_dir: Path) -> None:
         self.root_dir = Path(root_dir)
-        data_dir = self.root_dir / "models" / "alphaark" / "data"
+        from .model_catalog import shared_data
+        data_dir = shared_data(self.root_dir / "models", "chess.json")
         fallback_dir = self.root_dir.parent / "stronghold_rl_ai" / "data"
-        self.data_dir = data_dir if data_dir.is_dir() else fallback_dir
+        self.data_dir = data_dir = data_dir if data_dir.is_dir() else fallback_dir
         self.chess = _read_json_dict(data_dir / "chess.json")
         self.bonds = _read_json_dict(data_dir / "bonds.json")
         self.bands = _read_json_dict(data_dir / "bands.json")

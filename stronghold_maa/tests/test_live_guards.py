@@ -1732,16 +1732,16 @@ def test_coop_search_only_enabled_for_coop_repeat():
     name = "Stronghold_FlowCoopSearch"
     steps = pipeline["Stronghold_AutoPlay"]["next"]
     assert steps.index("Stronghold_FlowReconnect") < steps.index(name) < steps.index("Stronghold_WaitRestPhase")
-    assert pipeline[name]["expected"] == "^(搜寻队友|开始搜寻)$" and not pipeline[name]["enabled"]
+    assert pipeline[name]["expected"] == "^(独立模拟|搜寻队友|开始搜寻)$" and not pipeline[name]["enabled"]
     for mode in ("coop", "solo"):
         for repeat in (False, True):
             for opening in (False, True):
                 nodes = run_live._build_auto_override(repeat, {}, play_mode=mode, at_opening=opening)
                 node = {**pipeline[name], **nodes.get(name, {})}
-                assert node["enabled"] is (mode == "coop" and repeat)
+                assert node["enabled"] is (mode == "coop" and (repeat or opening))
                 if node["enabled"]:
                     assert not nodes["Stronghold_FlowSelectSoloTab"]["enabled"]
-                    assert node["custom_action_param"]["auto_next"] is True
+                    assert node["custom_action_param"]["auto_next"] is repeat
 
 
 def test_coop_search_rechecks_lobby_and_manual_control(game):
@@ -3649,3 +3649,21 @@ def test_coop_ocr_recovery_carries_suspect_state_without_breaking_manual_stop(fo
     assert ctrl._execute_rest_turn_ocr_body.call_count == 1
     ctrl._submit_ready.assert_not_called()
     bridge.recovery_ready.assert_not_called()
+
+
+def test_coop_single_start_enters_joint_tab_and_never_starts_a_second_match(game):
+    ctrl, _, fake = game
+    ctrl.set_play_mode("coop")
+    ctrl.single_opening = True
+    cfg = run_live._auto_flow_override(False, {}, at_opening=True, play_mode="coop")["Stronghold_FlowCoopSearch"]["custom_action_param"]
+    labels = [OcrBox("个人模拟", 950, 548, 89, 30), OcrBox("联合模拟", 1129, 550, 77, 25),
+              OcrBox("独立模拟", 1091, 643, 145, 45)]
+    ctrl.vision._custom_ocr_fn = lambda *_: labels
+    def search():
+        return ctrl.execute_match_flow(None, fake, cfg, box=(816, 640, 140, 47))
+    assert not search()["clicked"]
+    fake.image[640:695, 1080:1250] = (175, 200, 5)
+    assert search()["clicked"] and fake.clicks == [(1168, 562)]
+    labels[-1] = OcrBox("搜寻队友", 1091, 643, 145, 45)
+    ctrl._matches_finished = 1
+    assert not search()["clicked"] and len(fake.clicks) == 1

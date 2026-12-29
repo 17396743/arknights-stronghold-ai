@@ -235,6 +235,8 @@ class PacketMatchState:
     # 实体编号用于移动和库存回执，单独保存以免干扰模型和 OCR 的内容比较。
     board_entity_ids: dict[tuple[int, int], int] = field(default_factory=dict, init=False, repr=False, compare=False)
     bench_entity_ids: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+    overflow_bench: list[dict[str, Any]] = field(default_factory=list)
+    overflow_entity_ids: set[int] = field(default_factory=set, init=False, repr=False, compare=False)
     equip_bag: dict[int, dict[str, Any]] = field(default_factory=dict)
     equip_entity_ids: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
@@ -423,6 +425,8 @@ class PacketMatchState:
         self.summon_board_cells.clear()
         self.bench_units.clear()
         self.bench_entity_ids.clear()
+        self.overflow_bench.clear()
+        self.overflow_entity_ids.clear()
         self.equip_bag.clear()
         self.equip_entity_ids.clear()
         self.last_ack_seq = 0
@@ -516,6 +520,8 @@ class PacketMatchState:
         if not incremental:
             self.bench_units.clear()
             self.bench_entity_ids.clear()
+            self.overflow_bench.clear()
+            self.overflow_entity_ids.clear()
         for idx, b in enumerate(slots):
             if not isinstance(b, dict):
                 continue
@@ -550,6 +556,20 @@ class PacketMatchState:
                 "equip_items": eq_items[:2],
                 "is_summon": bool(b.get("is_summon", False)),
             }
+
+    def _apply_overflow_bench_list(self, rows: list[dict[str, Any]]) -> None:
+        self.overflow_bench.clear()
+        self.overflow_entity_ids.clear()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            entity_id, y = row.get("entity_id"), row.get("y")
+            if (type(entity_id) is int and entity_id > 0 and type(y) is int and -16 <= y <= -10
+                    and entity_id not in self.overflow_entity_ids
+                    and entity_id not in self.bench_entity_ids.values()
+                    and entity_id not in self.board_entity_ids.values()):
+                self.overflow_bench.append(dict(row))
+                self.overflow_entity_ids.add(entity_id)
 
     def _apply_equip_list(self, slots: list[dict[str, Any]], *, incremental: bool = False) -> None:
         if not incremental:
@@ -986,6 +1006,8 @@ class PacketMatchState:
                 self._apply_board_list(p["units"], incremental=bool(p.get("incremental", False)))
             if isinstance(p.get("bench"), list):
                 self._apply_bench_list(p["bench"], incremental=bool(p.get("incremental", False)))
+            if isinstance(p.get("overflow_bench"), list) and not bool(p.get("incremental", False)):
+                self._apply_overflow_bench_list(p["overflow_bench"])
             if isinstance(p.get("equip_bag"), list):
                 self._apply_equip_list(p["equip_bag"], incremental=bool(p.get("incremental", False)))
 
@@ -1060,6 +1082,8 @@ class PacketMatchState:
         elif kind == "bench_sync":
             if isinstance(p.get("bench"), list):
                 self._apply_bench_list(p["bench"], incremental=bool(p.get("incremental", False)))
+            if isinstance(p.get("overflow_bench"), list) and not bool(p.get("incremental", False)):
+                self._apply_overflow_bench_list(p["overflow_bench"])
 
         elif kind == "equip_sync":
             if isinstance(p.get("equip_bag"), list):
@@ -1100,6 +1124,8 @@ class PacketMatchState:
                 self._apply_board_list(p["units"], incremental=bool(p.get("incremental", False)))
             if isinstance(p.get("bench"), list):
                 self._apply_bench_list(p["bench"], incremental=bool(p.get("incremental", False)))
+            if isinstance(p.get("overflow_bench"), list) and not bool(p.get("incremental", False)):
+                self._apply_overflow_bench_list(p["overflow_bench"])
             if isinstance(p.get("equip_bag"), list):
                 self._apply_equip_list(p["equip_bag"], incremental=bool(p.get("incremental", False)))
 
@@ -1205,7 +1231,7 @@ class PacketMatchState:
             free_refreshes=int(self.free_refreshes),
             frozen=self.frozen,
             remaining_deploy=self.remaining_deploy,
-            hand_full=bool(self.hand_full or len(self.bench_units) >= 10),
+            hand_full=bool(self.hand_full or len(self.bench_units) >= 10 or bool(self.overflow_entity_ids)),
             upgrade_pending=False,
             upgrade_button_center=upg_center,
             shop_cards=shop_cards,
@@ -3866,7 +3892,7 @@ class PacketFastController:
                 s.in_promo_pick, s.money, s.level, s.shop_capacity, s.shop_cards,
                 s.refresh_cost, s.free_refreshes, s.upgrade_cost, s.frozen,
                 s.roster_known, s.hand_full, s.deploy_cap, s.remaining_deploy,
-                s.bench_units, s.bench_entity_ids, s.board_units, s.equip_bag, s.summon_board_cells,
+                s.bench_units, s.bench_entity_ids, s.overflow_entity_ids, s.board_units, s.equip_bag, s.summon_board_cells,
             )
 
         # A retry already has an outstanding receipt. Its caller polls for late

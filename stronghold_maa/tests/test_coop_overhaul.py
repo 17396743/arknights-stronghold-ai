@@ -190,10 +190,7 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 solo_ids = [m["id"] for m in meta["models"]]
                 coop_ids = [m["id"] for m in meta["coop_models"]]
 
-            expected = [
-                "alphaark",
-                "alphaark_bloodwolf",
-            ]
+            expected = ["alphaark_bloodwolf"]
             self.assertEqual(solo_ids, expected)
             self.assertEqual(coop_ids, expected)
             for filename in web_ui.MODEL_DISPLAY_CATALOG:
@@ -205,7 +202,7 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
             self.assertNotIn("models/coop/victoria_v7_sb.onnx", coop_ids)
             self.assertTrue(meta["alphaark"]["bloodwolf_available"])
             self.assertFalse(meta["alphaark"]["stable_available"])
-            self.assertEqual(meta["default_coop_fallbacks"]["alphaark"][:2], ["band_bonus", "band_amiya"])
+            self.assertEqual(meta["default_coop_fallbacks"]["alphaark_bloodwolf"][:2], ["band_bonus", "band_amiya"])
 
             # 安装 alphaark_stable 后应排在 alphaark 与 alphaark_bloodwolf 之间
             (root / "models" / "alphaark_stable").mkdir(parents=True)
@@ -215,15 +212,12 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 meta_st = wctrl.get_meta()
                 solo_st = [m["id"] for m in meta_st["models"]]
                 coop_st = [m["id"] for m in meta_st["coop_models"]]
-            expected_st = [
-                "alphaark",
-                "alphaark_stable",
-                "alphaark_bloodwolf",
-            ]
+            expected_st = ["alphaark_bloodwolf"]
             self.assertEqual(solo_st, expected_st)
             self.assertEqual(coop_st, expected_st)
             self.assertTrue(meta_st["alphaark"]["stable_available"])
-            self.assertEqual(meta_st["default_coop_fallbacks"]["alphaark_stable"][:2], ["band_bonus", "band_amiya"])
+            self.assertNotIn("alphaark_stable", meta_st["default_coop_fallbacks"])
+            self.assertEqual(len(meta_st["default_coop_fallbacks"]["alphaark_bloodwolf"]), 61)
 
     def test_start_task_propagates_coop_mode_fallbacks_and_rejects_invalid_coop_variants(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -363,7 +357,9 @@ class TestCoopStrategyFallbackAndBloodwolfHandoff(unittest.TestCase):
             build_coop_strategy_priority("alphaark_bloodwolf", user_fallbacks=["band_bonus", "band_amedic"]),
             ("band_bonus", "band_amedic"),
         )
-        self.assertEqual(build_coop_strategy_priority("alphaark", user_fallbacks=[]), COOP_ALPHAARK_DEFAULT_FALLBACKS)
+        priority = build_coop_strategy_priority("alphaark", user_fallbacks=[])
+        self.assertEqual(priority[:len(COOP_ALPHAARK_DEFAULT_FALLBACKS)], COOP_ALPHAARK_DEFAULT_FALLBACKS)
+        self.assertEqual(len(set(priority)), 61)
         self.assertEqual(
             build_coop_strategy_priority("alphaark_bloodwolf", user_fallbacks=[])[0],
             "band_bonus",
@@ -623,6 +619,10 @@ class TestCoopSixOptionRewardAndBountyOcr(unittest.TestCase):
             img, boxes, kind="bounty", matcher=self.vision.matcher, equip_tiers=self.vision._equip_tiers, option_cls=RewardOptionReading
         )
         self.assertEqual(res.layout, "coop_2x3")
+        with mock.patch.object(self.vision, "_run_ocr", side_effect=[[OcrBox("悬赏决策", 180, 30, 120, 32)], boxes]):
+            inferred = self.vision.read_reward_decision_screen(None, img)
+        self.assertEqual(inferred.layout, "coop_2x3")
+        self.assertEqual(inferred.options, res.selectable_options)
         self.assertFalse(res.waiting_for_others)
         self.assertEqual(len(res.all_options), 6)
         self.assertEqual(len(res.selectable_options), 4)
@@ -659,6 +659,21 @@ class TestCoopSixOptionRewardAndBountyOcr(unittest.TestCase):
             img, boxes, kind="tactical_reward", matcher=self.vision.matcher, equip_tiers=self.vision._equip_tiers, option_cls=RewardOptionReading
         )
         self.assertEqual(res.layout, "coop_1x6")
+        title = [OcrBox("道具补给", 180, 26, 120, 36)]
+        with mock.patch.object(self.vision, "_run_ocr", side_effect=[title, boxes]):
+            inferred = self.vision.read_reward_decision_screen(None, img)
+        self.assertEqual(inferred.layout, "coop_1x6")
+        self.assertEqual(inferred.options, res.selectable_options)
+        with mock.patch.object(self.vision, "_run_ocr", side_effect=[title, boxes[2:]]):
+            partial = self.vision.read_reward_decision_screen(None, img)
+        self.assertEqual(partial.layout, "coop_incomplete")
+        self.assertFalse(partial.options)
+        with mock.patch.object(self.vision, "_run_ocr", side_effect=[
+            title + [OcrBox("等待其他博士选择", 900, 26, 211, 30)], boxes,
+        ]):
+            waiting = self.vision.read_reward_decision_screen(None, img)
+        self.assertTrue(waiting.waiting_for_others)
+        self.assertFalse(waiting.options)
         self.assertEqual(len(res.all_options), 6)
         self.assertEqual(len(res.selectable_options), 4)
         self.assertFalse(res.all_options[1].available)
@@ -2153,7 +2168,7 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
             explicit_strategy="band_protect",
             user_fallbacks=["band_bonus", "band_ioleta"],
         )
-        self.assertEqual(prio_explicit_extra, ("band_protect", "band_bonus", "band_ioleta"))
+        self.assertEqual(prio_explicit_extra, ("band_bonus", "band_ioleta"))
 
         # 默认池内用户显式停用的 band_amiya 绝不能被 explicit_strategy 复活
         prio_no_revive = build_coop_strategy_priority(
@@ -2240,8 +2255,8 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
         # 4) 前端联机全策略分组选单与追加下拉器接线校验（含零波浪号红线）
         ui_src = workbench_sources(ROOT / "ui")
         for token in (
-            'id="selCoopExtraFallback"',
-            "onCoopExtraFallbackChange",
+            'id="strategyFilter"',
+            "renderCoopFallbackChips",
             "populateGroupedStrategySelect",
             "renderEdStrategyOptions",
             "coop_only",

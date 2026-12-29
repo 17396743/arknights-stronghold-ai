@@ -250,7 +250,7 @@ class TestNanaFullRuleDesktopIntegration(unittest.TestCase):
         self.assertIsNotNone(m_sel)
         opts = re.findall(r'<option\s+value="([^"]+)"', m_sel.group(1))
         self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
-        self.assertNotIn("selPlacement", html)
+        self.assertIn('<label for="selPlacement">摆位权重</label>', html)
         self.assertNotIn("fieldPlacementEngine", html)
         self.assertNotIn("\x7e", html)
 

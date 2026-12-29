@@ -1300,7 +1300,7 @@ class StrongholdVision:
             return hits[0]
 
         with self.same_frame_ocr(context, img):
-            button = label(1080, 631, 186, 75, "搜寻队友", "开始搜寻")
+            button = label(1080, 631, 186, 75, "搜寻队友", "开始搜寻", "独立模拟")
             if button is None:
                 return None
             text, queue = button
@@ -1309,10 +1309,19 @@ class StrongholdVision:
                     return None
             else:
                 # PC 原始帧中，三人图标可能被单独识别为 iii。仅取右侧文字。
-                if label(1129, 548, 109, 60, "联合模拟") is None:
+                joint = label(1129, 548, 109, 60, "联合模拟")
+                if joint is None:
                     return None
                 tab = label(945, 548, 141, 60, "个人模拟")
                 if tab is None:
+                    return None
+                if text == "独立模拟":
+                    if solo_tab:
+                        return None
+                    # Never press the solo launch button to reach the joint lobby.
+                    patch = self._crop_rect(img, PixelRect(queue.x, queue.y, queue.w, queue.h))
+                    if patch.size and np.mean(patch.max(axis=2) >= 150) >= .15:
+                        return joint[0], PixelPoint(round(joint[1].cx), round(joint[1].cy))
                     return None
                 if solo_tab:
                     return tab[0], PixelPoint(round(tab[1].cx), round(tab[1].cy))
@@ -1799,7 +1808,7 @@ class StrongholdVision:
                 if int(m2d.sum()) < 150:
                     return None, 0.0, 0.0
                 mat = self._build_portrait_feature_matrix(bank, m2d)
-                if len(bank["mat_cache"]) < 64:
+                if len(bank["mat_cache"]) < 16:
                     bank["mat_cache"][key] = (m2d, mat)
             else:
                 m2d, mat = cached
@@ -1828,6 +1837,23 @@ class StrongholdVision:
         s0 = float(sims[top2[0]])
         s1 = float(sims[top2[1]])
         return bank["ids"][int(top2[0])], s0, s0 - s1
+
+    def _masked_strategy_portrait(self, image, cx, cy, radius, bank, *, taken):
+        """Retry an obscured face without modifying its tap point or its badge."""
+        h, w = image.shape[:2]
+        if min(cx, cy, w - cx, h - cy) < radius or "inner_mask" not in bank:
+            return None, 0., 0.
+        cache = bank.setdefault("overlay_masks", {})
+        if taken not in cache:
+            yy, xx = np.ogrid[:32, :32]
+            visible = yy <= 21 if taken else ~((xx >= 19) & (yy <= 12))
+            mask = bank["inner_mask"] & visible
+            cache[taken] = {"inner_mask": mask, "ids": bank["ids"],
+                            "full_mat": self._build_portrait_feature_matrix(bank, mask)}
+        sid, score, margin = self._match_strategy_portrait_circle(image, cx, cy, radius, cache[taken])
+        if (score >= .72 and margin >= .10) or (score >= .8 and margin >= .06):
+            return sid, score, margin
+        return None, 0., 0.
 
     @staticmethod
     def _is_strategy_cell_red_taken(
@@ -2046,15 +2072,20 @@ class StrongholdVision:
                                 rk = _cand_rank(sc, mg)
                                 if rk > best_rk:
                                     best_sid, best_sc, best_mg, best_rk = sid, sc, mg, rk
+                    is_taken = bool(
+                        detect_taken and self._is_strategy_cell_red_taken(img, cx, cy, col_pitch, row_pitch)
+                    )
+                    badge = read_badge(img, cx, cy, col_pitch, grid_top=roi_y0)
                     if best_sid is None or best_rk[0] == 0:
-                        continue
+                        if not is_taken and badge not in ("color", "gold"):
+                            continue
+                        best_sid, best_sc, best_mg = self._masked_strategy_portrait(
+                            img, cx, cy, rad_base, bank, taken=is_taken)
+                        if not best_sid:
+                            continue
                     sname, sinit, shp = self.strategies_meta.get(best_sid, (best_sid, "", 25))
                     tap_x = max(int(w * 0.05), min(int(w * 0.95), int(round(cx))))
                     tap_y = max(int(h * 0.18), min(int(h * 0.94), int(round(cy))))
-                    is_taken = bool(
-                        detect_taken
-                        and self._is_strategy_cell_red_taken(img, cx, cy, col_pitch, row_pitch)
-                    )
                     cand = StrategyCandidateReading(
                         strategy_id=best_sid,
                         name=sname,
@@ -2064,7 +2095,7 @@ class StrongholdVision:
                         score=round(best_sc, 4),
                         source="portrait",
                         taken=is_taken,
-                        badge=read_badge(img, cx, cy, col_pitch, grid_top=roi_y0),
+                        badge=badge,
                     )
                     prev = best_by_id.get(best_sid)
                     if prev is None or best_sc > prev[0]:
@@ -2351,22 +2382,17 @@ class StrongholdVision:
     ) -> RewardDecisionReading | None:
         """
         识别《卫戍协议》局内奖励道具/装备补给/悬赏弹窗：
-          - 单人模式（coop_mode=False，默认）保持原有三选一固定分栏逻辑零改动；
-          - 联机模式（coop_mode=True）采用动态布局聚类（适配 2x3 与 1x6 六选项），
-            不猜造未确认坐标，并启用等待队友门控、文案/视觉双通道置灰保护与错位剔除。
+          共用同一轮标题和正文识别。联机入口允许残缺的动态格，
+        其他入口只在确定为六格或有轮次提示时采用联机保护。
         """
         img = _normalize_bgr_uint8(image)
         if img is None:
             return None
         h, w = img.shape[:2]
-        top_roi = (
-            PixelRect(int(w * 0.08), 0, int(w * 0.90), int(h * 0.14))
-            if coop_mode
-            else PixelRect(int(w * 0.08), 0, int(w * 0.48), int(h * 0.14))
-        )
+        top_roi = PixelRect(int(w * 0.08), 0, int(w * 0.90), int(h * 0.14))
         top_boxes = self._run_ocr(context, img, top_roi)
-        top_left_boxes = [b for b in top_boxes if b.cx < w * 0.56] if coop_mode else top_boxes
-        top_right_boxes = [b for b in top_boxes if b.cx >= w * 0.56] if coop_mode else []
+        top_left_boxes = [b for b in top_boxes if b.cx < w * 0.56]
+        top_right_boxes = [b for b in top_boxes if b.cx >= w * 0.56]
         tl_txt = "".join(b.text.replace(" ", "") for b in sorted(top_left_boxes, key=lambda b: b.x))
 
         reward_keys = (
@@ -2410,37 +2436,36 @@ class StrongholdVision:
         if kind is None:
             return None
 
-        if coop_mode:
-            from agent.coop_support import cluster_coop_reward_options
+        from agent.coop_support import (
+            COOP_MY_TURN_TOKENS, COOP_WAIT_OTHER_TOKENS,
+            cluster_coop_reward_options, infer_reward_grid,
+        )
 
-            body_boxes = self._run_ocr(
-                context,
-                img,
-                PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.90), int(h * 0.78)),
-            )
+        body_boxes = self._run_ocr(
+            context, img, PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.90), int(h * 0.78)),
+        )
+        header = "".join(b.text.replace(" ", "") for b in top_right_boxes)
+        turn_hint = any(token in header for token in COOP_MY_TURN_TOKENS + COOP_WAIT_OTHER_TOKENS)
+        wait_hint = any(token in b.text.replace(" ", "") for b in body_boxes for token in COOP_WAIT_OTHER_TOKENS)
+        if coop_mode or turn_hint or wait_hint or len(body_boxes) >= 4:
             res = cluster_coop_reward_options(
-                img,
-                body_boxes,
-                kind=kind,
-                matcher=self.matcher,
-                equip_tiers=self._equip_tiers,
-                option_cls=RewardOptionReading,
-                header_boxes=top_right_boxes,
+                img, body_boxes, kind=kind, matcher=self.matcher, equip_tiers=self._equip_tiers,
+                option_cls=RewardOptionReading, header_boxes=top_right_boxes,
             )
-            return RewardDecisionReading(
-                kind=kind,
-                title=title,
-                options=res.selectable_options,
-                confirm_point=res.confirm_point,
-                layout=res.layout,
-                waiting_for_others=res.waiting_for_others,
-                confirm_lit=res.confirm_lit,
-                all_options=tuple(res.all_options),
-                skipped_reasons=tuple(res.skipped_reasons),
-            )
+            grid = "coop" if coop_mode or turn_hint or wait_hint else infer_reward_grid(res, w, h)
+            if grid != "solo":
+                partial = grid == "partial"
+                return RewardDecisionReading(
+                    kind=kind, title=title, options=[] if partial else res.selectable_options,
+                    confirm_point=res.confirm_point,
+                    layout="coop_incomplete" if partial else res.layout,
+                    waiting_for_others=res.waiting_for_others,
+                    confirm_lit=res.confirm_lit,
+                    all_options=tuple(res.all_options),
+                    skipped_reasons=tuple(res.skipped_reasons) + (("ambiguous_grid",) if partial else ()),
+                )
 
-        # 单人默认路径：命中奖励/决策弹窗：扫中下部识别 3 张候选卡与确认选择按钮（实机确认按钮约在 x=626, y=470 @ 1280x720）
-        body_boxes = self._run_ocr(context, img, PixelRect(int(w * 0.06), int(h * 0.16), int(w * 0.88), int(h * 0.72)))
+        # Three-column recognition keeps the solo card and confirmation rules.
         confirm_pt: tuple[int, int] | None = None
         cols_texts: dict[int, list[OcrBox]] = {0: [], 1: [], 2: []}
 

@@ -306,11 +306,15 @@ web_info = eval_js('''(() => {
   const img = document.getElementById('exusiaiAvatarImg');
   const panel = document.getElementById('advisorPanel');
   const winProb = document.getElementById('advWinProb');
-  const logFirst = document.getElementById('terminal').clientHeight > 0 && !panel.offsetHeight;
+  const settingsFirst = document.getElementById('decisionSettings').clientHeight > 0
+    && document.getElementById('consoleApp').hidden && !panel.offsetHeight;
+  document.getElementById('btnLogs').click();
+  const logsOpened = document.getElementById('terminal').clientHeight > 0 && document.getElementById('decisionSettings').hidden;
+  document.getElementById('btnLogs').click();
   document.getElementById('btnDetails').click();
   document.getElementById('dtabAdvisor').click();
   return {
-    logFirst,
+    settingsFirst, logsOpened,
     title: document.title,
     avatarComplete: Boolean(img && img.complete),
     avatarNaturalWidth: img ? Number(img.naturalWidth || 0) : 0,
@@ -379,7 +383,7 @@ app.processEvents()
         assert "卫戍协议" in web_info["title"]
         assert web_info["avatarComplete"] is True
         assert web_info["avatarNaturalWidth"] > 0
-        assert web_info["logFirst"] is True
+        assert web_info["settingsFirst"] and web_info["logsOpened"]
         assert web_info["advisorVisible"] is True
         assert re.search(r"\d+%", web_info["winProbText"]), f"预测胜率格式异常: {web_info['winProbText']!r}"
         assert web_info["advCardCount"] >= 1
