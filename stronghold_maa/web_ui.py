@@ -6134,6 +6134,31 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+        def _reject_upload(self, obj: dict, status: int) -> None:
+            """Return the refusal even when a Windows client sends headers and data separately."""
+            self.close_connection = True
+            self._send_json(obj, status)
+            # Closing with unread inbound bytes may reset the connection before the
+            # client sees the error. Only drain small, unambiguously framed bodies.
+            # Do not parse them, acquire the import lock, or create any files.
+            lengths = self.headers.get_all("Content-Length", [])
+            if (len(lengths) != 1 or "Transfer-Encoding" in self.headers or "Expect" in self.headers
+                    or not re.fullmatch(r"[0-9]{1,5}", lengths[0].strip())):
+                return
+            left = int(lengths[0])
+            if not 0 < left <= 64 * 1024:
+                return
+            deadline = time.monotonic() + 0.15
+            try:
+                while left and (remaining := deadline - time.monotonic()) > 0:
+                    self.connection.settimeout(remaining)
+                    data = self.rfile.read1(min(left, 8192))
+                    if not data:
+                        break
+                    left -= len(data)
+            except OSError:
+                pass  # The client may have already accepted the response and left.
+
         def _solo20_upload(self) -> None:
             from tempfile import TemporaryDirectory
 
@@ -6144,13 +6169,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     or len(self.headers.get_all("Content-Length", [])) != 1
                     or (upload and self.headers.get("Origin") != "http://" + (self.headers.get("Host") or ""))
                     or content_type not in {"application/json", "application/octet-stream"}):
-                self._send_json({"ok": False, "error": message or "请从本机模型库导入"}, HTTPStatus.FORBIDDEN)
+                self._reject_upload({"ok": False, "error": message or "请从本机模型库导入"}, HTTPStatus.FORBIDDEN)
                 return
             if ctrl.library.protected("local_"):
-                self._send_json({"ok": False, "error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
+                self._reject_upload({"ok": False, "error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
                 return
             if not upload_lock.acquire(blocking=False):
-                self._send_json({"ok": False, "error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
+                self._reject_upload({"ok": False, "error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
                 return
             try:
                 if upload:
@@ -6189,14 +6214,14 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             same_origin = origin == "http://" + (self.headers.get("Host") or "")
             if (not valid or not same_origin or self.headers.get_content_type() != model_upload.MEDIA_TYPE
                     or self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1):
-                self._send_json({"error": message or "仅支持本机工作台的文件选择"}, HTTPStatus.FORBIDDEN)
+                self._reject_upload({"error": message or "仅支持本机工作台的文件选择"}, HTTPStatus.FORBIDDEN)
                 return
             if ctrl.library.protected("local_"):
-                self._send_json({"error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
+                self._reject_upload({"error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
                 return
             length = self._parse_content_length(model_upload.MAX_UPLOAD)
             if not upload_lock.acquire(blocking=False):
-                self._send_json({"error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
+                self._reject_upload({"error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
                 return
             try:
                 self.connection.settimeout(30)
