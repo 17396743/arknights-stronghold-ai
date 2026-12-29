@@ -1976,6 +1976,11 @@ def main(argv: list[str] | None = None) -> int:
         digest = sha_path.read_text(encoding="utf-8").strip() if sha_path.is_file() else "(未生成)"
         print(f"[压缩包信息] {out_zip} ({size_mb:.2f} MB) | {digest}", flush=True)
         return 0
+    if __package__:
+        from . import release_check
+    else:
+        import release_check
+    head = release_check.require_sources(repo_root)
     staging_parent = Path(tempfile.mkdtemp(prefix="stronghold_portable_stage_"))
     stage_root = staging_parent / package
     stage_root.mkdir(parents=True, exist_ok=True)
@@ -2010,9 +2015,18 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, str(repo_root / "stronghold_maa"))
         from agent.build_identity import stamp_build
         stamp_build(stage_root / "stronghold_maa", repo_root / "stronghold_maa")
-        file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
-        if not args.skip_audit:
-            audit_release_zip(out_zip, package, allow_desktop=desktop)
+        # Do not replace a working release if the audit fails, a branch moves
+        # or a new fix appears in another checkout during the build.
+        out_zip.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="portable-", dir=out_zip.parent) as tmp:
+            pending = Path(tmp) / out_zip.name
+            file_count, digest = _pack_zip_and_sha256(staging_parent, pending, package)
+            if not args.skip_audit:
+                audit_release_zip(pending, package, allow_desktop=desktop)
+            release_check.verify_archive(pending, head, repo_root, staged=stage_root / "stronghold_maa")
+            release_check.require_sources(repo_root, expected=head)
+            pending.replace(out_zip)
+            pending.with_name(pending.name + ".sha256").replace(out_zip.with_name(out_zip.name + ".sha256"))
         size_mb = out_zip.stat().st_size / (1024 * 1024)
         print(
             f"\n[构建完成] {out_zip}\n"

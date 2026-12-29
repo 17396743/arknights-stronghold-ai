@@ -229,6 +229,12 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
     raw = (assets / "catalog.json").read_bytes()
     require(hashlib.sha256(raw).hexdigest() == BOOTSTRAP_SHA256, "请使用本版本内置校验的公开目录")
     doc = parse_catalog(raw)
+    if __package__:
+        from . import release_check
+    else:
+        import release_check
+    head = release_check.require_sources()
+    release_check.verify_archive(program, head)
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"StrongholdAI-V{version}-FullExperience-Portable-win64.zip"
     receipt = target.with_suffix(".zip.sha256")
@@ -242,6 +248,7 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
         extra.update({"模型许可/" + name: notices / name for name in ("LICENSE", "NOTICE.md")})
         extra["模型许可/catalog.json"] = assets / "catalog.json"
         extra["模型许可/build_full_portable.py"] = Path(__file__)
+        extra["模型许可/release_check.py"] = Path(release_check.__file__)
         marker = "stronghold_maa/models.preinstalled"
         require(not original.keys() & extra.keys() and "先读我.txt" not in original
                 and marker not in original, "整合包文件冲突")
@@ -260,6 +267,8 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
             for name, file in sorted(extra.items()):
                 dst.write(file, prefix + name)
         checksum = digest(path)
+        release_check.verify_archive(path, head)
+        release_check.require_sources(expected=head)
         path.rename(target)
         receipt.write_text(f"{checksum}  {target.name}\n", encoding="utf8", newline="\n")
     print(target.name, target.stat().st_size, checksum)

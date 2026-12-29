@@ -14,10 +14,11 @@ import tempfile
 import zipfile
 
 if __package__:
-    from . import build_portable_release as portable
+    from . import build_portable_release as portable, release_check
     from .release_node import check_packaged_node
 else:
     import build_portable_release as portable
+    import release_check
     from release_node import check_packaged_node
 
 VERSION = portable.FULL_EXPERIENCE_VERSION
@@ -161,6 +162,8 @@ def build_installer(archive: Path, compiler: Path) -> Path:
     checksum = target.with_name(target.name + ".sha256")
     if target.exists() or checksum.exists():
         raise FileExistsError("Choose a clean output folder")
+    head = release_check.require_sources()
+    release_check.verify_archive(archive, head)
     with tempfile.TemporaryDirectory(dir=archive.parent, prefix="setup-") as tmp:
         work = Path(tmp)
         prepare_payload(archive, work)
@@ -172,6 +175,7 @@ def build_installer(archive: Path, compiler: Path) -> Path:
                        cwd=work, check=True, env=env)
         setup = work / "StrongholdMAA.exe"
         checksum_text = f"{digest(setup)}  {target.name}\n"
+        release_check.require_sources(expected=head)
         setup.rename(target)
         checksum.write_text(checksum_text, encoding="utf-8", newline="\n")
     return target

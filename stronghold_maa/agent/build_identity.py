@@ -9,17 +9,27 @@ import re
 import subprocess
 
 
+CODE_PATTERNS = (
+    "*.py", "agent/*.py", "ui/*.js", "ui/*.css", "ui/index.html",
+    "resource/base/pipeline/stronghold.json", "alphaark/engine_profiles.json",
+)
+
+
+def hash_code(names, read) -> str:
+    """Use the same ordered relative paths and native bytes for folders and ZIP files."""
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update(name.encode("utf8") + b"\0")
+        digest.update(hashlib.sha256(read(name)).digest())
+    return digest.hexdigest()
+
+
 def code_id(root: Path) -> str:
     """Only read application code. Profiles, API keys, weights and logs are excluded."""
-    digest = hashlib.sha256()
-    for pattern in ("*.py", "agent/*.py", "ui/*.js", "ui/*.css", "ui/index.html",
-                    "resource/base/pipeline/stronghold.json", "alphaark/engine_profiles.json"):
-        for file in sorted(root.glob(pattern)):
-            if file.is_symlink() or not file.is_file():
-                continue
-            digest.update(file.relative_to(root).as_posix().encode("utf8") + b"\0")
-            digest.update(hashlib.sha256(file.read_bytes()).digest())
-    return digest.hexdigest()
+    names = (file.relative_to(root).as_posix()
+             for pattern in CODE_PATTERNS for file in sorted(root.glob(pattern))
+             if not file.is_symlink() and file.is_file())
+    return hash_code(names, lambda name: (root / name).read_bytes())
 
 
 def stamp_build(root: Path, source: Path) -> None:
