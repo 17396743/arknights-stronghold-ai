@@ -23,7 +23,7 @@ from .geometry import PixelPoint, StrongholdGeometry
 
 # Windows Virtual-Key Codes（MaaFramework Win32 / 支持键位的模拟器原生兼容）
 VK_D = 0x44
-VK_F = 0x46
+VK_S = 0x53
 VK_X = 0x58
 
 
@@ -39,6 +39,7 @@ class ActionTimings:
     post_refresh_wait_ms: int = 340
     action_interval_ms: int = 90
     max_sell_retries: int = 3
+    refresh_key_hold_ms: int | None = None
 
 
 # 联机紧凑时序：仅在联机模式启用，缩短轮询与动作间等待，同时保留完整买卖回执校验与防重买防误卖安全护栏
@@ -46,6 +47,7 @@ COOP_ACTION_TIMINGS = ActionTimings(
     double_click_interval_ms=35,
     sell_click_wait_ms=30,
     key_hold_ms=40,
+    refresh_key_hold_ms=85,
     post_buy_wait_ms=220,
     post_sell_wait_ms=180,
     post_refresh_wait_ms=220,
@@ -372,8 +374,11 @@ class NativeMaaActions:
         发送原生键盘快捷键（保留 key_hold_ms 按压时长以降低吞键概率）。
         若当前控制器不支持键盘通道，返回 False 以便上层无缝回退至纯触控。
         """
+        hold_ms = self.timings.key_hold_ms
+        if vk_code == VK_D and self.timings.refresh_key_hold_ms is not None:
+            hold_ms = self.timings.refresh_key_hold_ms
         if self.dry_run:
-            self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
+            self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, hold_ms)))
             return True
         if self.ctrl is None or not self._hotkeys_supported or self.is_win32_background:
             return False
@@ -381,14 +386,14 @@ class NativeMaaActions:
         self._check_input()
         try:
             if hasattr(self.ctrl, "post_key_down") and hasattr(self.ctrl, "post_key_up"):
-                self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
+                self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, hold_ms)))
                 key_down_sent = False
                 try:
                     j1 = self.ctrl.post_key_down(vk_code)
                     if j1 is not None and hasattr(j1, "wait"):
                         j1.wait()
                     key_down_sent = True
-                    time.sleep(self.timings.key_hold_ms / 1000.0)
+                    time.sleep(hold_ms / 1000.0)
                 finally:
                     if key_down_sent:
                         try:
@@ -540,7 +545,7 @@ class NativeMaaActions:
 
     def toggle_freeze(self, *, shop_expanded: bool, button_center: tuple[int, int] | None = None) -> None:
         self.ensure_shop_open(shop_expanded)
-        if self.prefer_hotkeys and self.press_key(VK_F, "F", "快捷键冻结/解冻商店"):
+        if self.prefer_hotkeys and self.press_key(VK_S, "S", "快捷键冻结/解冻商店"):
             self._sleep(220)
             return
         pt = PixelPoint(*button_center) if button_center else self.geo.freeze_btn(self.w, self.h, self.k)

@@ -733,7 +733,7 @@ async function loadConfiguration() {
 }
 
 const WIN32_INPUT_HINTS = {
-  seize: "前台独占（FramePool + Seize）：支持 D/F/X 快捷键，运行时会接管鼠标。",
+  seize: "前台独占（FramePool + Seize）：支持 D/S/X 快捷键，运行时会接管鼠标。",
   anchored_touch: "后台触控（PrintWindow + AnchoredTouch）：不抢鼠标，窗口被遮挡时短暂置顶；自动改用纯坐标点击与拖拽。",
   window_pos: "后台实验（PrintWindow + WindowPos）：不占鼠标，点击时游戏窗口会短暂微移；自动改用纯坐标点击与拖拽。",
 };

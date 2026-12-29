@@ -1241,23 +1241,22 @@ class AlphaArkTurn:
         return store
 
     def _promo_unverified_blocked(self, rnd, sig, img):
-        """只屏蔽同一批晋升牌中视觉补丁未变的未核实槽位；牌面或槽位图像变化时自动解除重核。"""
+        """待机动画不改变身份。同批免费牌只在该槽干员改变后重新查名。"""
         unverified = self._promo_store("_alpha_promo_unverified")
         reviewed = self._promo_store("_alpha_promo_reviewed")
         for key in list(reviewed):
             if key[:2] != (rnd, sig):
                 reviewed.discard(key)
         blocked_uids = set()
-        for key, old_patch in list(unverified.items()):
+        occupants = dict(self.owner.live_bench_slots)
+        for key, name in list(unverified.items()):
             k_rnd, k_sig, k_slot = key
             if (k_rnd, k_sig) != (rnd, sig):
                 unverified.pop(key, None)
                 continue
-            if img is not None:
-                cur_patch = self._detail_patch({"slot": k_slot}, False, img)
-                if not self._patch_unchanged(old_patch, cur_patch):
-                    unverified.pop(key, None)
-                    continue
+            if occupants.get(k_slot) and occupants[k_slot] != name:
+                unverified.pop(key, None)
+                continue
             blocked_uids.add(("unverified", 100 + k_slot))
         return blocked_uids
 
@@ -1330,7 +1329,7 @@ class AlphaArkTurn:
                     f"晋升腾位整备#{slot}「{name}」已按详情更新为「{rd.name}」，未出售，重新决策",
                     updated=True,
                 )
-            unverified[key] = self._detail_patch(piece, False, before_img)
+            unverified[key] = name
             self._unverified[piece["uid"]] = self._identity_signature(piece)
             _safe_print(
                 f"  [晋升局部复核] 整备 #{slot}「{name}」身份、精锐或装备未核实，本批晋升跳过该槽，未出售"

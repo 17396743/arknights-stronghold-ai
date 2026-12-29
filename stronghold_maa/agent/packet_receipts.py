@@ -174,6 +174,8 @@ class PendingReceipt:
         if self.kind == "layout":
             if not state.roster_known:
                 return False
+            if self.slot is not None and (self.bench.get(self.slot) or {}).get("is_summon"):
+                return self._matches_summon(event, state)
             if "units" not in p:
                 # Some adapters only supply a typed acknowledgement. If a
                 # position is supplied, it must agree even on this short form.
@@ -666,6 +668,52 @@ class PendingReceipt:
                     and not recruit.get("equip_items") and not recruit.get("equips")
                     and _matches_acquisition_gift(_rule_name(recruit), gift, replacement.get("name"))
                     and replacement.get("elite") is False)
+
+    def _matches_summon(self, event: PacketEvent, state: PacketMatchState) -> bool:
+        """核对本人的落点与本体。多次可用的召唤物落地后可以留在原槽。"""
+        from .packet_layout import DIRECTIONS, complete_layout
+
+        uid = self.bench_entity_ids.get(self.slot)
+        owners = [cell for cell, entity in self.board_entity_ids.items() if entity == uid]
+        # 首次同步可能尚无金币。仅确认已落地的物件，不据此继续盲拖或重试。
+        if (type(uid) is not int or uid <= 0 or len(owners) != 1 or self.origin is not None
+                or self.facing not in DIRECTIONS or self.target is None
+                or self.target in self.board or self.target in self.summons
+                or not complete_layout(self, event, state, require_money=False)
+                or state.board_units != self.board or state.board_entity_ids != self.board_entity_ids
+                or state.summon_board_cells != {**self.summons, self.target: self.name}):
+            return False
+        owner = self.board.get(owners[0], {}).get("name")
+        p = event.payload
+        if (not _owner_summon(self.bench[self.slot], uid, owner)
+                or _inventory_count(p, uid, owner) != 1):
+            return False
+        for group in ("units", "summons"):
+            rows = [u for u in p.get(group) or () if isinstance(u, dict)
+                    and (u.get("col"), u.get("row")) == self.target]
+            if group == "summons" and not rows:
+                continue
+            if len(rows) != 1:
+                return False
+            row = rows[0]
+            # 独立 summons 表由协议类型标记，原始数据里没有 is_summon 字段。
+            if group == "summons":
+                row = {"is_summon": True, **row}
+            ref = row.get("owner_entity_id", row.get("entity_id"))
+            if (type(ref) is not int or ref != uid or row.get("entity_id", uid) != uid
+                    or row.get("name") != self.name or row.get("facing") != self.facing
+                    or not _owner_summon(row, uid, owner)):
+                return False
+        remaining = self.slot in state.bench_units
+        tokens = [b for b in p["bench"] if b.get("slot") == self.slot and b.get("occupied") is not False]
+        if (len(tokens) != int(remaining)
+                or remaining and (tokens[0].get("entity_id") != uid or not _owner_summon(tokens[0], uid, owner))):
+            return False
+        bench, ids = self.bench.copy(), self.bench_entity_ids.copy()
+        if not remaining:
+            bench.pop(self.slot)
+            ids.pop(self.slot)
+        return state.bench_units == bench and state.bench_entity_ids == ids
 
     def _target_matches(self, p: dict) -> bool:
         cell = p.get("cell")

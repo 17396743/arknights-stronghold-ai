@@ -320,3 +320,55 @@ def test_ambiguous_prestate_cannot_arm_a_future_receipt(clock, case):
             assert not b.resume_from_ocr(turn, view(b), refresh=pending)
         else:
             assert b._ocr_refresh is None
+
+
+@pytest.mark.parametrize("case", ["ok", "balance", "name", "other", "partial", "other-mode", "failed",
+                                  "stale", "promo", "freeze", "paused", "bad-ack"])
+def test_timeout_restores_only_new_refresh_decisions(clock, case):
+    from agent.packet_fast import ACT_REFRESH, ACT_FREEZE
+
+    b = bridge_for_round()
+    control = prime(b)
+    turn = b.pf.state.match_epoch, 10
+    b.pf._held_shop_actions = {ACT_REFRESH: turn, ACT_FREEZE: turn}
+    b._recover_turn(turn, "ack_timeout", {"failed_kind": "freeze" if case == "freeze" else "refresh"})
+    patch = {"other": dict(seat=3), "partial": dict(inventory_observed=False),
+             "other-mode": dict(mode_id="mode_multi_other"), "failed": dict(ok=False),
+             "bad-ack": dict(success=False)}.get(case, {})
+    push(b, inventory(3, in_promo_pick=False, **patch))
+    screen = view(b)
+    if case == "balance":
+        screen.money += 1
+    if case == "name":
+        screen.shop_cards[2].name = "霜叶"
+    if case == "stale":
+        clock.now += 10
+    if case == "paused":
+        control["paused"] = True
+    if case == "promo":
+        screen.in_promo_pick = True
+    b.resume_from_ocr(turn, screen)
+    assert (ACT_REFRESH in b.pf._held_shop_actions) == (case != "ok")
+    assert b.pf._held_shop_actions[ACT_FREEZE] == turn
+    assert not b.pf.trace.actions_executed
+
+
+@pytest.mark.parametrize("patch", [
+    {}, dict(seat=4), dict(inventory_observed=False), dict(error="partial"),
+    dict(unknown_ids=[55]), dict(incremental=True), dict(shop_expanded=False),
+    dict(in_promo_pick=True), dict(success=False), dict(shop_cards=[]),
+    dict(shop_cards=[dict(slot=3, name="寒檀", price=0, kind="operator")]),
+])
+def test_paid_inventory_ends_stale_coop_promo_guard_only(clock, patch):
+    b = bridge_for_round()
+    prime(b)
+    s = b.pf.state
+    s.bench_units = {i: dict(name="角峰") for i in range(10)}
+    s.in_promo_pick = True
+    turn = s.match_epoch, s.round_num
+    b._recover_turn(turn, "promo_full", {})
+    assert b._full_offer is not None and b.recovery_current(turn)
+    event = inventory(3, **dict(dict(in_promo_pick=False, shop_expanded=True), **patch))
+    push(b, event)
+    assert b.recovery_current(turn) == bool(patch)
+    assert not b.pf.trace.actions_executed

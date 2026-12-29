@@ -25,7 +25,8 @@ GEAR = ["维式重锤", "可靠怀表"]
     ("暴躁铁皮", 2, False), ("暴躁铁皮", 5, False), ("暴躁铁皮", 6, True),
 ])
 @pytest.mark.parametrize("elite", [False, True])
-def test_full_recipient_skips_only_the_blocked_rank(bench, name, count, blocked, elite):
+@pytest.mark.parametrize("item", [BANK, "寻呼模块"])
+def test_full_recipient_skips_only_the_blocked_rank(bench, name, count, blocked, elite, item):
     brain = object.__new__(AlphaArkBrain)
     brain.variant = "unified_metav3"
     first = dict(name=name, uid=215, items=[{"name": "维式重锤"}] * count)
@@ -34,7 +35,7 @@ def test_full_recipient_skips_only_the_blocked_rank(bench, name, count, blocked,
     brain.runner = Mock()
     brain.runner.request.return_value = dict(phase="econ", ranked=rows, value=.5, tokens=8)
     seat = Seat(state=dict(round=12, promo=False), pieces={
-        302: dict(name=BANK, slot=2, uid=302, elite=elite), 215: first,
+        302: dict(name=item, slot=2, uid=302, elite=elite), 215: first,
         210: dict(name="承曦格雷伊", cell=[3, 1], items=[], uid=210),
     })
     choice = brain.decide(seat, Obj())

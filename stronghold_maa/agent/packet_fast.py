@@ -7129,7 +7129,8 @@ class PacketFastController:
                                                                 refresh_advisor=True)
                                 continue
                             if on_status is not None:
-                                on_status(f"[抓包复核] 本回合将跳过未确认的「{action_label}」，避免重复操作")
+                                scope = "同步前暂时跳过" if receipt.kind == "refresh" and self.state.is_coop_mode else "本回合将跳过"
+                                on_status(f"[抓包复核] {scope}未确认的「{action_label}」，避免重复操作")
                         return {
                             "ok": bool(paused_manual),
                             "paused": bool(paused_manual),
@@ -7607,6 +7608,8 @@ class BackgroundPacketBridge:
         self._recovery_seat: int | None = None
         self._recovery_seq = 0
         self._recovery_sync_at: float | None = None
+        self._recovery_mode = None
+        self._refresh_resynced = False
         self._ocr_refresh: _OcrRefresh | None = None
         self._full_offer: PendingReceipt | None = None
         self._full_offer_mode: str | None = None
@@ -7758,6 +7761,8 @@ class BackgroundPacketBridge:
         self._ocr_refresh = None
         self._recovery_seq = 0
         self._recovery_sync_at = None
+        self._recovery_mode = None
+        self._refresh_resynced = False
         self._full_offer = None
         self._full_offer_mode = None
         self._claimed_sale_offer = False
@@ -7788,6 +7793,8 @@ class BackgroundPacketBridge:
             self._claimed_sale_offer = False
             self._recovery_seat = st.my_seat
             self._recovery_seq = st.last_seq
+            self._recovery_mode = st.mode_id
+            self._refresh_resynced = False
             self._recovery_sync_at = None
             self._full_offer = (PendingReceipt(st, "sell") if reason == "promo_full"
                                 and st.can_review_full_offer and st.roster_known and st.is_rest_phase else None)
@@ -7885,6 +7892,7 @@ class BackgroundPacketBridge:
                     and not any(k in p for k in ("units", "bench", "equip_bag", "shop_cards", "money"))):
                 continue
             self._recovery_sync_at = None
+            self._refresh_resynced = False
             self._layout_synced = False
             self._deploy_sync = None
             # A refresh can be proved by the first inventory transition only. A
@@ -7914,10 +7922,34 @@ class BackgroundPacketBridge:
                     and not p.get("incremental") and p.get("roster_known") is True
                     and p.get("is_rest_phase") is True and not p.get("is_ready")
                     and not p.get("is_battle") and not p.get("is_decision_phase") and not p.get("error")
-                    and (not p.get("in_promo_pick") if self._full_offer is None
-                         else sync and p.get("in_promo_pick") is True)
+                    and not p.get("is_spectating") and p.get("success") is not False and p.get("ok") is not False
                     and p.get("money") is not None and p.get("level") is not None
                     and all(isinstance(p.get(k), list) for k in ("units", "bench", "equip_bag", "shop_cards"))):
+                st = self.pf.state
+                normal_shop = (
+                    st.is_coop_mode and st.mode_id == self._recovery_mode == p.get("mode_id")
+                    and self.recovery_current(self._recovery_turn) and st.is_rest_phase and st.roster_known
+                    and p.get("in_promo_pick") is False and not st.in_promo_pick
+                    and p["money"] == st.money and p["level"] == st.level
+                )
+                if self._full_offer is not None:
+                    # A teammate status or a partial ACK cannot confirm a manual pick.
+                    # Invalidate the old OCR guard before it can sell or tap again.
+                    if (normal_shop and self._recovery_reason == "promo_full"
+                            and p.get("shop_expanded") is True and self._full_offer_mode == st.mode_id
+                            and any(isinstance(c, dict) and c.get("name") and not c.get("bought")
+                                    and not c.get("uncertain") and type(c.get("price")) is int and c["price"] > 0
+                                    and st.shop_cards.get(c.get("slot"), {}).get("name") == c["name"]
+                                    for c in p["shop_cards"])):
+                        self._clear_recovery()
+                        if self.on_status:
+                            self.on_status(f"[抓包恢复] R{st.round_num} 本人付费货架已恢复，结束旧晋升复核")
+                        return
+                    if not sync or p.get("in_promo_pick") is not True:
+                        continue
+                elif p.get("in_promo_pick"):
+                    continue
+                self._refresh_resynced = bool(normal_shop and self._recovery_kind == "refresh")
                 self._recovery_sync_at = time.monotonic()
                 if self._deploy_roster_unchanged(p):
                     self._deploy_sync = p["source_msg"]
@@ -8171,6 +8203,14 @@ class BackgroundPacketBridge:
                                    "仍在原整备格、目标格仍空，解除本次摆位限制并重新决策")
             st.shop_expanded = True
             self.pf.project_to_controller(phase="抓包复核 · 本回合已同步", save_snapshot=True)
+            if (held_shop and self._refresh_resynced and st.is_coop_mode
+                    and self._recovery_mode == st.mode_id and self._recovery_kind == "refresh"
+                    and not st.in_promo_pick and not screen.in_promo_pick
+                    and self.pf._held_shop_actions.get(ACT_REFRESH) == turn):
+                # Only restore the choice. Never send the interrupted key again.
+                del self.pf._held_shop_actions[ACT_REFRESH]
+                if self.on_status:
+                    self.on_status(f"[抓包恢复] R{st.round_num} 货架和 {st.money} 金已核实，允许模型重新判断是否刷新")
             self._clear_recovery()
             if self.on_status:
                 self.on_status(f"[抓包恢复] R{st.round_num} 本人完整回执与画面一致，已更新记忆，本回合继续抓包")

@@ -165,7 +165,7 @@ class AlphaArkUnsupportedEntryError(AlphaArkError):
 
 # Confirmed in live play. These effects need a free equip slot before
 # consumption. A full recipient opens the destructive replacement dialog.
-NEEDS_FREE_SLOT_ON_USE = frozenset({"驮兽储蓄罐", "人事部文档", "随身身份牌", "一次性促销券"})
+NEEDS_FREE_SLOT_ON_USE = frozenset({"寻呼模块", "驮兽储蓄罐", "人事部文档", "随身身份牌", "一次性促销券"})
 
 
 def equip_capacity(name: str) -> int:

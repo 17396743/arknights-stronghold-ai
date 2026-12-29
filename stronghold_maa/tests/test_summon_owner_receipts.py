@@ -78,3 +78,59 @@ def test_summoner_receipt_requires_one_real_person_and_explicit_owner(case):
         if bench:
             assert state.bench_units[token["slot"]]["is_summon"]
             assert receipt.inventory_id(ack, "bench", token["slot"], token) is None
+
+
+@pytest.mark.parametrize("case", [
+    "charges", "spent", "separate", "client", "partial", "teammate", "other_round",
+    "duplicate", "wrong_id", "missing_id", "wrong_name", "conflict", "shadow", "wrong_cell",
+    "wrong_facing", "elite", "missing_owner", "displaced", "extra", "changed_bench", "late",
+])
+def test_summon_deploy_requires_exact_effect_in_a_personal_layout(case):
+    from agent.packet_capture import StrongholdCatalogMapper
+
+    mapper = StrongholdCatalogMapper()
+    state = PacketMatchState()
+    owner = dict(name="罗比菈塔", entity_id=21, col=2, row=2, facing="up", elite=False)
+    label = "罗比菈塔·召唤物"
+    token = dict(name=label, entity_id=21, slot=7, is_summon=True)
+    state.apply_event(_event(1, "round_sync", 306, units=[owner], bench=[token], equip_bag=[]))
+    receipt = PendingReceipt(state, "layout", slot=7, target=(3, 1), name=label, facing="left")
+    obj = dict(name=label, entity_id=21, col=3, row=1, facing="left", is_summon=True)
+    obj.update({
+        "wrong_id": dict(entity_id=22), "conflict": dict(owner_entity_id=22),
+        "wrong_facing": dict(facing="up"), "wrong_cell": dict(col=4),
+        "wrong_name": dict(name="伺夜·召唤物"), "elite": dict(elite=True),
+    }.get(case, {}))
+    if case == "missing_id":
+        obj.pop("entity_id")
+    rows = [dict(owner), obj]
+    bench = [] if case == "spent" else [token]
+    ack = _event(2, "action_ack", 327 if case == "client" else 328, action="layout",
+                 units=rows, bench=bench, equip_bag=[], layout_observed=True,
+                 incremental=case == "partial")
+    if case == "teammate":
+        ack.payload["seat"] = 3
+    if case == "other_round":
+        ack.payload["round_num"] = 6
+    if case == "missing_owner":
+        rows.pop(0)
+    if case == "displaced":
+        rows[0]["row"] = 3
+    if case == "duplicate":
+        rows.append(dict(obj))
+    if case == "extra":
+        rows.append(dict(obj, col=5))
+    if case == "changed_bench":
+        bench.append(dict(name="伺夜", slot=6, entity_id=38))
+    if case in ("separate", "shadow"):
+        if case == "separate":
+            rows.pop()
+        ack.payload["summons"] = [dict(name=label, col=3, row=1, facing="left",
+                                       owner_entity_id=21 if case == "separate" else 22)]
+    clean = mapper.normalize_payload(ack.kind, ack.payload)
+    event = PacketEvent(kind=ack.kind, seq=2, ts=2., payload=clean)
+    state.apply_event(event)
+    if case == "late":
+        state.match_epoch += 1
+    assert receipt.matches(event, state) is (case in {"charges", "spent", "separate"})
+    assert 21 not in [row.get("entity_id") for row in clean["units"] if row.get("is_summon")]

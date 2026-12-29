@@ -177,6 +177,17 @@ def _resolve_rl_data_dir(data_dir: Path | None = None) -> Path:
     return _DEFAULT_RL_DATA
 
 
+def _summon_identity(row: dict[str, Any]) -> dict[str, int]:
+    # f=3 的 entity_id 指向本体，不属于第二个干员。冲突或缺失时不提供回执证据。
+    owner = row.get("owner_entity_id", row.get("entity_id"))
+    ref = row.get("entity_id", owner)
+    if (type(owner) is int and owner > 0 and type(ref) is int and ref == owner
+            and not row.get("removed") and row.get("occupied") is not False
+            and not row.get("elite") and not row.get("equip_items") and not row.get("equips")):
+        return {"owner_entity_id": owner}
+    return {}
+
+
 def operator_identity(row: dict[str, Any]) -> dict[str, Any]:
     """Keep protocol identity separate from the name used for OCR and touch verification."""
     if row.get("is_summon") or not ("is_stand_in" in row or "char_type" in row):
@@ -631,7 +642,9 @@ class StrongholdCatalogMapper:
                 )
                 norm_board[-1].update(operator_identity(u))
                 entity_id = u.get("entity_id")
-                if nm and not norm_board[-1]["is_summon"] and type(entity_id) is int and entity_id > 0:
+                if norm_board[-1]["is_summon"]:
+                    norm_board[-1].update(_summon_identity(u))
+                elif nm and type(entity_id) is int and entity_id > 0:
                     norm_board[-1]["entity_id"] = entity_id
             out["units"] = norm_board
 
@@ -667,6 +680,7 @@ class StrongholdCatalogMapper:
                     "equip_items": [],
                     "is_summon": True,
                 }
+                entry.update(_summon_identity(su))
                 norm_summons.append(entry)
                 if (col, row) not in existing_cells:
                     merged_units.append(entry)
