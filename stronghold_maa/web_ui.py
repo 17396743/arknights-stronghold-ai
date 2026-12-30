@@ -5923,6 +5923,30 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     return
                 self._send_bytes(html_path.read_bytes(), "text/html; charset=utf-8")
                 return
+            if path in ("/leaderboard", "/leaderboard.html"):
+                lb_path: Path | None = None
+                for base_ui in (ctrl.ui_dir, _ROOT / "ui"):
+                    cand = base_ui / "leaderboard.html"
+                    try:
+                        if cand.is_file() and not cand.is_symlink() and cand.resolve().parent == base_ui.resolve():
+                            lb_path = cand
+                            break
+                    except OSError:
+                        continue
+                if lb_path is None:
+                    missing_html = (
+                        "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
+                        "<title>排行榜未就绪</title>"
+                        "<style>body{margin:0;padding:32px;background:#101820;color:#eef4f8;"
+                        "font:14px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif}</style></head>"
+                        "<body><h2>单人模拟排行榜尚未生成</h2>"
+                        "<p>未找到离线排行榜文件（ui/leaderboard.html），请先生成或同步榜单后再刷新。</p>"
+                        "</body></html>"
+                    ).encode("utf-8")
+                    self._send_bytes(missing_html, "text/html; charset=utf-8", HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(lb_path.read_bytes(), "text/html; charset=utf-8")
+                return
             # Only bundled top-level assets are public. A custom UI root may
             # override a bundled module, but cannot publish arbitrary files.
             if re.fullmatch(r"/ui/[A-Za-z0-9_-]+\.(?:js|css)", path):

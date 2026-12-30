@@ -183,7 +183,18 @@ class IntegrationPacketAdvisorTests(unittest.TestCase):
                 self.assertGreaterEqual(snap["battle_prediction"]["win_prob"], 0.0)
                 self.assertLessEqual(snap["battle_prediction"]["win_prob"], 1.0)
                 self.assertIsInstance(snap["hand_advice"], dict)
-                self.assertGreaterEqual(len(snap["hand_advice"]["advices"]), 1)
+                from agent.model_registry import BUNDLED_POLICIES
+                advice = snap["hand_advice"]
+                self.assertEqual(advice["engine_name"], "啊噗噜派 0.6")
+                if "uabq_gf_split" in BUNDLED_POLICIES:
+                    self.assertGreaterEqual(len(advice["advices"]), 1)
+                    self.assertLessEqual(len(advice["advices"]), 3)
+                    self.assertFalse(advice.get("notice"))
+                else:
+                    self.assertEqual(advice["advices"], [])
+                    self.assertIn("未安装啊噗噜派", advice["notice"])
+                    self.assertIsNone(advice.get("ready_rank"))
+                    self.assertIsNone(advice.get("ready_probability"))
                 self.assertIn(snap["exusiai_mood"], ("idle", "battle", "alert", "victory"))
 
                 # dry 模式 + pcap:// 回放同样零 OCR / 零点查

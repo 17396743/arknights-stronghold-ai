@@ -8,6 +8,7 @@ import queue
 import threading
 import time
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -618,6 +619,63 @@ def test_advise_hand_play_rule_engines_and_snapshot_dict(
     assert advice.recommended_placements
     assert brain.env.money == orig_money
     assert brain.env.round_num == orig_round
+
+
+def test_workbench_advice_uses_a_read_only_reference_and_current_vetoes(tmp_path, monkeypatch):
+    from agent import alphaark_policy
+    from agent.packet_fast import PacketFastController
+
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "screen.png")
+    ctrl.match_map_id = "m10"
+    active = OnnxStrongholdBrain(brain_mode="onnx", model_path=None)
+    active.runner = Mock()
+    active.runner.request.side_effect = AssertionError("must not rank using the execution model")
+    active.counts = {"steps": 6, "buys": 4, "sells": 1, "refreshes": 1}
+    active.env._deploy_cap = 5
+    active.env.layers = {"siracusaShip": 2}
+    screen = _make_screen()
+    rows = [dict(kind="buy", idx=0, price=3, logit=4.), dict(kind="refresh", logit=3.),
+            dict(kind="level", logit=2.), dict(kind="freeze", logit=1.), dict(kind="end", logit=0.)]
+    catalog = {"operators": ["拜松", "霜叶", "慕斯", "角峰", "能天使"], "items": ["盟约之币"]}
+    runner = Mock()
+    runner.request.side_effect = lambda op, state=None: {
+        "catalog": catalog, "rank": dict(phase="econ", ranked=rows), "status": {}, "layout": {"plan": []}
+    }[op]
+    ref = AlphaArkBrain(runner=runner)
+    ref.variant = BattleAdvisor.REFERENCE_ID
+    factory = Mock(return_value=ref)
+    monkeypatch.setitem(alphaark_policy.BUNDLED_POLICIES, ref.variant, object())
+    monkeypatch.setattr(alphaark_policy, "AlphaArkBrain", factory)
+    for advisor in (ctrl._get_battle_advisor(), PacketFastController._get_advisor(Mock(advisor=None))):
+        out = advisor.advise_hand_play(active, ctrl, screen, blocked={ACT_BUY_START + 2})
+        assert out.engine_name == "啊噗噜派 0.6" and out.ready_rank == 4
+        assert [a.kind for a in out.advices] == ["refresh", "upgrade", "freeze"]
+        assert all(out.engine_name in a.reason and "原版" not in a.reason for a in out.advices)
+        assert out.advices[0].confidence == pytest.approx(1 / sum(np.exp([0, -1, -2, -3])), abs=.00005)
+        assert runner.request.call_args.args[1]["steps"] == 6
+        assert runner.request.call_args.args[1]["cap"] == 5
+        assert runner.request.call_args.args[1]["layers"] == {"siracusaShip": 2}
+        assert advisor.advise_hand_play(active, ctrl, screen).advices[0].kind == "buy"
+    assert factory.call_count == 2 and ref.counts["steps"] == 0 and ref.last_seat is None
+    assert active.counts["steps"] == 6
+    assert active.env.layers == {"siracusaShip": 2} and not any(ref.env.layers.values())
+    active.runner.request.assert_not_called()
+    runner.request.side_effect = OSError("unavailable")
+    unavailable = advisor.advise_hand_play(active, ctrl, screen)
+    assert unavailable.notice and not unavailable.advices and unavailable.ready_rank is None
+    assert "原版" not in unavailable.notice
+
+
+def test_missing_advice_bundle_never_falls_back_to_an_unlabelled_action(monkeypatch):
+    from agent import alphaark_policy
+
+    monkeypatch.delitem(alphaark_policy.BUNDLED_POLICIES, BattleAdvisor.REFERENCE_ID, raising=False)
+    active = OnnxStrongholdBrain(brain_mode="onnx", model_path=None)
+    active.runner = Mock()
+    result = BattleAdvisor(use_reference=True).advise_hand_play(active, {}, _make_screen()).to_dict()
+    assert "未安装啊噗噜派" in result["notice"]
+    assert result["advices"] == [] and "ready_probability" not in result
+    active.runner.request.assert_not_called()
 
 
 def test_exusiai_mood_transitions_and_no_ascii_tilde() -> None:

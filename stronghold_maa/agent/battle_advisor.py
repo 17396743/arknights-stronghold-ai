@@ -267,6 +267,7 @@ class HandPlayAdvice:
     recommended_placements: list[dict[str, Any]]
     ready_probability: float | None = None
     ready_rank: int | None = None
+    notice: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -277,6 +278,8 @@ class HandPlayAdvice:
         }
         if self.ready_probability is not None:
             result.update(ready_probability=self.ready_probability, ready_rank=self.ready_rank)
+        if self.notice:
+            result["notice"] = self.notice
         return result
 
 
@@ -566,12 +569,48 @@ class BattleAdvisor:
     """只读 AI 战斗预测与玩家手操辅助引擎。"""
 
     DEFAULT_SEEDS = 3
+    REFERENCE_ID = "uabq_gf_split"
+    REFERENCE_NAME = "啊噗噜派 0.6"
 
-    def __init__(self, *, cache_size: int = 256, default_seeds: int = DEFAULT_SEEDS) -> None:
+    def __init__(self, *, cache_size: int = 256, default_seeds: int = DEFAULT_SEEDS,
+                 use_reference: bool = False) -> None:
         self._cache_size = max(16, int(cache_size))
         self.default_seeds = max(1, min(30, int(default_seeds)))
         self._pred_cache: OrderedDict[tuple[Any, ...], BattlePrediction] = OrderedDict()
         self._lock = threading.Lock()
+        self._use_reference = use_reference
+        self._reference = None
+        self._reference_lock = threading.Lock()
+        self._reference_retry_at = 0.0
+
+    def _reference_preview(self, active: Any) -> Any:
+        """Use the bundled runner and catalog, copying only this turn's live constraints."""
+        from .alphaark_policy import AlphaArkBrain, BUNDLED_POLICIES
+
+        if getattr(active, "variant", None) == self.REFERENCE_ID and getattr(active, "is_alphaark", False):
+            return active
+        if self.REFERENCE_ID not in BUNDLED_POLICIES:
+            return None
+        with self._reference_lock:
+            if self._reference is None:
+                if time.monotonic() < self._reference_retry_at:
+                    raise RuntimeError("等待建议模型重新加载")
+                self._reference_retry_at = time.monotonic() + 30
+                # AlphaArkBrain supports several aliases. A missing optional
+                # policy must never silently resolve to the default runner.
+                candidate = AlphaArkBrain(variant=self.REFERENCE_ID)
+                if candidate.variant != self.REFERENCE_ID:
+                    raise RuntimeError("建议模型不可用")
+                self._reference = candidate
+            preview = copy(self._reference)
+        # No preview writes to the runner's match ledger. Preserve safety vetoes
+        # and the observed card order without importing an unrelated model's plans.
+        for key in ("counts", "fielded", "benched", "links", "froze", "advice_limits", "avoid_covenants",
+                    "_match_banned_core", "_match_banned_add", "_equipment_slot", "upgrade_blocked_round",
+                    "_strategy_skill_blocked_round", "stand_in_map", "stand_in_variants"):
+            if hasattr(active, key):
+                setattr(preview, key, copy(getattr(active, key)))
+        return preview
 
     def clear_cache(self) -> None:
         with self._lock:
@@ -1959,6 +1998,22 @@ class BattleAdvisor:
         rnd = max(1, min(15, rnd))
         engine_name = str(getattr(brain, "active_engine_name", type(brain).__name__))
 
+        if self._use_reference:
+            try:
+                reference = self._reference_preview(brain)
+                if reference is None:
+                    return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
+                                          notice="未安装啊噗噜派 0.6。含模型完整版提供战斗建议。")
+                # A freshly loaded reference has never seen this match. Inherit
+                # the live cap, covenant layers and any missing HUD values.
+                view["match_env"] = brain.env
+                return self._advise_alphaark(reference, view, st, rnd, self.REFERENCE_NAME,
+                                             blocked=blocked, rejected_equips=rejected_equips)
+            except Exception:
+                # Missing components or a new unsupported card should not stop
+                # the user's selected execution policy or invent a Ready action.
+                return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
+                                      notice="啊噗噜派 0.6 暂时无法给出建议，等待下一次局面更新。")
         if getattr(brain, "is_alphaark", False):
             return self._advise_alphaark(brain, view, st, rnd, engine_name,
                                          blocked=blocked, rejected_equips=rejected_equips)
@@ -2131,9 +2186,10 @@ class BattleAdvisor:
     ) -> tuple[Any, dict[str, Any], set[int], str]:
         from .alphaark_policy import BAND, FACING, Seat
 
-        e = brain.env
+        e = view.get("match_env", brain.env)
+        catalog = brain.env.catalog
         mid = view["map_id"] or e.map_data.map_id or ""
-        mp = e.catalog.maps.get(mid)
+        mp = catalog.maps.get(mid)
         promo = bool(getattr(st, "in_promo_pick", False))
         level = int(getattr(st, "level", None) or getattr(e, "level", 1) or 1)
         money = int(getattr(st, "money", None) if getattr(st, "money", None) is not None else getattr(e, "money", 0))
@@ -2204,7 +2260,7 @@ class BattleAdvisor:
             meta = view["board_unit_meta"].get(cell, {})
             if (
                 name not in ops_set
-                or name not in e.catalog.operators
+                or name not in catalog.operators
                 or meta.get("uncertain")
                 or meta.get("name") not in (None, "", name)
             ):
@@ -2233,7 +2289,7 @@ class BattleAdvisor:
                 continue
             if (
                 name not in ops_set
-                or name not in e.catalog.operators
+                or name not in catalog.operators
                 or meta.get("uncertain")
                 or meta.get("name") not in (None, "", name)
             ):
@@ -2311,6 +2367,11 @@ class BattleAdvisor:
                 row_s["price"] = int(rd.price)
             q["shop"].append(row_s)
         q["width"] = max(1, len(seat.slots)) if promo else width
+        order = getattr(brain, "_diy_order", None)
+        if order is not None:
+            order.apply(q, getattr(st, "local_diy_slots", None), seat.notes)
+        q["strategy_skill_ready"] = (q["band"] == "band_gain" and getattr(st, "strategy_skill_ready", None) is True
+                                     and getattr(brain, "_strategy_skill_blocked_round", None) != rnd)
         return seat, q, locked, mid
 
     def _advise_alphaark(
@@ -2384,6 +2445,9 @@ class BattleAdvisor:
         try:
             result = brain.runner.request("rank", dict(q))
         except Exception as exc:
+            if self._use_reference:
+                return HandPlayAdvice(rnd, engine_name, [], rec_placements,
+                                      notice="啊噗噜派 0.6 暂时无法排序，等待下一次局面更新。")
             return HandPlayAdvice(
                 round_num=rnd,
                 engine_name=engine_name,
@@ -2407,7 +2471,7 @@ class BattleAdvisor:
         # three visible cards. Never request placement for these eligibility checks.
         eligible = getattr(brain, "eligible_probabilities", None)
         all_probs = None
-        if not q["promo"]:
+        if not q["promo"] or self._use_reference:
             if callable(eligible):
                 locks, vetoes, rejected = brain.current_advice_limits(q)
                 all_probs = eligible(
@@ -2554,6 +2618,11 @@ class BattleAdvisor:
                         BoardArrow(from_kind="board" if from_cell else "bench", from_cell=from_cell, to_cell=to_cell),
                     )
                 )
+            elif kind == "strategy_skill" and q["strategy_skill_ready"]:
+                tgt = seat.pieces.get(row.get("target_uid"))
+                if tgt and ("cell" in tgt or "slot" in tgt):
+                    loc = f"场上 {tuple(tgt['cell'])}" if "cell" in tgt else f"整备 #{tgt['slot']}"
+                    valid_choices.append((row, kind, f"对{loc} {tgt['name']} 释放御守之力", None))
             elif kind == "end":
                 valid_choices.append((row, "end", "结束整备，准备战斗", move_arrows[0][1] if move_arrows else None))
 
@@ -2561,6 +2630,9 @@ class BattleAdvisor:
                 break
 
         if not valid_choices:
+            if self._use_reference:
+                return HandPlayAdvice(rnd, engine_name, [], rec_placements,
+                                      notice="当前没有已核实的可执行建议。")
             valid_choices.append(({"logit": 0.0, "kind": "end"}, "end", "结束整备，准备战斗", move_arrows[0][1] if move_arrows else None))
 
         top_valid = valid_choices[:3]
@@ -2568,7 +2640,7 @@ class BattleAdvisor:
         eligible_order = list(all_probs or ())
         ready_idx = next((i for i in eligible_order if ranked[i].get("kind") == "end"), None)
         show_ready = ready_idx is not None
-        if show_ready:
+        if show_ready or (self._use_reference and all_probs):
             probs = [all_probs[ranked.index(item[0])] for item in top_valid]
         else:
             probs = _softmax(logits_v)
@@ -2589,7 +2661,7 @@ class BattleAdvisor:
                     title=title,
                     confidence=round(float(probs[rank_idx - 1]), 4),
                     score_delta=round(float(delta), 4),
-                    reason=f"AlphaArk 原版候选排序 #{rank_idx}（logit={lg:.2f}）",
+                    reason=f"{engine_name} 可执行候选第 {rank_idx} 名",
                     board_arrow=arrow,
                     win_prob_delta=None,
                 )

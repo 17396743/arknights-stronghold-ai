@@ -1,0 +1,145 @@
+"""Build the six-model portable edition from verified public files only."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import shutil
+import tempfile
+import zipfile
+
+if __package__:
+    from . import build_full_portable as full, build_portable_release as portable, release_check
+else:
+    import build_full_portable as full
+    import build_portable_release as portable
+    import release_check
+
+from agent.build_identity import stamp_build
+from agent.model_catalog import digest, require
+
+
+INVENTORY = "模型许可/预装模型校验.json"
+MARKER = "stronghold_maa/models.preinstalled"
+
+
+def read_pins() -> dict[str, str]:
+    return json.loads(Path(__file__).with_name("featured_files.json").read_bytes())
+
+
+def stage_models(archive: zipfile.ZipFile, stage: Path, pins: dict[str, str]) -> None:
+    """Accept a clean supply ZIP or a previous full build. Only copy pinned paths."""
+    expected = {name.casefold(): name for name in pins}
+    require(len(expected) == len(pins), "预装资源清单中有重名项")
+    selected = {}
+    roots = set()
+    for entry in archive.infolist():
+        top, _, name = entry.filename.partition("/")
+        if name.casefold() not in expected:
+            continue
+        roots.add(top)
+        path = PurePosixPath(name)
+        require(top not in ("", ".", "..") and expected[name.casefold()] == name
+                and not path.is_absolute() and ".." not in path.parts and path.as_posix() == name
+                and "\\" not in name and ":" not in name and entry.external_attr >> 28 != 10
+                and name not in selected and not (stage / name).exists(),
+                f"资源路径不规范、重名或与主程序冲突 {name}")
+        selected[name] = entry
+    require(len(roots) == 1 and selected.keys() == pins.keys(), "须提供同一发行包的完整预装资源")
+    for name, entry in selected.items():
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(entry) as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+        require(digest(target) == pins[name], f"预装资源校验失败 {name}")
+
+
+def verify_files(path: Path, pins: dict[str, str]) -> None:
+    """The model self-check also covers OCR, the GPU runtime and the base program's engine."""
+    prefix = portable.FULL_EXPERIENCE_DIR + "/"
+    with zipfile.ZipFile(path) as archive:
+        def read(name):
+            return archive.read(prefix + name)
+
+        raw = read(INVENTORY)
+        require(hashlib.sha256(raw).hexdigest() == pins[INVENTORY], "预装资源清单不符")
+        expected = json.loads(raw)
+        require(all(name not in pins or sha == pins[name] for name, sha in expected.items()),
+                "预装资源清单相互矛盾")
+        for name, sha in (expected | pins).items():
+            require(hashlib.sha256(read(name)).hexdigest() == sha, f"发行包文件不符 {name}")
+        require(read(MARKER).strip() == b"1" and read("60个策略技能表.md").replace(b"\r\n", b"\n")
+                == (full.MAA / "docs/策略技能表.md").read_bytes().replace(b"\r\n", b"\n"), "预装标记或技能表不符")
+
+
+def guide(version: str) -> str:
+    return f"""卫戍助手 {version} · Windows x64 含模型完整版
+
+首次使用
+
+1. 完整解压到新的可写目录，保留旧版和预设。先运行「模型自检.cmd」，可离线验证预装文件和啊噗噜派双网推理，无需连接设备。主动更新模型后，旧版出厂校验可能提示文件已更改。
+2. 双击「启动桌面端控制台.bat」，选择模拟器并做画面自检。抓包驱动不随包安装。如需提升权限，请用管理员启动入口。先演练再托管。
+3. 打开「对局设置」选择托管模型和策略。策略标签标明点击、滑动或被动等类型。目标和使用条件见「60个策略技能表.md」。
+
+预装模型
+
+- AlphaArk 0.4.0、MetaV3 Split D2、幻雨之秋、叙拉古 V23、维多利亚 V1 和啊噗噜派 0.6。
+- 「战斗建议」固定由啊噗噜派 0.6 给出最多三条可执行建议。「决策顺序」显示实际托管模型的选择。建议不会更换托管模型。
+- 使用前请阅读「模型许可」中的许可、署名和来源。各权重沿用各自的使用条件。更新程序或模型前请先结束托管。
+
+如果卖出后手动调整过阵容，可点「强制继续」复核。收到可以核对的本人新库存后，已失效的卖出请求会作废，当回合暂停自动卖人。库存不全或互相矛盾时仍会等待，不会重卖原槽位。
+"""
+
+
+def build(program: Path, models: Path, out: Path) -> Path:
+    version = portable.FULL_EXPERIENCE_VERSION
+    require(program.with_suffix(".zip.sha256").read_text("utf8").split()
+            == [digest(program), program.name], "按需便携包校验失败")
+    head = release_check.require_sources()
+    release_check.verify_archive(program, head)
+    portable.audit_release_zip(program, portable.ON_DEMAND_DIR, allow_desktop=True)
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / portable.FULL_EXPERIENCE_ZIP
+    receipt = target.with_suffix(".zip.sha256")
+    require(not target.exists() and not receipt.exists(), "请选择新的输出目录")
+    pins = read_pins()
+    with tempfile.TemporaryDirectory(prefix="full-", dir=out) as folder:
+        tmp = Path(folder)
+        stage = tmp / portable.FULL_EXPERIENCE_DIR
+        with zipfile.ZipFile(program) as source:
+            files = full.check_program(source, version)
+            require(MARKER not in files and "先读我.txt" not in files, "需要空白按需版")
+            docs = source.read(files.pop("使用说明.md")).decode("utf-8-sig").replace("\r\n", "\n")
+            require("## 许可与源码" in docs, "原版缺少许可说明")
+            for name, entry in files.items():
+                file = stage / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with source.open(entry) as src, file.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+        with zipfile.ZipFile(models) as source:
+            stage_models(source, stage, pins)
+        (stage / MARKER).write_bytes(b"1\n")
+        text = guide(version)
+        (stage / "先读我.txt").write_text(text, encoding="utf-8-sig", newline="\r\n")
+        text += "\n## 许可与源码" + docs.split("## 许可与源码", 1)[1]
+        (stage / "使用说明.md").write_text("# " + text, encoding="utf8", newline="\n")
+        stamp_build(stage / "stronghold_maa", full.MAA)
+        path = tmp / target.name
+        _, checksum = portable._pack_zip_and_sha256(tmp, path, portable.FULL_EXPERIENCE_DIR)
+        portable.audit_release_zip(path, portable.FULL_EXPERIENCE_DIR, allow_desktop=True)
+        release_check.verify_archive(path, head)
+        verify_files(path, pins)
+        release_check.require_sources(expected=head)
+        path.rename(target)
+        path.with_suffix(".zip.sha256").rename(receipt)
+    print(target.name, target.stat().st_size, checksum)
+    return target
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("--program", "--models", "--out"):
+        parser.add_argument(option, required=True, type=Path)
+    args = parser.parse_args()
+    build(args.program, args.models, args.out)

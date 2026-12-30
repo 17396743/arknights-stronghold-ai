@@ -215,10 +215,19 @@
     const rank = Array.isArray(advice?.advices) ? advice.advices.slice(0, 3) : [];
     const hasReady = Number.isFinite(advice?.ready_probability) && advice.ready_rank > 0;
     const round = pred?.round_num || advice?.round_num || mem?.ocr?.round;
-    const key = JSON.stringify([running, round, pred, rank, advice?.ready_rank, advice?.ready_probability]);
+    const engine = typeof advice?.engine_name === "string" ? advice.engine_name : "";
+    const note = typeof advice?.notice === "string" ? advice.notice : "";
+    const key = JSON.stringify([running, round, pred, rank, engine, note, advice?.ready_rank, advice?.ready_probability]);
     if (key === adviceKey) return;
     adviceKey = key;
-    const hasData = !!pred || !!rank.length || hasReady;
+    const hasData = !!pred || !!rank.length || hasReady || !!note;
+    const sourceTag = el("rrAdvSource");
+    sourceTag.hidden = !engine || !hasData;
+    sourceTag.textContent = engine;
+    sourceTag.title = engine ? "建议由" + engine + "提供。托管实际选择见决策顺序。" : "";
+    const adviceNote = el("rrAdvNote");
+    adviceNote.hidden = !note;
+    adviceNote.textContent = note;
     const empty = el("rrAdvEmpty");
     empty.hidden = hasData;
     empty.textContent = running ? "等待本回合建议" : "进入对局后显示预测和建议";
@@ -261,7 +270,7 @@
       threat.title = warnings.map(node => node.textContent).join("\n");
       threat.classList.toggle("rr-alert", warnings[0].classList.contains("sev-high"));
     }
-    hasAdviceBody = !!(cards.length || warnings.length);
+    hasAdviceBody = !!(cards.length || warnings.length || note);
     updateAdviceVisibility();
   }
   function render(data) {

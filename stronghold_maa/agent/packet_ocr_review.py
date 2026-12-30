@@ -163,10 +163,20 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
         pos = r.recipient
         old = (r.board if isinstance(pos, tuple) else r.bench).get(pos) or {}
         item = (r.bag.get(r.slot) or {}).get("name")
-        if (old.get("name") and not old.get("is_summon") and item
-                and item not in (old.get("equips") or ())):
+        if old.get("name") and not old.get("is_summon") and item:
+            worn = old.get("equips") or ()
+            if item in worn:
+                # Two copies can be intentional. Verify both original IDs, the
+                # free socket and the exact pre-drag item count in the detail UI.
+                from .alphaark_policy import equip_capacity
+                dst = (r.board_entity_ids if isinstance(pos, tuple) else r.bench_entity_ids).get(pos)
+                src = r.equip_entity_ids.get(r.slot)
+                if (not src or not dst or src == dst or old.get("uncertain") or r.bag[r.slot].get("uncertain")
+                        or worn.count(item) != 1 or len(worn) >= equip_capacity(old["name"])
+                        or [e.get("name") for e in old.get("equip_items") or ()] != list(worn)):
+                    return None
             return ReviewTarget(pos, old["name"], cash, completed=False,
-                                equips=tuple(sorted(old.get("equips") or ())), retry_equip_slot=r.slot)
+                                equips=tuple(sorted(worn)), retry_equip_slot=r.slot)
         return None
     if s.last_seq <= prev_seq:
         return None

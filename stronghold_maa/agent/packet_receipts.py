@@ -168,6 +168,10 @@ class PendingReceipt:
         self.next_layout_step: LayoutStep | None = None
         self.layout_probe: LayoutProbe | None = None
         self.recruit_gifts: dict[str, str] = {}
+        self.recruit_merges: set[str] = set()
+        self.gear_mode = str(getattr(state, "mode_id", "") or "") if self.kind == "equip" else ""
+        self.gear_seq = getattr(state, "last_seq", 0)
+        self.gear_overflow = bool(getattr(state, "overflow_bench", ()))
         self.communicator_pool: frozenset[str] | None = None
         self.bag = state.equip_bag.copy()
         self.equip_entity_ids = (getattr(state, "equip_entity_ids", {}).copy()
@@ -579,6 +583,9 @@ class PendingReceipt:
                     if self.bag.get(self.slot, {}).get("name") == "盟约之币":
                         return self._coin_refill(event, state)
                     if self.bag.get(self.slot, {}).get("name") == "简易通讯机":
+                        if self.recruit_merges and state.in_promo_pick:
+                            from .packet_gear import communicator_promotion
+                            return communicator_promotion(self, event, state)
                         return (self._communicator_refill(event, state)
                                 or self._communicator_promotion_confirmed(event, state))
                     return (self._mimic_promotion_confirmed(state)
@@ -975,6 +982,19 @@ class PendingReceipt:
         bonds = getattr(operators.get(_rule_name(target)), "all_covenants", ())
         if not bonds:
             return receipt
+        if not state.is_coop_mode:
+            if receipt.gear_mode.startswith("mode_single"):
+                from collections import Counter
+                copies = Counter(v.get("name") for v in (*receipt.board.values(), *receipt.bench.values())
+                                 if not (v.get("is_summon") or v.get("elite") or v.get("is_stand_in")))
+                for name, count in copies.items():
+                    spec = operators.get(name)
+                    if count == 2 and spec and spec.tier <= receipt.level and bonds[0] in spec.all_covenants:
+                        receipt.recruit_merges.add(name)
+            # A different eligible recruit can grant a new item in the same
+            # slot even if this roll also has promotion candidates.
+            if not receipt.gear_mode.startswith("mode_single_"):
+                return receipt
         from env import ACQUIRE_EQUIP_BY_OP
 
         receipt.communicator_pool = frozenset(
@@ -1058,7 +1078,13 @@ class PendingReceipt:
 
     def _communicator_refill(self, event: PacketEvent, state: PacketMatchState) -> bool:
         """通讯机招募后，干员赠送的装备可立即占回原格。只认本席同一份完整 306。"""
-        if not self.recruit_gifts or not self._refill_snapshot(event, state, gold_delta=0):
+        if not self.recruit_gifts:
+            return False
+        if self.gear_mode.startswith("mode_single_"):
+            from .packet_gear import communicator_gift_frame
+            if not communicator_gift_frame(self, event, state):
+                return False
+        elif not self._refill_snapshot(event, state, gold_delta=0):
             return False
         added = state.bench_units.keys() - self.bench.keys()
         before, after = self.bench_entity_ids, state.bench_entity_ids
@@ -1359,6 +1385,10 @@ class PendingReceipt:
                                    or self.board_entity_ids != state.board_entity_ids
                                    or self.overflow_before.keys() != state.overflow_entity_ids):
             return False
+        if self.kind == "equip" and (self.equip_entity_ids != state.equip_entity_ids
+                                    or self.bench_entity_ids != state.bench_entity_ids
+                                    or self.board_entity_ids != state.board_entity_ids):
+            return False
         if self.kind == "layout":
             if self.origin is not None or self.slot is not None:
                 source = self.board.get(self.origin) if self.origin is not None else self.bench.get(self.slot)
@@ -1383,6 +1413,15 @@ class PendingReceipt:
                      f" 已补点={self.refresh_retry_sent}")
         if self.slot is not None:
             info += f" 槽位=#{self.slot}"
+        if self.kind == "sell":
+            if self.origin is not None:
+                uid, now = self.board_entity_ids.get(self.origin), state.board_entity_ids.get(self.origin)
+            else:
+                uid, now = self.bench_entity_ids.get(self.slot), state.bench_entity_ids.get(self.slot)
+            present = uid is not None and uid in (
+                *state.board_entity_ids.values(), *state.bench_entity_ids.values(), *state.overflow_entity_ids)
+            info += (f" 余额={self.money}→{state.money} 原位编号={uid}→{now} 原干员仍在={present}"
+                     f" 库存序号={self.before_seq}→{state.last_seq}")
         if self.kind == "layout" and self.slot is not None:
             before = self.bench.get(self.slot) or {}
             after = state.bench_units.get(self.slot) or {}

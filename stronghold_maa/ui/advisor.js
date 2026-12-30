@@ -68,6 +68,7 @@ const ADVICE_KIND_LABELS = {
   deploy: "部署",
   reposition: "移防",
   equip: "穿装",
+  strategy_skill: "技能",
   end: "就绪",
 };
 
@@ -853,7 +854,7 @@ function renderBattleAdvisor(mem, ov) {
   latestAdvisorData = advice;
 
   const panelEl = byId("advisorPanel");
-  const hasPredOrAdvice = Boolean(pred || (advice && Array.isArray(advice.advices) && advice.advices.length));
+  const hasPredOrAdvice = Boolean(pred || advice?.notice || (advice && Array.isArray(advice.advices) && advice.advices.length));
   if (panelEl) panelEl.classList.toggle("is-idle", !hasPredOrAdvice);
 
   const basisEl = byId("advisorBasisPill");
@@ -940,7 +941,8 @@ function renderBattleAdvisor(mem, ov) {
   const advices = (advice && Array.isArray(advice.advices)) ? advice.advices.slice(0, 3) : [];
   if (!listEl) return;
   if (!advices.length) {
-    listEl.innerHTML = '<div class="advisor-empty-note">等待本局手操建议。</div>';
+    listEl.innerHTML = '<div class="advisor-empty-note">' +
+      escHtml(advice?.notice || "等待本局手操建议。") + "</div>";
     return;
   }
   listEl.innerHTML = advices.map((adv, i) => {

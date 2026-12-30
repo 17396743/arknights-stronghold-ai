@@ -3668,6 +3668,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         for i, row in enumerate(ranked):
             # An unverified preferred sale never authorizes a different sale.
             if row.get("kind") == "sell":
+                if "sell" in blocked:
+                    yield i, "上一笔卖出已作废，本回合保留干员"
+                    continue
                 if protect_sales:
                     yield i, "刷新受限，保留场上和整备区干员"
                     continue
@@ -3871,7 +3874,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
     def promo_bench_sale(self, seat, st, *, locked, blocked):
         """只预演一笔整备出售。先确认腾位后有合法的免费选项，绝不按旧卡号直接买。"""
         q = seat.state
-        if (ACT_REFRESH in blocked or not q["promo"] or not st.hand_full or not seat.slots
+        if (ACT_REFRESH in blocked or "sell" in blocked or not q["promo"] or not st.hand_full or not seat.slots
                 or not any(c.get("kind") == "operator" for c in q["shop"])
                 or {"bench", "shop", "money"} & set(locked) or self.custom_preset
                 or len(q["bench"]) + len(q["unknown_bench"]) != 10):

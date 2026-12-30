@@ -177,17 +177,21 @@ def test_ocr_no_blind_restore_after_drag(sim, case):
 @pytest.mark.parametrize("round_num,mode,kind,shop,delay", [
     (14, "mode_multi_abyss", "refresh", True, .40),
     (15, "mode_multi_abyss", "equip", False, .55),
-    (13, "mode_multi_abyss", "equip", False, 0),
+    (13, "mode_multi_abyss", "equip", False, .55),
+    (3, "mode_multi_abyss", "equip", False, .55),
+    (8, "mode_multi_abyss", "equip", True, 0),
+    (11, "mode_multi_abyss", "refresh", True, 0),
+    (13, "mode_single_20", "equip", False, 0),
     (14, "mode_solo", "refresh", True, 0),
     (14, "mode_multi_abyss", "buy", True, 0),
     (14, "mode_multi_abyss", "refresh", False, 0),
     (15, "mode_multi_abyss", "equip", True, 0),
 ])
-def test_packet_boss_wait_only_for_next_same_view_input(sim, monkeypatch, round_num, mode, kind, shop, delay):
+def test_packet_animation_wait_only_for_next_same_view_input(sim, monkeypatch, round_num, mode, kind, shop, delay):
     pf, st = sim.pf, sim.st
     pf.state.round_num = st.round_num = round_num
     pf.state.mode_id, sim.c.expanded = mode, shop
-    # 本用例只测首领动画，同一视角无需触发商店状态切换的额外采样。
+    # 仅检查上一步剩余的动画时间，避免引入商店开合的额外采样。
     pf.state.shop_expanded = st.shop_expanded = shop
     now = [100.]
     monkeypatch.setattr("agent.packet_fast.time.monotonic", lambda: now[0])
@@ -206,10 +210,11 @@ def test_packet_boss_wait_only_for_next_same_view_input(sim, monkeypatch, round_
     assert not sim.c.clicks and not sim.c.swipes
 
 
-@pytest.mark.parametrize("change", ["stop", "manual", "bench", "bag", "spectate", "round", "new_match"])
-def test_boss_settling_debounces_before_any_toggle_and_rechecks_state(sim, change):
+@pytest.mark.parametrize("round_num", [8, 13, 14])
+@pytest.mark.parametrize("change", ["stop", "manual", "bench", "bag", "board_id", "item_id", "spectate", "round", "new_match"])
+def test_equip_settling_rechecks_state_before_any_toggle(sim, change, round_num):
     pf, st = sim.pf, sim.st
-    pf.state.round_num = st.round_num = 14
+    pf.state.round_num = st.round_num = round_num
     pf.state.mode_id = "mode_multi_abyss"
     pf._record_boss_animation(PendingReceipt(pf.state, "equip"))
 
@@ -221,6 +226,10 @@ def test_boss_settling_debounces_before_any_toggle_and_rechecks_state(sim, chang
                                            payload={"bench": [dict(slot=2, name="伊桑")]}))
         elif change == "bag":
             pf.state.equip_bag[4] = {"name": "蜂鸣器"}
+        elif change == "board_id":
+            pf.state.board_entity_ids[(4, 1)] = 883
+        elif change == "item_id":
+            pf.state.equip_entity_ids[4] = 755
         elif change == "spectate":
             pf.state.is_spectating = True
         elif change == "round":

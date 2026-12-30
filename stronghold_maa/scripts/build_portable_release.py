@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import importlib.metadata as md
 import re
 import shutil
@@ -1019,7 +1020,8 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
 - 雷电 14 请在模拟器中打开本地 ADB 调试，选择「雷电 9 / 14（增强截图）」并扫描实例。先做「画面自检」。
 - 托管中可单独关闭刷角标。关闭自动连打会同时关闭刷角标，本局结束后停在战报页。
 - 「缪尔赛思买后即卖」默认开启，含免费领取。仅卖出本次确认新增的普通干员。已有同名干员、精锐和即将合成的第三张会保留。郁金香须经本局协议确认是她的补位才适用。
-- 「设备与偏好 → 准备前复核」默认关闭。开启后可设置 1% 到 100% 的门槛及允许替代准备的动作。日志上方可查看战斗建议和托管的决策顺序。
+- 「设备与偏好 → 准备前复核」默认关闭。开启后可设置 1% 到 100% 的门槛及允许替代准备的动作。日志上方的「决策顺序」显示托管模型的选择。「战斗建议」需要含模型完整版的啊噗噜派 0.6。
+- 查看根目录「60个策略技能表.md」可核对技能手势、目标和施放时机。卖出后手动调过阵容时，可点「强制继续」复核本人新库存。原卖出请求作废后，本回合不再自动卖人。
 
 离线组件可从项目主页链接的独立模型库 Releases 获取。不同版本在「模型库」内切换。请先停止实机任务。备份时同时保留 stronghold_maa/models 和 stronghold_maa/model_library。
 
@@ -1730,7 +1732,8 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
     else:
         from build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
     src = repo / "stronghold_maa"
-    for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", "gpu_bridge.rs",
+    for name in ("README.md", "NOTICE.md", "upstream-NOTICE.md",
+                 "stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", "gpu_bridge.rs",
                  "prepfin_bridge.rs", *ADAPTERS.values()):
         _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
     for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py", "prepare_alphaark040.py",
@@ -1877,7 +1880,15 @@ def audit_release_zip(
 
             # 1. 路径红线检查
             if "/stronghold_maa/model_library/" in low or low.endswith((".shmodel", ".sqlite3")):
-                violations.append(f"禁止分发本地模型库或私人模型包：{name}")
+                # Only the two reproducible factory files in the full release.
+                # Never open a candidate database to determine whether it is safe.
+                relative = name.removeprefix(package + "/")
+                approved = None
+                if package == FULL_EXPERIENCE_DIR and relative in (
+                        "stronghold_maa/model_library/packed-v1", "stronghold_maa/model_library/models.sqlite3"):
+                    approved = json.loads(Path(__file__).with_name("featured_files.json").read_bytes())[relative]
+                if not approved or hashlib.sha256(zf.read(info)).hexdigest() != approved:
+                    violations.append(f"禁止分发本地模型库或私人模型包：{name}")
             if package == ON_DEMAND_DIR and "/stronghold_maa/models/" in low:
                 violations.append(f"按需版不能内置决策模型：{name}")
             if not name.startswith(f"{package}/"):
@@ -1916,13 +1927,21 @@ def audit_release_zip(
                 for rule_name, pat in patterns:
                     m = pat.search(txt)
                     if m:
+                        # The public rebuild script matches a literal upstream
+                        # Cargo path to replace it with "./upstream/". Pin the
+                        # entire reviewed source, including the replacement.
+                        if (rule_name == "project_third_party_ref"
+                                and name == f"{package}/stronghold_maa/engine_build/build_stronghold_engine.py"
+                                and hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+                                == "64037e7d5c5c75b21c993da646e69b0c5b0804aa1b0aef54d8de970f7c60ff5b"):
+                            continue
                         # Two byte-identical public AlphaArk tables contain a literal
                         # 5090.4 DPS value and the original relative upstream reference.
                         # A single changed byte or another path must fail the usual checks.
                         public_hashes: dict[tuple[str, str], str] = {}
                         for aa_model_dir in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic",
                                              "unified_metav3", "unified_metav3/carry_v61", "alphaark_v040",
-                                             *_EXTRA_ALPHAARK_MODELS):
+                                             "alphaark_rain_hs5", "uabq_gf_split", *_EXTRA_ALPHAARK_MODELS):
                             source = f"{package}/stronghold_maa/models/{aa_model_dir}/training/econ/versions/v3_1_1/"
                             public_hashes[(source + "cycle_dps2.json", "private_gpu_host")] = (
                                 "b76fa6364b5332274355510998608b74a150ab8c796052e214324113a71e0e80"
@@ -2049,6 +2068,7 @@ def main(argv: list[str] | None = None) -> int:
             stage_node(repo_root, stage_root, args.node_release.resolve())
         if desktop:
             _customize_full_experience(stage_root, on_demand=args.on_demand)
+            _copy_file(repo_root / "stronghold_maa/docs/策略技能表.md", stage_root / "60个策略技能表.md")
         elif args.complete:
             _customize_complete(stage_root)
         elif args.alphaark:

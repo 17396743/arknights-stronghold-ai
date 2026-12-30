@@ -189,7 +189,8 @@ class TestPacketBridgeLifecycle:
         orig_popen = subprocess.Popen
         def fake_popen(cmd, *args, **kwargs):
             assert cmd[0] == sys.executable
-            return orig_popen([sys.executable, str(fake)], *args, **kwargs)
+            # Match Node's UTF-8 pipes even when the Windows temp path contains Chinese.
+            return orig_popen([sys.executable, "-X", "utf8", str(fake)], *args, **kwargs)
         monkeypatch.setattr("agent.packet_bridge.subprocess.Popen", fake_popen)
 
         assert bridge.start(startup_timeout_sec=8.0, require_snapshot=True)
