@@ -31,6 +31,7 @@
       "Stronghold_FlowReturnHomeOcr",
       "Stronghold_SettlementReport",
       "Stronghold_FlowConfirmInfoOcr",
+      "Stronghold_CoopEmote",
       "Stronghold_WaitRestPhase"
     ]
   },
@@ -200,6 +201,19 @@
       "auto_recover": true
     },
     "post_delay": 1000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_CoopEmote": {
+    "doc": "联机自动托管等待时按本人战斗画面触发表情，优先执行休整、选奖和重连",
+    "enabled": false,
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_CheckCoopEmote",
+    "action": "Custom",
+    "custom_action": "Stronghold_SendCoopEmote",
+    "pre_delay": 0,
+    "post_delay": 650,
     "next": [
       "Stronghold_AutoPlay"
     ]

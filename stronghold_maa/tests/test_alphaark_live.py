@@ -179,6 +179,22 @@ def test_same_names_and_unknown_occupied_cells(demo):
     assert not {(5, 2), (4, 2)} & {tuple(row[:2]) for row in q["tiles"]}
 
 
+def test_boss_off_map_piece_remains_occupied_without_aborting_observation(demo):
+    o, b, _, st, _ = demo
+    st.round_num = 15
+    o.match_map_id = "m05"
+    o.board_unit_records = {(5, 0): "拜松", (2, 1): "霜叶"}
+    o.occupied_board_cells = set(o.board_unit_records)
+    o.summon_board_cells = {(4, 0): "召唤物"}
+    b.sync_live_state(st, map_id="m05")
+    for _ in range(3):
+        seat = b.observe(o, st, map_id="m05")
+        assert seat.unknown_board == {(5, 0)}
+        assert [(row["name"], row["cell"]) for row in seat.state["board"]] == [("霜叶", [2, 1])]
+        assert not {(5, 0), (4, 0)} & {tuple(row[:2]) for row in seat.state["tiles"]}
+        assert any("(5, 0)" in note and "拜松" in note for note in seat.notes)
+
+
 def test_unknown_money_cannot_end_rest(demo):
     o, b, r, st, _ = demo
     r.rows = [dict(kind="end")]

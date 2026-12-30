@@ -8,53 +8,23 @@ from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
-from maa.controller import CustomController
-from maa.pipeline import JOCR, JRecognitionType
-from maa.resource import Resource
-from maa.tasker import Tasker
-from maa.toolkit import Toolkit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agent.geometry import StrongholdGeometry
+from agent.maa_ocr import OfflineOCR
 from agent.onnx_brain import resolve_data_dir
 from agent.vision import ShopSlotReading, StrongholdVision, extract_ocr_boxes_from_maa_result
 
 
-class OfflineController(CustomController):
-    """仅供 Tasker 绑定。post_recognition 直接接收文件解码后的图像。"""
-
-    def connect(self):
-        return True
-
-    def request_uuid(self):
-        return "offline-purchase-ocr"
-
-
 def replay(paths, slot, scale, runtime):
-    bundle = ROOT / "resource" / "base"
-    for name in ("det.onnx", "rec.onnx", "keys.txt"):
-        path = bundle / "model" / "ocr" / name
-        if not path.is_file():
-            raise FileNotFoundError(f"缺少 OCR 资源 {path}")
-    Toolkit.init_option(runtime, {"logging": False, "save_on_error": False, "stdout_level": 1})
-    controller = OfflineController()
-    resource = Resource()
-    tasker = Tasker()
-    if not (controller.post_connection().wait().succeeded and resource.post_bundle(bundle).wait().succeeded
-            and tasker.bind(resource, controller) and tasker.inited):
-        raise RuntimeError("无法初始化 Maa 离线 OCR")
-    params = resource.get_node_data("Stronghold_OCR_ROI")["recognition"]["param"]
+    context = OfflineOCR(runtime)
     data = resolve_data_dir()
     card = ShopSlotReading(slot, "", "operator")
 
     def ocr(image, rect):
-        param = JOCR(**{**params, "roi": rect.to_roi()})
-        result = tasker.post_recognition(JRecognitionType.OCR, param, image).wait().get()
-        if not result or not result.nodes:
-            raise RuntimeError("Maa 未返回 OCR 节点")
-        boxes = extract_ocr_boxes_from_maa_result(result.nodes[0].recognition)
+        boxes = extract_ocr_boxes_from_maa_result(context.read_region(image, rect.to_roi()))
         record.update(roi=rect.to_roi(), boxes=[asdict(box) for box in boxes])
         return boxes
 
@@ -65,7 +35,7 @@ def replay(paths, slot, scale, runtime):
             raise ValueError(f"无法解码截图 {path}")
         vision.geo.update_viewport_from_image(frame, k=scale)
         record = dict(file=path.name, size=list(frame.shape[1::-1]), slot=slot, roi=None, boxes=[])
-        point = vision.purchase_confirm_point(tasker, frame, card, k=scale)
+        point = vision.purchase_confirm_point(context, frame, card, k=scale)
         record["point"] = asdict(point) if point else None
         print(json.dumps(record, ensure_ascii=False))
 

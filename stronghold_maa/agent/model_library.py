@@ -74,8 +74,11 @@ class ModelLibrary(ModelStore):
                 if self.hidden(key):
                     continue
                 versions = self.versions(db, key)
-                installed = active.get(key, {}).get("version")
-                present = self.exists(key, item)
+                current = active.get(key)
+                installed = current["version"] if current else None
+                physical = current or item
+                present = self.complete(physical)
+                incomplete = not present and (current is not None or self.exists(key, physical))
                 parts = _parts(doc, item, cached)
                 legacy = key in LEGACY_SOLO_NATIVE_IDS and item.get("play_mode") == "solo"
                 result.append({
@@ -84,7 +87,8 @@ class ModelLibrary(ModelStore):
                                     "血狼版上限经济网络，摆位可独立选择。" if key == "unified_metav3" else item["description"]),
                     "adapter": item["adapter"], "version": item["version"],
                     "installed": installed if present else None,
-                    "present": present, "versions": list(versions),
+                    "present": present, "incomplete": incomplete,
+                    "active_version": installed, "versions": list(versions),
                     "download_bytes": sum(p["size"] for p in parts.values()),
                     "published": key in doc["models"],
                     "profiles": ([{"id": key, "label": "选用"}] if key == "alphaark"
@@ -106,7 +110,7 @@ class ModelLibrary(ModelStore):
             item = doc["models"][key]
             require(not expected_version or item["version"] == expected_version, "模型版本已更新，请重新确认后再安装")
             active = self.check_target(db, key, item)
-            if self.exists(key, item) and (not active or active["version"] == item["version"]):
+            if self.complete(active or item) and (not active or active["version"] == item["version"]):
                 physical = active or item
                 self.adopt(db, key, physical)
                 return "已核验并登记现有模型"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import time
 from typing import Any, Callable, Mapping, Sequence
@@ -891,6 +892,24 @@ def plan_move_cost(
     return cell_moves, in_place_turns
 
 
+def format_layout_source(layout: Mapping[str, Any]) -> str:
+    """引擎评分与后续推演是两套计数，未提供数量时只报来源。"""
+    label = str(layout.get("source") or "AlphaArk")
+    scored = layout.get("scored")
+    return f"{label} 原始候选评分 {scored} 组" if type(scored) is int and scored > 0 else label
+
+
+def _metric_text(metrics: Mapping[str, Any]) -> str:
+    parts = []
+    for field, label, precision in (("win_prob", "胜率", ".0%"), ("expected_leaks", "漏怪", ".2f"),
+                                    ("expected_hp_loss", "掉血", ".2f"), ("boss_hp_remaining", "首领血", ".1f"),
+                                    ("operator_deaths", "阵亡", ".2f")):
+        value = metrics.get(field)
+        if type(value) in (int, float) and math.isfinite(value):
+            parts.append(f"{label} {value:{precision}}")
+    return "/".join(parts) or "无统计"
+
+
 def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     """Human-readable log line for the packet/OCR layout callers."""
     if not isinstance(layout, Mapping):
@@ -898,8 +917,12 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     meta = layout.get("sim_rerank")
     if not isinstance(meta, Mapping):
         return ""
+    reason = str(meta.get("reason") or "").strip()
     if not meta.get("used"):
-        reason = str(meta.get("reason") or "").strip()
+        if reason == "interrupted_or_reserve":
+            return "[AlphaArk 战斗推演] 推演中断或预留操作时间，保留当前阵型"
+        if reason == "owner_lock":
+            return "[AlphaArk 战斗推演] 已锁定召唤物及其所属干员，未完成朝向复核"
         if reason == "current_only":
             return "[AlphaArk 战斗推演] 推演预算已用完，保留当前阵型"
         if reason == "engine_time":
@@ -911,29 +934,33 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
             suffix = f"（{detail[:160]}）" if detail else ""
             return f"[AlphaArk 战斗推演] 重排未启用：{reason}{suffix}"
         return ""
+    # Community replays can record a facing check without any engine-scored
+    # positions. Read only explicit counters, never infer wins from missing data.
+    if reason == "owner_lock" and meta.get("rc2"):
+        validation = meta.get("validation")
+        review = validation if isinstance(validation, Mapping) else {}
+        parts = ["[AlphaArk 战斗推演] 已锁定召唤物及其所属干员"]
+        for count, pattern in ((review.get("unique"), "评估 {} 组朝向"),
+                               (review.get("seed_count"), "每组复核 {} 次"),
+                               (meta.get("total_evals"), "共模拟 {} 次")):
+            if type(count) is int and count > 0:
+                parts.append(pattern.format(count))
+        if type(meta.get("changed")) is bool:
+            parts.append("调整朝向" if meta["changed"] else "保留当前朝向")
+        return "，".join(parts)
+
+    evaluated = meta.get("candidates")
+    head = "[AlphaArk 战斗推演]"
+    if type(evaluated) is int and evaluated > 0:
+        head += f" 评估 {evaluated} 组"
     if not any(key in meta for key in ("current_included", "search_before", "search")):
-        # Backward-compatible rendering for older round records.
         original = meta.get("original") if isinstance(meta.get("original"), Mapping) else {}
         picked = meta.get("picked") if isinstance(meta.get("picked"), Mapping) else {}
-
-        def _fmt_old(metrics: Mapping[str, Any]) -> str:
-            return (
-                f"胜率 {100.0 * float(metrics.get('win_prob', 0.0) or 0.0):.0f}%"
-                f"/漏怪 {float(metrics.get('expected_leaks', 0.0) or 0.0):.2f}"
-                f"/掉血 {float(metrics.get('expected_hp_loss', 0.0) or 0.0):.2f}"
-                f"/首领血 {float(metrics.get('boss_hp_remaining', 0.0) or 0.0):.1f}"
-                f"/阵亡 {float(metrics.get('operator_deaths', 0.0) or 0.0):.2f}"
-            )
-
-        try:
-            evaluated = int(meta.get("candidates", 0))
-        except (TypeError, ValueError):
-            evaluated = 0
         if meta.get("changed"):
             action = f"换用候选 #{meta.get('picked_candidate', '?')}"
         else:
             action = f"保留原阵（候选 #{meta.get('original_candidate', '?')}）"
-        return f"[AlphaArk 战斗推演] 评估 {evaluated} 组，{action}；{_fmt_old(original)} → {_fmt_old(picked)}"
+        return f"{head} {action}。{_metric_text(original)} → {_metric_text(picked)}"
 
     original = meta.get("original") if isinstance(meta.get("original"), Mapping) else {}
     current = meta.get("current") if isinstance(meta.get("current"), Mapping) else None
@@ -948,21 +975,11 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     )
 
     def _fmt(metrics: Mapping[str, Any]) -> str:
-        text = (
-            f"胜率 {100.0 * float(metrics.get('win_prob', 0.0) or 0.0):.0f}%"
-            f"/漏怪 {float(metrics.get('expected_leaks', 0.0) or 0.0):.2f}"
-            f"/掉血 {float(metrics.get('expected_hp_loss', 0.0) or 0.0):.2f}"
-            f"/首领血 {float(metrics.get('boss_hp_remaining', 0.0) or 0.0):.1f}"
-            f"/阵亡 {float(metrics.get('operator_deaths', 0.0) or 0.0):.2f}"
-        )
+        text = _metric_text(metrics)
         if show_stack and "stack_score" in metrics:
             text += f"/叠层 {float(metrics.get('stack_score', 0.0) or 0.0):.1f}"
         return text
 
-    try:
-        evaluated = int(meta.get("candidates", 0))
-    except (TypeError, ValueError):
-        evaluated = 0
     try:
         search_evals = int(search.get("evals", 0) or 0)
     except (TypeError, ValueError):
@@ -982,7 +999,6 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
         action = "保留当前阵"
     else:
         action = f"保留原阵（候选 #{meta.get('original_candidate', '?')}）"
-    head = f"[AlphaArk 战斗推演] 评估 {evaluated} 组"
     if meta.get("current_included"):
         head += "（含当前阵）"
     if search_evals:

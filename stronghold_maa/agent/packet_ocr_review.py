@@ -144,6 +144,8 @@ def review_target(r: PendingReceipt, s: PacketMatchState, prev_seq: int) -> Revi
         # Before repeating a sale, verify that the original unit is still there.
         if not bag and r.can_retry(s):
             return ReviewTarget(pos, old["name"], cash, completed=False)
+        if r.slot in r.bench_entity_ids and not r.sale_departed(s):
+            return None
         # On-leave rewards can fill the sold slot in the same inventory update.
         new = s.bench_units.get(r.slot)
         if (s.last_seq > prev_seq and r.origin is None and not board and bench == {r.slot}
@@ -240,6 +242,9 @@ def shop_snapshot_current(r: PendingReceipt, s: PacketMatchState, *, allow_offer
         and s.is_rest_phase and s.roster_known and r.money is not None and r.level is not None
         and s.level == r.level and s.money == r.money and s.frozen == r.frozen and s.free_refreshes == r.free
         and s.shop_cards == r.shop and s.bench_units == r.bench and s.board_units == r.board
+        and (r.kind != "buy" or (s.bench_entity_ids == r.bench_entity_ids
+                                 and s.board_entity_ids == r.board_entity_ids
+                                 and s.overflow_entity_ids == r.overflow_before.keys()))
         and s.equip_bag == r.bag
     )
 

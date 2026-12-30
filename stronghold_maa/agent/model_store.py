@@ -13,6 +13,7 @@ from . import engine_profiles as profiles, model_adapters
 from .model_catalog import ModelError, check_model, digest, parse_catalog, require, same_version_data
 from .model_registry import ARCHIVED_NATIVE_IDS, RETIRED_PACKAGE_IDS
 from .runtime import LockBusy, debug_dir, file_lock
+from .update_network import update_route
 
 
 def _plain(path: Path) -> bool:
@@ -37,19 +38,29 @@ def _check_tree(path: Path):
             _check_tree(child)
 
 
-def _matches(models: Path, key: str, item: dict) -> bool:
+def _matches(models: Path, key: str, item: dict, *, allow_missing: bool = False) -> bool:
+    files = item["files"]
+    expected_dirs = {parent for name in files for parent in Path(name).parents}
     found = set()
     for name in _units(key, item):
         unit = models / name
         _check_tree(unit)
         if unit.is_dir():
-            if any(not any(p.iterdir()) for p in unit.rglob("*") if p.is_dir()):
+            # Only declared parent directories may be empty after a partial loss.
+            if Path(name) not in expected_dirs:
                 return False
-            found.update(p.relative_to(models).as_posix() for p in unit.rglob("*") if p.is_file())
+            for path in unit.rglob("*"):
+                relative = path.relative_to(models)
+                if path.is_file():
+                    found.add(relative.as_posix())
+                elif not path.is_dir() or relative not in expected_dirs:
+                    return False
         elif unit.exists():
             found.add(name)
-    return found == item["files"].keys() and all(
-        digest(models / name) == sha for name, sha in item["files"].items())
+    # A same-version repair may restore absent files, never replace unknown or edited ones.
+    expected = files.keys()
+    return (found <= expected if allow_missing else found == expected) and all(
+        digest(models / name) == files[name] for name in found)
 
 
 def _validated(root, key, item):
@@ -104,7 +115,7 @@ class ModelStore:
 
     @contextmanager
     def writing(self):
-        with self.connect() as db:
+        with update_route(self.root), self.connect() as db:
             try:
                 with file_lock(self.home / "writer.lock", timeout=0):
                     if self.swap.exists() or db.execute("SELECT 1 FROM pending").fetchone():
@@ -182,7 +193,12 @@ class ModelStore:
         require(not self.protected(key), "此精简版只支持原版 AlphaArk")
 
     def exists(self, key, item):
+        """Any local file may need protecting, even when the model is unusable."""
         return any((self.models / name).exists() for name in _units(key, item))
+
+    def complete(self, item):
+        """Cheap presence check for listings. Verification and activation still hash every file."""
+        return bool(item["files"]) and all((self.models / name).is_file() for name in item["files"])
 
     def _recover(self, db):
         """The pending row is committed before the first rename, cleared with active."""
@@ -241,7 +257,8 @@ class ModelStore:
                 "同一版本的内容发生变化，请使用新版本号")
         current = self.active(db).get(key)
         if self.exists(key, item):
-            require(_matches(self.models, key, current or item),
+            repair = current is not None and current["version"] == item["version"]
+            require(_matches(self.models, key, current or item, allow_missing=repair),
                     "已有本地模型与记录不符，为保护原文件已停止。请先在其他目录备份并移走该模型。")
         return current
 

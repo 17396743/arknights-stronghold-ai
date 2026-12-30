@@ -337,6 +337,30 @@ def test_local_action_finishes_job_only_after_settlement(match, monkeypatch, nod
     assert not ctx.tasker.post_stop.return_value.wait.called
 
 
+def test_non_loop_uses_current_frame_before_ending_pipeline(match, monkeypatch):
+    from types import SimpleNamespace
+
+    core, device = match
+    core.match_loop_id = ""
+    registry, ctx, actions = Mock(), Mock(), {}
+    registry.custom_action.side_effect = lambda name: lambda cls: actions.setdefault(name, cls)
+    monkeypatch.setattr("maa.resource.Resource", lambda: registry)
+    run_live._register_local_resource(core)
+    ctx.tasker.controller = device
+    node = "Stronghold_FlowReturnHome"
+    argv = SimpleNamespace(node_name=node, box=SETTLEMENT_BOX,
+                           custom_action_param={"step": "settlement", "auto_next": False})
+    handler = actions["Stronghold_MatchFlow"]()
+    with monkeypatch.context() as blank:
+        blank.setattr(core.vision, "_run_ocr", lambda *a: [])
+        handler.run(ctx, argv)
+    ctx.override_next.assert_called_once_with(node, ["Stronghold_AutoPlay"])
+    assert not core._match_settled and not device.clicks
+    handler.run(ctx, argv)
+    ctx.override_next.assert_called_with(node, [])
+    assert core._match_results == ["模拟完成"] and not device.clicks
+
+
 def test_corrupt_loop_does_not_take_over_ordinary_gameplay(match):
     core, device = match
     core._control_path.write_text("{}", encoding="utf8")

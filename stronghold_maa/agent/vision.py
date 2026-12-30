@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from . import classic_shop
+from .diy_slots import LocalDiySlots
 from .model_catalog import shared_data
 from .geometry import BoardHomography, BoardSampling, PixelPoint, PixelRect, StrongholdGeometry
 from .strategy_badges import Badge, read_badge
@@ -242,6 +243,7 @@ class LiveScreenState:
     free_equipment_slots: frozenset[int] = frozenset()  # 促销券可选槽位，独立于被确认按钮遮住的卡名
     strategy_skill_ready: bool | None = None  # 主动策略技（如铃兰「御守之力」）就绪态：None 表示未确认/模糊
     short_free_slots: frozenset[int] = frozenset()  # 寻呼模块不足三人，右侧有独立零价签的物理槽
+    local_diy_slots: LocalDiySlots | None = None  # 只来自本局本人配置，识图帧不继承上一帧
 
 
 LiveRestState = LiveScreenState
@@ -1198,6 +1200,40 @@ class StrongholdVision:
         return PixelPoint(round((parts[0].x + parts[-1].x + parts[-1].w) / 2),
                           round(sum(b.cy for b in parts) / len(parts)))
 
+    def settlement_labels(self, context: Any, image: np.ndarray, region: str) -> list[tuple[str, OcrBox]]:
+        """Read a report region on this frame only. Pipeline boxes may belong to a previous frame."""
+        x, y, w, h = {
+            "title": (65, 156, 450, 160),
+            "下一步": (988, 607, 289, 103),
+            "返回主页": (735, 576, 545, 144),
+        }[region]
+        vx, vy, vw, vh = self.geo.resolve_viewport(image.shape[1], image.shape[0])
+        roi = PixelRect(vx + round(x * vw / 1280), vy + round(y * vh / 720),
+                        round(w * vw / 1280), round(h * vh / 720))
+        try:
+            return self._opening_labels(context, image, roi)
+        except Exception:
+            return []
+
+    def settlement_button(self, context: Any, image: np.ndarray, label: str) -> PixelPoint | None:
+        boxes = self.settlement_labels(context, image, label)
+        if not boxes or any(b.score < .85 for _, b in boxes):
+            return None
+        text = "".join(t for t, _ in boxes)
+        # The two team buttons can each be split into contiguous OCR fragments.
+        if label == "返回主页" and text == label + "继续搜寻":
+            split = next((i for i in range(1, len(boxes))
+                          if "".join(t for t, _ in boxes[:i]) == label), None)
+            if not split or not self._opening_button(boxes[split:], "继续搜寻"):
+                return None
+            home, search = boxes[split - 1][1], boxes[split][1]
+            if home.x + home.w >= search.x or abs(home.cy - search.cy) > .35 * min(home.h, search.h):
+                return None
+            boxes = boxes[:split]
+        elif text != label:
+            return None
+        return self._opening_button(boxes, label)
+
     def coop_wait_notice(self, context: Any, image: np.ndarray) -> str | None:
         """识别需要等待或人工查看的提示，不返回点击位置。"""
         img = _normalize_bgr_uint8(image)
@@ -1452,7 +1488,7 @@ class StrongholdVision:
     ) -> bool:
         """付款前只读回合和就绪区。选中卡本身也会打开左侧详情，不能据此判定已离开商店。"""
         img = _normalize_bgr_uint8(image)
-        if img is None:
+        if img is None or self.coop_wait_notice(context, img):
             return False
         h, w = img.shape[:2]
         self._update_viewport_preserving_board_layout(img)

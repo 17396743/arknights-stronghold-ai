@@ -344,7 +344,8 @@ def test_same_packet_cannot_spend_a_second_charge_until_count_decreases():
 
 
 @pytest.mark.parametrize("sid,kind", [("band_fund", "end"), ("band_gain", "strategy_skill")])
-def test_native_bridge_hands_live_commander_to_same_player_ocr_only(tmp_path, monkeypatch, sid, kind):
+@pytest.mark.parametrize("mode", ["mode_single_1", "mode_multi_1"])
+def test_native_bridge_hands_live_commander_to_same_player_ocr_only(tmp_path, monkeypatch, sid, kind, mode):
     from agent.alphaark_live import AlphaArkTurn
     from agent.main import StrongholdAgentController
     from agent.packet_fast import BackgroundPacketBridge
@@ -364,6 +365,7 @@ def test_native_bridge_hands_live_commander_to_same_player_ocr_only(tmp_path, mo
     state = bridge.pf.state
     state.apply_event(PacketEvent(seq=1, ts=1.0, kind="round_sync",
                                   payload=dict(round_num=2, is_rest_phase=True, money=6, strategy_id=sid,
+                                               mode_id=mode, my_seat=2, seat=2,
                                                command=dict(strategy_id=sid, cost=0, limit=1, left=1))))
     monkeypatch.setattr(bridge.pf, "project_to_controller", lambda **kw: state.to_live_screen_state())
     assert owner.info_source == "vision" and bridge.is_rest_turn_ready()[0]

@@ -83,6 +83,55 @@ def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
     assert not ctrl._proc
 
 
+def test_model_families_group_every_view_without_reordering_the_router(workbench, monkeypatch):
+    page, ctrl = workbench
+    items = [
+        ("siracusa_v23", "Siracusa AI · 叙拉古 V23"),
+        ("alphaark_bloodwolf", "AlphaArk 血狼"),
+        ("metav3_split_d2", "MetaV3-Split D2"),
+        ("victoria_v1", "Siracusa AI · 维多利亚 V1"),
+        ("alphaark_rain_hs5", "幻雨之秋 高叠层版"),
+        ("unified_metav3", "MetaV3 · 血狼"),
+        ("split_demo", "UABQ-GF · 双网"),
+        ("auto_route", "智能自动路由"),
+        ("solo20", "Solo20 · 盟约"),
+    ]
+    models = [dict(id=k, display_name=v, exists=True, route_fallback=True) for k, v in items]
+    before = [m["id"] for m in models]
+    page.eval_js("availableModels = " + json.dumps(models) + ", void 0")
+    page.eval_js("populateModelOptionsForZone('victoria_v1'), renderCoopModels()")
+    titles = ["AlphaArk · 2", "MetaV3 · 2", "UABQ-GF · 1", "Siracusa AI · 2", "Solo20 · 1", "智能路由 · 1"]
+    assert page.eval_js("Array.from(byId('selModel').children, g => g.label)") == titles
+    assert page.eval_js("Array.from(byId('selModel')._cselect.menu.querySelectorAll('.cselect-group'), g => g.textContent)") == titles
+    assert page.eval_js("byId('selModel').value") == "victoria_v1"
+    assert page.eval_js("availableModels.map(m => m.id)") == before
+    assert page.eval_js("byId('coopModelGrid').querySelectorAll('.model-family').length") == 6
+    assert page.eval_js("byId('coopModelGrid').querySelectorAll('[data-model-id]').length") == len(items)
+    page.eval_js("setBrainZone('coop', 'victoria_v1')")
+    assert page.eval_js("byId('selModel').value") == "victoria_v1"
+    assert page.eval_js("Array.from(byId('selModel').children, g => g.label)") == titles
+    page.eval_js("setBrainZone('solo', 'auto_route')")
+    assert page.eval_js("byId('selRouteFallbackModel').value") == "metav3_split_d2"
+    assert page.eval_js("byId('selRouteFallbackModel').querySelectorAll('optgroup').length") == 6
+    assert page.eval_js("availableModels.map(m => m.id)") == before
+    page.eval_js("setWeightOptions('selPlacement', [['auto','自动'], ['a','AlphaArk A'], "
+                 "['m','MetaV3 A'], ['b','AlphaArk B']], 'b', 'auto')")
+    assert page.eval_js("Array.from(byId('selPlacement').options, o => o.value)") == ["auto", "a", "b", "m"]
+    assert page.eval_js("byId('selPlacement').value") == "b"
+    packages = [dict(id=k, name=v, adapter="alphaark", present=True, installed="1", version="1",
+                     versions=["1"], description="", profiles=[]) for k, v in items[:6]]
+    monkeypatch.setattr(ctrl.library, "list", lambda: {"models": packages})
+    assert page.click(".library-open")
+    page.wait_for("byId('libraryRows').querySelectorAll('.model-family').length === 3")
+    page.eval_js("byId('librarySearch').value='AlphaArk', byId('librarySearch').dispatchEvent(new Event('input'))")
+    assert page.eval_js("Array.from(byId('libraryRows').children, r => r.dataset.modelId)") == [
+        "alphaark_bloodwolf", "alphaark_rain_hs5",
+    ]
+    assert page.eval_js("byId('libraryRows').querySelectorAll('.model-family').length") == 1
+    assert page.eval_js("groupModels([{name:'MyNet-v2'}, {name:'mynet-3'}])[0].items.length") == 2
+    assert not ctrl._proc
+
+
 def test_model_library_background_updates_before_open(tmp_path, live_server_factory, qt_browser, monkeypatch):
     from model_feed_fixture import community, install_demo, official
 

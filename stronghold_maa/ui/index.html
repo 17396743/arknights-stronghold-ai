@@ -39,8 +39,11 @@
       <div class="top-right">
         <button type="button" id="btnOverlayToggle" class="btn-overlay-toggle" onclick="toggleDesktopOverlay()" aria-label="游戏棋盘悬浮窗" aria-pressed="false" title="开启或关闭游戏棋盘透明悬浮窗"><i data-icon="overlay"></i><span id="overlayToggleLabel">悬浮窗: 关</span></button>
         <span class="status-pill" role="status"><i id="statusDot" class="dot"></i><span id="statusText">连接中</span></span>
-        <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
-        <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        <div id="taskControls" role="group" aria-label="运行控制">
+          <span id="taskControlState" role="status"></span>
+          <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
+          <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        </div>
         <button type="button" id="openProgramUpdates" class="btn btn-sm" title="从 GitHub 选择程序版本" aria-label="程序更新"><i data-icon="refresh"></i><span>程序更新</span></button>
         <button class="icon-btn" id="openSettings" title="设备和偏好设置" aria-label="打开设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
       </div>
@@ -109,7 +112,10 @@
           </div>
 
           <div class="rail-section launch-options">
-            <div class="section-title"><h2>开局方式</h2></div>
+            <div class="section-title">
+              <h2>开局方式</h2>
+              <button type="button" id="openEmotes" class="btn btn-xs" aria-haspopup="dialog" disabled>自动表情</button>
+            </div>
             <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
               <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人</button>
               <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机</button>
@@ -183,6 +189,8 @@
             </div>
           </div>
           <div class="decision-body">
+            <p id="activeTaskSummary" class="task-context" role="status" hidden></p>
+            <p id="modelSelectionIssue" class="task-context warning" role="status" hidden></p>
             <div class="setting-line">
               <h3>模型与权重</h3>
               <button id="btnWeights" class="link" type="button" onclick="openWeights()" hidden>查看与导入权重 <i data-icon="right"></i></button>
@@ -757,6 +765,18 @@
     <p id="buildDetails"></p>
     <p id="buildHealth" role="status"></p>
     <dl>
+      <dt>更新镜像</dt>
+      <dd>在「程序更新」可开启 GitHub 镜像，程序和模型库共用，默认关闭。仅在信任镜像站时开启。</dd>
+      <dt>联机首领战</dt>
+      <dd>第 15 回合棋盘越界时，抓包模式会比对上一回合的全队位置。确认整体偏移后再校准，无法确认的格位保留占位。</dd>
+      <dt>模型系列</dt>
+      <dd>主选、备选、权重和模型库按名称前缀分组。在模型库输入系列名可筛选同系列模型，自动换模顺序不变。</dd>
+      <dt>联机商店</dt>
+      <dd>手选完晋升牌后停止旧操作。刷新超时后核实本人货架和余额，再交给模型判断。PC 快捷键用 S 冻结，D 刷新。</dd>
+      <dt>自动表情</dt>
+      <dd>点「开局方式」旁的「自动表情」，为开场、战斗胜利、战斗失利分别选 1 到 6 号。默认全关，只在本人联机托管时生效。</dd>
+      <dt>铃兰与抓包</dt>
+      <dd>「御守之力」按本人回合核对技能次数，识图时复核图标冷却。修复新抓包会话状态文件可能无法读取的问题。</dd>
       <dt>开局搭配</dt>
       <dd>叙拉古 V23 固定用铃兰，维多利亚 V1 固定用变形者集群。Solo20 按阵营列出兼容指挥官，萨尔贡固定用娜仁图亚。</dd>
       <dt>共用模型和策略</dt>
@@ -788,6 +808,12 @@
       </div>
       <button class="btn btn-sm btn-primary" type="button" id="checkProgramUpdates">检查更新</button>
     </div>
+    <label class="repeat-row update-mirror" for="updateGitHubMirror">
+      <span>GitHub 镜像</span>
+      <small id="updateMirrorScope">程序和模型更新</small>
+      <input type="checkbox" role="switch" id="updateGitHubMirror" disabled aria-describedby="updateMirrorHint" />
+    </label>
+    <p id="updateMirrorHint">仅在信任 gh-proxy.com 时开启。镜像可提供下载文件和校验值，连接失败时会重试原址。</p>
     <p id="updateMessage" role="status" aria-live="polite">点击「检查更新」获取可选版本。不会自动下载或安装。</p>
     <div id="updateChoices" hidden>
       <div class="update-selects">
@@ -832,6 +858,7 @@
       <button type="button" id="settingsProgramUpdates" class="link"><i data-icon="refresh"></i>程序更新</button>
       <button class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
     </div>
+    <button type="button" id="settingsBuildInfo" class="link" onclick="this.closest('dialog').close();openBuildInfo()">版本与改动 ›</button>
 
     <details class="rail-fold" open>
       <summary>
@@ -898,7 +925,7 @@
         <span class="fold-meta"><span id="rrPreference">模型原序</span><span class="fold-caret" aria-hidden="true">▾</span></span>
       </summary>
       <div class="rail-fold-body rr-settings">
-        <label class="remember"><input type="checkbox" id="chkReadyReview" disabled />启用准备门槛</label>
+        <label class="remember"><input type="checkbox" id="chkReadyReview" aria-describedby="rrHelp" disabled />为兼容方案启用准备门槛</label>
         <p class="rr-help" id="rrHelp">默认关闭，托管执行模型排在最前的可用动作。</p>
         <fieldset id="rrOptions" disabled hidden>
           <div class="rr-limit">
@@ -981,7 +1008,7 @@
       </summary>
       <div class="rail-fold-body">
         <div class="toggles">
-          <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / F 冻结 / X 卖牌）</label>
+          <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / S 冻结 / X 卖牌）</label>
           <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
           <label class="remember" title="跳过正常两帧确认格的回合初重复点查，仅核对高危/异常格；人口不符自动升级全量"><input type="checkbox" id="chkBoardVerifyHighRisk" onchange="updateManualSetting({board_verify_mode: this.checked ? 'high_risk' : 'full'})" />仅高危格回核·提速</label>
         </div>
@@ -1335,6 +1362,22 @@
     </dialog>
   </div>
 
+  <dialog class="config-modal" id="emoteDialog" aria-labelledby="emoteTitle" aria-describedby="emoteHint">
+    <div class="config-heading">
+      <h2 id="emoteTitle">自动表情</h2>
+      <button type="button" class="btn" id="cancelEmotes">取消</button>
+    </div>
+    <form id="emoteForm" class="config-content">
+      <p id="emoteHint">仅在联机自动托管时发送。编号对应「交流」当前页的六个位置。</p>
+      <div id="emoteChoices"></div>
+      <p class="field-hint">首回合开场发一次。每轮守住算胜利，漏怪算失利。旁观或结果不明时跳过。</p>
+      <div class="feedback" id="emoteError" role="alert" hidden></div>
+      <div class="emote-actions">
+        <button type="button" class="btn" id="clearEmotes">全部关闭</button>
+        <button type="submit" class="btn btn-primary" id="saveEmotes">保存设置</button>
+      </div>
+    </form>
+  </dialog>
   <dialog class="config-modal" id="priorityDialog" aria-labelledby="priorityTitle">
     <div class="config-heading"><h2 id="priorityTitle">备选模型顺位</h2>
       <button type="button" class="btn" onclick="byId('priorityDialog').close()">取消</button>
@@ -1435,10 +1478,12 @@
       <h3>偏好盟约</h3><p class="field-hint">可多选。留空时由模型决定。</p>
       <div id="prefBonds"></div>
       <div class="settings-pair">
-        <label>策略<select data-native-select id="prefSafety"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
-        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" /></label>
-        <label>摆位候选数<input id="prefCandidates" type="number" min="1" max="16" /></label>
+        <label>策略<select data-native-select id="prefSafety" aria-describedby="prefSafetyHint"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
+        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" aria-describedby="prefSafetyHint" /></label>
+        <label>最多评估的摆位数<input id="prefCandidates" type="number" min="1" max="16" aria-describedby="prefCandidateHint" /></label>
       </div>
+      <p id="prefSafetyHint" class="field-hint">UABQ-GF 仅在盟约偏好有效时应用策略。生命值降到保命血线或以下时，经济和摆位都停用偏好。高于血线但不超过 14 时，经济转为保守，普通波摆位沿用所选策略。首领波摆位停用偏好。</p>
+      <p id="prefCandidateHint" class="field-hint">候选数包含贪心方案。重复摆位会合并，实际评估数可能少于上限。</p>
       <button type="button" class="btn btn-primary" onclick="saveBondPreferences()">保存并应用</button>
     </div>
   </dialog>
@@ -1457,6 +1502,7 @@
   <script src="/ui/advisor.js"></script>
   <script src="/ui/workbench.js"></script>
   <script src="/ui/ready-review.js"></script>
+  <script src="/ui/coop-emotes.js"></script>
 <script src="/ui/console.js"></script>
 </body>
 </html>

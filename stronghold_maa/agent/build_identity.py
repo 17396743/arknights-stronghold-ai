@@ -4,35 +4,49 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 
 
+CODE_PATTERNS = (
+    "*.py", "agent/*.py", "ui/*.js", "ui/*.css", "ui/index.html",
+    "resource/base/pipeline/stronghold.json", "alphaark/engine_profiles.json",
+)
+
+
+def hash_code(names, read) -> str:
+    """Use the same ordered relative paths and native bytes for folders and ZIP files."""
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update(name.encode("utf8") + b"\0")
+        digest.update(hashlib.sha256(read(name)).digest())
+    return digest.hexdigest()
+
+
 def code_id(root: Path) -> str:
     """Only read application code. Profiles, API keys, weights and logs are excluded."""
-    digest = hashlib.sha256()
-    for pattern in ("*.py", "agent/*.py", "ui/*.js", "ui/*.css", "ui/index.html",
-                    "resource/base/pipeline/stronghold.json", "alphaark/engine_profiles.json"):
-        for file in sorted(root.glob(pattern)):
-            if file.is_symlink() or not file.is_file():
-                continue
-            digest.update(file.relative_to(root).as_posix().encode("utf8") + b"\0")
-            digest.update(hashlib.sha256(file.read_bytes()).digest())
-    return digest.hexdigest()
+    names = (file.relative_to(root).as_posix()
+             for pattern in CODE_PATTERNS for file in sorted(root.glob(pattern))
+             if not file.is_symlink() and file.is_file())
+    return hash_code(names, lambda name: (root / name).read_bytes())
 
 
 def stamp_build(root: Path, source: Path) -> None:
     revision = ""
+    # Windows can drop empty variables when os.environ is restored, leaving
+    # Git's numbered key/value settings incomplete in an inherited process.
+    env = os.environ.copy()
     try:
         revision = subprocess.check_output(
             ["git", "rev-parse", "--short=10", "HEAD"], cwd=source,
-            timeout=4, text=True, stderr=subprocess.DEVNULL,
+            timeout=4, text=True, stderr=subprocess.DEVNULL, env=env,
         ).strip()
         if not re.fullmatch(r"[a-f0-9]{7,40}", revision):
             revision = ""
         if revision and subprocess.call(
-            ["git", "diff", "--quiet", "HEAD", "--", "."], cwd=source, timeout=5,
+            ["git", "diff", "--quiet", "HEAD", "--", "."], cwd=source, timeout=5, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ):
             revision = ""

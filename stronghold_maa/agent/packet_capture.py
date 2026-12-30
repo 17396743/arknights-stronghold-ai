@@ -177,6 +177,17 @@ def _resolve_rl_data_dir(data_dir: Path | None = None) -> Path:
     return _DEFAULT_RL_DATA
 
 
+def _summon_identity(row: dict[str, Any]) -> dict[str, int]:
+    # f=3 的 entity_id 指向本体，不属于第二个干员。冲突或缺失时不提供回执证据。
+    owner = row.get("owner_entity_id", row.get("entity_id"))
+    ref = row.get("entity_id", owner)
+    if (type(owner) is int and owner > 0 and type(ref) is int and ref == owner
+            and not row.get("removed") and row.get("occupied") is not False
+            and not row.get("elite") and not row.get("equip_items") and not row.get("equips")):
+        return {"owner_entity_id": owner}
+    return {}
+
+
 def operator_identity(row: dict[str, Any]) -> dict[str, Any]:
     """Keep protocol identity separate from the name used for OCR and touch verification."""
     if row.get("is_summon") or not ("is_stand_in" in row or "char_type" in row):
@@ -209,6 +220,7 @@ class StrongholdCatalogMapper:
         self.equipment_names: set[str] = set()
         self.strategy_ids: set[str] = set()
         self.map_ids: set[str] = set()
+        self.map_tiles: dict[str, frozenset[tuple[int, int]]] = {}
         self.covenant_names: set[str] = set()
 
         self.op_id_to_info: dict[str, tuple[str, bool | None]] = {}
@@ -309,6 +321,13 @@ class StrongholdCatalogMapper:
                 nm = str(m.get("name") or "").strip()
                 if mid:
                     self.map_ids.add(mid)
+                    # Match combat_sim.load_maps: two cells of padding on the left of the 7 x 4 board.
+                    grid = m.get("cells")
+                    if isinstance(grid, list):
+                        self.map_tiles[mid] = frozenset(
+                            (col, row) for row, line in enumerate(grid[:4]) if isinstance(line, str)
+                            for col, terrain in enumerate(line[2:9]) if terrain in "GTH"
+                        )
                     self.map_alias_to_id[mid] = mid
                     self.map_alias_to_id[mid.lower()] = mid
                     self.map_alias_to_id[f"act3autochess_{mid}"] = mid
@@ -522,15 +541,16 @@ class StrongholdCatalogMapper:
         if not nm:
             bought = True
         price = _safe_int(card.get("price", card.get("cost")))
+        uncertain = bool(card.get("uncertain"))
         out = {
             "slot": slot,
             "name": nm,
             "kind": kind,
             "bought": bought,
             "price": price,
-            "confidence": 1.0,
-            "uncertain": False,
-            "inspect_status": "confirmed" if not bought else "none",
+            "confidence": 0.0 if uncertain else 1.0,
+            "uncertain": uncertain,
+            "inspect_status": "none" if bought or uncertain else "confirmed",
         }
         if kind == "operator" and not bought:
             out.update(operator_identity(card))
@@ -630,8 +650,12 @@ class StrongholdCatalogMapper:
                     }
                 )
                 norm_board[-1].update(operator_identity(u))
+                if u.get("uncertain"):
+                    norm_board[-1]["uncertain"] = True
                 entity_id = u.get("entity_id")
-                if nm and not norm_board[-1]["is_summon"] and type(entity_id) is int and entity_id > 0:
+                if norm_board[-1]["is_summon"]:
+                    norm_board[-1].update(_summon_identity(u))
+                elif nm and type(entity_id) is int and entity_id > 0:
                     norm_board[-1]["entity_id"] = entity_id
             out["units"] = norm_board
 
@@ -667,6 +691,7 @@ class StrongholdCatalogMapper:
                     "equip_items": [],
                     "is_summon": True,
                 }
+                entry.update(_summon_identity(su))
                 norm_summons.append(entry)
                 if (col, row) not in existing_cells:
                     merged_units.append(entry)
@@ -709,6 +734,8 @@ class StrongholdCatalogMapper:
                 )
                 if occupied and nm:
                     norm_bench[-1].update(operator_identity(b))
+                    if b.get("uncertain"):
+                        norm_bench[-1]["uncertain"] = True
                 # An on-sell reward can immediately fill the vacated slot. Only
                 # the protocol instance ID distinguishes it from the old unit.
                 entity_id = b.get("entity_id")
@@ -2396,13 +2423,33 @@ def _resolve_capture_registry_path(debug_dir: str | Path | None = None) -> Path:
         return _ROOT_MAA / "debug" / _ACTIVE_CAPTURE_REGISTRY_NAME
 
 
+def _grant_capture_file_read(session: Path) -> None:
+    """Let only the requesting Windows account read files written by the UAC child.
+
+    The whole installation can inherit OWNER RIGHTS from a private staging
+    directory. The elevated writer then owns both the data file and each
+    replacement of the status file. An inherit-only ACE on the new directory
+    covers those replacements without changing the install or granting write.
+    """
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                  timeout=5, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = subprocess.run([str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"], **kwargs)
+    match = re.search(rb',"(S-1-\d+(?:-\d+)+)"\s*\Z', result.stdout)
+    if not match:
+        raise OSError("未能确认当前 Windows 账户")
+    sid = match[1].decode("ascii")
+    subprocess.run([str(system / "icacls.exe"), str(session.absolute()), "/grant",
+                    f"*{sid}:(OI)(IO)(R)", "/L", "/Q"], **kwargs)
+
+
 def _create_live_capture_session_dir(debug_dir: str | Path | None = None) -> Path:
     """
     创建实机抓包会话目录（禁止使用 tempfile.mkdtemp 的 0o700 模式）。
     Windows 上 Python 3.13+ 对 0o700 会写入仅含 SYSTEM / Administrators / OWNER RIGHTS 的显式 DACL，
     导致 UAC 提权后的 stronghold_cap.exe（文件属主为 Administrators）写出的 live-status.json 与
     battle.pcapng 无法被普通权限的 run_live.py 读取（Errno 13 Access denied）。
-    使用常规 mkdir(parents=True, exist_ok=True) 继承父目录 ACL，确保提权写端与普通读端共享读写权限。
+    先继承父目录 ACL。若父目录本身受限，启动提权写端前还要为当前用户补充文件读取权限。
     """
     reg_path = _resolve_capture_registry_path(debug_dir)
     base = reg_path.parent / "live_capture"
@@ -2435,11 +2482,11 @@ def _create_live_capture_session_dir(debug_dir: str | Path | None = None) -> Pat
 
     try:
         sdir = base / session_name
-        sdir.mkdir(parents=True, exist_ok=True)
+        sdir.mkdir(parents=True, exist_ok=False)
         return sdir
     except OSError:
         fallback = Path(tempfile.gettempdir()) / "stronghold_maa_live_capture" / session_name
-        fallback.mkdir(parents=True, exist_ok=True)
+        fallback.mkdir(parents=True, exist_ok=False)
         return fallback
 
 
@@ -3446,9 +3493,11 @@ class PassiveSocketSnifferSource(PacketSource):
             and (self._clock_fn() - self._perm_error_first_mono) > 3.0
         ):
             self._state = "error"
-            self._last_error = f"{self._last_permission_error}（请检查目录 ACL 权限或以管理员身份运行，亦可切换 OCR 模式）"
+            self._last_error = f"{self._last_permission_error}（请检查本次抓包目录的读取权限，亦可切换 AI 识图）"
             self._fallback_recommended = True
-            self._unregister()
+            # A permission error does not mean the elevated writer exited.
+            if self._stop_path is not None and _signal_stop_file(self._stop_path, session_token=self._session_token):
+                self._unregister()
             return
 
         proc = self._proc
@@ -3598,6 +3647,16 @@ class PassiveSocketSnifferSource(PacketSource):
             self._last_error = f"抓包参数校验失败: {exc}"
             self._fallback_recommended = True
             return
+
+        if os.name == "nt" and not direct_mode and self._custom_session_dir is None:
+            # Never modify a caller-supplied directory, nor a shared parent.
+            try:
+                _grant_capture_file_read(sdir)
+            except (OSError, KeyError, subprocess.SubprocessError) as exc:
+                self._state = "error"
+                self._last_error = f"无法为本次抓包准备只读权限（{type(exc).__name__}），未启动抓包器。可先使用 AI 识图"
+                self._fallback_recommended = True
+                return
 
         self._direct_mode = direct_mode
         self._closing = False

@@ -224,8 +224,10 @@ function onShotStreamToggle() {
 }
 
 function syncScreenshot(ts, time) {
+  const updated = ts && ts !== latestAvailableShotTs;
   latestAvailableShotTs = ts || 0;
   latestShotTime = time || "";
+  if (updated) document.dispatchEvent(new Event("workbench-screenshot"));
   if (!ts) {
     if (lastShotTs || loadingShotTs) resetScreenshot();
     return;
@@ -241,6 +243,29 @@ function syncScreenshot(ts, time) {
       (capturePending || !lastShotTs || byId("chkShotAutoStream").checked)) {
     fetchScreenshotFrame(ts, latestShotTime, !capturePending && Boolean(lastShotTs));
   }
+}
+
+// 复用状态轮询，不为校准窗口另开循环。同画面重新抓取也能用文件时间确认。
+function waitForNewScreenshot(previous, signal) {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      document.removeEventListener("workbench-screenshot", check);
+      signal.removeEventListener("abort", abort);
+    };
+    const check = () => {
+      if (latestAvailableShotTs <= previous) return;
+      done();
+      resolve(latestShotTime);
+    };
+    const abort = () => {
+      done();
+      reject(signal.reason);
+    };
+    signal.throwIfAborted();
+    document.addEventListener("workbench-screenshot", check);
+    signal.addEventListener("abort", abort);
+    check();
+  });
 }
 
 function resetScreenshot() {

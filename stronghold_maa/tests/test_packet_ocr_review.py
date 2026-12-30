@@ -192,6 +192,13 @@ def attempt(g, retries=1):
                                     pause_on_timeout=True)
 
 
+def tracked_sale(game):
+    """交易前已确认本体编号，伊桑回填和稍后清空都针对同一笔出售。"""
+    game.pf.state.bench_entity_ids[1] = 150
+    game.receipt = PendingReceipt(game.pf.state, "sell", slot=1)
+    game.batches[:] = [[after_sale(bench=[dict(bench("溯光星源"), entity_id=151)], units=[])]]
+
+
 @pytest.mark.parametrize("recipient", [4, (4, 1)])
 def test_mimic_promotion_refills_original_bag_slot_before_layout_ack(game, recipient):
     """R13 拟态物质三合一时，306 同步免费商店和同槽补回的变形同构体。"""
@@ -327,7 +334,8 @@ def test_uncertain_or_inconsistent_evidence_cannot_release_or_sell_again(game, f
 
 @pytest.mark.parametrize("when", ["ordinary", "late", "during_ocr"])
 def test_late_confirmations_preempt_clicks(game, when):
-    ack = sync(630, money=5, bench=[])
+    tracked_sale(game)
+    ack = sync(630, money=5, bench=[], units=[])
     if when == "during_ocr":
         def on_read(*args, **kwargs):
             game.batches.append([ack])
@@ -367,10 +375,11 @@ def test_interruption_during_review_cancels_automatic_input(game, when):
 
 
 def test_unchanged_original_name_and_balance_permit_one_normal_retry(game, monkeypatch):
+    tracked_sale(game)
     game.batches.clear()
     game.inspect.return_value = replace(game.inspect.return_value, name="伊桑")
     game.vis.read_money.return_value = 4
-    game.retry.side_effect = lambda: game.batches.append([sync(629, money=5, bench=[])])
+    game.retry.side_effect = lambda: game.batches.append([sync(629, money=5, bench=[], units=[])])
     monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
     assert attempt(game) == (True, False)
     game.inspect.assert_called_once()
@@ -837,6 +846,7 @@ def test_no_board_on_ambiguous_first_buy_preserves_block_on_ocr_handoff(game):
 @pytest.mark.parametrize("case", ["stable", "unreadable", "changed", "cancel", "blocked", "takeover", "not_open",
                                   "late", "became_battle", "no_slot", "lost_connection"])
 def test_sale_after_equipment_only_opens_confirmed_closed_drawer(game, case, monkeypatch):
+    tracked_sale(game)
     monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda _: None)
     v = game.vis
     v.is_shop_expanded.return_value = False
@@ -858,7 +868,7 @@ def test_sale_after_equipment_only_opens_confirmed_closed_drawer(game, case, mon
                 if case == "takeover":
                     game.control["paused"] = True
                 if case == "late":
-                    game.batches.append([sync(630, bench=[])])
+                    game.batches.append([sync(630, money=5, bench=[], units=[])])
                 if case == "became_battle":
                     game.batches.append([sync(630, is_rest_phase=False, is_battle=True)])
             return False

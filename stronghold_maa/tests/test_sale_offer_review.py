@@ -238,7 +238,7 @@ def test_promo_slot_review_updates_memory_on_trusted_contradiction_and_re_ranks(
     assert turn.actor.sell_bench_unit.call_count == 0
 
 
-def test_promo_slot_unverified_quarantine_stops_repeat_loop_and_rechecks_on_patch_change(demo, monkeypatch):
+def test_promo_slot_rechecks_only_after_identity_or_offer_changes(demo, monkeypatch):
     from copy import deepcopy
     import numpy as np
     from agent.alphaark_live import AlphaArkTurn
@@ -293,10 +293,16 @@ def test_promo_slot_unverified_quarantine_stops_repeat_loop_and_rechecks_on_patc
     assert turn.actor.sell_bench_unit.call_count == 0
     assert turn.actor.click_ready.call_count == 0
 
-    # 新视觉证据（该格补丁变化）-> 自动解除屏蔽并允许再次核查
+    # 同一名字的待机动画不能触发反复点查。确实换人后允许重新核实。
     turn.controller.post_screencap.return_value.wait.return_value.get.return_value = img_b
+    with pytest.raises(_UnconfirmedShopAction, match="没有可安全出售"):
+        fresh_turn.step(turn.actor, st, img_b, set(), set(), "m10", turn.same_rest)
+    assert owner.inspect_point_via_detail.call_count == 1
+    owner.live_bench_slots[8] = (8, "角峰")
+    owner.live_bench_meta[8]["name"] = "角峰"
     fresh_turn.step(turn.actor, st, img_b, set(), set(), "m10", turn.same_rest)
     assert owner.inspect_point_via_detail.call_count == 2
+    assert not turn.actor.sell_bench_unit.called and not turn.actor.click_ready.called
 
 
 def test_resolve_unread_skips_unchanged_unsupported_bench_and_guards_operator_quality(demo, monkeypatch):

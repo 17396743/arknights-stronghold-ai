@@ -50,8 +50,8 @@ const refreshModelLibrary = (() => {
   let feeds = {}, sequence = 0, checking = false, posting = false;
   let actionMessage = "", actionFailed = false, previewing = false;
   let nextCheck = 0, autoTimer = null;
-  const updates = m => m.published && m.installed && m.installed !== m.version;
-  const additions = () => models.filter(m => !m.installed && (feeds.added || []).includes(m.id));
+  const updates = m => !m.incomplete && m.published && m.installed && m.installed !== m.version;
+  const additions = () => models.filter(m => !m.incomplete && !m.installed && (feeds.added || []).includes(m.id));
   const community = () => feeds.community || [];
   const section = () => filter === "community" ? "community" : "official";
 
@@ -106,7 +106,7 @@ const refreshModelLibrary = (() => {
     cloud.classList.toggle("failed", failed);
     seen.hidden = checking || !(filter === "community" ? changes : filter === "all" && added);
     seen.textContent = filter === "community" ? "社区动态标为已读" : "新模型标为已读";
-    search.placeholder = filter === "community" ? "搜索社区模型、项目或类型" : "搜索名称、引擎或 ID";
+    search.placeholder = filter === "community" ? "搜索社区模型、项目或类型" : "搜索系列、名称、引擎或 ID";
     byId("libraryTools").hidden = !models.length && tab.hidden;
     if (!importer.hidden) return;
     say(actionMessage || (filter === "community"
@@ -132,6 +132,27 @@ const refreshModelLibrary = (() => {
     actions.append(button(label, () => choose(base, item.id)));
   }
 
+  function matchesModel(model, term, ...fields) {
+    const family = modelFamily(model);
+    // 直接搜索系列名时，避免把共用同一引擎的其他系列也列出来。
+    if (modelFamilies.some(([known]) => known.toLowerCase() === term)) {
+      return family.toLowerCase() === term;
+    }
+    return [family, model.name, model.id, ...fields].join(" ").toLowerCase().includes(term);
+  }
+
+  function arrangeRows() {
+    const groups = groupModels(rows.children, row => row.dataset.family);
+    const content = document.createDocumentFragment();
+    for (const {label, items} of groups) {
+      const title = element("h3", label, "model-family");
+      title.append(element("span", String(items.length)));
+      items[0].prepend(title);
+      content.append(...items);
+    }
+    rows.replaceChildren(content);
+  }
+
   function showLocalAdapters(term) {
     const entries = [
       ...availableModels.filter(m => m.bundled).map(m => ({
@@ -143,8 +164,9 @@ const refreshModelLibrary = (() => {
       })),
     ];
     for (const entry of entries) {
-      if (![entry.name, entry.id, entry.info, entry.detail].join(" ").toLowerCase().includes(term)) continue;
+      if (!matchesModel(entry, term, entry.info, entry.detail)) continue;
       const row = element("article", "", "library-row");
+      row.dataset.family = modelFamily(entry);
       row.dataset.modelId = entry.id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
@@ -162,8 +184,9 @@ const refreshModelLibrary = (() => {
     const packs = [...community()].sort((a, b) => Number(!!b.change) - Number(!!a.change));
     for (const p of packs) {
       const type = p.status === "ready_selectable" ? "原生模型" : modesCommunity[p.mode] || "需另行适配";
-      if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes, p.status_label || ""].join(" ").toLowerCase().includes(term)) continue;
+      if (!matchesModel(p, term, type, p.mode, p.repo, p.version, p.notes, p.status_label)) continue;
       const row = element("article", "", "library-row");
+      row.dataset.family = modelFamily(p);
       row.dataset.communityId = p.id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
@@ -171,7 +194,7 @@ const refreshModelLibrary = (() => {
       if (p.change) header.append(element("span", p.change === "new" ? "新收录" : "有变化", "fresh"));
       const badge = communityStatusBadges[p.status];
       if (badge) header.append(element("span", badge[0], badge[1]));
-      const local = models.find(m => m.id === p.matches && m.installed);
+      const local = models.find(m => m.id === p.matches && m.installed && !m.incomplete);
       if (local) header.append(element("span", "已有同源权重", "local"));
       summary.append(header, element("p", p.notes), element("small", [
         p.repo, p.version, communitySizeSummary(p), p.license,
@@ -208,6 +231,7 @@ const refreshModelLibrary = (() => {
       row.append(summary, actions);
       rows.append(row);
     }
+    arrangeRows();
     if (!rows.childElementCount) rows.append(element("p", term ? "没有匹配的社区模型。" : "暂无社区清单。"));
   }
 
@@ -273,21 +297,24 @@ const refreshModelLibrary = (() => {
     }
     if (filter === "all" || filter === "local") showLocalAdapters(term);
     for (const model of models) {
-      const {id, name, description, adapter, installed, published, version, present} = model;
+      const {id, name, description, adapter, installed, published, version, present, incomplete} = model;
+      const registered = incomplete ? model.active_version : installed;
       const upgrade = updates(model);
-      if (filter === "local" && !present || filter === "updates" && !upgrade) continue;
-      if (![name, description, adapter, id, model.author].join(" ").toLowerCase().includes(term)) continue;
+      if (filter === "local" && !present && !incomplete || filter === "updates" && !upgrade) continue;
+      if (!matchesModel(model, term, description, adapter, model.author)) continue;
       const row = element("article", "", "library-row");
+      row.dataset.family = modelFamily(model);
       row.dataset.modelId = id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
-      const badge = upgrade ? "可更新" : installed ? "已安装" : present ? "本机已有" : "未安装";
-      header.append(element("strong", name), element("span", badge, upgrade ? "fresh" : present ? "local" : ""));
-      if (!installed && feeds.added?.includes(id)) header.append(element("span", "新上架", "fresh"));
+      const badge = incomplete ? "文件不完整" : upgrade ? "可更新" : installed ? "已安装" : present ? "本机已有" : "未安装";
+      const tone = incomplete ? "warn" : upgrade ? "fresh" : present ? "local" : "";
+      header.append(element("strong", name), element("span", badge, tone));
+      if (!incomplete && !installed && feeds.added?.includes(id)) header.append(element("span", "新上架", "fresh"));
       const size = model.download_bytes;
       const amount = size > 100000 ? (size / 1e6).toFixed(1) + " MB" : Math.ceil(size / 1000) + " KB";
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
-                    upgrade ? installed + " → " + version : (installed || version)];
+                    upgrade ? installed + " → " + version : (registered || version)];
       if (model.author) info.push("作者 " + model.author);
       if (model.facing) info.push("自主朝向");
       if (model.items) info.push("检索采购");
@@ -299,17 +326,23 @@ const refreshModelLibrary = (() => {
       if (published && (!present || upgrade)) info.push(size ? "需下载 " + amount : "已有缓存");
       summary.append(header, element("p", description), element("small", info.join("  ·  ")));
       const actions = element("div", "", "library-actions");
-      if (published && (!installed || upgrade)) {
-        actions.append(button(upgrade ? "更新" : present ? "核验并登记" : "安装",
+      if (incomplete && registered && model.versions.includes(registered)) {
+        actions.append(button("从缓存恢复 " + registered, () => submit("use", id, registered), true));
+      }
+      if (published && (incomplete ? !registered || registered === version : !installed || upgrade)) {
+        actions.append(button(incomplete ? "重新安装" : upgrade ? "更新" : present ? "核验并登记" : "安装",
                               () => submit("install", id, version), true));
       }
-      if (installed) {
-        actions.append(button("校验", () => submit("verify", id)));
+      if (incomplete && !published && !openImport.hidden) {
+        actions.append(button("重新导入", () => setImportOpen(true), true));
       }
-      for (const previous of model.versions.filter(v => v !== installed)) {
+      if (registered) {
+        actions.append(button(incomplete ? "重新校验" : "校验", () => submit("verify", id)));
+      }
+      for (const previous of incomplete ? [] : model.versions.filter(v => v !== installed)) {
         actions.append(button("切换至 " + previous, () => submit("use", id, previous)));
       }
-      if (present) {
+      if (present && !incomplete) {
         for (const profile of model.profiles || []) {
           if (!isValidModelId(profile.id)) continue;
           actions.append(button(profile.label, () => choose(profile.id)));
@@ -318,6 +351,7 @@ const refreshModelLibrary = (() => {
       row.append(summary, actions);
       rows.append(row);
     }
+    arrangeRows();
     if ((models.length || term) && !rows.childElementCount) {
       rows.append(element("p", filter === "updates" ? "当前没有匹配的更新。" : "没有匹配的模型。"));
     }
@@ -357,7 +391,7 @@ const refreshModelLibrary = (() => {
       if (openImport.hidden) setImportOpen(false);
       updateTarget();
       const extra = availableModels.filter(m => m.bundled).length + localRerankers().length;
-      const count = models.length ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包"
+      const count = models.length ? "本机 " + models.filter(m => m.present && !m.incomplete).length + " / " + models.length + " 个模型包"
         : "按需安装，共享组件自动复用";
       byId("libraryCount").textContent = count + (extra ? " · 另含 " + extra + " 个随包组件" : "") + " · 游戏 2.8.01";
       busy(false);

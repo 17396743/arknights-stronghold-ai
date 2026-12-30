@@ -2950,6 +2950,7 @@ def parse_shop(payload: bytes, offset: int = 19) -> list[Offer] | None:
 def parse_diy_map(payload: bytes) -> dict[str, str]:
     """从 s2c:300 提取自选编队槽位 `tier:slot -> charId` 映射。"""
     out: dict[str, str] = {}
+    conflicts: set[str] = set()
     text = payload.decode("latin-1")
     for m in _RE_DIY_KEY.finditer(text):
         after = m.end()
@@ -2962,12 +2963,30 @@ def parse_diy_map(payload: bytes) -> dict[str, str]:
         if not _RE_CHAR_ID.match(char_id):
             continue
         key = f"{m.group(1)}:{m.group(2)}"
+        if key in conflicts:
+            continue
         prev = out.get(key)
         if prev is not None and prev != char_id:
             out.pop(key, None)
+            conflicts.add(key)
         else:
             out[key] = char_id
     return out
+
+
+def _loadout_diy_slots(group: ChessPlayerLoadouts) -> dict[str, str] | None:
+    """None means no DIY rows. Conflicting or invalid rows prohibit a loose-map fallback."""
+    slots: dict[str, str] = {}
+    for entry in group.entries:
+        if "_diy" not in entry.chess_id:
+            continue
+        m = re.fullmatch(r"chess_char_([56])_diy([1-9]\d*)_[ab]", entry.chess_id)
+        if not m or entry.char_type != 3 or not _RE_CHAR_ID.fullmatch(entry.char_id):
+            return {}
+        key = f"{m[1]}:{m[2]}"
+        if slots.setdefault(key, entry.char_id) != entry.char_id:
+            return {}
+    return slots or None
 
 
 def _read_bond_ban_map_at(buf: bytes, off: int) -> tuple[list[str], dict[str, list[int]], int] | None:
@@ -2997,6 +3016,39 @@ def _read_bond_ban_map_at(buf: bytes, off: int) -> tuple[list[str], dict[str, li
         bonds.append(b_str)
         bmap[b_str] = ids
     return bonds, bmap, p
+
+
+def resolve_room_bans(
+    payload: dict[str, Any], *, briefing_core: set[str] | None = None,
+) -> dict[str, Any]:
+    """802 lists candidates, including after confirmation. Their order does not identify the pick.
+
+    A verified briefing can identify a group by its exact core bans. Without one,
+    publish a field only if every possible group agrees on the entire set.
+    Omitted fields mean unknown, while an empty list explicitly clears a ban.
+    """
+    keys = ("banned_core", "banned_add", "banned_bond_ids")
+    # Older replay records also copied the first candidate into the top level.
+    result = {k: v for k, v in payload.items() if k not in keys}
+    groups = payload.get("ban_sets")
+    if not isinstance(groups, (list, tuple)) or not groups or not all(isinstance(g, dict) for g in groups):
+        return result
+
+    def members(group: dict[str, Any], key: str) -> frozenset[str] | None:
+        values = group.get(key)
+        if isinstance(values, (list, tuple)) and all(isinstance(v, str) and v for v in values):
+            return frozenset(values)
+        return None
+
+    if briefing_core and len(groups) > 1:
+        matches = [g for g in groups if members(g, "banned_core") == briefing_core]
+        if matches:
+            groups = matches
+    for key in keys:
+        agreed = members(groups[0], key)
+        if agreed is not None and all(members(g, key) == agreed for g in groups[1:]):
+            result[key] = list(groups[0][key])
+    return result
 
 
 def parse_room_ban_pool(payload: bytes) -> RoomBanPoolData | None:
@@ -3821,6 +3873,7 @@ class StrongholdBinaryDecoder:
         self._roster_buy: tuple[str, int, int] | None = None
         self._hydrated_flow_key: str = ""
         self._diy_map_cache: dict[str, str] = {}
+        self._diy_by_seat: dict[int, dict[str, str]] = {}
         # Only the local seat may change the model vocabulary. Keep the chess key
         # even if more than one slot shares a backup operator's display name.
         self._stand_in_ids: dict[str, str] = {}
@@ -3854,6 +3907,8 @@ class StrongholdBinaryDecoder:
 
         self.roster: Roster | None = None
         self.layout: tuple[UnitPos, ...] = ()
+        self._boss_anchor: tuple[tuple[str, str, int], dict[int, tuple[int, int]]] | None = None
+        self._boss_shifted = False
         self.layout_known: bool = False
         self.bond_rows: dict[int, BondState] = {}
         self.player_profiles: dict[int, ChessPlayerProfile] = {}
@@ -3921,6 +3976,8 @@ class StrongholdBinaryDecoder:
         self.round_leaks = 0
         self.roster = None
         self.layout = ()
+        self._boss_anchor = None
+        self._boss_shifted = False
         self.layout_known = False
         self.bond_rows.clear()
         self.player_profiles.clear()
@@ -3944,6 +4001,8 @@ class StrongholdBinaryDecoder:
         self.enemy_buff_summary = {}
         self._clear_decision_state()
         self._diy_map_cache.clear()
+        self._diy_by_seat.clear()
+        self.catalog.set_diy_map({})
         self._stand_in_ids.clear()
         self.stand_in_map.clear()
         self.stand_in_variants.clear()
@@ -4127,6 +4186,7 @@ class StrongholdBinaryDecoder:
             "banned_core": list(self._banned_core_cache),
             "banned_add": list(self._banned_add_cache),
             "diy_map": dict(self._diy_map_cache),
+            "diy_seat": self.my_seat if self._diy_by_seat.get(self.my_seat) else None,
             "stand_in_map": dict(self.stand_in_map),
             "stand_in_ids": dict(self._stand_in_ids),
             "entity_names": {str(k): v for k, v in self._entity_names.items()},
@@ -4164,11 +4224,11 @@ class StrongholdBinaryDecoder:
         exported = self._export_flow_context()
         prev_entry = doc["flows"].get(flow_key)
         if isinstance(prev_entry, dict):
-            # 中途重启时未见过开局 s2c:300，绝不能用空字段覆写同局缓存中已保存的地图/策略/禁池/DIY 配置
+            # 保留地图/策略/禁池。自选配置绑定本局本人，不能沿用相同连接的旧值。
             for keep_k in ("map_id", "strategy_id", "mode_id", "boss_id", "hidden_boss_id"):
                 if not exported.get(keep_k) and prev_entry.get(keep_k):
                     exported[keep_k] = prev_entry[keep_k]
-            for keep_col in ("banned_core", "banned_add", "diy_map"):
+            for keep_col in ("banned_core", "banned_add"):
                 if not exported.get(keep_col) and prev_entry.get(keep_col):
                     exported[keep_col] = prev_entry[keep_col]
         doc["flows"][flow_key] = exported
@@ -4227,7 +4287,9 @@ class StrongholdBinaryDecoder:
         self._banned_core_cache = [str(x) for x in (entry.get("banned_core") or ()) if str(x)]
         self._banned_add_cache = [str(x) for x in (entry.get("banned_add") or ()) if str(x)]
         diy_raw = entry.get("diy_map")
-        if isinstance(diy_raw, dict) and diy_raw:
+        # Recovered labels help the UI but are never promoted to fresh 300 evidence.
+        if (isinstance(diy_raw, dict) and diy_raw and self.my_seat is not None
+                and entry.get("diy_seat") == self.my_seat):
             self._diy_map_cache = {str(k): str(v) for k, v in diy_raw.items()}
             self.catalog.set_diy_map(self._diy_map_cache)
         # These slots were collected only from type-1 rows on our own seat.
@@ -4565,6 +4627,16 @@ class StrongholdBinaryDecoder:
                 payload.update(self._stand_in_payload())
                 if self.my_seat is not None:
                     payload.setdefault("my_seat", self.my_seat)
+            if (payload.get("source_msg") in (300, 302) and self.my_seat is not None
+                    and (self._seat_confirmed or self.mode_id.startswith("mode_single"))
+                    and self.phase != "spectator" and not payload.get("is_spectating")
+                    and self.view_seat in (None, self.my_seat)
+                    and payload.get("seat", self.my_seat) == self.my_seat
+                    and payload.get("my_seat", self.my_seat) == self.my_seat):
+                slots = self._diy_by_seat.get(self.my_seat)
+                if slots:
+                    payload["my_seat"] = self.my_seat
+                    payload["local_diy_slots"] = dict(slots)
         self.events_emitted += len(out)
         return out
 
@@ -4626,6 +4698,10 @@ class StrongholdBinaryDecoder:
             if (eff_seat is not None and base_key)
             else None
         )
+        # A direct per-key lookup would otherwise bypass the validated DIY map
+        # (e.g. the last of several contradictory rows would win).
+        if "_diy" in base_key and not self._diy_by_seat.get(eff_seat):
+            loadout = None
         name = self.catalog.chess_name(
             chess,
             loadout_char_id=loadout.char_id if loadout else None,
@@ -4656,12 +4732,13 @@ class StrongholdBinaryDecoder:
         entries = self.player_loadouts.get(self.my_seat)
         if entries:
             self._set_stand_ins({self.catalog.upgrade_of.get(e.chess_id, e.chess_id): e.char_id
-                                 for e in entries if e.char_type == 1})
-            for e in entries:
-                if e.char_type == 3 and e.char_id:
-                    m = _RE_DIY_ANY.search(e.chess_id)
-                    if m:
-                        self.catalog.update_diy_slot(m.group(1), m.group(2), e.char_id)
+                                 for e in entries if e.char_type == 1 and "_diy" not in e.chess_id})
+        if self._diy_by_seat and (self._seat_confirmed or self.mode_id.startswith("mode_single")):
+            self._diy_map_cache = dict(self._diy_by_seat.get(self.my_seat, {}))
+            self.catalog.set_diy_map(self._diy_map_cache)
+        elif self.player_profiles and self.my_seat not in self.player_profiles:
+            # The sole roster used to label a legacy packet belonged to a teammate.
+            self.catalog.set_diy_map({})
         prof = self.player_profiles.get(self.my_seat)
         if prof and prof.initial_band_id and not self.strategy_id:
             self.strategy_id = self._norm_strategy(prof.initial_band_id)
@@ -4802,6 +4879,59 @@ class StrongholdBinaryDecoder:
         for it in roster.items:
             nm, _el = self._resolve_item(it.chess)
             self._entity_names[it.entity_id] = nm
+
+    def _align_boss_board(
+        self,
+        rows: tuple[UnitPos, ...] | list[UnitPos],
+        board: list[dict[str, Any]],
+        summons: list[dict[str, Any]],
+    ) -> None:
+        """用上一回合的实体号确认联机 R15 的整列偏移。保留原始协议坐标供回放。"""
+        if (self.round_num not in (14, 15) or not self.mode_id.startswith("mode_multi_")
+                or not self._seat_confirmed or self.my_seat is None or self.phase == "spectator"
+                or self.view_seat not in (None, self.my_seat)):
+            return
+        tiles = getattr(self.mapper, "map_tiles", {}).get(self.map_id)
+        if not tiles:
+            return
+        key = (self.mode_id, self.map_id, self.my_seat)
+        # 327 是客户端意图。只有已接收且完整的本机布局能建立或改变参照系。
+        confirmed = rows is self.layout and self.layout_known and self._layout_observed(rows)
+        cells = {u["entity_id"]: (u["col"], u["row"]) for u in board if not u.get("is_summon")}
+        if self.round_num == 14:
+            if confirmed:
+                self._boss_shifted = False
+                self._boss_anchor = None
+                if (len(cells) >= 3 and all(eid > 0 for eid in cells) and tiles.issuperset(cells.values())
+                        and len({c for c, _ in cells.values()}) >= 2 and len({r for _, r in cells.values()}) >= 2):
+                    self._boss_anchor = (key, cells)
+            return
+        if not self._boss_anchor or self._boss_anchor[0] != key:
+            return
+        before = self._boss_anchor[1]
+        left = {eid: (col - 1, row) for eid, (col, row) in cells.items()}
+        raw_valid = tiles.issuperset(cells.values())
+        if not self._boss_shifted and (not confirmed or raw_valid or left != before):
+            return
+        # 后续交易和换位可能改变阵容。两种解释都合法时，优先采用与上一帧
+        # 已确认实体位置吻合更多的坐标。没有足够依据时保留原始记录。
+        if raw_valid:
+            raw_hits = sum(before.get(eid) == pos for eid, pos in cells.items())
+            left_hits = sum(before.get(eid) == pos for eid, pos in left.items())
+            if raw_hits >= left_hits or not tiles.issuperset(left.values()):
+                if confirmed:
+                    self._boss_anchor = None
+                    self._boss_shifted = False
+                return
+        if not tiles.issuperset(left.values()) or any(u["col"] < 1 for u in summons):
+            return
+        if confirmed:
+            self._boss_anchor = (key, left)
+            self._boss_shifted = True
+        for unit in board:
+            unit["col"] -= 1
+        for summon in summons:
+            summon["col"] -= 1
 
     def _project_layout(
         self,
@@ -5037,6 +5167,7 @@ class StrongholdBinaryDecoder:
                 board_units.append(su)
         bench_units.extend(bench_summon_entries)
 
+        self._align_boss_board(units_raw, board_units, summons)
         board_units.sort(key=lambda u: (u["row"], u["col"]))
         summons.sort(key=lambda s: (s["row"], s["col"]))
         bench_units.sort(key=lambda b: b["slot"])
@@ -5119,7 +5250,9 @@ class StrongholdBinaryDecoder:
         parsed = parse_room_ban_pool(data)
         if parsed is None:
             return
-        if self.phase == "spectator" and parsed.sets:
+        # Mirror PacketMatchState's prematch boundary. Missing the next 300 and R1
+        # must not cause a later 302 to publish the previous match's roster again.
+        if parsed.sets and (self.phase == "spectator" or (self.round_num or 0) >= 2):
             self._reset_match_state()
         self.room_state = parsed.state
         self.mode_id = parsed.mode_id
@@ -5129,7 +5262,6 @@ class StrongholdBinaryDecoder:
             self.phase = "prematch"
         if not parsed.sets:
             return
-        banned_core, banned_add = self._split_banned_bonds(parsed.sets[0].banned_bonds)
         unk_bonds: list[int | str] = []
         ban_sets_payload = []
         for s in parsed.sets:
@@ -5150,9 +5282,6 @@ class StrongholdBinaryDecoder:
             "room_state": parsed.state,
             "mode_id": parsed.mode_id,
             "battle_addr": parsed.battle_addr,
-            "banned_core": banned_core,
-            "banned_add": banned_add,
-            "banned_bond_ids": list(parsed.sets[0].banned_bonds),
             "ban_sets": ban_sets_payload,
             "source_msg": 802,
         }
@@ -5161,7 +5290,7 @@ class StrongholdBinaryDecoder:
         frame_unk = self._record_unknown_ids(bond_ids=unk_bonds)
         if frame_unk:
             payload["unknown_ids"] = frame_unk
-        out.append(("ban_sync", payload, ts_sec))
+        out.append(("ban_sync", resolve_room_bans(payload), ts_sec))
 
     def _on_300(self, frame: ProtoFrame, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         data = frame.data
@@ -5197,8 +5326,6 @@ class StrongholdBinaryDecoder:
             self.map_id = self._norm_map(header.map_id)
             self.boss_id = header.boss_id
             self.hidden_boss_id = header.hidden_boss_id
-        self.catalog.set_diy_map(diy_map)
-        self._diy_map_cache = dict(diy_map)
         unk_bands: list[str] = []
         for p in players:
             self.player_profiles[p.seat] = p
@@ -5207,6 +5334,18 @@ class StrongholdBinaryDecoder:
         for group in loadouts:
             self.player_loadouts[group.seat] = group.entries
             self.player_loadout_by_key[group.seat] = {e.chess_id: e for e in group.entries}
+            profile = self.player_profiles.get(group.seat)
+            if not profile or profile.uid != group.uid:
+                continue
+            slots = _loadout_diy_slots(group)
+            if slots is None and len(players) == len(loadouts) == 1:
+                # Legacy single-roster packets can have a detached DIY table. In
+                # co-op it can label the roster, but has no verifiable owner.
+                self.catalog.set_diy_map(diy_map)
+                if self.mode_id.startswith("mode_single"):
+                    slots = diy_map
+            if slots:
+                self._diy_by_seat[group.seat] = slots
         if (len(players) == 1 and not same_match and len(loadouts) <= 1
                 and (not loadouts or loadouts[0].seat == players[0].seat)):
             self.my_seat = players[0].seat
@@ -6400,6 +6539,7 @@ __all__ = [
     "parse_shop",
     "parse_diy_map",
     "parse_room_ban_pool",
+    "resolve_room_bans",
     "parse_chess_header",
     "parse_chess_ban_pool",
     "parse_chess_players",

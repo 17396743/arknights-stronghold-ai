@@ -15,6 +15,51 @@ import run_live
 from agent import main
 
 
+@pytest.mark.parametrize("method", ["use_cpu", "set_cpu"])
+def test_ocr_selects_cpu_before_loading_the_bundle(monkeypatch, method):
+    from agent.maa_ocr import create_ocr_resource
+
+    resource = Mock(spec=[method, "post_bundle"])
+    monkeypatch.setattr("maa.resource.Resource", lambda: resource)
+    assert create_ocr_resource() is resource
+    getattr(resource, method).assert_called_once_with()
+    resource.post_bundle.assert_not_called()
+
+
+def test_ocr_refuses_silent_fallback_to_auto(monkeypatch):
+    from agent.maa_ocr import create_ocr_resource
+
+    resource = Mock()
+    resource.use_cpu.return_value = False
+    monkeypatch.setattr("maa.resource.Resource", lambda: resource)
+    with pytest.raises(RuntimeError, match="CPU"):
+        run_live._register_local_resource(Mock())
+    resource.post_bundle.assert_not_called()
+
+
+def test_offline_ocr_and_live_share_cpu_selection(monkeypatch, tmp_path):
+    from agent import maa_ocr
+
+    bundle = tmp_path / "resource/base"
+    folder = bundle / "model/ocr"
+    folder.mkdir(parents=True)
+    for name in ("det.onnx", "rec.onnx", "keys.txt"):
+        (folder / name).touch()
+    resource = Mock()
+    resource.get_node_data.return_value = {"recognition": {"param": {}}}
+    monkeypatch.setattr(maa_ocr, "__file__", str(tmp_path / "agent/maa_ocr.py"))
+    monkeypatch.setattr(maa_ocr, "_ImageOnly", Mock())
+    monkeypatch.setattr(maa_ocr, "Tasker", Mock())
+    monkeypatch.setattr(maa_ocr, "Toolkit", Mock())
+    monkeypatch.setattr("maa.resource.Resource", lambda: resource)
+    maa_ocr.OfflineOCR(str(tmp_path))
+    resource.post_bundle.assert_called_once_with(bundle)
+    run_live._register_local_resource(Mock())
+    assert [c[0] for c in resource.method_calls if c[0] in ("use_cpu", "post_bundle")] == [
+        "use_cpu", "post_bundle", "use_cpu", "post_bundle",
+    ]
+
+
 @pytest.fixture(params=["local", "agent_server"])
 def self_check(request, monkeypatch):
     core = main.StrongholdAgentController()

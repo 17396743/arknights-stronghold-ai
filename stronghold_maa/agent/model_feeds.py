@@ -13,11 +13,12 @@ import time
 from urllib.parse import urlsplit
 
 from . import model_catalog as catalog
+from .update_network import update_route
 from .model_catalog import ModelError, require
 from .model_registry import ALPHAARK_COMPAT_PACK_ID, COMMUNITY_NATIVE_PACK_MAP
 
-COMMUNITY_URL = f"https://raw.githubusercontent.com/{catalog.REPOSITORY}/main/community/weights_manifest.json"
-RUNNERS_URL = f"https://raw.githubusercontent.com/{catalog.REPOSITORY}/main/community/runners_manifest.json"
+COMMUNITY_URL = catalog.COMMUNITY_URL
+RUNNERS_URL = catalog.RUNNERS_URL
 COMMUNITY_DOWNLOAD_HOSTS = frozenset({
     "github.com",
     "raw.githubusercontent.com",
@@ -401,7 +402,8 @@ def fetch_runners_manifest(library, *, allow_network: bool = True) -> dict[str, 
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "runners.json"
         try:
-            catalog.download(RUNNERS_URL, p, catalog.MAX_CATALOG, lambda n: None)
+            with update_route(library.root):
+                catalog.download(RUNNERS_URL, p, catalog.MAX_CATALOG, lambda n: None)
         except ModelError:
             raise
         except Exception as exc:
@@ -476,7 +478,8 @@ class ModelFeeds:
         url = catalog.CATALOG_URL if source == "official" else COMMUNITY_URL
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "index.json"
-            catalog.download(url, p, catalog.MAX_CATALOG, lambda n: None)
+            with update_route(self.library.root):
+                catalog.download(url, p, catalog.MAX_CATALOG, lambda n: None)
             return p.read_bytes()
 
     def _check(self, source):

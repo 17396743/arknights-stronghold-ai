@@ -8,9 +8,17 @@
 
 ### 找到新版功能
 
+- **下载镜像**　在「程序更新」中可为程序和模型启用 GitHub 镜像，默认关闭。仅在信任 gh-proxy.com 时开启，版本清单和校验值也可能来自该站。切换后重新检查更新。连接失败、返回网页或清单无效时会重试原址一次，大文件中途断开需手动重试。ModelScope、带签名参数的下载仍走原址。启动进程时指定 `STRONGHOLD_GH_PROXY=1` 或 `0` 会覆盖本机设置。
+- **联机首领战**　第 15 回合若出现越界格，抓包模式会核对上一回合同席位的干员编号和格位。只有确认全队整体右移一列且能还原到合法格时，才会修正。无法确认的越界格保留占位，避免反复中断识别。
+
+- **模型系列**　主选、备选、经济与摆位权重和模型库共用名称前缀分类。搜完整系列名可以过滤共用同一引擎的其他模型。分组不改变默认模型、自动换模顺位或固定开局搭配。
+- **联机商店**　PC 快捷键用 S 冻结或解冻，D 刷新。刷新超时后，仅在本人同轮完整库存和画面余额、货架吻合时恢复刷新选择。手选晋升牌后会在确认付费货架时终止旧操作。保留鼠标和触控路径。
+- **自动表情**　在「开局方式」旁打开「自动表情」。按交流面板的两行，从左到右编号 1–3、4–6。开场、战斗胜利和战斗失利分别设置，默认全关。仅在本人联机托管时尝试。开场指第一回合战斗开始，胜负以本人这一波是否漏怪判断。看不清进度或六格面板、正在观战、暂停或人工接管时跳过。
+- **铃兰主动技**　叙拉古 V23 自行比较「获得时」目标和等待的收益。以本人本回合的「御守之力」扣次为准。仅靠画面时，复核头像和高亮变化。未收到回执时，日志会注明等待确认。新建抓包会话在启动提权进程前会给发起用户补充本次文件的读取权限。
+
 - **本版改动**。核对左上角显示的运行目录、版本和构建指纹。出现「文件已变动」时，请检查当前打开的程序是否被其他安装包覆盖。右侧默认放设置，点「展开日志」查看记录。
 - **识别和校准**。AI 识图在本地推理，识别卡面、棋盘、装备和数字。文字和低置信度情况仍需 OCR 或详情查名。「校准 → AI 校准」试读商店和资金，识别区域偏移时可手动调整。PC 官服默认使用前台输入。后台触控和窗口定位模式会配对窗口截图，并停用快捷键和鼠标停靠。
-- **主动指令**。AlphaArk 系列在休整期评估九种无目标技能，可在人工接管区关闭。原生抓包单人托管遇到需要施放的技能时，将该回合交给画面复核。纯回放不会执行手势。
+- **主动指令**。AlphaArk 系列在休整期评估九种无目标技能，可在人工接管区关闭。单人和联机抓包托管均可将本人的主动指令交给画面复核。纯回放不会执行手势。
 - **外部大模型接入**。在右侧「对局设置」点「外部大模型接入」。两种接入方式都需确认当前局面与合法动作。等待超时会暂停，停止任务会解除等待。外部服务可能收到对局数据并产生费用。
   - **MCP**。选择 Codex、Antigravity 或 Claude Code，复制窗口里根据本机路径生成的注册命令或配置。用客户端加载后刷新工具列表。工作台的自检只验证本机服务。选择 MCP 接管，把接管提示词交给客户端，确认它会调用 `next_decision`，再开始任务。移动程序目录后需更新客户端注册路径。
   - **API**。填写兼容 Chat Completions 的服务根地址、密钥和模型。可手填模型 ID，或从服务读取列表。先测试连接，再启动。密钥仅留在当前服务进程，断开或退出后需重新输入。
@@ -18,11 +26,11 @@
 
 ### 模型与开局设置
 
-0.8.38 测试版适用于游戏 2.8.01。上一版请打开「程序更新 → 检查更新」，选择 V0.8.38。停止托管、备份预设后，在新目录安装或完整解压，先运行「离线自检」。
+0.8.39 测试版适用于游戏 2.8.01。上一版请打开「程序更新 → 检查更新」，选择 V0.8.39。停止托管、备份预设后，在新目录安装或完整解压，先运行「离线自检」。
 
-[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.38-2.8.01/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.38-2.8.01/StrongholdAI-V0.8.38-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.38-2.8.01)
+[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.39-2.8.01/StrongholdAI-V0.8.39-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.39-2.8.01/StrongholdAI-V0.8.39-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.39-2.8.01)
 
-上方是已发布的历史安装文件。当前源码合成的完整版默认登记 5 个正式原生包和 3 个社区原生包。可选模型、经济重排器及视觉资源以实际包内清单为准。按需版通过「模型库」安装权重。详见[模型管理指南](MODEL_LIBRARY.md)。
+本版修复了简报候选组覆盖已确认选择的问题，保留叙拉古且铃兰可选时会按固定搭配选「御守之力」。完整版预装 5 个正式原生包和 3 个社区原生包。可选模型、经济重排器及视觉资源以实际包内清单为准。按需版通过「模型库」安装权重。详见[模型管理指南](MODEL_LIBRARY.md)。
 
 - 切换单人、联机时沿用模型和操作偏好。重启恢复选择，不自动执行任务。联机入口保留匹配、轮选、观战和时间预算。六选一会自动识别单排或双排。
 - **固定搭配**　叙拉古 V23 保留叙拉古，选「御守之力（铃兰）」。维多利亚 V1 保留维多利亚，选「变形同构（变形者集群）」。选择模型时工作台自动填好两项。通用模型的手选阵营单独保存，重开后切回通用模型仍可恢复。命令行也可省略这两个参数。显式传入不匹配的阵营或策略时，启动器会说明冲突。
@@ -51,7 +59,7 @@
 
 ### 决策模型
 
-0.8.38 作战台自动检查 GitHub 模型目录，默认每 30 分钟一次。打开「模型库 → 可更新」查看正式包升级，或在「社区」查看收录动态。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查。已安装模型可离线使用，其他模型按需手动安装。
+0.8.39 作战台自动检查 GitHub 模型目录，默认每 30 分钟一次。打开「模型库 → 可更新」查看正式包升级，或在「社区」查看收录动态。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查。已安装模型可离线使用，其他模型按需手动安装。
 
 兼容的本地 ONNX 及同名朝向、采购网络请通过「本地导入」登记。完整流程和独立经济、摆位权重说明见[模型管理指南](MODEL_LIBRARY.md)。
 
@@ -164,15 +172,28 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 维护前端时参阅[前端构建与验证](frontend/README.md)。直接运行桌面端或浏览器版无需安装 Node.js。
 
+### 打包前核对
+
+在完整仓库根目录运行以下命令。报告含本机工作区路径，请放在仓库和交付目录之外。
+
+```powershell
+python -B -X utf8 stronghold_maa/scripts/release_check.py --report "$env:TEMP/stronghold-release-report.json"
+```
+
+- **来源**　检查当前提交是否包含远端 `main`，并核对本地分支、远端分支与其他已登记的工作区。没有改动的试合并可以通过。正式功能尚未合入、分支有冲突、工作区有未核对改动或无法访问远端时，会停在打包前。先完成合并、测试和提交，再重新核对。
+- **单独核验**　`preview/` 分支和仅修改支持的依赖清单的 `dependabot/` 分支单列试合并结果。独立通过不代表这些升级能一起使用，也不会把预览插件放入正式包。
+- **已有等效移植**　逐项检查差异后，可在 `git rev-parse --git-common-dir` 对应目录的 `stronghold-release-review.json` 记录依据。JSON 对象的键是报告中的完整 `commit` 或工作区 `fingerprint`，值含 `included_by`（承载改动的完整提交号）和 `reason`（移植依据或单列核验范围）。承载提交须已合入。新提交或内容变动会重新拦截。当前打包目录必须干净。
+- **成品**　在上面的命令后加 `--archive <便携包路径>`，核对版本、构建指纹、程序文件和界面资源。便携包、含模型完整版和 Windows 安装程序都会在构建前及交付前复核来源。构建检查不会修改其他工作区的内容。
+
 ### 生成 Windows 发行文件
 
-0.8.38 发布包使用[按需版构建指南](MODEL_LIBRARY.md#构建按需版)及同页的完整便携包步骤。以下命令供另外构建带实验性 Node.js 后端的历史版本使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
+0.8.39 发布包使用[按需版构建指南](MODEL_LIBRARY.md#构建按需版)及同页的完整便携包步骤。以下命令供另外构建带实验性 Node.js 后端的历史版本使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
 
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/legacy/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/legacy/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/legacy/StrongholdAI-V0.8.39-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/legacy/StrongholdAI-V0.8.39-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

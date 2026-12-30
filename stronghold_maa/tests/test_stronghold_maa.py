@@ -14,7 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agent.actions import VK_D, VK_F, VK_X, ActionTimings, NativeMaaActions
+from agent.actions import VK_D, VK_S, VK_X, ActionTimings, NativeMaaActions
 from agent.geometry import PixelRect, StrongholdGeometry
 from agent.main import StrongholdAgentController
 from agent.onnx_brain import OnnxStrongholdBrain, resolve_data_dir
@@ -478,6 +478,17 @@ class StrongholdMaaTests(unittest.TestCase):
             if single_op in matcher.op_names:
                 self.assertEqual(matcher.match(single_op), (single_op, "operator"))
 
+    def test_only_coop_refresh_uses_longer_key_hold(self):
+        from agent.actions import COOP_ACTION_TIMINGS
+
+        self.assertEqual(VK_S, 0x53)
+        for timings in (COOP_ACTION_TIMINGS, ActionTimings()):
+            actor = NativeMaaActions(None, self.geo, 1280, 720, dry_run=True, timings=timings)
+            for key in (VK_S, VK_D, VK_X):
+                actor.press_key(key, chr(key))
+                expected = 85 if key == VK_D and timings is COOP_ACTION_TIMINGS else timings.key_hold_ms
+                self.assertEqual(actor.history[-1].coords, (key, expected))
+
     def test_hotkey_sell_refresh_and_buy_and_sell_fallback(self) -> None:
         """校验 Win32 快捷键（D 刷店 / X 极速卖牌）、纯触控自动降级及一键倒转闭环。"""
         base = np.full((1080, 1920, 3), 25, dtype=np.uint8)
@@ -498,7 +509,7 @@ class StrongholdMaaTests(unittest.TestCase):
         actor_kb.refresh_shop(shop_expanded=True)
         self.assertIn(VK_D, kb_ctrl.keys_down)
         actor_kb.toggle_freeze(shop_expanded=True)
-        self.assertIn(VK_F, kb_ctrl.keys_down)
+        self.assertIn(VK_S, kb_ctrl.keys_down)
         actor_kb.sell_bench_unit(3, shop_expanded=True)
         self.assertIn(VK_X, kb_ctrl.keys_down)
         self.assertEqual(len(kb_ctrl.swipes), 0)
@@ -1657,7 +1668,8 @@ class StrongholdMaaTests(unittest.TestCase):
             core.vision = StrongholdVision(
                 self.geo,
                 self.data_dir,
-                ocr_fn=lambda _im, _rect: [OcrBox("模拟中断", 100, 200, 200, 60)],
+                ocr_fn=lambda _im, _rect: [OcrBox("模拟中断", 100, 200, 200, 60),
+                                           OcrBox("返回主页", 1061, 635, 100, 40)],
             )
             brain = core._get_brain("rule", "")
             core._last_turn_round = 11

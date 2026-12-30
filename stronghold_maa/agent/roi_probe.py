@@ -8,57 +8,16 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
-from maa.controller import CustomController
-from maa.pipeline import JOCR, JRecognitionType
-from maa.resource import Resource
-from maa.tasker import Tasker
-from maa.toolkit import Toolkit
 
+from .maa_ocr import OfflineOCR
 from .geometry import StrongholdGeometry
 from .onnx_brain import resolve_data_dir
 from env import GameCatalog  # onnx_brain resolves the bundled simulation module
 from .vision import StrongholdVision
-
-
-class _ImageOnly(CustomController):
-    def connect(self):
-        return True
-
-    def request_uuid(self):
-        return "offline-roi-check"
-
-
-class OfflineOCR:
-    """Run the normal vision context, including its local contrast retries."""
-
-    def __init__(self, runtime: str):
-        bundle = Path(__file__).resolve().parents[1] / "resource" / "base"
-        for name in ("det.onnx", "rec.onnx", "keys.txt"):
-            if not (bundle / "model" / "ocr" / name).is_file():
-                raise FileNotFoundError(f"缺少 OCR 资源 {name}")
-        Toolkit.init_option(runtime, {"logging": False, "save_on_error": False, "stdout_level": 1})
-        self._controller = _ImageOnly()
-        self._resource = Resource()
-        self._tasker = Tasker()
-        if not (self._controller.post_connection().wait().succeeded
-                and self._resource.post_bundle(bundle).wait().succeeded
-                and self._tasker.bind(self._resource, self._controller) and self._tasker.inited):
-            raise RuntimeError("离线 OCR 初始化失败")
-        self._params = self._resource.get_node_data("Stronghold_OCR_ROI")["recognition"]["param"]
-
-    def run_recognition(self, name, image, pipeline_override):
-        if name != "Stronghold_OCR_ROI":
-            raise ValueError("仅支持区域 OCR")
-        param = JOCR(**{**self._params, "roi": pipeline_override[name]["roi"]})
-        result = self._tasker.post_recognition(JRecognitionType.OCR, param, image).wait().get()
-        if not result or not result.nodes:
-            raise RuntimeError("本次 OCR 未返回结果")
-        return result.nodes[0].recognition
 
 
 def inspect_frame(context: OfflineOCR, image: np.ndarray, config: dict) -> dict:

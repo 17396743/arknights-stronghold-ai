@@ -41,6 +41,7 @@ from agent.stronghold_proto import (
     parse_ports_spec,
     proto_dir_to_facing,
     proto_xy_to_col_row,
+    resolve_room_bans,
 )
 
 
@@ -666,6 +667,58 @@ def test_local_proxy_router_ooo_partial_overlap_and_stale_pending_cleanup() -> N
     assert conn.half_b.pending == {} and conn.half_b.pending_bytes == 0
 
 
+@pytest.mark.parametrize("room_state", [6, 10])
+def test_prematch_options_publish_only_agreed_bans(room_state):
+    decoder = StrongholdBinaryDecoder(catalog=StrongholdChessCatalog())
+    groups = [
+        {"siracusaShip": [], "preciShip": [0], "swiftShip": [1]},
+        {"egirShip": [], "swiftShip": [1], "preciShip": [0]},
+    ]
+    data = _build_802_payload(state=room_state, mode_id="mode_single_20", sets=groups)
+    event, = decoder.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=802, data=data, role="room"))
+    kind, payload, ts = event
+    assert "banned_core" not in payload and "banned_bond_ids" not in payload
+    assert set(payload["banned_add"]) == {"精准", "迅捷"}
+    state = PacketMatchState()
+    state.apply_event(PacketEvent(1, ts, kind, payload))
+    assert not state.banned_core_known and state.banned_core_seq == 0
+    assert state.banned_add_known and state.banned_add == {"精准", "迅捷"}
+    state.apply_event(PacketEvent(2, ts, kind, payload), briefing_core={"阿戈尔"})
+    assert state.banned_core_known and state.banned_core == {"阿戈尔"}
+    assert "banned_core" not in payload
+
+
+def test_prematch_fields_are_matched_by_set_not_first_row_or_partial_overlap():
+    groups = [
+        {"banned_core": ["炎", "叙拉古"], "banned_add": ["精准"]},
+        {"banned_core": ["阿戈尔", "炎"], "banned_add": ["迅捷"]},
+    ]
+    for options in (groups, groups[::-1]):
+        room = {"ban_sets": options, "banned_core": ["叙拉古"], "banned_add": ["精准"]}
+        for core in (None, {"炎"}, {"乌萨斯"}):
+            assert resolve_room_bans(room, briefing_core=core) == {"ban_sets": options}
+        resolved = resolve_room_bans(room, briefing_core={"炎", "阿戈尔"})
+        assert set(resolved["banned_core"]) == {"炎", "阿戈尔"}
+        assert resolved["banned_add"] == ["迅捷"]
+    same = {"ban_sets": [groups[1], {"banned_core": ["炎", "阿戈尔"], "banned_add": []}]}
+    assert "banned_add" not in resolve_room_bans(same, briefing_core={"炎", "阿戈尔"})
+    assert set(resolve_room_bans(same)["banned_core"]) == {"炎", "阿戈尔"}
+
+
+def test_single_room_pool_explicit_clear_and_authoritative_battle_bans():
+    state = PacketMatchState()
+    event = {"source_msg": 802, "ban_sets": [{"banned_core": ["炎"], "banned_add": []}]}
+    state.apply_event(PacketEvent(1, 1, "ban_sync", event))
+    assert state.banned_core == {"炎"} and state.banned_add_known and not state.banned_add
+    old = dict(source="prematch", banned_core=["叙拉古"], banned_add=["精准"],
+               ban_sets=[{"banned_core": ["叙拉古"]}, {"banned_core": ["乌萨斯"]}])
+    state.apply_event(PacketEvent(2, 2, "ban_sync", old))
+    assert state.banned_core == {"炎"} and not state.banned_add
+    state.apply_event(PacketEvent(3, 3, "ban_sync", dict(
+        source_msg=300, banned_core=["叙拉古"], banned_add=["迅捷"])))
+    assert state.banned_core == {"叙拉古"} and state.banned_add == {"迅捷"}
+
+
 def test_full_binary_protocol_decode_coords_facing_and_packet_match_state() -> None:
     cat = StrongholdChessCatalog()
     mapper = StrongholdCatalogMapper()
@@ -689,12 +742,15 @@ def test_full_binary_protocol_decode_coords_facing_and_packet_match_state() -> N
     ev802 = dec.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=802, data=p802, role="room"))
     assert len(ev802) == 1
     assert ev802[0][0] == "ban_sync"
-    assert ev802[0][1]["banned_core"] == ["炎"]
-    assert ev802[0][1]["banned_add"] == ["精准"]
-    assert len(ev802[0][1]["ban_sets"]) == 2
+    room = ev802[0][1]
+    assert [(s["banned_core"], s["banned_add"]) for s in room["ban_sets"]] == [
+        (["炎"], ["精准"]), (["阿戈尔"], []),
+    ]
+    assert {"banned_core", "banned_add", "banned_bond_ids"}.isdisjoint(room)
     assert dec.battle_addr == "203.0.113.10:6101"
     _apply_all(ev802)
-    assert "炎" in state.banned_core and "精准" in state.banned_add
+    assert not state.banned_core_known and not state.banned_add_known
+    assert not state.banned_core and not state.banned_add
 
     # 2) 开局 s2c:300（含地图/Boss/Ban池/DIY映射/玩家档案 + 重连尾部内嵌 s2c:302）
     diy_chess_id = cat.key_to_identifier["chess_char_5_diy1_a"]
@@ -2428,3 +2484,113 @@ def test_decision_pool_solo_3card_and_coop_6card_and_331_332_lifecycle() -> None
     assert dec_coop.decision_active is True
     dec_coop.reset()
     assert dec_coop.decision_active is False and dec_coop.decision_options == []
+
+# PR #45: first four positions from the m05 report, other pieces are synthetic.
+_BOSS_CELLS = [(4, 0), (2, 0), (2, 1), (4, 2), (1, 1), (3, 1), (1, 2), (4, 1)]
+
+
+def _boss_positions(cells, offset=0):
+    return [(101 + i, 5 - r, c + 3 + offset, i % 4, 0) for i, (c, r) in enumerate(cells)]
+
+
+def _boss_sync(dec, rnd, units, *, seat=2):
+    segment = {
+        "seat": seat, "hp": 17, "level": 5, "gold": 9, "price": 7,
+        "offers": [(0, 2, 0, 0)],
+        "chars": [(eid, 0, []) for eid, _, _, _, flag in units if flag == 0], "units": units,
+    }
+    data = _build_302_payload(receiver_seat=seat, code=3, round_num=rnd,
+                              team_segs=[segment], bond_ids=dec.catalog.bond_identifiers)
+    events = dec.feed_frame(ProtoFrame(ts_ms=rnd * 1000, dir="s2c", msg=302, data=data, role="battle"))
+    return next(payload for _, payload, _ in events if "units" in payload)
+
+
+def _boss_decoder():
+    from agent.stronghold_proto import load_catalog
+
+    dec = StrongholdBinaryDecoder(catalog=load_catalog(), mapper=StrongholdCatalogMapper())
+    dec.mode_id, dec.map_id = "mode_multi_1", "m05"
+    return dec
+
+
+def _positions(payload):
+    return {u["entity_id"]: (u["col"], u["row"]) for u in payload["units"] if not u["is_summon"]}
+
+
+def test_boss_final_board_uses_identical_entities_and_keeps_receipts_consistent():
+    dec = _boss_decoder()
+    bench = (151, 0, -4, 0, 0)
+    baseline = _boss_sync(dec, 14, _boss_positions(_BOSS_CELLS) + [bench])
+    assert len(_positions(baseline)) == 8
+    moved = _boss_positions(_BOSS_CELLS, 1) + [bench, (101, 5, 7, 2, 3)]
+    for _ in range(2):
+        current = _boss_sync(dec, 15, moved)
+        assert _positions(current) == _positions(baseline)
+        assert current["bench"] == baseline["bench"]
+        assert [(u["col"], u["row"], u["y"]) for u in current["summons"]] == [(3, 0, 7)]
+        assert [(u["col"], u["row"]) for u in current["units"] if u["is_summon"]] == [(3, 0)]
+        assert next(u for u in dec.layout if u.e == 101 and u.f == 0).y == 8
+    # New layout in the shifted frame, including a different destination and facing.
+    moved[1] = (102, 5, 5, 3, 0)
+    raw = b"".join(struct.pack("!IhhBB", *u) for u in moved)
+    for msg, direction, data in (
+        (327, "c2s", struct.pack("!BH", 0, len(moved)) + raw),
+        (328, "s2c", struct.pack("!BH", 2, len(moved)) + raw + b"\x00\x00"),
+    ):
+        event = dec.feed_frame(ProtoFrame(ts_ms=16000, dir=direction, msg=msg, data=data, role="battle"))
+        payload = event[0][1]
+        assert _positions(payload)[102] == (1, 0)
+        assert next(u for u in payload["units"] if u.get("entity_id") == 102 and not u["is_summon"])["facing"] == "left"
+    assert _positions(_boss_sync(dec, 15, _boss_positions(_BOSS_CELLS))) == _positions(baseline)
+
+
+@pytest.mark.parametrize("case", [
+    "normal", "different_entities", "new_match", "solo", "one_piece", "different_map",
+    "mixed_deltas", "no_previous", "already_legal", "no_catalog",
+])
+def test_boss_final_does_not_guess_a_shift(case):
+    dec = _boss_decoder()
+    cells = _BOSS_CELLS
+    if case == "one_piece":
+        cells = cells[:1]
+    if case == "already_legal":
+        cells = [(1, 0), (2, 1), (3, 0)]
+    if case == "solo":
+        dec.mode_id = "mode_single_1"
+    if case == "no_catalog":
+        dec.mapper = None
+    if case != "no_previous":
+        _boss_sync(dec, 14, _boss_positions(cells))
+    if case == "new_match":
+        dec.reset()
+        dec.mode_id, dec.map_id = "mode_multi_1", "m05"
+    if case == "different_map":
+        dec.map_id = "m04"
+    rows = _boss_positions(cells, int(case != "normal"))
+    if case == "different_entities":
+        rows[0] = (171, *rows[0][1:])
+    if case == "mixed_deltas":
+        rows[0] = (101, 5, 7, 0, 0)
+    assert _positions(_boss_sync(dec, 15, rows)) == {e: (y - 3, 5 - x) for e, x, y, _, _ in rows}
+
+
+def test_boss_shift_does_not_learn_from_request_or_missing_roster_then_resets_on_valid_return():
+    dec = _boss_decoder()
+    _boss_sync(dec, 14, _boss_positions(_BOSS_CELLS))
+    dec.round_num = 15
+    shifted = _boss_positions(_BOSS_CELLS, 1)
+    raw = b"".join(struct.pack("!IhhBB", *u) for u in shifted)
+    intent = struct.pack("!BH", 0, len(shifted)) + raw
+    sent = dec.feed_frame(ProtoFrame(ts_ms=15000, dir="c2s", msg=327, data=intent, role="battle"))
+    assert _positions(sent[0][1])[101] == (5, 0)
+    partial = struct.pack("!BH", 2, len(shifted) - 1) + raw[:-10] + b"\x00\x00"
+    dec.feed_frame(ProtoFrame(ts_ms=15001, dir="s2c", msg=328, data=partial, role="battle"))
+    assert not dec._boss_shifted
+    assert _positions(_boss_sync(dec, 15, shifted))[101] == (4, 0)
+    # Sell the edge units. Both frames now fit the map.
+    inside = [shifted[1], shifted[2], shifted[4], shifted[5], shifted[6]]
+    expected = {e: (y - 4, 5 - x) for e, x, y, _, _ in inside}
+    assert _positions(_boss_sync(dec, 15, inside)) == expected
+    back = [(e, x, y - 1, d, f) for e, x, y, d, f in inside]
+    assert _positions(_boss_sync(dec, 15, back)) == expected
+    assert not dec._boss_shifted

@@ -577,3 +577,43 @@ def test_fetch_runners_manifest_cache_hit_offline_error_and_rollback(cloud):
     with pytest.raises(catalog.ModelError, match="回退"):
         fetch_runners_manifest(lib)
     assert fetch_runners_manifest(lib, allow_network=False) == got
+
+
+def test_mirror_applies_to_library_and_background_indexes_but_not_other_roots(tmp_path, monkeypatch):
+    import gzip
+    import io
+    from email.message import Message
+
+    from agent import update_network
+    from agent.program_updates import ProgramUpdates
+
+    monkeypatch.delenv("STRONGHOLD_GH_PROXY", raising=False)
+    lib = ModelLibrary(tmp_path)
+    feeds = ModelFeeds(lib)
+    data = {catalog.CATALOG_URL: official(2, "2", add=True), COMMUNITY_URL: community()}
+    calls = []
+    prefix = "https://gh-proxy.com/"
+
+    class Opener:
+        def open(self, request, timeout):
+            url = request.full_url
+            calls.append(url)
+            # Mirror has stale invalid JSON for official, gzip for community.
+            raw = b"{}" if url == prefix + catalog.CATALOG_URL else data[url.removeprefix(prefix)]
+            result = io.BytesIO(gzip.compress(raw))
+            result.status = 200
+            result.headers = Message()
+            result.headers["Content-Encoding"] = "gzip"
+            result.geturl = lambda: url
+            return result
+
+    monkeypatch.setattr(catalog, "build_opener", lambda *args: Opener())
+    assert ProgramUpdates(tmp_path).submit({"action": "mirror", "enabled": True})[0]
+    assert feeds.request(automatic=False)
+    assert not completed(feeds)["errors"]
+    assert sorted(calls) == sorted([prefix + catalog.CATALOG_URL, catalog.CATALOG_URL, prefix + COMMUNITY_URL])
+    assert not list(lib.models.rglob("*.onnx"))
+    with lib.writing():
+        assert update_network.mirror_enabled()
+    with ModelLibrary(tmp_path / "other").writing():
+        assert not update_network.mirror_enabled()

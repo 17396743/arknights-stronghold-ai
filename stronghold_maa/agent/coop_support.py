@@ -463,6 +463,7 @@ def build_coop_pipeline_override(common_param: dict[str, Any]) -> dict[str, Any]
         nodes[node_name] = {"enabled": False}
     for node_name, delay_ms in COOP_PIPELINE_POST_DELAYS_MS.items():
         nodes.setdefault(node_name, {})["post_delay"] = int(delay_ms)
+    nodes["Stronghold_CoopEmote"] = {"enabled": True}
     # 确保确认弹窗受热开关保护，同时保留收紧后的 post_delay
     for confirm_node in ("Stronghold_ClickConfirmBtn", "Stronghold_ClickConfirmIconFallback"):
         nodes[confirm_node].update(
@@ -683,7 +684,7 @@ def _sample_card_coop_visual_stats(
 
 
 def is_coop_spectator_view(image: Any) -> bool:
-    """联机观战底栏同时有青色底、左侧亮蓝眼睛和白色队友名。"""
+    """联机观战底栏同时有青色底、左侧亮蓝或亮绿眼睛和白色队友名。"""
     if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] < 3:
         return False
     h, w = image.shape[:2]
@@ -695,7 +696,7 @@ def is_coop_spectator_view(image: Any) -> bool:
     teal = (b >= 105) & (g >= 95) & (b - r > 55) & (g - r > 45) & (np.abs(g - b) < 58)
     if teal.mean() < .64:
         return False
-    eye = (b > 205) & (g > 156) & (r < 83)
+    eye = (((b > 205) & (g > 156)) | ((g > 205) & (b > 156))) & (r < 83)
     text = (b > 179) & (g > 179) & (r > 163)
     return bool(eye[:, :bar.shape[1] // 6].mean() > .07 and text[:, bar.shape[1] // 4:].mean() > .015)
 

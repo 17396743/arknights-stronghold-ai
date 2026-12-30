@@ -19,22 +19,37 @@
   const validPct = n => Number.isInteger(n) && n >= 1 && n <= 100;
   let server = null, pending = null, saving = false, editing = false;
   let latest = null, signature = "";
+  let applicable = false;
   const message = text => {
     const label = el("rrSaveStatus");
     label.textContent = text;
     label.hidden = !text;
   };
+  // 门槛是全局预设，仅 AlphaArk 系列的实机采购流程会使用它。
+  function refreshScope() {
+    const task = activeTaskConfig;
+    const mode = task ? task.mode : currentMode;
+    const engine = task ? task.brain : el("selBrain").value;
+    const model = task ? task.model_path : el("selModel").value;
+    const next = (mode === "single" || mode === "auto") && engine === "onnx"
+      && (isAlphaArkModelId(model) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID);
+    if (next === applicable) return;
+    applicable = next;
+    reflect();
+  }
   function reflect() {
     const enabled = toggle.checked;
     const kinds = selected();
     const threshold = Number(slider.value);
     el("rrOptions").disabled = !enabled;
     el("rrOptions").hidden = !enabled;
-    el("rrPreference").textContent = enabled ? threshold + "% · 放行 " + kinds.length + " 项" : "模型原序";
-    el("rrShortcut").textContent = enabled ? "门槛 " + threshold + "%" : "门槛关闭";
-    el("rrHelp").textContent = enabled
-      ? "模型首选准备且低于门槛时，按模型顺序改选一项已勾选、可执行的动作。"
-      : "默认关闭。AlphaArk 和 MetaV3 按模型原有顺序选择可执行动作。";
+    el("rrPreference").textContent = !applicable ? "当前方案不使用"
+      : enabled ? threshold + "% · 放行 " + kinds.length + " 项" : "模型原序";
+    el("rrShortcut").textContent = !applicable ? "复核预设" : enabled ? "门槛 " + threshold + "%" : "门槛关闭";
+    el("rrHelp").textContent = toggle.disabled ? "重新启动新版工作台后可配置准备门槛。"
+      : !applicable ? "当前方案不使用准备复核。可以预先保存设置，供兼容模型在单回合辅助或自动托管时使用。"
+      : enabled ? "模型首选准备且低于门槛时，按模型顺序改选一项已勾选、可执行的动作。"
+      : "默认关闭。按模型原有顺序选择可执行动作。";
     el("rrScope").textContent = kinds.length
       ? "仅限制替代准备的动作。正常买卖不受影响，已拦截的动作不能放行。"
       : "没有勾选动作，模型选择准备时将照常准备。";
@@ -49,7 +64,6 @@
     pct.value = slider.value = String(value);
     for (const c of checks) c.checked = !supported || mc.ready_review_actions.includes(c.value);
     reflect();
-    if (!supported) el("rrHelp").textContent = "重新启动新版工作台后可配置准备门槛。";
   }
   function sync(mc) {
     if (!mc || saving || pending || editing || mc.control_unavailable) return;
@@ -74,11 +88,7 @@
       const patch = pending;
       pending = null;
       try {
-        const response = await fetch("/api/manual/settings", {
-          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(patch)
-        });
-        const result = await response.json();
-        if (!response.ok || !result.ok || !result.manual) throw new Error(result.message || "设置保存失败");
+        const result = await saveManualSettings(patch);
         server = result.manual;
         message("");
       } catch (err) {
@@ -302,5 +312,5 @@
     el("rrToggle").setAttribute("aria-expanded", String(!panel.hidden));
     if (!panel.hidden) drawDetails();
   });
-  window.ReadyReview = {sync, render};
+  window.ReadyReview = {sync, refreshScope, render};
 })();

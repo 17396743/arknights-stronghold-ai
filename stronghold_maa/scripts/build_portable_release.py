@@ -62,6 +62,9 @@ PYSIDE6_RUNTIME_DIST_NAMES: tuple[str, ...] = (
     "shiboken6",
 )
 
+# Newer Qt wheels share the PySide6 directory but ship separate metadata and licenses.
+_QT_SPLIT_DISTS = frozenset({"pyside6-webengine", "pyside6-pdf"})
+
 PYSIDE6_SKIP_DIRS: frozenset[str] = frozenset({
     "include",
     "metatypes",
@@ -722,37 +725,14 @@ def _stage_alphaark_variant(
 
 def _enable_portable_high_risk_verification(stage_root: Path) -> None:
     """便携版只调整棋盘回核范围。遇障强制继续沿用控制台与执行器的共同默认值。"""
-    p_web = stage_root / "stronghold_maa" / "web_ui.py"
-    txt_web = p_web.read_text(encoding="utf-8")
-    txt_web = _replace_or_verify(
-        txt_web,
-        '"board_verify_mode": "full",',
-        '"board_verify_mode": "high_risk",',
-        "便携版 web_ui 默认开启仅高危格回核(默认值)",
+    module = stage_root / "stronghold_maa" / "web_ui.py"
+    text = _replace_or_verify(
+        module.read_text(encoding="utf-8"),
+        'WORKBENCH_BOARD_DEFAULT = "full"',
+        'WORKBENCH_BOARD_DEFAULT = "high_risk"',
+        "便携版工作台缺省仅高危格回核",
     )
-    txt_web = _replace_or_verify(
-        txt_web,
-        'bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()\n                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"',
-        'bv_mode = str(raw.get("board_verify_mode") or "high_risk").strip().lower()\n                    state["board_verify_mode"] = "full" if bv_mode == "full" else "high_risk"',
-        "便携版 web_ui 默认开启仅高危格回核(缺省读值)",
-    )
-    p_web.write_text(txt_web, encoding="utf-8", newline="\n")
-
-    p_main = stage_root / "stronghold_maa" / "agent" / "main.py"
-    txt_main = p_main.read_text(encoding="utf-8")
-    txt_main = _replace_or_verify(
-        txt_main,
-        '"board_verify_mode": BOARD_VERIFY_MODE_FULL,',
-        '"board_verify_mode": BOARD_VERIFY_MODE_HIGH_RISK,',
-        "便携版 main 默认开启仅高危格回核(默认值)",
-    )
-    txt_main = _replace_or_verify(
-        txt_main,
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode"))',
-        'state["board_verify_mode"] = normalize_board_verify_mode(raw.get("board_verify_mode", BOARD_VERIFY_MODE_HIGH_RISK))',
-        "便携版 main 默认开启仅高危格回核(缺省读值)",
-    )
-    p_main.write_text(txt_main, encoding="utf-8", newline="\n")
+    module.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _customize_complete(stage_root: Path) -> None:
@@ -1196,6 +1176,42 @@ def _skip_desktop_asset(path: Path, package: Path) -> bool:
     return name.startswith(("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-")) and name.endswith(".dll")
 
 
+def _runtime_distributions(site_packages: Path, *, desktop: bool) -> list[md.Distribution]:
+    """Resolve active requirements in the directory being packaged, without host fallback."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    roots = RUNTIME_DIST_NAMES + (PYSIDE6_RUNTIME_DIST_NAMES if desktop else ())
+    allowed = {canonicalize_name(name) for name in roots}
+    if desktop:
+        allowed.update(_QT_SPLIT_DISTS)
+    installed = {}
+    for dist in md.distributions(path=[str(site_packages)]):
+        key = canonicalize_name(dist.name or "")
+        if key in allowed:
+            if key in installed:
+                raise ValueError(f"便携运行时发现重复的依赖记录 {key}")
+            installed[key] = dist
+    selected = {}
+    pending = [Requirement(name) for name in roots]
+    while pending:
+        req = pending.pop()
+        key = canonicalize_name(req.name)
+        if key not in allowed:
+            raise ValueError(f"未审核的便携运行时依赖 {req}")
+        dist = installed.get(key)
+        if dist is None or dist.version not in req.specifier:
+            raise ValueError(f"便携运行时需要 {req}，实际为 {dist.version if dist else '未安装'}")
+        if key in selected:
+            continue
+        selected[key] = dist
+        for line in dist.requires or ():
+            child = Requirement(line)
+            if child.marker is None or child.marker.evaluate({"extra": ""}):
+                pending.append(child)
+    return list(selected.values())
+
+
 def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -> None:
     rt_desc = "完整便携 Python + PySide6/WebEngine 运行时" if include_pyside6 else "隔离脱敏的便携 Python 运行时"
     print(f"[2/5] 正在组装{rt_desc}...", flush=True)
@@ -1231,10 +1247,8 @@ def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -
     sp_dst = py_dst / "Lib" / "site-packages"
     sp_dst.mkdir(parents=True, exist_ok=True)
 
-    dist_names = RUNTIME_DIST_NAMES + (PYSIDE6_RUNTIME_DIST_NAMES if include_pyside6 else ())
     top_entries: set[str] = set()
-    for dist_name in dist_names:
-        dist = md.distribution(dist_name)
+    for dist in _runtime_distributions(sp_src, desktop=include_pyside6):
         for rel_file in (dist.files or []):
             parts = Path(rel_file).parts
             if not parts:
@@ -1273,6 +1287,8 @@ def _stage_portable_python(stage_root: Path, *, include_pyside6: bool = False) -
                 ),
             )
 
+    # Re-read the filtered output. A shared module directory alone cannot prove a complete copy.
+    _runtime_distributions(sp_dst, desktop=include_pyside6)
     # 5. 写入 python314._pth：启用隔离模式并显式声明项目模块搜索路径
     py_ver_tag = f"python{sys.version_info.major}{sys.version_info.minor}"
     pth_content = "\n".join([
@@ -1976,6 +1992,11 @@ def main(argv: list[str] | None = None) -> int:
         digest = sha_path.read_text(encoding="utf-8").strip() if sha_path.is_file() else "(未生成)"
         print(f"[压缩包信息] {out_zip} ({size_mb:.2f} MB) | {digest}", flush=True)
         return 0
+    if __package__:
+        from . import release_check
+    else:
+        import release_check
+    head = release_check.require_sources(repo_root)
     staging_parent = Path(tempfile.mkdtemp(prefix="stronghold_portable_stage_"))
     stage_root = staging_parent / package
     stage_root.mkdir(parents=True, exist_ok=True)
@@ -2010,9 +2031,18 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, str(repo_root / "stronghold_maa"))
         from agent.build_identity import stamp_build
         stamp_build(stage_root / "stronghold_maa", repo_root / "stronghold_maa")
-        file_count, digest = _pack_zip_and_sha256(staging_parent, out_zip, package)
-        if not args.skip_audit:
-            audit_release_zip(out_zip, package, allow_desktop=desktop)
+        # Do not replace a working release if the audit fails, a branch moves
+        # or a new fix appears in another checkout during the build.
+        out_zip.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="portable-", dir=out_zip.parent) as tmp:
+            pending = Path(tmp) / out_zip.name
+            file_count, digest = _pack_zip_and_sha256(staging_parent, pending, package)
+            if not args.skip_audit:
+                audit_release_zip(pending, package, allow_desktop=desktop)
+            release_check.verify_archive(pending, head, repo_root, staged=stage_root / "stronghold_maa")
+            release_check.require_sources(repo_root, expected=head)
+            pending.replace(out_zip)
+            pending.with_name(pending.name + ".sha256").replace(out_zip.with_name(out_zip.name + ".sha256"))
         size_mb = out_zip.stat().st_size / (1024 * 1024)
         print(
             f"\n[构建完成] {out_zip}\n"

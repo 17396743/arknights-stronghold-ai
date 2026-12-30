@@ -8,6 +8,7 @@ from agent.alphaark_sim_rerank import (
     DEFAULT_LAYOUT_VALIDATION_SEEDS,
     DEFAULT_LAYOUT_VALIDATION_TOP_K,
     format_layout_rerank_note,
+    format_layout_source,
     prediction_metrics,
     prediction_score,
 )
@@ -59,6 +60,31 @@ def test_prediction_metrics_round_trip_fields():
     assert metrics["operator_deaths"] == 0.5
     assert metrics["kill_ratio"] == 0.8
     assert metrics["sim_basis"] == "round_forecast_ensemble"
+
+
+def test_layout_numbers_describe_only_the_observations_available():
+    meta = dict(used=True, rc2=True, reason="owner_lock", changed=True,
+                validation=dict(unique=22, seed_count=3), total_evals=66)
+    layout = {"source": "D2", "scored": 0, "sim_rerank": meta}
+    assert format_layout_source(layout) == "D2"
+    text = format_layout_rerank_note(layout)
+    assert "22 组朝向" in text and "每组复核 3 次" in text and "共模拟 66 次" in text
+    assert "调整朝向" in text and "胜率" not in text and "评估 0" not in text
+    meta.update(changed=False, total_evals=None, validation=None)
+    text = format_layout_rerank_note(layout)
+    assert "保留当前朝向" in text and "次" not in text
+    meta.update(used=False)
+    assert "未完成朝向复核" in format_layout_rerank_note(layout)
+    meta.update(reason="interrupted_or_reserve")
+    assert "预留操作时间" in format_layout_rerank_note(layout)
+    assert "原始候选评分 3 组" in format_layout_source({"scored": 3})
+    for extra in ({}, {"current_included": True}):
+        text = format_layout_rerank_note({"sim_rerank": {
+            **extra, "used": True, "original": {"win_prob": None},
+            "picked": {"win_prob": 0, "expected_hp_loss": 2.5},
+        }})
+        assert text.count("胜率 0%") == 1 and "掉血 2.50" in text
+        assert "评估 0 组" not in text and "无统计" in text
 
 
 def test_format_layout_rerank_note():

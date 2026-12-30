@@ -3,6 +3,7 @@
   const el = id => document.getElementById(id);
   const dlg = el("programUpdates"), version = el("updateVersion"), file = el("updatePackage");
   const check = el("checkProgramUpdates"), download = el("updateDownload");
+  const mirror = el("updateGitHubMirror");
   const install = el("updateInstall"), cancel = el("updateCancel"), folder = el("updateFolder");
   const msg = el("updateMessage"), confirmBox = el("updateConfirmBox");
   let status = { releases: [] }, timer = 0, serial = 0, pending = false, confirmation = null;
@@ -21,6 +22,8 @@
     const ready = p && status.ready === p.sha256;
     const confirming = confirmation !== null;
     version.disabled = file.disabled = check.disabled = busy || confirming;
+    mirror.disabled = busy || confirming || status.mirror_locked || typeof status.github_mirror !== "boolean";
+    if (!pending) mirror.checked = Boolean(status.github_mirror);
     el("updateActions").hidden = confirming;
     cancel.hidden = !status.busy || !["check", "download", "unpack"].includes(status.action);
     cancel.disabled = pending;
@@ -97,9 +100,14 @@
     const prevTag = version.value, prevSha = file.value;
     const rebuild = !version.options.length || JSON.stringify(status.releases) !== JSON.stringify(data.releases);
     status = data;
+    el("updateMirrorScope").textContent = data.mirror_locked ? "已由环境变量指定" : "程序和模型更新";
     const edition = data.preinstalled ? " · 完整便携版" : data.demand ? " · 按需版" : "";
     el("updateCurrent").textContent = "当前 V" + data.current + edition;
     el("updateChoices").hidden = !data.releases.length;
+    if (!data.releases.length) {
+      version.replaceChildren();
+      file.replaceChildren();
+    }
     if (rebuild && data.releases.length) {
       version.replaceChildren();
       const prefer = data.busy && data.target ? data.target : prevSha || data.ready;
@@ -127,7 +135,8 @@
       if (action) {
         const response = await fetch(url, {
           method: "POST", headers: { "Content-Type": "application/json", "X-Stronghold-Update": "1" },
-          body: JSON.stringify(sha ? { action, sha256: sha } : { action })
+          body: JSON.stringify(action === "mirror" ? { action, enabled: mirror.checked }
+            : sha ? { action, sha256: sha } : { action })
         });
         const result = await response.json();
         if (!response.ok) throw Error(result.message || result.error || "请求失败");
@@ -153,7 +162,7 @@
     confirmation = { action, sha: p.sha256 };
     const setup = p.kind === "setup";
     const prompt = action === "download"
-      ? "将从 GitHub 下载 " + mb(p.size) + "，只保存并校验文件。"
+      ? "将从 " + (status.github_mirror ? "GitHub 镜像或原址" : "GitHub") + " 下载 " + mb(p.size) + "，只保存并校验文件。"
       : setup ? "将启动 Windows 安装程序，请选新的空目录。保留原程序、预设和模型库。"
               : "将解压到下载目录下新建的 Portable 文件夹。保留旧版和原有数据。";
     el("updateWarning").textContent = "V" + r.version + " · " + file.selectedOptions[0].text + "。" + prompt;
@@ -179,6 +188,7 @@
   dlg.onclose = resetConfirmation;
   version.onchange = () => { renderPackages(); notice("已选 V" + selected().version + "，请确认下载内容。"); };
   file.onchange = () => { renderFile(); notice("已选择 " + file.selectedOptions[0].text); };
+  mirror.onchange = () => refresh("mirror");
   check.onclick = () => refresh("check");
   download.onclick = () => ask("download");
   install.onclick = () => ask("install");

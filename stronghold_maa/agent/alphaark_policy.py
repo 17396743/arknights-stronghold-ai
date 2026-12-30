@@ -16,6 +16,7 @@ import unicodedata
 from typing import Any, Sequence
 
 from .alphaark_ready import REVIEW_ACTIONS, ranked_probabilities
+from .diy_slots import DiyPickOrder
 from .model_catalog import shared_data
 from .model_registry import (
     ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID,
@@ -165,7 +166,7 @@ class AlphaArkUnsupportedEntryError(AlphaArkError):
 
 # Confirmed in live play. These effects need a free equip slot before
 # consumption. A full recipient opens the destructive replacement dialog.
-NEEDS_FREE_SLOT_ON_USE = frozenset({"驮兽储蓄罐", "人事部文档", "随身身份牌", "一次性促销券"})
+NEEDS_FREE_SLOT_ON_USE = frozenset({"寻呼模块", "驮兽储蓄罐", "人事部文档", "随身身份牌", "一次性促销券"})
 
 
 def equip_capacity(name: str) -> int:
@@ -750,13 +751,18 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self.env.in_strategy_pick = False
 
     def _load_diy(self):
-        """Add missing T5 forms to this ledger only, without changing other models' vocabularies."""
-        missing = self.ops - self.env.catalog.operators.keys()
-        if not missing:
+        """Only a bundled policy may replace known forms in its own copy of the catalog."""
+        describe = getattr(BUNDLED_POLICIES.get(self.variant), "diy_overrides", None)
+        overrides = describe() if describe is not None else {}
+        missing = (self.ops - self.env.catalog.operators.keys()) | (self.ops & overrides.keys())
+        self._diy_order = None
+        bundled = self.variant in BUNDLED_POLICIES
+        if not missing and not bundled:
             return ()
-        from env import OperatorSpec
 
         diy_path = self._asset_root / "diy_v3_1_1.json"
+        if not missing and not diy_path.is_file():
+            return ()
         if self.variant in COMMUNITY_NATIVE_IDS:
             profile_path = self._asset_root / "runner_profile.json"
             if profile_path.is_file():
@@ -768,6 +774,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 except (OSError, ValueError):
                     pass
         table = json.loads(diy_path.read_bytes())
+        if bundled:
+            self._diy_order = DiyPickOrder(table)
+        if not missing:
+            return ()
+        from env import OperatorSpec
+
         bond_map = {
             "yanShip": "炎", "sargonShip": "萨尔贡", "victoriaShip": "维多利亚",
             "kjeragShip": "谢拉格", "egirShip": "阿戈尔", "siracusaShip": "叙拉古",
@@ -777,19 +789,24 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         catalog = copy(self.env.catalog)
         catalog.operators = dict(catalog.operators)
         added = []
-        for tier_key, tier_obj in (table.get("tiers") or {}).items():
+        tiers = table.get("tiers") or {}
+        # A T6 variant can share a name with a T5 shop slot. Keep the T5 identity.
+        for tier_key in (sorted(tiers, key=lambda key: key != "5") if overrides else tiers):
+            tier_obj = tiers[tier_key]
             if not isinstance(tier_obj, dict):
                 continue
             tier_val = int(tier_key) if str(tier_key).isdigit() else 5
             for rec in tier_obj.get("cands") or ():
                 name = rec.get("name")
-                if not name or name not in missing or name in catalog.operators:
+                if not name or name not in missing:
                     continue
                 forms = rec.get("forms") or ()
                 if not forms:
                     continue
                 base = forms[0]["rec"]
-                covs = tuple(bond_map[k] for k in base["bonds"] if k in bond_map)
+                spec = overrides.get(name, {})
+                covs = tuple(spec.get("core_covenants", [bond_map[k] for k in base["bonds"] if k in bond_map]))
+                extra = tuple(spec.get("additional_covenants", ()))
                 fields = {}
                 for form in forms:
                     row = form["rec"]
@@ -805,10 +822,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 # evaluates the equipped skills, attributes and placement of each form.
                 catalog.operators[name] = OperatorSpec(
                     name=name, tier=tier_val, profession=base["profession"], sub_profession=base["subProfessionId"],
-                    core_covenants=covs, additional_covenants=(), all_covenants=covs, is_diy=True,
+                    core_covenants=covs, additional_covenants=extra, all_covenants=covs + extra, is_diy=True,
                     is_melee=base["position"] == "MELEE", is_healer=False, is_arts=base["dmgType"] == "arts",
-                    anti_air=base["canHitFly"], max_targets=1, normal_power=0, elite_power=0,
+                    anti_air=base["canHitFly"], max_targets=1,
+                    normal_power=float(spec.get("normal_power", 0)), elite_power=float(spec.get("elite_power", 0)),
                     is_banker=False, **fields)
+                missing.remove(name)
                 added.append(name)
         self.env.catalog = catalog
         return tuple(added)
@@ -1699,7 +1718,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     seat.notes.append(f"场上 {cell} 的「{name or '?'}」身份待核对")
                 continue
             if mp is not None and cell not in mp.tiles:
-                raise AlphaArkError(f"记录的「{name}」不在当前地图内，请重新识别地图")
+                # 首领战扩场/镜头右移后，抓包或画面复核可能把干员记到基础地图之外的扩展格。
+                # 不因单个格子越界整回合反复中止，保留为未知占位并按其余可核对单位继续决策。
+                blocked.add(cell)
+                seat.notes.append(f"场上 {cell} 的「{name}」不在当前地图格内，已按未知占位跳过")
+                continue
             unit = self._unit(canonical, self.board_uid(cell), meta)
             direction = str(meta.get("facing", "")).lower()
             seat.add("board", dict(unit, cell=list(cell), dir=direction if direction in FACING else "right"),
@@ -1983,6 +2006,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         )
         self._read_roster(seat, owner, locked)
         self._read_shop(seat, st)
+        if getattr(self, "_diy_order", None) is not None:
+            self._diy_order.apply(q, getattr(st, "local_diy_slots", None), seat.notes)
         skill_blocked = (
             getattr(self, "_strategy_skill_blocked_round", None) == rnd
             or getattr(owner, "_strategy_skill_blocked_round", None) == rnd

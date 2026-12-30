@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -35,7 +36,8 @@ from ctypes import wintypes
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from functools import cache
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 
@@ -394,9 +396,10 @@ if TYPE_CHECKING:
 
 from agent import generic_adb
 from agent.launch_preferences import load_launch_choices, save_launch_choices
+from agent.device_target import DeviceTarget, REPORT_ENV
 from agent import ldplayer9 as ld
 from agent.runtime import (
-    DEFAULT_FORCE_CONTINUE, control_lock, control_preferences, debug_dir as runtime_debug_dir,
+    control_lock, control_preferences, debug_dir as runtime_debug_dir,
     live_task_running, write_control,
 )
 from agent.roi_preview import RoiPreview  # noqa: E402
@@ -429,7 +432,7 @@ from agent.model_router import (  # noqa: E402
 from agent.solo20_assets import import_solo20_assets  # noqa: E402
 from agent.solo20_adapter import SOLO20_SPECS, solo20_summary  # noqa: E402
 from agent import external_llm
-from agent.mcp_bridge import McpDecisionBridge, read_session_url  # noqa: E402
+from agent.mcp_bridge import McpDecisionBridge, post_bridge, read_session_url  # noqa: E402
 from agent.slim_workbench import (  # noqa: E402
     analyze_footprint,
     clean_qt_debug_resources,
@@ -446,15 +449,14 @@ from agent.launch_policy import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
-from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch, ready_review_settings
+from agent.coop_emotes import EVENTS as EMOTE_EVENTS, emote_settings
+from agent.manual_control import manual_settings, pause_automation, read_control
+from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch
 from agent.alphaark_sim_rerank import (
-    DEFAULT_BATTLE_SIM_PREFERENCE,
-    DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
     LEVEL_LABELS,
     PREFERENCE_LABELS,
     normalize_battle_sim_level,
     normalize_battle_sim_preference,
-    normalize_defer_placement,
 )
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
@@ -692,6 +694,9 @@ def _map_selection_only(patch: object) -> bool:
 _HAS_MEMORY_EDITOR = (Path(__file__).resolve().parent / "ui" / "editor.js").is_file()
 
 
+WORKBENCH_BOARD_DEFAULT = "full"
+
+
 class StrongholdWebController:
     """前端共享状态管理器：管设备探测、子进程启停、模型检测、同步与实时日志流。"""
 
@@ -718,7 +723,7 @@ class StrongholdWebController:
         self._lock = threading.RLock()
         self._tap_lock = threading.Lock()
         self._tap_controller: Any = None
-        self._tap_controller_sig: tuple[str, str, str] | None = None
+        self._tap_controller_sig: tuple[DeviceTarget, float | None] | None = None
         self._catalog = GameCatalog.load(self.data_dir)
         self._preset_store = PresetStoreReader(self.presets_file)
         self._roi_store = RoiConfigReader(self.roi_file)
@@ -751,6 +756,8 @@ class StrongholdWebController:
         self._model_inspect_cache: dict[tuple[str, int, int, int, int, int, int], dict[str, Any]] = {}
         self._status: str = "idle"  # idle | running | stopping
         self._current_cfg: dict[str, Any] = {}
+        self._device_tag = ""
+        self._connected_device: DeviceTarget | None = None
         self._task_started_at: float | None = None
         self._logs: list[dict[str, Any]] = []
         self._log_seq: int = 0
@@ -792,31 +799,12 @@ class StrongholdWebController:
 
     _read_session_bridge_url = staticmethod(read_session_url)
 
-    def _post_local_bridge(self, base_url: str, endpoint: str, payload: dict[str, Any], timeout: float = 1.5) -> dict[str, Any] | None:
-        if not base_url.startswith("http://127.0.0.1:"):
-            return None
-        try:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            req = urllib.request.Request(
-                base_url.rstrip("/") + endpoint,
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with opener.open(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return data if isinstance(data, dict) else None
-        except Exception:
-            return None
-
     def get_mcp_status(self) -> dict[str, Any]:
         bridge = self.get_mcp_bridge(start=False)
         own_url = f"{bridge._base_url}{bridge._prefix}" if bridge._base_url else ""
         sess_url = self._read_session_bridge_url(bridge.session_file)
         if sess_url and sess_url != own_url and self._proc is not None and self._proc.poll() is None:
-            remote = self._post_local_bridge(sess_url, "/status", {}, timeout=1.2)
-            if remote is not None:
-                return remote
+            return post_bridge(sess_url, "/status", {}, timeout=1.2)
         return bridge.status_snapshot()
 
     def get_mcp_prompt(self) -> dict[str, Any]:
@@ -933,26 +921,7 @@ class StrongholdWebController:
         return True, int(HTTPStatus.OK), res
 
     def _default_manual_control(self) -> dict[str, Any]:
-        return {
-            "paused": False,
-            "pause_before_ready": False,
-            "force_continue": DEFAULT_FORCE_CONTINUE,
-            "auto_equip": True,
-            "auto_commander_skill": True,
-            "vision_ai_enabled": True,
-            "auto_sell_muelsyse": True,
-            "auto_pick_reward": True,
-            "auto_pick_strategy": True,
-            "click_inspect_uncertain": True,
-            "battle_sim_rerank": True,
-            "battle_sim_level": "auto",
-            "battle_sim_preference": DEFAULT_BATTLE_SIM_PREFERENCE,
-            "defer_placement_after_econ": DEFAULT_DEFER_PLACEMENT_AFTER_ECON,
-            **ready_review_settings(),
-            "board_verify_mode": "full",
-            "equip_priority_ops": [],
-            "pending_commands": [],
-        }
+        return manual_settings({}, board_default=WORKBENCH_BOARD_DEFAULT)
 
     def _ensure_manual_control_file(self) -> None:
         with control_lock(self.control_file):
@@ -960,45 +929,14 @@ class StrongholdWebController:
                 self._write_manual_control(self._default_manual_control())
 
     def get_manual_control(self) -> dict[str, Any]:
-        state = self._default_manual_control()
-        try:
-            if self.control_file.is_file():
-                raw = json.loads(self.control_file.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    state["paused"] = bool(raw.get("paused", False))
-                    state["pause_before_ready"] = bool(raw.get("pause_before_ready", False))
-                    state["force_continue"] = bool(raw.get("force_continue", DEFAULT_FORCE_CONTINUE))
-                    state["auto_equip"] = bool(raw.get("auto_equip", True))
-                    state["auto_commander_skill"] = bool(raw.get("auto_commander_skill", True))
-                    state["auto_sell_muelsyse"] = raw.get("auto_sell_muelsyse", True) is True
-                    if isinstance(raw.get("match_loop"), dict):
-                        state["match_loop"] = raw["match_loop"]
-                    state["auto_pick_reward"] = bool(raw.get("auto_pick_reward", True))
-                    state["auto_pick_strategy"] = bool(raw.get("auto_pick_strategy", True))
-                    state["click_inspect_uncertain"] = bool(raw.get("click_inspect_uncertain", True))
-                    state["battle_sim_rerank"] = raw.get("battle_sim_rerank", True) is True
-                    state["battle_sim_level"] = normalize_battle_sim_level(raw.get("battle_sim_level"))
-                    state["battle_sim_preference"] = normalize_battle_sim_preference(raw.get("battle_sim_preference"))
-                    state["defer_placement_after_econ"] = normalize_defer_placement(raw.get("defer_placement_after_econ"))
-                    state.update(ready_review_settings(raw))
-                    bv_mode = str(raw.get("board_verify_mode") or "").strip().lower()
-                    state["board_verify_mode"] = "high_risk" if bv_mode == "high_risk" else "full"
-                    pri = raw.get("equip_priority_ops")
-                    if isinstance(pri, list):
-                        state["equip_priority_ops"] = [str(x).strip() for x in pri if str(x).strip()]
-                    cmds = raw.get("pending_commands")
-                    if isinstance(cmds, list):
-                        state["pending_commands"] = [c for c in cmds if isinstance(c, dict)]
-                else:
-                    raise ValueError("控制设置必须是对象")
-        except (OSError, ValueError):
-            # A broken read is not a request for takeover. Never replay a queued
-            # command or send input before the next successful control read.
-            return {**state, **self._last_control_preferences, "pending_commands": [], "control_unavailable": True}
-        self._last_control_preferences = control_preferences(state)
+        state = read_control(self.control_file, self._last_control_preferences, board_default=WORKBENCH_BOARD_DEFAULT)
+        if not state.get("control_unavailable"):
+            self._last_control_preferences = control_preferences(state)
         return state
 
     def _write_manual_control(self, state: dict[str, Any]) -> None:
+        if state.get("control_unavailable"):
+            raise OSError("暂时无法读取操作偏好，已保留原设置")
         write_control(self.control_file, state)
         self._last_control_preferences = control_preferences(state)
 
@@ -1065,6 +1003,8 @@ class StrongholdWebController:
     def update_manual_control(self, patch: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
+            if st.get("control_unavailable"):
+                return False, "暂时无法读取操作偏好，未写入。请重试或直接停止任务。", st
             for key in (
                 "paused",
                 "pause_before_ready",
@@ -1079,6 +1019,11 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if "coop_emotes" in patch:
+                try:
+                    st["coop_emotes"] = emote_settings(patch["coop_emotes"], strict=True)
+                except ValueError as exc:
+                    return False, str(exc), self.get_manual_control()
             if "auto_sell_muelsyse" in patch:
                 if type(patch["auto_sell_muelsyse"]) is not bool:
                     return False, "缪尔赛思买后即卖开关需要布尔值", self.get_manual_control()
@@ -1096,10 +1041,9 @@ class StrongholdWebController:
                 bv_raw = str(patch.get("board_verify_mode") or "").strip().lower()
                 st["board_verify_mode"] = "high_risk" if bv_raw == "high_risk" else "full"
             if patch.get("paused"):
-                # 新的暂停优先于队列里更早的确认开打，保留其他人工纠正指令。
-                st["pending_commands"] = [
-                    item for item in st["pending_commands"] if item.get("cmd") != "click_ready"
-                ]
+                pause_automation(st)
+            elif "paused" in patch:
+                st["pause_confirmed"] = False
             if "equip_priority_ops" in patch:
                 raw_pri = patch["equip_priority_ops"]
                 if isinstance(raw_pri, str):
@@ -1111,11 +1055,15 @@ class StrongholdWebController:
             self._write_manual_control(st)
 
         if "paused" in patch:
-            self.append_log("warn" if st["paused"] else "ok", "⏸️ 已切换为人工接管暂停态（AI 立刻让出触控）" if st["paused"] else "▶️ 已交还 AI 自动托管！")
+            self.append_log("warn" if st["paused"] else "ok", "⏸️ 已请求暂停，等待执行器确认" if st["paused"] else "▶️ 已交还 AI 自动托管！")
         elif "pause_before_ready" in patch:
             self.append_log("info", f"🛡️ 每回合摆完暂停，等我确认：{'已开启' if st['pause_before_ready'] else '已关闭'}")
         elif "force_continue" in patch:
             self.append_log("warn" if st["force_continue"] else "info", f"⚡ 关闭安全遮罩 · 遇障强制继续：{'已开启（跳过安全暂停并自动恢复）' if st['force_continue'] else '已关闭（恢复安全暂停护栏）'}")
+        elif "coop_emotes" in patch:
+            slots = st["coop_emotes"]
+            active = "、".join(f"{label} {slots[k]} 号" for k, label in EMOTE_EVENTS.items() if slots[k])
+            self.append_log("info", f"联机自动表情 · {active or '全部关闭'}")
         elif "auto_sell_muelsyse" in patch:
             self.append_log("info", "缪尔赛思买后即卖已开启，含免费领取和已确认的补位"
                             if st["auto_sell_muelsyse"] else "缪尔赛思买后即卖已关闭，按原策略决策")
@@ -1154,7 +1102,7 @@ class StrongholdWebController:
             )
         elif "equip_priority_ops" in patch:
             self.append_log("info", f"🎯 已更新装备优先干员：{st['equip_priority_ops'] or '自动按战力排序'}")
-        return True, "操作偏好已生效", st
+        return True, "已请求暂停，等待执行器确认" if patch.get("paused") else "操作偏好已生效", st
 
     def enqueue_manual_command(self, payload: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         cmd_name = str(payload.get("cmd") or "").strip()
@@ -1192,9 +1140,11 @@ class StrongholdWebController:
 
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
+            if st.get("control_unavailable"):
+                return False, "暂时无法读取操作偏好，未下发指令。请稍后重试。", st
             cmds = list(st.get("pending_commands") or [])
             if cmd_name == "force_continue_now":
-                st["paused"] = False
+                st.update(paused=False, pause_confirmed=False)
             cmds.append(entry)
             if len(cmds) > 12:
                 return False, "手动指令队列已满，请稍后重试", st
@@ -1228,26 +1178,20 @@ class StrongholdWebController:
             return None
         return fv
 
-    def _connect_tap_controller(
-        self,
-        device: str,
-        adb_address: str,
-        ld_touch: str,
-        win32_input: str = "seize",
-    ) -> tuple[str, Any, str]:
-        """复用 run_live 的 MaaFramework 控制器探测与连接（绝不直接调用外部 adb.exe，也不调用 Toolkit.init_option）。"""
+    def _connect_tap_controller(self, target: DeviceTarget) -> tuple[str, Any, str]:
+        """Use the same selection and connection logic as run_live."""
         try:
             from run_live import _connect_target, _discover_targets
 
-            wins, adbs = _discover_targets(init_toolkit=False)
-            target_kind, maa_ctrl, err_code = _connect_target(
-                device, wins, adbs, adb_address, ld_touch, win32_input=win32_input,
+            candidates = _discover_targets(init_toolkit=False)
+            kind, controller, code = _connect_target(
+                *target.connection_args(*candidates), target.ld_touch, win32_input=target.win32_input,
             )
         except Exception as exc:
             return "", None, f"连接设备控制器失败：{exc}"
-        if err_code or maa_ctrl is None:
+        if code or controller is None:
             return "", None, "未检测到可用游戏设备或模拟器未连接"
-        return str(target_kind or device), maa_ctrl, ""
+        return str(kind or target.device), controller, ""
 
     @staticmethod
     def _grab_tap_frame_dims(maa_ctrl: Any) -> tuple[int, int] | None:
@@ -1332,26 +1276,20 @@ class StrongholdWebController:
 
         with self._lock:
             cur_cfg = dict(self._current_cfg)
-        device = str(raw_payload.get("device") or cur_cfg.get("device") or "auto").strip()
-        if device not in ("auto", "adb", "win32", "adb-generic", "adb-native", "ldplayer9"):
-            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"未知设备通道：{device}"}
-        raw_adb = str(raw_payload.get("adb_address") if "adb_address" in raw_payload else (cur_cfg.get("adb_address") or ""))
+            started = self._task_started_at
+            proc = self._proc
+            running = proc is not None and proc.poll() is None
+            connected = self._connected_device if running else None
         try:
-            adb_address = generic_adb.local_address(raw_adb)
+            target = DeviceTarget.parse(raw_payload, cur_cfg)
+            if running and target != DeviceTarget.parse(cur_cfg):
+                return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "接管设备与当前任务不一致，请重新确认实例"}
         except ValueError as exc:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
-        ld_touch = str(raw_payload.get("ld_touch") if "ld_touch" in raw_payload else (cur_cfg.get("ld_touch") or "auto")).strip()
-        if ld_touch not in ld.TOUCH_MODES:
-            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"无效的雷电触控方式：{ld_touch}"}
-        win32_input = str(
-            raw_payload.get("win32_input") if "win32_input" in raw_payload else (cur_cfg.get("win32_input") or "seize")
-        ).strip().lower()
-        if win32_input not in ("seize", "anchored_touch", "window_pos"):
-            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"无效的 PC 官服输入方式：{win32_input}"}
-        if device == "ldplayer9" and adb_address and not adb_address.startswith("emulator-"):
-            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "雷电实例地址必须以 emulator- 开头"}
-
-        sig = (device, adb_address, ld_touch, win32_input)
+        if running and not connected and not target.adb_address:
+            return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "尚未确认任务设备，未执行点击，请稍后重试"}
+        target = connected or target
+        sig = (target, started)
         with self._tap_lock:
             maa_ctrl = self._tap_controller if self._tap_controller_sig == sig else None
             if maa_ctrl is not None and getattr(maa_ctrl, "connected", True) is False:
@@ -1368,12 +1306,7 @@ class StrongholdWebController:
                     self._tap_controller_sig = None
 
             if maa_ctrl is None:
-                if win32_input != "seize":
-                    _kind, maa_ctrl, conn_err = self._connect_tap_controller(
-                        device, adb_address, ld_touch, win32_input=win32_input,
-                    )
-                else:
-                    _kind, maa_ctrl, conn_err = self._connect_tap_controller(device, adb_address, ld_touch)
+                _kind, maa_ctrl, conn_err = self._connect_tap_controller(target)
                 if maa_ctrl is None:
                     return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
                         "ok": False,
@@ -1402,7 +1335,13 @@ class StrongholdWebController:
                 py = max(0, min(h - 1, int(round(ny_in * h))))
 
             try:
-                click_job = maa_ctrl.post_click(px, py).wait()
+                # Only submit under the lifecycle lock. Waiting here would block stop/status.
+                with self._lock:
+                    if (self._task_started_at != started or self._proc is not proc
+                            or self._status == "stopping" or (running and proc.poll() is not None)):
+                        return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "任务已经切换，请刷新画面后再接管"}
+                    click = maa_ctrl.post_click(px, py)
+                click_job = click.wait()
                 ok_click = bool(getattr(click_job, "succeeded", False))
             except Exception as exc:
                 self._tap_controller = None
@@ -2413,6 +2352,9 @@ class StrongholdWebController:
         if profile is not None:
             return profile.display_name
         low_key = str(model_rel or "").strip().lower()
+        policy = BUNDLED_POLICIES.get(low_key)
+        if policy is not None:
+            return policy.label
         if low_key in self._VIRTUAL_PIVOT_LABELS:
             return self._VIRTUAL_PIVOT_LABELS[low_key]
         fname = Path(model_rel).name
@@ -2426,6 +2368,8 @@ class StrongholdWebController:
 
     def request_program_update(self, payload: dict[str, Any]) -> tuple[bool, str]:
         with self._lock:
+            if payload.get("action") == "mirror" and self._model_job["busy"]:
+                return False, "请等待模型库操作完成后再切换下载方式"
             if payload.get("action") == "install" and (
                 self._model_job["busy"] or self._attached_controller is not None
                 or self._proc is not None and self._proc.poll() is None
@@ -2566,23 +2510,25 @@ class StrongholdWebController:
         threading.Thread(target=worker, name="model-library", daemon=True).start()
         return True, "已开始模型库任务"
 
-    def list_available_models(self) -> list[dict[str, Any]]:
+    def list_available_models(self, *, status_for: Callable[[str], dict] | None = None,
+                              solo20: dict | None = None) -> list[dict[str, Any]]:
         """Return the same installed decision models and routes for both play modes."""
+        status_for = status_for or cache(self._native_status)
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
         for key in ((ALPHAARK_MODEL_ID,) if only_aa else UNIVERSAL_ALPHAARK_IDS):
-            status = self._native_status(key)
+            status = status_for(key)
             if status.get("available"):
                 entry = self._native_entry(key, status)
                 entry["route_fallback"] = key in ROUTE_FALLBACK_IDS
                 items.append((NATIVE_PROFILES[key].order, entry))
         if not only_aa:
             for key in BUNDLED_POLICIES:
-                status = self._native_status(key)
+                status = status_for(key)
                 if status.get("available"):
                     items.append((3, self._native_entry(key, status)))
-            sir_avail = bool(self._community_native_status(SIRACUSA_V23_ID).get("available"))
+            sir_avail = bool(status_for(SIRACUSA_V23_ID).get("available"))
             has_fallback = any(entry["id"] in ROUTE_FALLBACK_IDS for _, entry in items)
             if sir_avail and has_fallback:
                 # Keep the existing default model on fresh installations.
@@ -2598,7 +2544,7 @@ class StrongholdWebController:
                     "obs_dim": 0,
                     "num_actions": 0,
                 }))
-            s20 = solo20_summary(self.root_dir)
+            s20 = solo20 if solo20 is not None else solo20_summary(self.root_dir)
             if s20["available"] and s20["runtime_ready"] and any(
                 entry["id"] in LAYOUT_PROFILES for _, entry in items
             ):
@@ -2623,7 +2569,7 @@ class StrongholdWebController:
                 registered = {}
             for fname, entry in registered.items():
                 fp = models_dir / fname
-                if not fp.is_file():
+                if not self.library.complete(entry):
                     continue
                 info = self.inspect_model(fp)
                 info.update(display_name=entry["name"], desc=entry["description"])
@@ -2740,18 +2686,21 @@ class StrongholdWebController:
             self._logs.clear()
 
     def get_meta(self) -> dict[str, Any]:
-        aa_st = self.get_alphaark_status()
-        st_st = self.get_alphaark_stable_status()
-        bw_st = self.get_alphaark_bloodwolf_status()
-        uni_st = self.get_unified_metav3_status()
-        rain_st = self._rain_status()
-        carry_st = self.get_unified_metav3_status(carry=True)
-        carry_v2_st = self.get_alphaark_carry_v2_status()
-        carry_v23_st = self.get_alphaark_carry_v23_status()
-        carry_v4 = {key: self._native_carry_status(key) for key in CARRY_V4_PREFERRED}
-        community_st = {key: self._community_native_status(key) for key in COMMUNITY_NATIVE_IDS}
+        # Keep the picker and metadata consistent within this response only.
+        status_for = cache(self._native_status)
+        solo20 = solo20_summary(self.root_dir)
+        aa_st = status_for(ALPHAARK_MODEL_ID)
+        st_st = status_for(ALPHAARK_STABLE_ID)
+        bw_st = status_for(ALPHAARK_BLOODWOLF_ID)
+        uni_st = status_for(UNIFIED_METAV3_ID)
+        rain_st = status_for(RAIN_ID)
+        carry_st = status_for(UNIFIED_CARRY_ID)
+        carry_v2_st = status_for(ALPHAARK_CARRY_V2_ID)
+        carry_v23_st = status_for(ALPHAARK_CARRY_V23_ID)
+        carry_v4 = {key: status_for(key) for key in CARRY_V4_PREFERRED}
+        community_st = {key: status_for(key) for key in COMMUNITY_NATIVE_IDS}
         portable_default = bool((self.root_dir / "alphaark.only").is_file() and aa_st.get("available") and self._is_alphaark_portable_default())
-        models = self.list_available_models()
+        models = self.list_available_models(status_for=status_for, solo20=solo20)
         coop_models = models  # Compatibility for older clients.
         default_model = models[0] if models else self.inspect_model()
         presets_state = self._ensure_preset_store().load_state()
@@ -2761,7 +2710,7 @@ class StrongholdWebController:
             "core_bonds": [{"id": bid, "name": bname} for bid, bname in CORE_BONDS],
             "fixed_openings": {key: {"bond_id": pair.bond_id, "strategy_id": pair.strategy_id}
                                for key, pair in FIXED_OPENINGS.items()},
-            "solo20": solo20_summary(self.root_dir),
+            "solo20": solo20,
             "auto_route_available": any(m["id"] == AUTO_ROUTE_ID for m in models),
             "model": default_model,
             "build": build_info(self.root_dir),
@@ -3078,6 +3027,13 @@ class StrongholdWebController:
             return None
         return packet if math.isfinite(ts) and ts >= started else None
 
+    def screenshot_timestamp(self) -> int:
+        """与工作台状态和抓图请求共享同一个文件时间基准（毫秒）。"""
+        try:
+            return self.debug_img.stat().st_mtime_ns // 1_000_000 if self.debug_img.is_file() else 0
+        except OSError:
+            return 0
+
     def get_status(self, since_seq: int = 0) -> dict[str, Any]:
         snap = self.get_ai_memory_state()
         with self._lock:
@@ -3098,16 +3054,8 @@ class StrongholdWebController:
             task_started_at = self._task_started_at if alive else None
             live_packet_status = self._live_packet_status(snap)
             last_seq = self._log_seq
-        shot_ts = 0
-        shot_time = ""
-        try:
-            if self.debug_img.is_file():
-                st_img = self.debug_img.stat()
-                shot_ts = int(st_img.st_mtime_ns // 1_000_000)
-                shot_time = dt.datetime.fromtimestamp(st_img.st_mtime).strftime("%H:%M:%S")
-        except OSError:
-            shot_ts = 0
-            shot_time = ""
+        shot_ts = self.screenshot_timestamp()
+        shot_time = dt.datetime.fromtimestamp(shot_ts / 1000).strftime("%H:%M:%S") if shot_ts else ""
         preset_state = self._ensure_preset_store().load_state()
         return {
             "status": status,
@@ -3265,28 +3213,12 @@ class StrongholdWebController:
                 problem = _missing_capture_channel(packet_source.lower(), self.probe_packet_capture(force=True))
                 if problem:
                     return False, problem
-            device = str(payload.get("device") or "auto")
-            if device not in ("auto", "adb", "win32", "adb-generic", "adb-native", "ldplayer9"):
-                return False, "未知的设备通道，请重新选择。"
             try:
-                adb_address = generic_adb.local_address(str(payload.get("adb_address") or ""))
+                target = DeviceTarget.parse(payload)
             except ValueError as exc:
                 return False, str(exc)
-            ld_touch = str(payload.get("ld_touch") or "auto")
-            if device == "ldplayer9":
-                if not adb_address.startswith("emulator-"):
-                    return False, "请先扫描并选择雷电实例。"
-                if ld_touch not in ld.TOUCH_MODES:
-                    return False, "无效的雷电触控方式。"
-            elif ld_touch != "auto":
-                return False, "只有雷电通道支持指定雷电触控方式。"
-            elif adb_address and device not in ("adb-generic", "adb-native"):
-                return False, "指定模拟器实例时请选择「原生 ADB」「通用 ADB」或「雷电 9 / 14」。"
-            win32_input = str(payload.get("win32_input") or "seize").strip().lower()
-            if win32_input not in ("seize", "anchored_touch", "window_pos"):
-                return False, "无效的 PC 官服 Win32 输入方式。"
-            if device not in ("auto", "win32"):
-                win32_input = "seize"
+            device, adb_address = target.device, target.adb_address
+            ld_touch, win32_input = target.ld_touch, target.win32_input
             raw_brain = str(payload.get("brain") or "").strip()
             brain = normalize_brain_mode(payload.get("brain"))
             provider = payload.get("external_provider", "mcp")
@@ -3510,6 +3442,8 @@ class StrongholdWebController:
             if packet_engine == "node":
                 cmd.extend(["--packet-engine", "node"])
 
+            if self.get_manual_control().get("control_unavailable"):
+                return False, "暂时无法读取操作偏好，未启动任务。请稍后重试。"
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
             cleanup_debug_cache(self.debug_dir)
@@ -3544,17 +3478,20 @@ class StrongholdWebController:
             try:
                 with control_lock(self.control_file):
                     mc_reset = self.get_manual_control()
-                    mc_reset.update(paused=False, pending_commands=[])
+                    if mc_reset.get("control_unavailable"):
+                        return False, "暂时无法读取操作偏好，未启动任务。请稍后重试。"
+                    mc_reset.update(paused=False, pause_confirmed=False, pending_commands=[])
                     mc_reset.pop("match_loop", None)
                     if loop_id:
                         mc_reset["match_loop"] = {"id": loop_id, "auto_next": auto_next, "farm_badges": farm_badges}
-                    if mode == "auto":
-                        mc_reset["pause_before_ready"] = False
                     self._write_manual_control(mc_reset)
             except OSError as exc:
                 return False, f"初始化手动控制失败：{exc}"
             # 与 agent 的快照 ts 使用相同的毫秒精度。
             started_at = round(time.time(), 3)
+            # Only the current process can publish this launch's resolved device.
+            self._connected_device = None
+            self._device_tag = env[REPORT_ENV] = f"[device-{secrets.token_hex(12)}] "
             self._proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.root_dir),
@@ -3583,8 +3520,7 @@ class StrongholdWebController:
                 "mode": mode,
                 "perception_mode": perception_mode,
                 "packet_source": packet_source,
-                "device": device,
-                **({"win32_input": win32_input} if device in ("auto", "win32") else {}),
+                **target.config(),
                 "brain": brain,
                 **({"external_provider": provider} if brain == "mcp" else {}),
                 **({"decision_mode": selected_mode} if selectable else {}),
@@ -3665,6 +3601,15 @@ class StrongholdWebController:
                 line = _ANSI_COLOUR.sub("", raw.rstrip("\r\n"))
                 if not line or self._is_noisy_mumu_ipc_line(line):
                     continue
+                if self._device_tag and line.startswith(self._device_tag):
+                    with self._lock:
+                        if proc is self._proc and self._connected_device is None:
+                            try:
+                                requested = DeviceTarget.parse(self._current_cfg)
+                                self._connected_device = requested.bind(line[len(self._device_tag):])
+                            except ValueError:
+                                self.append_log("warn", "无法确认实际设备，已阻止自动选择其他接管设备")
+                    continue
                 if _SKIPPED_GPU.fullmatch(line.strip()):
                     self.append_log("warn", f"[显卡检测] 读取设备路径失败，已跳过该显卡并继续检测。{line}")
                 else:
@@ -3721,7 +3666,9 @@ class StrongholdWebController:
             own_url = f"{self._mcp_bridge._base_url}{self._mcp_bridge._prefix}" if self._mcp_bridge._base_url else ""
             sess_url = self._read_session_bridge_url(self._mcp_bridge.session_file)
             if sess_url and sess_url != own_url:
-                self._post_local_bridge(sess_url, "/end", {"reason": "用户已停止任务"}, timeout=1.0)
+                result = post_bridge(sess_url, "/end", {"reason": "用户已停止任务"}, timeout=1.0)
+                if result.get("ok") is False:
+                    self.append_log("warn", result.get("error") or "独立 MCP 会话未确认结束")
             self._mcp_bridge.end("用户已停止任务")
         try:
             from agent.packet_capture import signal_active_live_capture_stop
@@ -6364,13 +6311,15 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     return
                 if path == "/api/capture-frame":
                     body = self._read_json()
+                    previous_ts = ctrl.screenshot_timestamp()
                     ok, msg = ctrl.capture_frame(
                         str(body.get("device") or "auto"), str(body.get("adb_address") or ""),
                         str(body.get("ld_touch") or "auto"),
                         play_mode=str(body.get("play_mode") or ""),
                         win32_input=str(body.get("win32_input") or "seize"),
                     )
-                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+                    self._send_json({"ok": ok, "message": msg, "previous_screenshot_ts": previous_ts},
+                                    HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
                     return
                 if path == "/api/stop":
                     ok, msg = ctrl.stop_task()

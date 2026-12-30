@@ -37,10 +37,11 @@ if str(_ROOT) not in sys.path:
 
 from agent import generic_adb, ldplayer9
 from agent.device_discovery import discover_targets as _discover_targets
+from agent.device_target import connection_result
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
     StrongholdAgentController, cleanup_debug_cache, register_guarded_click,
-    register_briefing, register_screen_self_check, run_custom_action_safely,
+    register_briefing, register_coop_emotes, register_screen_self_check, run_custom_action_safely,
 )
 from agent.coop_support import (
     PLAY_MODE_COOP,
@@ -290,7 +291,7 @@ def _connect_target(
                 print(f"  {device.address} · {device.name}", flush=True)
             return "", None, 2
         ctrl = ldplayer9.connect(matches[0], ld_touch)
-        return "ldplayer9", ctrl, 0 if ctrl is not None else 3
+        return connection_result("ldplayer9", matches[0], ctrl)
     if adb_address and preference == "win32":
         print("❌ PC 窗口模式不接受 ADB 地址。", flush=True)
         return "", None, 2
@@ -314,7 +315,7 @@ def _connect_target(
         else:
             native = preference == "adb-native" or bool(mumu_matches)
             ctrl = generic_adb.connect(selected, native_only=native)
-            return ("adb-native" if native else "adb-generic"), ctrl, 0 if ctrl is not None else 3
+            return connection_result("adb-native" if native else "adb-generic", selected, ctrl)
     if target is None:
         print(f"❌ 未检测到指定通道的游戏设备（{preference}），请检查设备或切换通道。")
         return "", None, 2
@@ -344,11 +345,11 @@ def _connect_target(
                 if not ok_frame:
                     print(f"❌ [{label}] {frame_err}", flush=True)
                     return kind, None, 3
-                return kind, ctrl, 0
+                return connection_result(kind, target, ctrl)
             if kind != "adb" or generic_adb.has_frame(ctrl):
                 if mumu:
                     print(f"[MuMu] 已连接 {target.address}，增强截图 + 增强触控。", flush=True)
-                return kind, ctrl, 0
+                return connection_result(kind, target, ctrl)
             print(f"[{label}] 截图未返回有效画面。", flush=True)
     except Exception as exc:
         print(f"[连接失败] {label}（{type(exc).__name__}）", flush=True)
@@ -363,10 +364,11 @@ def _connect_target(
 def _register_local_resource(core: StrongholdAgentController):
     from maa.custom_action import CustomAction
     from maa.custom_recognition import CustomRecognition
-    from maa.resource import Resource
+    from agent.maa_ocr import create_ocr_resource
 
-    res = Resource()
+    res = create_ocr_resource()
     register_guarded_click(res, core)
+    register_coop_emotes(res, core)
 
     @res.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):
@@ -442,12 +444,17 @@ def _register_local_resource(core: StrongholdAgentController):
             ctrl = context.tasker.controller
 
             def execute_flow():
-                outcome = core.execute_match_flow(context, ctrl, argv.custom_action_param, box=tuple(argv.box))
+                cfg = core._parse_param(argv.custom_action_param)
+                outcome = core.execute_match_flow(context, ctrl, cfg, box=tuple(argv.box))
                 if core.match_loop_id and outcome.get("reason") in ("report_kept", "next_match_disabled"):
                     # 只在本局记账完成（或已复核返回大厅）后切断循环。暂停、空帧仍由框架重试。
                     if not context.override_next(argv.node_name, []):
                         core.loop_stop_requested = True
                         context.tasker.post_stop()  # 回调中不能同步等待自己退出
+                elif not core.match_loop_id and cfg.get("step") == "settlement" and cfg.get("auto_next") is False:
+                    # 单局管线原本将结算节点视作终点。旧识别框命中新黑帧时必须恢复轮询。
+                    retry = outcome.get("reason") != "report_kept"
+                    context.override_next(argv.node_name, ["Stronghold_AutoPlay"] if retry else [])
 
             ok = run_custom_action_safely("Stronghold_MatchFlow", execute_flow)
             return CustomAction.RunResult(success=ok)

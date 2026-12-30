@@ -149,6 +149,103 @@ def test_map_alone_can_confirm_alias_but_explicit_negatives_take_precedence(pack
     assert mu.packet_target(receipt, g.pf.state) is None
 
 
+@pytest.mark.parametrize("case", [
+    "unchanged", "old_board_to_new_slot", "board_id_lost", "old_id_reused",
+    "unknown_new_id", "another_board_arrival", "old_bench_replaced", "overflow",
+])
+def test_packet_purchase_distinguishes_same_name_board_units(packet_game, case):
+    first, after, _ = snapshots()
+    old = dict(col=2, row=2, name=mu.MUELSYSE, entity_id=220)
+    first.payload["units"] = [old]
+    after.payload["units"] = [dict(old)]
+    if case == "old_board_to_new_slot":
+        after.payload["units"][0]["entity_id"] = 121
+        after.payload["bench"][1]["entity_id"] = 220
+    if case == "board_id_lost":
+        del after.payload["units"][0]["entity_id"]
+    if case == "old_id_reused":
+        after.payload["bench"][1]["entity_id"] = 220
+    if case == "unknown_new_id":
+        del after.payload["bench"][1]["entity_id"]
+    if case == "another_board_arrival":
+        after.payload["units"].append(dict(col=3, row=2, name="慕斯", entity_id=301))
+    if case == "old_bench_replaced":
+        after.payload["bench"][0] = dict(after.payload["bench"][0], entity_id=405)
+    if case == "overflow":
+        first.payload["overflow_bench"] = [dict(y=-11, entity_id=121, name=mu.MUELSYSE)]
+    s = packet_game.pf.state = PacketMatchState()
+    s.apply_event(first)
+    receipt = PendingReceipt(s, "buy", slot=2)
+    s.apply_event(after)
+    assert receipt.matches(after, s)
+    if case == "unchanged":
+        assert mu.packet_target(receipt, s) == (8, mu.MUELSYSE, 121)
+    else:
+        assert mu.packet_target(receipt, s) is None
+        assert sell(packet_game, receipt) is None
+        packet_game.actor.sell_bench_unit.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["shop_cards", "bench"])
+@pytest.mark.parametrize("mapped", [False, True])
+def test_explicit_uncertainty_survives_normalization(packet_game, field, mapped):
+    from dataclasses import replace
+    from agent.packet_capture import StrongholdCatalogMapper
+
+    first, second, _ = snapshots()
+    (first if field == "shop_cards" else second).payload[field][-1]["uncertain"] = True
+    if mapped:
+        mapper = StrongholdCatalogMapper()
+        first, second = (replace(ev, payload=mapper.normalize_payload(ev.kind, ev.payload))
+                         for ev in (first, second))
+    s = packet_game.pf.state = PacketMatchState()
+    s.apply_event(first)
+    if field == "shop_cards":
+        assert s.to_live_screen_state().uncertain_shop_slots == [2]
+    receipt = PendingReceipt(s, "buy", slot=2)
+    s.apply_event(second)
+    assert mu.packet_target(receipt, s) is None
+    assert sell(packet_game, receipt) is None
+    packet_game.actor.sell_bench_unit.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["moved", "no_income", "wrong_income", "changed_later", "bare_ack"])
+def test_auto_sale_does_not_commit_a_false_receipt(packet_game, case):
+    g = packet_game
+    receipt = purchase(g)
+    result = g.batches[0][0]
+    if case == "moved":
+        result.payload["units"] = [dict(col=1, row=2, name=mu.MUELSYSE, entity_id=121)]
+    if case == "changed_later":
+        g.batches[0].append(sync(633, **dict(result.payload, units=[
+            dict(col=1, row=2, name=mu.MUELSYSE, entity_id=121),
+        ])))
+    if case == "no_income":
+        result.payload["money"] = g.pf.state.money
+    if case == "wrong_income":
+        result.payload["money"] = g.pf.state.money + 2
+    if case == "bare_ack":
+        from agent.packet_capture import PacketEvent
+        g.batches[:] = [[PacketEvent(seq=632, ts=632., kind="action_ack", payload={"action": "sell"})]]
+    assert sell(g, receipt) == (False, False)
+    g.actor.sell_bench_unit.assert_called_once()
+    g.pf.brain.record.assert_not_called()
+    assert sell(g, receipt) is None
+    g.actor.sell_bench_unit.assert_called_once()
+
+
+def test_sale_waits_for_late_payment_without_repeating_drag(packet_game):
+    g = packet_game
+    receipt = purchase(g)
+    sold = g.batches[0][0]
+    g.batches[:] = [[sync(632, **dict(sold.payload, money=g.pf.state.money))],
+                    [sync(633, **sold.payload)]]
+    assert sell(g, receipt) == (True, False)
+    assert g.pf.state.money == 6 and not g.batches
+    g.actor.sell_bench_unit.assert_called_once()
+    g.pf.brain.record.assert_called_once()
+
+
 def test_sale_timeout_no_duplicate_touch_or_false_record(packet_game):
     g = packet_game
     receipt = purchase(g)
@@ -280,8 +377,16 @@ def test_ocr_no_second_drag_or_lost_ledger_on_uncertain_sale(demo, monkeypatch):
     assert b.counts["sells"] == 0 and (8, mu.MUELSYSE) in o.live_bench_slots
 
 
+def test_ocr_cannot_separate_an_old_board_copy_from_new_arrival(demo, monkeypatch):
+    o, b, t, execute = ocr_purchase(demo, monkeypatch)
+    o.board_unit_records[(1, 0)] = mu.MUELSYSE
+    assert execute().bought_operator
+    t.actor.sell_bench_unit.assert_not_called()
+    assert b.counts["sells"] == 0
+
+
 @pytest.mark.parametrize("case", ["verified", "elite", "new_round", "manual", "different_slot", "closed_shop",
-                                  "missing_income", "changed_balance", "disabled"])
+                                  "missing_income", "changed_balance", "disabled", "same_name_new_id"])
 def test_packet_timeout_reuses_verified_panel_once(packet_game, monkeypatch, case):
     from agent.packet_ocr_review import ShopObservation, ReviewTarget
 
@@ -320,6 +425,8 @@ def test_packet_timeout_reuses_verified_panel_once(packet_game, monkeypatch, cas
         g.control["paused"] = True
     elif case == "disabled":
         g.control["auto_sell_muelsyse"] = False
+    elif case == "same_name_new_id":
+        s.bench_entity_ids[9] = 500
     actions = []
     g.pf._sell_reviewed_muelsyse(receipt, actions, stop_event=g.stop, on_status=g.log.append)
     assert receipt.ocr_arrival is None
@@ -332,7 +439,7 @@ def test_packet_timeout_reuses_verified_panel_once(packet_game, monkeypatch, cas
         assert not actions
         g.actor.sell_bench_unit.assert_not_called()
     # 复核期间不伪造抓包余额或库存。
-    assert s.money == 8 and s.bench_entity_ids == {9: 103}
+    assert s.money == 8 and s.bench_entity_ids == {9: 500 if case == "same_name_new_id" else 103}
 
 
 def test_receipt_timeout_cannot_trigger_another_sale(packet_game):

@@ -62,11 +62,12 @@ def _positions(s: PacketMatchState):
     return _pieces(s.board_units, s.bench_units, s.board_entity_ids, s.bench_entity_ids)
 
 
-def _stable(r: PendingReceipt, s: PacketMatchState) -> bool:
+def _stable(r: PendingReceipt, s: PacketMatchState, *, require_money: bool = True) -> bool:
     return (not r.rejected and not r.interrupted(s) and s.roster_known and s.is_rest_phase
             and r.round and r.seat is not None and not r.promo and not s.in_promo_pick
             and not (s.decision_active or s.is_spectating or s.is_question_round)
-            and type(r.money) is int and r.money == s.money and r.level == s.level
+            and (type(r.money) is int or (not require_money and r.money is None))
+            and r.money == s.money and r.level == s.level
             and r.shop == s.shop_cards and r.bag == s.equip_bag and r.frozen == s.frozen
             and r.free == s.free_refreshes and r.upgrade_cost == s.upgrade_cost)
 
@@ -112,7 +113,8 @@ def _preview_matches(r: PendingReceipt, moved: dict) -> bool:
     return True
 
 
-def _complete_layout(r: PendingReceipt, event: PacketEvent, s: PacketMatchState) -> bool:
+def complete_layout(r: PendingReceipt, event: PacketEvent, s: PacketMatchState, *,
+                    require_money: bool = True) -> bool:
     """Only a complete, local server event can replace a board inspection."""
     p = event.payload or {}
     if (event.kind != "action_ack" or p.get("source_msg") != 328 or p.get("action") != "layout"
@@ -124,7 +126,7 @@ def _complete_layout(r: PendingReceipt, event: PacketEvent, s: PacketMatchState)
             or p.get("success") is False or p.get("ok") is False
             or p.get("round_num") not in (None, r.round) or p.get("incremental") is not False
             or not isinstance(p.get("units"), list) or not isinstance(p.get("bench"), list)
-            or not _stable(r, s)):
+            or not _stable(r, s, require_money=require_money)):
         return False
     # A projection can collapse duplicate cells or skip an invalid slot. Check
     # the actual rows as well as the normalized state, including same-name copies.
@@ -157,7 +159,7 @@ def _complete_layout(r: PendingReceipt, event: PacketEvent, s: PacketMatchState)
 
 def late_layout_matches(r: PendingReceipt, event: PacketEvent, s: PacketMatchState) -> bool:
     """During visual recovery, only the exact requested positions can release the lock."""
-    if (r.kind not in ("layout", "bench") or not _complete_layout(r, event, s)):
+    if (r.kind not in ("layout", "bench") or not complete_layout(r, event, s)):
         return False
     if r.layout_probe is not None:
         return event.seq > r.layout_probe.after_seq and _positions(s) == r.layout_probe.expected
@@ -210,7 +212,7 @@ class LayoutProbe:
         return cls(step, s.last_seq, {**moved, other: next_pos}, only)
 
     def matches(self, r: PendingReceipt, event: PacketEvent, s: PacketMatchState) -> bool:
-        if event.seq <= self.after_seq or not _complete_layout(r, event, s):
+        if event.seq <= self.after_seq or not complete_layout(r, event, s):
             return False
         observed = _positions(s)
         self.original_done = observed == self.expected

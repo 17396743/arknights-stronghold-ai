@@ -1,5 +1,7 @@
-"""缪尔赛思买后即卖。只使用当前购买的新增整备格，不按全场名字搜索。"""
+"""缪尔赛思买后即卖。抓包核对新增实体，纯识图核对新增格和详情。"""
 from __future__ import annotations
+
+from .packet_receipts import operator_ids, sale_entity
 
 MUELSYSE = "缪尔赛思"
 STAND_IN = "郁金香"
@@ -42,14 +44,15 @@ def pending_merge(purchase, name: str) -> bool:
                for c in copies) >= 2
 
 
-def packet_target(purchase, state) -> tuple[int, str, int | None] | None:
+def packet_target(purchase, state) -> tuple[int, str, int] | None:
     """已确认买入后，检查同一回合唯一新增的普通干员。原有同名副本不参与候选。"""
     card = purchase.shop.get(purchase.slot) or {}
     name = card.get("name")
     if (purchase.kind != "buy" or purchase.rejected or card.get("kind") != "operator" or card.get("bought")
             or not matches(name, card, state.stand_in_map) or pending_merge(purchase, name)
             or (purchase.epoch, purchase.round, purchase.seat) != (state.match_epoch, state.round_num, state.my_seat)
-            or not state.round_num or state.is_battle or state.is_ready or state.is_spectating
+            or not state.round_num or type(state.money) is not int
+            or state.is_battle or state.is_ready or state.is_spectating
             or state.decision_active or not (state.is_rest_phase or state.in_promo_pick)):
         return None
     slot = new_slot(purchase.bench, state.bench_units)
@@ -59,27 +62,26 @@ def packet_target(purchase, state) -> tuple[int, str, int | None] | None:
     if (unit.get("name") != name or not matches(name, unit, state.stand_in_map)
             or unit.get("elite") or unit.get("equips") or unit.get("equip_items")):
         return None
-    if any(old.get("name") == name and state.board_units.get(pos) != old
-           for pos, old in purchase.board.items()):
+    # 新买的同名副本可能落在棋盘，旧副本退回新增格。只比卡名或空槽会卖掉旧干员。
+    if (purchase.board != state.board_units or purchase.board_entity_ids != state.board_entity_ids
+            or purchase.overflow_before.keys() != state.overflow_entity_ids
+            or any(state.bench_units.get(i) != old
+                   or state.bench_entity_ids.get(i) != purchase.bench_entity_ids.get(i)
+                   for i, old in purchase.bench.items())):
         return None
-    uid = state.bench_entity_ids.get(slot)
-    if uid is not None and uid in purchase.bench_entity_ids.values():
+    before = operator_ids(purchase.bench, purchase.bench_entity_ids, purchase.board, purchase.board_entity_ids)
+    after = operator_ids(state.bench_units, state.bench_entity_ids, state.board_units, state.board_entity_ids)
+    uid = sale_entity(state, slot=slot, name=name)
+    if (uid is None or before is None or after is None or after - before != {uid}
+            or uid in purchase.bench_entity_ids.values() or uid in purchase.overflow_before):
         return None
-    # 其它槽不能在买入动画期间发生移动。同名多张时还要求实体编号能区分新旧。
-    for prior, old in purchase.bench.items():
-        if state.bench_units.get(prior) != old:
-            return None
-        old_id = purchase.bench_entity_ids.get(prior)
-        if old_id is not None and old_id != state.bench_entity_ids.get(prior):
-            return None
-        if old.get("name") == name and (uid is None or old_id is None):
-            return None
     return slot, name, uid
 
 
 def label(slot: int, name: str) -> str:
     title = name if name == MUELSYSE else f"{name}（补位→{MUELSYSE}）"
     return f"买后即卖 · 整备 #{slot}「{title}」"
+
 
 def sell_from_screen(owner, context, actor, capture, *, name, slot, before, money, turn,
                      actions, log, can_touch=None, verified_detail=None) -> int | None:
@@ -88,6 +90,13 @@ def sell_from_screen(owner, context, actor, capture, *, name, slot, before, mone
 
     if (context is None or actor.dry_run or turn is None
             or slot in before or slot not in range(10) or slot in owner.live_bench_summon_slots):
+        return None
+    # OCR 不携带编号。原有同名副本可能刚移入新增格，点击详情也无法区分。
+    board = getattr(owner, "board_unit_records", {})
+    bench = getattr(owner, "live_bench_slots", ())
+    if ((isinstance(board, dict) and name in board.values())
+            or (isinstance(bench, (list, tuple)) and any(i in before and nm == name for i, nm in bench))):
+        log(f"[买后即卖] 原阵容已有同名「{name}」，无法区分新旧，保留")
         return None
     expected = set(before) | {slot}
     vis = owner.vision
@@ -157,7 +166,7 @@ def sell_from_screen(owner, context, actor, capture, *, name, slot, before, mone
     for _ in range(6):
         actor._sleep(180)
         seen = observe(capture())
-        if seen is None or seen[1] != set(before) or seen[2] is None or seen[2] <= money:
+        if seen is None or seen[1] != set(before) or seen[2] != money + 1:
             last = None
             continue
         if seen[2] == last:
