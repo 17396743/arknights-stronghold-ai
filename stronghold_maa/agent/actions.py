@@ -534,9 +534,10 @@ class NativeMaaActions:
         self.click(pt, "确认升级商店")
         self._sleep(450)
 
-    def refresh_shop(self, *, shop_expanded: bool, button_center: tuple[int, int] | None = None) -> None:
+    def refresh_shop(self, *, shop_expanded: bool, button_center: tuple[int, int] | None = None,
+                     force_pointer: bool = False) -> None:
         self.ensure_shop_open(shop_expanded)
-        if self.prefer_hotkeys and self.press_key(VK_D, "D", "快捷键刷新商店"):
+        if not force_pointer and self.prefer_hotkeys and self.press_key(VK_D, "D", "快捷键刷新商店"):
             self._sleep(self.timings.post_refresh_wait_ms)
             return
         pt = PixelPoint(*button_center) if button_center else self.geo.refresh_btn(self.w, self.h, self.k)

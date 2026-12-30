@@ -119,7 +119,26 @@ def check_program(archive: zipfile.ZipFile, version: str) -> dict[str, zipfile.Z
     return files
 
 
-def stage(root: Path, assets: Path, doc: dict, community: Path | None = None) -> dict[str, Path]:
+def stage_v040(lib: ModelLibrary, model: Path) -> None:
+    """Register a pinned local release alongside the signed catalogs without modifying them."""
+    from agent import alphaark_v040 as aa
+
+    item = aa.library_item(model)
+    with tempfile.TemporaryDirectory(dir=lib.home) as tmp:
+        # The transactional installer consumes its staging files. Never give
+        # it the original input or an existing player's installation.
+        incoming = Path(tmp)
+        for name in item["files"]:
+            dest = incoming / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(model / name.removeprefix(aa.ID + "/"), dest)
+        with lib.writing() as db:
+            lib.activate(db, aa.ID, item, source=incoming)
+        lib.verify(aa.ID)
+
+
+def stage(root: Path, assets: Path, doc: dict, community: Path | None = None,
+          alphaark_v040: Path | None = None) -> dict[str, Path]:
     """Only emit a fresh registry, validated model files and their rollback objects."""
     lib = ModelLibrary(root)
     require(not root.exists(), "需使用全新的模型目录")
@@ -145,6 +164,9 @@ def stage(root: Path, assets: Path, doc: dict, community: Path | None = None) ->
         require(feeds.acknowledge("community", feeds.snapshot()["tokens"]["community"]),
                 "无法登记社区清单基准")
         files.update(community_sources(community, runners, root.parent))
+    if alphaark_v040 is not None and "alphaark_v040" not in expected:
+        stage_v040(lib, alphaark_v040)
+        expected.add("alphaark_v040")
     rows = lib.list()["models"]
     require({r["id"] for r in rows} == expected and all(
         row["profiles"] and row["installed"] == row["version"] and not row["download_bytes"]
@@ -192,6 +214,9 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
 
 作战台设置
 
+- 点左下角「自动表情」，分别选择联机开场、战斗胜利和失利时发送的表情编号。默认关闭。
+- 配有 DirectML 运行库的版本可从「设备与偏好 → GPU 推理加速」先测速度，再选择模块。默认使用 CPU。
+- 商店刷新未确认时，先复读货架和余额。仅确认漏点且按钮可用时补点一次，等待回执时暂缓自动卖牌。
 - 雷电 14 请在模拟器中打开本地 ADB 调试，选择「雷电 9 / 14（增强截图）」并扫描实例。先做「画面自检」。
 - 托管中可单独关闭刷角标。关闭自动连打会同时关闭刷角标，本局结束后停在战报页。
 - 「缪尔赛思买后即卖」默认开启，含免费领取。仅卖出本次确认新增的普通干员。已有同名干员、精锐和即将合成的第三张会保留。郁金香须经本局协议确认是她的补位才适用。
@@ -200,7 +225,7 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
 已安装的模型
 {entries}
 
-经济与摆位可以分别选择。GenRS4 默认优先使用 MetaV3 D2，其他架构使用原配。
+经济与摆位可以分别选择。支持的通用模型会优先选用已安装的 GenRS5。选「跟随经济模型」可恢复原配。
 首次启动会校验预装文件并创建本机链接。不支持硬链接的磁盘会改用复制。
 使用已安装的模型无需点击「检查更新」。程序和模型分别更新，按需安装版需要另行安装模型。
 备份请同时保留 stronghold_maa 下的 models、weights 和 model_library。自定义权重请通过工作台导入，勿直接覆盖原文件。
@@ -222,7 +247,8 @@ def reuse_included_sources(src: zipfile.ZipFile, original: dict, extra: dict[str
         del extra[old_name]
 
 
-def build(program: Path, assets: Path, notices: Path, out: Path, community: Path | None = None) -> Path:
+def build(program: Path, assets: Path, notices: Path, out: Path, community: Path | None = None,
+          alphaark_v040: Path | None = None) -> Path:
     version = (MAA / "VERSION").read_text("ascii").strip()
     require(program.with_suffix(".zip.sha256").read_text("utf8").split()
             == [digest(program), program.name], "按需便携包校验失败")
@@ -243,7 +269,9 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
     with tempfile.TemporaryDirectory(prefix="full-", dir=out) as tmp, zipfile.ZipFile(program) as src:
         tmp = Path(tmp)
         original = check_program(src, version)
-        extra = stage(tmp / "stronghold_maa", assets, doc, community)
+        if alphaark_v040 is None and (MAA / "models/alphaark_v040/manifest.json").is_file():
+            alphaark_v040 = MAA / "models/alphaark_v040"
+        extra = stage(tmp / "stronghold_maa", assets, doc, community, alphaark_v040)
         reuse_included_sources(src, original, extra)
         extra.update({"模型许可/" + name: notices / name for name in ("LICENSE", "NOTICE.md")})
         extra["模型许可/catalog.json"] = assets / "catalog.json"
@@ -252,7 +280,13 @@ def build(program: Path, assets: Path, notices: Path, out: Path, community: Path
         marker = "stronghold_maa/models.preinstalled"
         require(not original.keys() & extra.keys() and "先读我.txt" not in original
                 and marker not in original, "整合包文件冲突")
-        text = guide(version, doc, community=community is not None)
+        visible = dict(doc["models"])
+        if alphaark_v040 is not None:
+            visible["alphaark_v040"] = dict(name=NATIVE_PROFILES["alphaark_v040"].display_name, adapter="alphaark")
+        text = guide(version, dict(doc, models=visible), community=community is not None)
+        if alphaark_v040 is not None:
+            text += ("\n本包另含 AlphaArk v0.4.0，单人和联机共用经济与摆位权重。"
+                     "上游权重按 CC BY-NC 4.0 授权，许可和署名见 models/alphaark_v040/NOTICE.md。\n")
         docs = src.read(original.pop("使用说明.md")).decode("utf-8-sig").replace("\r\n", "\n")
         require("## 许可与源码" in docs, "原版缺少许可说明")
         text_md = "# " + text + "\n## 许可与源码" + docs.split("## 许可与源码", 1)[1]
@@ -280,4 +314,5 @@ if __name__ == "__main__":
     for option in ("program", "assets", "notices", "out"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--community", type=Path, help="已核验的社区权重、运行器及源码所在目录")
+    parser.add_argument("--alphaark-v040", type=Path, help="AlphaArk v0.4.0 的已核验数据目录")
     build(**vars(parser.parse_args()))

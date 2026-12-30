@@ -1,8 +1,33 @@
-# AlphaArk 单人 20 难实机适配
+# AlphaArk 单人和联机适配
 
 此版本供个人免费学习和交流。请保留原作者署名、模型许可、源码和两份 NOTICE。包含原模型权重的版本不得出售、搭售、付费分发或用于收费服务。此适配由社区制作，未经原作者或游戏官方背书。
 
-## 来源与变更
+## 统一引擎与 v0.4.0
+
+新版标准引擎基于 [Archettto / AlphaArk v0.4.0](https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1)。工作台共用一份 Rust 可执行文件，兼容历史经济模型和 SHGENRS1 至 SHGENRS5 摆位文件。能读出文件头仍需满足网络结构、词表和路线特征等条件。专用模型保留各自的兼容限制。
+
+选择「AlphaArk · v0.4.0」会使用新版经济权重、对应模式的叠层表和备战换人及摆位逻辑。换人前先检查撤下和上场条件，后续动作要等阵容回执。缺少卡池或队友信息时不虚构数据。额外的实战搜索和召唤操作未默认启用。旧配置及其历史安装方法保留在下文。
+
+## 从源码准备
+
+使用本项目的 `stronghold_maa` 为工作目录。准备含上述固定提交的上游 Git 仓库，以及 [v0.4.0 发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0) 的五个文件。目录内应有 `econ-v0.4.0`、同名 JSON、`placement-v0.3.0.genrs`、`layer-table-solo-v0.4.0.json` 和 `layer-table-coop-v0.4.0.json`。
+
+```powershell
+python scripts/prepare_alphaark040.py --upstream $upstream --assets $assets --out models
+```
+
+完整包在构建时向 `scripts/build_full_portable.py` 传入 `--alphaark-v040 models/alphaark_v040`。脚本会登记校验后的本地数据包，复用已有的相同对象。请在空目录完整解压，首次启动会还原模型文件。
+
+便携包的 `alphaark/sources` 已包含三份离线构建输入。需要从旧源码包生成新版标准引擎输入时，用下列第一条命令提取旧包中校验通过的离线依赖。将输出和另外两份源码归档放在同一目录。Windows x64 需要 Rust GNU 工具链和 MinGW GCC，工作目录需独立于源码。便携包内脚本在 `engine_build`。
+
+```powershell
+python scripts/prepare_alphaark040.py --upstream $upstream --vendor $oldArchive --out $inputs
+python scripts/build_stronghold_engine.py --inputs $inputs --work $work --toolchain $rust --gcc $gcc --dist $dist
+```
+
+发布前请核对 `agent/engine_profiles.py` 里的引擎及配置摘要，运行 `scripts/verify_stronghold_engine.py`。用于核对的旧版原生文件需单独准备。[可选 DirectML 支持](../GPU.md) 使用同一可执行文件。
+
+## 历史来源与变更
 
 - [Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/7fe74d65d6de1d714be5e34b2bdf54d84c04758b) 提供游戏引擎、候选生成、经济网络、站位生成及评分算法。[v0.3.2 发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 提供原始推理权重（本次更新 `econ-v0.3.2`；站位生成器仍为 `placement-v0.2.0`，评分器仍为 `placement-scorer-v0.1.0.bin`）。作者的测试基于同人复刻环境，无法据此推断本适配在实机的胜率。
 - 上游规则与数据来自 [sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)，使用 AlphaArk 固定的 V3_1_1 数据补丁。作品与鹰角网络、Yostar 及关联方无关。游戏名称、角色、立绘、文本、素材和游戏数据的权利归原权利人所有。

@@ -716,8 +716,9 @@ def test_round15_double_question_mid_match_takeover_without_r14(game):
     brain.env.round_num = 1
     _one_deployed(ctrl, p.state)
 
-    r15_s0 = replace(p.state, round_num=15, is_question_round=True, money=5)
-    r15_s1 = replace(r15_s0, money=3)
+    r15_s0 = replace(p.state, round_num=15, is_question_round=True, money=5, refresh_cost=1)
+    # A real roll also replaces the offer. A wallet-only change is ambiguous.
+    r15_s1 = replace(r15_s0, money=4, shop_cards={3: replace(r15_s0.shop_cards[3], name="霜叶")})
     p.state = r15_s0
     ctrl.vision.read_state.side_effect = None
     ctrl.vision.read_state.return_value = r15_s0

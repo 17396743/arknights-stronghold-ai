@@ -8,6 +8,8 @@
 
 ## Windows 64 位使用指南
 
+当前源码新增 [AlphaArk 0.4.0](stronghold_maa/alphaark/README.md)、[可选的 DirectML 加速](stronghold_maa/GPU.md)、雷电 14 识别和商店刷新恢复。自动表情与支持的模型的盟约偏好集中在作战台左下角。已有发布包请以「本版改动」里的提交为准，详见[功能入口](stronghold_maa/README.md#找到新版功能)。
+
 桌面和 Web 共用作战台。0.8.39 修复了开局简报已确认第二组后，程序仍按第一组判断禁用阵营、导致固定铃兰误选复奏的问题。点左上角「本版改动」可核对目录、提交版本和文件状态。
 
 ### 1. 下载和启动
@@ -68,11 +70,11 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 
 ### 3. AlphaArk 上游出处与开源许可声明
 
-- **原始项目与推理权重出处**：**[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark)**（固定基于 commit [`7fe74d65d6de1d714be5e34b2bdf54d84c04758b`](https://github.com/Archettto/alpha-ark/tree/7fe74d65d6de1d714be5e34b2bdf54d84c04758b)，原始推理权重来自 **[AlphaArk v0.3.2 Release](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2)**，站位生成器为 `placement-v0.2.0`、评分器为 `placement-scorer-v0.1.0.bin`），提供了核心游戏引擎、候选动作生成、经济决策网络、站位生成器与站位评分算法。上游 v0.3.2 只更新了经济模型 `econ-v0.3.2`，同时包含自 v0.3.1 起的引擎规则与战斗修正。
+- **引擎与权重出处**　[Archettto / AlphaArk](https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1) 提供游戏引擎、候选生成、经济及摆位网络。[v0.4.0](https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0) 使用 `econ-v0.4.0`、`placement-v0.3.0.genrs` 和两种模式的叠层表。[v0.3.2](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) 是旧版配置及权重的来源。
 - **上游仿真规则与 V3_1_1 数据出处**：**[sganggs / Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/3af8a386d5d6c1a2d7c74d7e288ac575b69b7ffa)**（搭配 AlphaArk 固定的 V3_1_1 数据补丁）。
 - **许可证与非商业约定**：
   - AlphaArk 与 Stronghold-Protocol 的引擎代码按 **GPL-3.0-or-later** 提供；含该引擎的便携包随附对应的修改后 Rust 源码包（`AlphaArk-source.zip` 及多策略扩展补丁源码）、`LICENSE`、`NOTICE.md`、`upstream-LICENSE` 与 `upstream-NOTICE.md`。
-  - AlphaArk 原版模型权重（`econ-v0.3.2`、`placement-v0.2.0.genrs`、`placement-scorer-v0.1.0.bin` 等）及其评测报告采用 **[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** 许可。未经另行授权不得商用，包括将权重搭售或用于收费服务。转发时请保留原作者署名、许可和随附声明。
+  - AlphaArk 原版模型权重（`econ-v0.4.0`、`placement-v0.3.0.genrs`、`econ-v0.3.2`、`placement-v0.2.0.genrs`、`placement-scorer-v0.1.0.bin` 等）及其评测报告采用 **[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** 许可。未经另行授权不得商用，包括将权重搭售或用于收费服务。转发时请保留原作者署名、许可和随附声明。
   - 本实机适配由社区制作，未经 AlphaArk 原作者或游戏官方背书；游戏角色、立绘、文本与静态数据的权利归原权利人所有。
   - **投机骰子处置**：官方游戏中装备「投机骰子」会消耗该装备并要求三选一替换当前策略，上游经济网络只在少数策略上训练、无法代选，因此上游 v0.3.2 默认禁止装备它（`SH_EQUIP_BAN=chess_item_5_06:chess_`）。本工作台在引擎和策略层都做了同样的限制，实机流程会跳过装备该物品；是否购买仍由模型排序决定。
 

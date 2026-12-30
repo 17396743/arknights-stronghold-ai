@@ -14,7 +14,7 @@ import zipfile
 MAA = Path(__file__).resolve().parents[1]
 SRC = MAA / "alphaark"
 INPUTS = {
-    "standard": ("AlphaArk-source.zip", "ff8cfc6344fef13f61594439b80285fb151fa14274c2e7e6f48a3e39dd14a66d"),
+    "standard": ("AlphaArk-source.zip", "b675a8a6bbc8a1ff38671e943a861a09a066699094ef3f0f79295cfe3f1d3c6c"),
     "conditional": ("AlphaArk-cond-source.zip", "bf923c38de490bd4873d5920dcf06d1749e15cbe363a58f2f451e7c26ef70fcc"),
     "ops15": ("Siracusa-AI-source.zip", "6590b5cd9055c521b305aa021e9d1e27f22af1c0b055764788cb9b38835737dc"),
 }
@@ -48,6 +48,20 @@ def replace(text: str, old: str, new: str) -> str:
 
 def features(name: str, text: str) -> str:
     # 标准网、双网、幻雨与血狼共用特征构造。开关进程内只写一次。
+    # 模型目录是每个工作进程的固定工作目录，不把构建机路径编进发行版。
+    if name == "version.rs":
+        text = replace(text, 'concat!(env!("CARGO_MANIFEST_DIR"), "/../training/econ/")', '"./training/econ/"')
+        return replace(text, 'concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party/Stronghold-Protocol/")', '"./upstream/"')
+    text = text.replace('env!("CARGO_MANIFEST_DIR"), "/../data/', '"./data/')
+    text = text.replace('env!("CARGO_MANIFEST_DIR"),"/../data/', '"./data/')
+    text = text.replace('env!("CARGO_MANIFEST_DIR")', '"."')
+    if name == "gen.rs":
+        # The v0.4.0 release uses the same weights for both kinds of rounds.
+        return replace(text, 'G.get_or_init(|| load_env("ECON_GEN_RS_NORMAL")).as_ref()',
+                       """if std::env::var_os("ECON_GEN_RS_NORMAL") == std::env::var_os("ECON_GEN_RS") {
+        return rs();
+    }
+    G.get_or_init(|| load_env("ECON_GEN_RS_NORMAL")).as_ref()""")
     if name == "lib.rs":
         return text + """
 pub static FEATURE_CAP: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -69,7 +83,7 @@ fn strategy_token(band: Option<&str>) -> i16 {
 }""")
         text = replace(text, "            if map_feat() {",
                        "            tk.i[oi + 12] = strategy_token(self.band_id.as_deref());\n            if map_feat() {")
-    if name in ("econ/tokens.rs", "econ/encode.rs", "econ/team.rs"):
+    if name == "econ/encode.rs":
         return replace(text, "crate::jsmath::min(3.0, ",
                        "crate::jsmath::min(*crate::FEATURE_CAP.get_or_init(|| 3.0), ")
     if name == "econ/attn.rs":
@@ -81,8 +95,8 @@ fn strategy_token(band: Option<&str>) -> i16 {
     if name == "econ/cands.rs":
         text = replace(text, "if rejects_golden_target && d.ch(p.id).is_golden",
                        "if !*crate::LEGACY_PROJECTION.get_or_init(|| false) && rejects_golden_target && d.ch(p.id).is_golden")
-        return replace(text, "if ex.linked.contains(&src.uid)",
-                       "if !*crate::ALLOW_LINK.get_or_init(|| true) || ex.linked.contains(&src.uid)")
+        return replace(text, "if no_link() || ex.linked.contains(&src.uid)",
+                       "if !*crate::ALLOW_LINK.get_or_init(|| true) || no_link() || ex.linked.contains(&src.uid)")
     return text
 
 
@@ -111,11 +125,32 @@ def adapter(arch: str) -> str:
         if meta["act"].as_str().unwrap_or("gelu") != cfg.activation {
             return Err("经济网络的激活函数与配置不符".into());
         }""")
-        body = replace(body, "Shared::load(Some(ECON_MODEL))", "Shared::load(Some(&econ_model))")
-        body = replace(body, "GenRs::load(PLACEMENT_MODEL)?", "GenRs::load(&placement_model)?,\n            version: cfg.econ.clone(),\n            classic,\n            offer_lock: cfg.offer_lock")
+        body = replace(body, "gen: GenRs,", "gen: &'static GenRs,\n    prep: Option<Preparation>,\n    placement: String,")
+        body = replace(body, "scorer: ScorerRs,", "scorer: Option<ScorerRs>,")
+        body = replace(body, "let sh = Shared::load(Some(ECON_MODEL));",
+                       "let (sh, gen, prep) = load_standard(cfg, &econ_model, &placement_model)?;")
+        body = replace(body, "gen: GenRs::load(PLACEMENT_MODEL)?,", """gen,
+            version: cfg.econ.clone(), placement: cfg.placement.clone(),
+            classic, offer_lock: cfg.offer_lock,""")
+        body = replace(body, 'scorer: ScorerRs::load("placement-scorer-v0.1.0.bin")?,',
+                       'scorer: if prep.is_some() { None } else { Some(ScorerRs::load("placement-scorer-v0.1.0.bin")?) }, prep,')
         body = replace(body, 'if LEGACY_ASSETS { "0.3.0" } else { "0.3.2" }', 'self.version')
-        body = replace(body, 'if LEGACY_ASSETS { "0.1.0" } else { "0.2.0" }',
-                       'if self.version == "0.3.0" { "0.1.0" } else { "0.2.0" }')
+        body = replace(body, 'if LEGACY_ASSETS { "0.1.0" } else { "0.2.0" }, "scorer":"0.1.0"',
+                       'self.placement, "scorer":if self.prep.is_some() { "prepfin" } else { "0.1.0" },'
+                       ' "coop":self.prep.as_ref().is_some_and(|p| p.coop)')
+        body = replace(body, 'let mut g = self.seat(q)?;', 'let mut g = self.seat(q)?;\n        self.prepare_observation(q, &mut g)?;')
+        body = replace(body, '"layout" => self.layout(q, &mut g),', """
+            "swaps" => self.prep_swaps(q, &mut g),
+            "layout" => match (&self.prep, q["field_uid"].as_u64()) {
+                (Some(_), Some(uid)) => self.prep_field(&mut g, u32::try_from(uid).map_err(|_| "bad identity")?),
+                (Some(prep), None) => self.prep_layout(q, &mut g, prep),
+                _ => self.layout(q, &mut g),
+            },""")
+        body = body.replace("self\n                        .scorer", "scorer").replace("self.scorer", "scorer")
+        body = replace(body, "let move_penalty = q", 'let scorer = self.scorer.as_ref().ok_or("missing legacy scorer")?;\n        let move_penalty = q')
+        body = replace(body, "let s = teach::state_of(g, &wave, leader);",
+                       "let wave = if self.gen.has_ways() { teach::prep_wave(g).0 } else { wave };\n        let s = teach::state_of(g, &wave, leader);")
+        body += '\ninclude!("prepfin_bridge.rs");\n'
         # 0.3.0 的摆位候选没有当前站位、换位罚分和增量上场。复用同一生成器与评分器。
         for key in ("move_penalty", "turn_penalty", "cycle_penalty"):
             stmt = f'let {key} = q["{key}"].as_f64().unwrap_or(0.0).max(0.0);'
@@ -139,6 +174,7 @@ def adapter(arch: str) -> str:
     aa::ALLOW_LINK.set(cfg.allow_link).map_err(|_| "配置重复")?;
     aa::LEGACY_PROJECTION.set(cfg.legacy && cfg.legacy_rules.as_ref().is_some_and(|r| r.legacy_projection))
         .map_err(|_| "配置重复")?;
+    if cfg.feature_layer_cap == 999 { std::env::set_var("ECON_LAYER_FULL", "1"); }
     if cfg.offer_lock { std::env::set_var("SH_OFFER_LOCK", "1"); }
     let engine = Engine::new(cfg)?;
 """
@@ -247,7 +283,7 @@ def prepare(work: Path, archives: dict[str, Path]) -> None:
             manifest = manifest.split("[patch.crates-io]")[0]
             emit(lib / "Cargo.toml", manifest.replace('name = "stronghold_rs"', f'name = "engine_{arch}"'))
         emit(work / "src" / f"{arch}.rs", adapter(arch))
-    for name in ("stronghold_engine_cpu.rs", "engine_profiles.json", "sbp.rs"):
+    for name in ("stronghold_engine_cpu.rs", "engine_profiles.json", "sbp.rs", "prepfin_bridge.rs"):
         emit(work / "src" / name, (SRC / name).read_text("utf-8"))
     deps = "".join(f'engine_{key} = {{ path = "crates/{key}" }}\n' for key in INPUTS)
     emit(work / "Cargo.toml", """[package]
@@ -304,6 +340,28 @@ def compile_engine(work: Path, tool: Path, gcc: Path, *, check_only: bool = Fals
     return work / "target/release" / OUT
 
 
+def add_gpu_bridge(work: Path) -> None:
+    """Offload only the trained economic encoder, preserving each native CPU path."""
+    # Release the stdin lock between requests so the encoder can read its binary reply.
+    main = work / "src/stronghold_engine_cpu.rs"
+    text = replace(main.read_text("utf-8"), "let mut input = io::stdin().lock();", "let input = io::stdin();")
+    emit(main, replace(text, "take(&mut input, MAX_LINE", "take(input.lock(), MAX_LINE"))
+    bridge = (SRC / "gpu_bridge.rs").read_text("utf-8")
+    for arch in INPUTS:
+        path = work / "crates" / arch / "src/econ/attn.rs"
+        text = path.read_text("utf-8")
+        start = text.index("        for l in &self.layers {")
+        end = text.index("        let h = room(" if arch == "ops15" else "        let mut h = Vec::new();", start)
+        arg = "x" if arch == "ops15" else "&mut x"
+        block = text[start:end]
+        # Standard and conditional use Vec ownership in their CPU loop.
+        if arch != "ops15":
+            block = block.replace(".apply(&x,", ".apply(x,")
+        wrapped = "        gpu_bridge::encode(" + arg + ", d, |x| {\n" + block + "        });\n"
+        emit(path, text[:start] + wrapped + text[end:] + "\nmod gpu_bridge;\n")
+        emit(path.parent / "attn/gpu_bridge.rs", bridge)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--work", required=True, type=Path)
@@ -312,12 +370,14 @@ def main() -> None:
     ap.add_argument("--gcc", required=True, type=Path)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--dist", type=Path)
+    ap.add_argument("--gpu-bridge", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     work = args.work.resolve()
     if work.is_relative_to(MAA) or MAA.is_relative_to(work):
         raise ValueError("编译目录必须独立于实机源码")
     archives = {key: args.inputs / v[0] for key, v in INPUTS.items()}
     prepare(work, archives)
+    add_gpu_bridge(work)
     exe = compile_engine(work, args.toolchain.resolve(), args.gcc.resolve(), check_only=args.check)
     if args.check:
         return
@@ -327,8 +387,9 @@ def main() -> None:
         verify_binary_sanitized(exe, work, (args.toolchain, args.gcc.parent))
     dist = args.dist or work / "dist"
     dist.mkdir(exist_ok=True, parents=True)
-    shutil.copyfile(exe, dist / OUT)
-    info = {"schema": 1, "name": OUT, "sha256": digest(exe), "bytes": exe.stat().st_size,
+    name = OUT
+    shutil.copyfile(exe, dist / name)
+    info = {"schema": 1, "name": name, "sha256": digest(exe), "bytes": exe.stat().st_size,
             "profiles_sha256": digest(work / "src/engine_profiles.json"), "source": {p.name: digest(p) for p in archives.values()}}
     emit(dist / "manifest.json", json.dumps(info, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(info, ensure_ascii=False))

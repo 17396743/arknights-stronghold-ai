@@ -36,6 +36,8 @@ struct Profile {
     legacy_rules: Option<LegacyRules>,
     #[serde(skip)]
     legacy: bool,
+    #[serde(skip)]
+    coop: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +53,10 @@ fn config() -> Result<(String, Profile)> {
     let mut args: Vec<_> = env::args().skip(1).collect();
     let legacy = args.last().is_some_and(|v| v == "--legacy");
     if legacy {
+        args.pop();
+    }
+    let coop = args.last().is_some_and(|v| v == "--coop");
+    if coop {
         args.pop();
     }
     let meta = Path::new("engine_profile.json");
@@ -85,6 +91,10 @@ fn config() -> Result<(String, Profile)> {
         }
     }
     let mut cfg: Profile = serde_json::from_value(flags.clone()).map_err(|e| e.to_string())?;
+    if coop && cfg.placement_mode != "prepfin" {
+        return Err("仅分模式层数表的模型需要 --coop".into());
+    }
+    cfg.coop = coop;
     // 只切换旧权重训练时的特征与候选口径。不允许外部输入任意开关。
     if legacy {
         cfg.legacy = true;

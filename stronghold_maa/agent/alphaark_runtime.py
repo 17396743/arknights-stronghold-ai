@@ -459,11 +459,14 @@ def carry_v4_status(variant: str) -> dict[str, Any]:
     )
 
 
-def _read_frames(stream, inbox: queue.Queue) -> None:
+def _read_frames(stream, inbox: queue.Queue, bridge=None, reply=None) -> None:
     try:
         while line := stream.readline(1_048_577):
             if len(line) > 1_048_576 or not line.endswith(b"\n"):
                 break
+            if bridge is not None and line.startswith(b"ENC1 "):
+                bridge.handle(line, stream, reply)
+                continue
             inbox.put(line)
     except (OSError, ValueError):
         pass
@@ -519,13 +522,18 @@ class AlphaArkRuntime:
         env = {k: v for k, v in os.environ.items() if k.upper() in {
             "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
         argv, expected = self._launch_spec(expected_version)
+        from . import gpu_native
+        folder = self._assets()
+        self._bridge = gpu_native.select(folder, argv[2])
+        if self._bridge:
+            env["STRONGHOLD_GPU_BRIDGE"] = "1"
         self._proc = subprocess.Popen(
-            argv, cwd=self._assets(), env=env,
+            argv, cwd=folder, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         self._inbox = queue.Queue()
-        self._reader = threading.Thread(target=_read_frames, args=(self._proc.stdout, self._inbox),
+        self._reader = threading.Thread(target=_read_frames, args=(self._proc.stdout, self._inbox, self._bridge, self._proc.stdin),
                                         name="AlphaArk-stdout", daemon=True)
         self._reader.start()
         try:
@@ -573,6 +581,7 @@ class AlphaArkRuntime:
     def close(self):
         with self._lock:
             p, self._proc = self._proc, None
+            self._bridge = None
             if p is None:
                 self._weights.close()
                 return

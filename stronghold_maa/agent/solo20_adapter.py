@@ -133,14 +133,15 @@ def _check_signature(session, path: Path) -> str:
 
 
 def _load_checkpoint(path: Path):
-    import onnxruntime as ort
+    from . import gpu_settings as gpu
+    ort = gpu.runtime()
 
     if not path.is_file() or path.suffix.lower() != ".onnx":
         raise ValueError(f"无效的 Solo20 ONNX 文件：{path}")
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
     try:
-        session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+        session = gpu.session('policy', str(path), opts)
     except Exception as exc:
         raise ValueError(f"无法加载 Solo20 权重 {path.name}：{exc}") from exc
     return session, _check_signature(session, path)

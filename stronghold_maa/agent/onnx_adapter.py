@@ -90,13 +90,13 @@ class PolicySession:
 
 def load_policy(path: Path, default_obs: int, default_actions: int):
     """Use the validated adapter for known shapes, retain the legacy V5 loader."""
-    import onnxruntime as ort
+    from . import gpu_settings as gpu
 
     try:
-        session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        session = gpu.session('policy', str(path))
     except Exception:
         # Some Windows builds cannot open Unicode paths through the C++ API.
-        session = ort.InferenceSession(path.read_bytes(), providers=["CPUExecutionProvider"])
+        session = gpu.session('policy', path.read_bytes())
     inputs = session.get_inputs()
     first = _width(inputs[0])
     second = _width(inputs[1]) if len(inputs) > 1 else 0

@@ -2,7 +2,9 @@
 
 本文件汇总 AlphaArk 与 Stronghold-Protocol 的上游声明要点。完整原文请以仓库内固定 commit 的 NOTICE 为准。
 
-## 1. Archettto / AlphaArk（固定 commit 7fe74d65d6de1d714be5e34b2bdf54d84c04758b，v0.3.2）
+## 1. Archettto / AlphaArk
+
+标准引擎固定在 v0.4.0 提交 `74913c77c39fb62aa1d7f22954b843c08bc1e6d1`，旧版 v0.3.2 对应 `7fe74d65d6de1d714be5e34b2bdf54d84c04758b`。
 
 上游地址：https://github.com/Archettto/alpha-ark
 

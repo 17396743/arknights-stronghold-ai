@@ -69,15 +69,17 @@ def test_preinstalled_community_profiles_are_described_separately():
     doc = {"models": {v.package_id: {"name": v.display_name, "adapter": "alphaark"}
                       for v in NATIVE_PROFILES.values() if v.listed and v.id not in COMMUNITY_NATIVE_IDS}}
     text = bundle.guide(VERSION, doc, community=True)
-    assert "8 个模型包、8 个可选配置" in text
-    assert "5 个正式包、3 个社区包" in text and "所有配置单人、联机通用" in text and "仅供单人" not in text
-    # Older published catalogs do not contain the optional split model.
-    legacy = {"models": {k: v for k, v in doc["models"].items() if k != "metav3_split_d2"}}
+    assert "9 个模型包、9 个可选配置" in text
+    assert "6 个正式包、3 个社区包" in text and "所有配置单人、联机通用" in text and "仅供单人" not in text
+    # Published catalogs from before 0.4.0 remain usable.
+    before = {"models": {k: v for k, v in doc["models"].items() if k != "alphaark_v040"}}
+    assert "8 个模型包、8 个可选配置" in bundle.guide(VERSION, before, community=True)
+    legacy = {"models": {k: v for k, v in before["models"].items() if k != "metav3_split_d2"}}
     older = bundle.guide(VERSION, legacy, community=True)
     assert "7 个模型包、7 个可选配置" in older and "所有配置单人、联机通用" in older
     assert all(NATIVE_PROFILES[k].display_name in text for k in COMMUNITY_NATIVE_IDS)
     assert {"siracusa_v23", "victoria_v1"} <= set(UNIVERSAL_ALPHAARK_IDS)
-    assert len(doc["models"]) == 10
+    assert len(doc["models"]) == 11
 
 
 def test_unexpected_community_catalog_is_rejected_before_install(tmp_path):

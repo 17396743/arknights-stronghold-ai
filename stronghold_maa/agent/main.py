@@ -2130,8 +2130,10 @@ class StrongholdAgentController:
         self._match_strategy_committed: bool = False
         self._alpha_same_exc_round: int | str | None = None
         self._alpha_pending_shop: tuple | None = None
+        self._alpha_refresh_probe: dict | None = None
         self._alpha_refresh_handoff: tuple | None = None
         self._alpha_skip_refresh_round: int | str | None = None
+        self._alpha_delayed_refresh = None
         self._alpha_price_recheck: tuple | None = None
         self._alpha_offer_sale_round: int | str | None = None
         self._alpha_promo_unverified: dict[tuple[Any, Any, int], Any] = {}
@@ -12069,11 +12071,14 @@ class StrongholdAgentController:
         self._last_equip_replace_dismissed = False
         self._alpha_same_exc_round = None
         self._alpha_pending_shop = None
+        self._alpha_refresh_probe = None
         self._alpha_refresh_handoff = None
         self._alpha_skip_refresh_round = None
+        self._alpha_delayed_refresh = None
         self._alpha_price_recheck = None
         self._alpha_offer_sale_round = None
         self._alpha_promo_unverified.clear()
+        self._coop_fc_state = None
         self._alpha_promo_reviewed.clear()
         self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""
@@ -15501,7 +15506,19 @@ class StrongholdAgentController:
         if self._resolve_play_mode(cfg) == PLAY_MODE_COOP:
             # A visible Ready button proves that we can prepare, not that we
             # have finished. The match clock still advances if inputs fail.
-            _safe_print(f"[强制继续] R{expected} 跳过异常操作（{reason}），重新核对整备状态，不代点准备")
+            now = time.monotonic()
+            key = (expected, str(reason or ""))
+            prev = getattr(self, "_coop_fc_state", None)
+            if prev is not None and prev[0] == key and (now - prev[1]) <= 15.0:
+                hits = prev[2] + 1
+            else:
+                hits = 1
+            self._coop_fc_state = (key, now, hits)
+            if hits <= 2 or hits % 5 == 0:
+                _safe_print(f"[强制继续] R{expected} 跳过异常操作（{reason}，第 {hits} 次），重新核对整备状态，不代点准备")
+            # Avoid tight 10ms spin loops when the underlying fault persists.
+            backoff_ms = min(3500, 1200 + 600 * min(hits - 1, 4))
+            actor._sleep(backoff_ms)
             result.update(actions=["强制继续·等待重新决策"], gestures=len(actor.history),
                           clicked=bool(cleared), ready_clicked=False)
             return result
@@ -15976,6 +15993,8 @@ class StrongholdAgentController:
             raw_max_act = cfg.get("max_actions_per_round")
             if raw_max_act is None or int(raw_max_act) == 28:
                 max_steps = max(max_steps, 96)
+        from .refresh_recovery import ShopActionVerifier
+        shop_verifier = alpha if alpha is not None else ShopActionVerifier(self, context, controller, ui_scale)
         boss_announced = False
         last_w, last_h = 1920, 1080
         actor: NativeMaaActions | None = None
@@ -16353,11 +16372,12 @@ class StrongholdAgentController:
                 self._alpha_ready_retry_round = None
                 self._cancelled_facing_round = None
                 self._blocked_recovery_round = None
-            if alpha is not None and not dry_run and self._alpha_pending_shop is not None:
+            if not dry_run and self._alpha_pending_shop is not None:
                 # Settle before money checks, shop expansion or any detail probing:
                 # transient promotion/blank frames cannot authorize new input.
                 pending = self._alpha_pending_shop
-                st, image = alpha.verify_shop_action(actor, st, image)
+                shop_verifier.k = ui_scale
+                st, image = shop_verifier.verify_shop_action(actor, st, image)
                 # 复用刚完成刷新核对的同一张图。新的本人完整 306、前后货架和余额
                 # 都对得上才交还抓包，不重读、不重放刷新、不跨过未决交易。
                 if (is_coop and _can_resume_packet() and isinstance(pending, tuple) and pending[1]
@@ -17357,6 +17377,10 @@ class StrongholdAgentController:
                 continue
 
             step_mask = blocked_actions.copy()
+            if shop_verifier.refresh_held(st, preview=dry_run):
+                step_mask.add(ACT_REFRESH)
+            if ACT_REFRESH in step_mask:
+                step_mask.update(bench_sales)
             if model_only:
                 step_mask.update(self._unavailable_buys(brain, st))
             auto_equip_step = True
@@ -17389,6 +17413,9 @@ class StrongholdAgentController:
                     act, val = brain.predict_live_action(step_mask)
             else:
                 act, val = brain.predict_live_action(step_mask)
+            if ACT_REFRESH in step_mask and (act in bench_sales or act in (ACT_SELL_EQUIP, ACT_REFRESH)):
+                _safe_print("  [刷新保护] 刷新受限，已拦截重复扣款和自动卖牌")
+                break
             predicted_at = time.perf_counter()
             act_label = brain.action_name(act)
             self._last_live_state = st
@@ -17719,6 +17746,8 @@ class StrongholdAgentController:
                 if not dry_run:
                     upgrade_check = {"level": st.level, "money": st.money, "waits": 0, "spent": False, "unchanged": 0}
             elif act == ACT_REFRESH:
+                if not dry_run:
+                    shop_verifier.begin_refresh(st, st.free_refreshes or int(st.refresh_cost == 0))
                 actor.refresh_shop(shop_expanded=st.shop_expanded, button_center=st.refresh_button_center)
                 self._shop_inspect_cache.clear()
                 self._shop_inspect_status.clear()

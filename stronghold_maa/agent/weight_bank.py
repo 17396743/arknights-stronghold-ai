@@ -2,7 +2,7 @@
 
 No program path ever comes from a model or a launch form. Imports are raw
 float32 tensors in an installed profile's vocabulary. A GenRS import must
-match that profile's entire header, including the embedding tables.
+match a verified architecture and vocabulary for the selected runtime.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -21,7 +22,7 @@ from . import engine_profiles as profiles
 from .model_catalog import digest, require, _safe_path
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_COND_V031_ID, COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
-    LAYOUT_PROFILES, NATIVE_CARRY_IDS, NATIVE_PROFILES, RAIN_ID, SIRACUSA_V23_ID,
+    ALPHAARK_V040_ID, LAYOUT_PROFILES, NATIVE_CARRY_IDS, NATIVE_PROFILES, RAIN_ID, SIRACUSA_V23_ID,
     UNIVERSAL_ALPHAARK_IDS, UNIFIED_METAV3_ID, VICTORIA_V1_ID,
 )
 
@@ -60,6 +61,9 @@ def check_base(key: str, root: Path, *, force=True):
         return aa._check_unified_metav3_install(root=root, profile="upper", force=force)
     if key == ALPHAARK_BLOODWOLF_ID:
         return aa._check_bloodwolf_install(root=root, force=force)
+    if key == ALPHAARK_V040_ID:
+        from .alphaark_v040 import check
+        return check(root=root, force=force)
     if key == RAIN_ID:
         from .alphaark_rain import check_rain
         return check_rain(root=root, force=force)
@@ -73,13 +77,82 @@ def _plain_file(path: Path):
 
 
 def _layout_header(raw: bytes) -> tuple[dict, int]:
-    require(len(raw) > 16 and raw[:8] in (b"SHGENRS1", b"SHGENRS4"), "摆位权重格式无效")
+    require(len(raw) > 16 and raw[:7] == b"SHGENRS" and raw[7] in b"12345", "摆位权重格式无效")
     size = _U32.unpack_from(raw, 8)[0]
     require(0 < size <= 2_000_000 and 16 + size < len(raw), "摆位头长度无效")
-    return json.loads(raw[16:16 + size]), 16 + size
+    offset = 16 + size
+    h = json.loads(raw[16:offset])
+    require(isinstance(h, dict) and set(h) == {"cfg", "tab", "tensors"}
+            and isinstance(h["cfg"], dict) and isinstance(h["tab"], dict)
+            and isinstance(h["tensors"], list), "摆位头结构无效")
+    cfg = h["cfg"]
+    routes = cfg.get("routes", 1)
+    require(type(routes) is int and routes == (2 if raw[:8] == b"SHGENRS5" else 1)
+            and type(cfg.get("cond_start", 0)) is int and cfg.get("cond_start", 0) == 0,
+            "摆位版本、路线数或条件输入不兼容")
+    pos, names = 0, set()
+    for row in h["tensors"]:
+        require(isinstance(row, list) and len(row) == 3 and isinstance(row[0], str)
+                and row[0] not in names and isinstance(row[1], list) and 1 <= len(row[1]) <= 8
+                and all(type(s) is int and s > 0 for s in row[1])
+                and type(row[2]) is int and row[2] == pos, "摆位张量形状、偏移或名称无效")
+        names.add(row[0])
+        pos += math.prod(row[1])
+    require(pos > 0 and len(raw) == offset + 4 * pos, "摆位张量长度无效")
+    return h, offset
 
 
-def _validate(raw: bytes, kind: str, path: Path) -> None:
+# Known dimensions, layer names and embedding vocabularies for each supported
+# export. Training provenance and dropout settings are not used by inference.
+# The alternate v4 table is the verified Carry V2 log1p export.
+_LAYOUT_SCHEMA = {
+    1: {"8e67160417e474d234454f53c77f1f0646197730f891a316473e0ae17717699d"},
+    2: {"cc958023e1ed0c09462c604dcdc7de32e921ff16fd3ce4bf6df85d645d87bad9"},
+    3: {"f5ef94d44504c9d91b7ecad5a9ad6318082cd604b60ecf2365090a6aac975b57"},
+    4: {"9c378b605c13cf03888a0d4c3645f52f7b5e6c8965f1e26a957cf7fede0cb274",
+        "1e806db932c1701382b55b438c413db0b467228de75a68ac97f0086d08ef1f61"},
+    5: {"df7de6a399726fb08fe9d0c228b834588b05d59baa24d112211d10d1002b5a6c"},
+}
+_SHARED = (ALPHAARK_V040_ID, *LAYOUT_PROFILES, ALPHAARK_BLOODWOLF_ID)
+
+
+def _layout_schema(h):
+    cfg = {k: v for k, v in h["cfg"].items() if k not in ("drop", "beta")}
+    if cfg.get("routes") == 1:
+        cfg.pop("routes")
+    cfg.setdefault("cond_start", 0)
+    tab = {k: v for k, v in h["tab"].items() if k != "src"}
+    tensors = sorted([k, d] for k, d, _ in h["tensors"])
+    body = json.dumps([cfg, tab, tensors], separators=(",", ":"), sort_keys=True,
+                      ensure_ascii=False, allow_nan=False).encode()
+    return hashlib.sha256(body).hexdigest()
+
+
+def _choices(key):
+    if key in (ALPHAARK_COND_V031_ID, "solo20"):
+        return LAYOUT_PROFILES
+    if key == ALPHAARK_V040_ID or key in OPS15:
+        return (key,)
+    if key in _SHARED:
+        return _SHARED
+    return ()
+
+
+def _format(key):
+    return "GenRS5" if key == ALPHAARK_V040_ID else "GenRS4" if key in LAYOUT_PROFILES else "GenRS1"
+
+
+def _automatic(app, key):
+    if key != ALPHAARK_V040_ID and ALPHAARK_V040_ID in _choices(key):
+        try:
+            check_base(ALPHAARK_V040_ID, app / "models" / ALPHAARK_V040_ID, force=False)
+            return ALPHAARK_V040_ID
+        except (ValueError, OSError, TypeError, KeyError, RuntimeError):
+            pass
+    return resolve_layout(app, LAYOUT_PROFILES) if key in LAYOUT_PROFILES else ORIGINAL
+
+
+def _validate(raw: bytes, kind: str, path: Path, *, key=None) -> None:
     import numpy as np
 
     require(0 < len(raw) <= MAX_WEIGHT, "权重大小超出限制")
@@ -88,8 +161,14 @@ def _validate(raw: bytes, kind: str, path: Path) -> None:
         header, offset = _layout_header(raw)
         base = path.read_bytes()
         trusted, ref = _layout_header(base)
-        require(raw[:8] == base[:8] and header == trusted and len(raw)-offset == len(base)-ref,
-                "摆位架构、词表或张量长度与基础模型不一致")
+        version = int(raw[7:8])
+        if key in _SHARED:
+            versions = (5,) if key == ALPHAARK_V040_ID else (4,) if key == ALPHAARK_COND_V031_ID else range(1, 6)
+            require(version in versions and _layout_schema(header) in _LAYOUT_SCHEMA[version],
+                    "摆位版本、架构或词表与基础模型不兼容")
+        else:
+            require(raw[:8] == base[:8] and header == trusted and len(raw)-offset == len(base)-ref,
+                    "摆位架构、词表或张量长度与基础模型不一致")
     else:
         require(len(raw) == path.stat().st_size, "经济权重长度不符，请选择训练时使用的同架构基础模型")
     require((len(raw)-offset) % 4 == 0, "只接受原始 float32 权重")
@@ -123,7 +202,14 @@ def _record(app: Path, kind: str, token: str) -> dict:
             and _LABEL.fullmatch(doc["name"]) and _token(doc.get("id")) and doc["id"] == token,
             "权重描述损坏")
     _plain_file(folder / "data.bin")
-    return {k: doc[k] for k in ("base", "name", "kind", "id")}
+    result = {k: doc[k] for k in ("base", "name", "kind", "id")}
+    if kind == "placement":
+        with (folder / "data.bin").open("rb") as handle:
+            magic = handle.read(8)
+        require(len(magic) == 8 and magic[:7] == b"SHGENRS" and magic[7] in b"12345",
+                "已保存的摆位文件格式损坏")
+        result["format"] = "GenRS" + chr(magic[7])
+    return result
 
 
 def _local(app: Path, key: str, kind: str, token: str) -> Path:
@@ -132,7 +218,7 @@ def _local(app: Path, key: str, kind: str, token: str) -> Path:
     path = _folder(app, kind) / token / "data.bin"
     require(path.stat().st_size <= MAX_WEIGHT and digest(path) == token[6:], "自定义权重摘要不符")
     base_file = app / "models" / key / paths(key)[KINDS.index(kind)]
-    _validate(path.read_bytes(), kind, _plain_file(base_file))
+    _validate(path.read_bytes(), kind, _plain_file(base_file), key=key)
     return path
 
 
@@ -163,7 +249,7 @@ def list_weights(app: Path, keys) -> dict:
         except (OSError, ValueError):
             pass
     seen = set()
-    for key in (*LAYOUT_PROFILES, ALPHAARK_BLOODWOLF_ID, *OPS15):
+    for key in (*_SHARED, *OPS15):
         if key not in installed:
             continue
         economy, placement = paths(key)
@@ -173,9 +259,9 @@ def list_weights(app: Path, keys) -> dict:
         spec = profiles.switches(key)
         prefs = dict(economy=f"models/{key}/{economy}", placement=f"models/{key}/{placement}",
                      label=NATIVE_PROFILES[key].display_name, arch=spec["arch"],
-                     format="GenRS4" if key in LAYOUT_PROFILES else "GenRS1")
+                     format=_format(key), compatible=list(_choices(key)))
         result["bases"][key] = prefs
-        if key in LAYOUT_PROFILES:
+        if key in _SHARED:
             try:
                 stat = (folder / placement).stat()
                 sig = _placement_digest(folder / placement, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
@@ -183,7 +269,7 @@ def list_weights(app: Path, keys) -> dict:
                 continue
             if sig not in seen:
                 seen.add(sig)
-                result["placement"].append(dict(id=key, base=key, name=prefs["label"]))
+                result["placement"].append(dict(id=key, base=key, name=prefs["label"], format=_format(key)))
     for kind in KINDS:
         try:
             folder = _folder(app, kind)
@@ -224,8 +310,9 @@ def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
     if solo:
         require(economy == ORIGINAL, "Solo20 的经济权重由盟约决定")
         if _token(placement):
-            key = _record(app, "placement", placement)["base"]
-            require(key in LAYOUT_PROFILES, "该摆位权重与 Solo20 不兼容")
+            saved = _record(app, "placement", placement)
+            key = saved["base"]
+            require(key in LAYOUT_PROFILES and saved["format"] == "GenRS4", "该摆位权重与 Solo20 不兼容")
         else:
             key = resolve_layout(app, LAYOUT_PROFILES, placement)
             placement = ORIGINAL
@@ -237,11 +324,11 @@ def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
     elif economy != ORIGINAL:
         _local(app, key, "economy", economy)
     if placement == DEFAULT:
-        placement = resolve_layout(app, LAYOUT_PROFILES) if key in LAYOUT_PROFILES else ORIGINAL
+        placement = _automatic(app, key)
     if _token(placement):
         _local(app, key, "placement", placement)
     elif placement != ORIGINAL:
-        require(key in LAYOUT_PROFILES and placement in LAYOUT_PROFILES, "所选摆位与经济模型不兼容")
+        require(placement in _choices(key), "所选摆位与经济模型不兼容")
         check_base(placement, app / "models" / placement, force=False)
         if key == placement:
             placement = ORIGINAL
@@ -332,7 +419,7 @@ def import_weight(app: Path, key: str, kind: str, name: str, raw: bytes) -> dict
     base = app / "models" / key
     check_base(key, base)
     rel = paths(key)[KINDS.index(kind)]
-    _validate(raw, kind, _plain_file(base / rel))
+    _validate(raw, kind, _plain_file(base / rel), key=key)
     token = "local_" + hashlib.sha256(raw).hexdigest()
     home = _folder(app, kind)
     home.mkdir(parents=True, exist_ok=True)

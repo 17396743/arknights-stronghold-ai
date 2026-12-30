@@ -321,9 +321,9 @@ def test_packet_advice_uses_same_holds_and_expires_them_with_round_and_match(mon
     pf._held_equip_slots[0] = turn
     pf._held_shop_actions[ACT_REFRESH] = turn
     pf._refresh_advisor(None, b, st)
-    assert pf.last_advice.ready_probability == pytest.approx(1 / (1 + math.exp(-1)))
+    assert pf.last_advice.ready_probability == pytest.approx(1.0)
     assert pf.last_advice.ready_rank == 1
-    assert [item.kind for item in pf.last_advice.advices] == ["end", "sell"]
+    assert [item.kind for item in pf.last_advice.advices] == ["end"]
     for epoch, rnd in [(turn[0], turn[1] + 1), (turn[0] + 1, turn[1])]:
         pf.state.match_epoch, pf.state.round_num = epoch, rnd
         st.round_num = seat.state["round"] = rnd
@@ -713,3 +713,35 @@ def test_live_order_is_bounded_round_scoped_and_preview_never_takes_over():
     seat.state.update(round=13, steps=0)
     b.decide(seat, st)
     assert len(b.last_decision["order"]["history"]) == 1
+
+
+@pytest.mark.parametrize("uid", [109, 201])
+@pytest.mark.parametrize("reason", ["blocked", "shop", "cost"])
+def test_skipped_refresh_never_falls_back_to_selling(uid, reason):
+    from agent.alphaark_policy import ACT_REFRESH
+    b, seat, st, rows = case()
+    rows[:] = [dict(kind="refresh", logit=9), dict(kind="sell", uid=uid, logit=8),
+               dict(kind="sell", uid=202, logit=7), dict(kind="end", logit=0)]
+    opts = dict(blocked={ACT_REFRESH} if reason == "blocked" else set(),
+                locked={"shop"} if reason == "shop" else set())
+    if reason == "cost":
+        st.refresh_cost = seat.state["money"] + 1
+    for preview in (True, False, False):
+        assert b.decide(seat, st, preview=preview, ready_review_pct=100,
+                        ready_review_actions={"sell"}, **opts).kind == "end"
+        assert b.eligible_probabilities(rows, seat, st, **opts) == {3: 1.0}
+    assert "刷新" in b.last_decision["reason"]
+    st.refresh_cost = 1
+    assert b.decide(seat, st).kind == "refresh"
+    rows.pop(0)
+    assert b.decide(seat, st).kind == "sell"
+
+
+def test_held_refresh_protects_even_when_model_omits_refresh_but_allows_safe_buy():
+    from agent.alphaark_policy import ACT_REFRESH
+    b, seat, st, rows = case()
+    rows[:] = [dict(kind="sell", uid=201, logit=8), dict(kind="buy", idx=0, price=2, logit=5),
+               dict(kind="end", logit=0)]
+    assert b.decide(seat, st, blocked={ACT_REFRESH}).kind == "buy"
+    assert b.decide(seat, st, blocked={ACT_REFRESH}).kind == "buy"
+    assert b.decide(seat, st).kind == "sell"
