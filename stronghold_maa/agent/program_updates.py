@@ -1,7 +1,9 @@
 """Opt-in GitHub release picker. Never replace the running application in place."""
 from __future__ import annotations
 
+import gzip
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -11,10 +13,11 @@ import stat
 import tempfile
 import threading
 from urllib.error import HTTPError
-from urllib.request import Request, build_opener
+from urllib.request import Request
 import zipfile
+import zlib
 
-from .model_catalog import GAME, _GitHubRedirect
+from .model_catalog import GAME, _GitHubRedirect, _mirror_enabled, _open_update
 from .model_store import _plain
 
 REPOSITORY = "bluenight258/arknights-stronghold-ai"
@@ -115,15 +118,30 @@ def parse_releases(raw: bytes) -> list[dict]:
     return result
 
 
-def _get(url):
+def _get(url, *, direct=False):
     request = Request(url, headers={"User-Agent": "StrongholdMAA-Updates/" + APP_VERSION,
                                     "Accept": "application/vnd.github+json" if url == RELEASES_URL else "*/*"})
-    return build_opener(_GitHubRedirect).open(request, timeout=35)
+    if url == RELEASES_URL and _mirror_enabled():
+        request.add_header("Accept-Encoding", "gzip")
+    return _open_update(request, _GitHubRedirect, direct=direct)
+
+
+def _read_releases(response):
+    if getattr(response, "headers", {}).get("Content-Encoding", "").lower() == "gzip":
+        with gzip.GzipFile(fileobj=response) as stream:
+            return parse_releases(stream.read(MAX_INDEX + 1))
+    return parse_releases(response.read(MAX_INDEX + 1))
 
 
 def fetch_releases():
     with _get(RELEASES_URL) as response:
-        return parse_releases(response.read(MAX_INDEX + 1))
+        try:
+            return _read_releases(response)
+        except (OSError, EOFError, HTTPException, zlib.error, UpdateError):
+            if response.geturl() == RELEASES_URL:
+                raise
+    with _get(RELEASES_URL, direct=True) as response:
+        return _read_releases(response)
 
 
 def _hash(path: Path, check):

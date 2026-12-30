@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+from http.client import HTTPException
 import json
+import os
 from pathlib import Path
 import re
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import zipfile
 
 from . import engine_profiles as profiles
@@ -167,10 +170,40 @@ class _GitHubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _mirror_enabled():
+    # Opt in explicitly: the mirror also serves the expected download hashes.
+    return os.environ.get("STRONGHOLD_GH_PROXY") == "1"
+
+
+def _open_update(request, redirect, *, direct=False):
+    """Use the mirror only for public GitHub update endpoints."""
+    url = request.full_url
+    p = urlsplit(url)
+    if not direct and _mirror_enabled() and p.scheme == "https" and not p.fragment and (
+        (p.netloc == "github.com" and "/releases/download/" in p.path and not p.query)
+        or (p.netloc == "raw.githubusercontent.com" and not p.query)
+        or (p.netloc == "api.github.com" and p.path.endswith("/releases")
+            and p.query == "per_page=100")
+    ):
+        mirror = Request("https://gh-proxy.com/" + url, headers=dict(request.header_items()))
+        try:
+            # Reach the mirror directly even when the local proxy is offline.
+            response = build_opener(ProxyHandler({}), redirect).open(mirror, timeout=35)
+        except HTTPError as exc:
+            exc.close()
+        except (OSError, HTTPException, ModelError):
+            pass
+        else:
+            if response.status == 200 and response.headers.get_content_type() != "text/html":
+                return response
+            response.close()
+    return build_opener(redirect).open(request, timeout=35)
+
+
 def download(url: str, dest: Path, limit: int, report) -> None:
     request = Request(url, headers={"User-Agent": "StrongholdMAA-ModelLibrary/1"})
     try:
-        with build_opener(_GitHubRedirect).open(request, timeout=35) as src, dest.open("wb") as out:
+        with _open_update(request, _GitHubRedirect) as src, dest.open("wb") as out:
             while chunk := src.read(256 * 1024):
                 require(out.tell() + len(chunk) <= limit, "下载超出声明大小")
                 out.write(chunk)
@@ -201,7 +234,7 @@ def download_community(url: str, dest: Path, limit: int, report) -> None:
     require(type(limit) is int and limit > 0, "下载大小限制无效")
     request = Request(url, headers={"User-Agent": "StrongholdMAA-ModelLibrary/1"})
     try:
-        with build_opener(_CommunityRedirect).open(request, timeout=35) as src, dest.open("wb") as out:
+        with _open_update(request, _CommunityRedirect) as src, dest.open("wb") as out:
             while chunk := src.read(256 * 1024):
                 require(out.tell() + len(chunk) <= limit, "下载超出声明大小")
                 out.write(chunk)
