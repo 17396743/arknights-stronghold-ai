@@ -190,7 +190,7 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 solo_ids = [m["id"] for m in meta["models"]]
                 coop_ids = [m["id"] for m in meta["coop_models"]]
 
-            expected = ["alphaark_bloodwolf"]
+            expected = []
             self.assertEqual(solo_ids, expected)
             self.assertEqual(coop_ids, expected)
             for filename in web_ui.MODEL_DISPLAY_CATALOG:
@@ -202,7 +202,8 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
             self.assertNotIn("models/coop/victoria_v7_sb.onnx", coop_ids)
             self.assertTrue(meta["alphaark"]["bloodwolf_available"])
             self.assertFalse(meta["alphaark"]["stable_available"])
-            self.assertEqual(meta["default_coop_fallbacks"]["alphaark_bloodwolf"][:2], ["band_bonus", "band_amiya"])
+            self.assertNotIn("alphaark_bloodwolf", meta["default_coop_fallbacks"])
+            self.assertIn("alphaark_bloodwolf", meta["retired_models"])
 
             # 安装 alphaark_stable 后应排在 alphaark 与 alphaark_bloodwolf 之间
             (root / "models" / "alphaark_stable").mkdir(parents=True)
@@ -212,12 +213,13 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 meta_st = wctrl.get_meta()
                 solo_st = [m["id"] for m in meta_st["models"]]
                 coop_st = [m["id"] for m in meta_st["coop_models"]]
-            expected_st = ["alphaark_bloodwolf"]
+            expected_st = []
             self.assertEqual(solo_st, expected_st)
             self.assertEqual(coop_st, expected_st)
             self.assertTrue(meta_st["alphaark"]["stable_available"])
             self.assertNotIn("alphaark_stable", meta_st["default_coop_fallbacks"])
-            self.assertEqual(len(meta_st["default_coop_fallbacks"]["alphaark_bloodwolf"]), 61)
+            self.assertNotIn("alphaark_bloodwolf", meta_st["default_coop_fallbacks"])
+            self.assertEqual((root / "models" / "alphaark_bloodwolf" / "manifest.json").read_text(), "{}")
 
     def test_start_task_propagates_coop_mode_fallbacks_and_rejects_invalid_coop_variants(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -250,18 +252,16 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 self.assertEqual(cmd1[cmd1.index("--strategy-fallbacks") + 1], "band_bonus,band_amiya,band_ioleta")
                 self.assertNotIn("--decision-mode", cmd1)
 
-                # 2) 联机允许血狼多策略 alphaark_bloodwolf，不传 --decision-mode
+                # 2) 老配置中的血狼已下架，不应启动或静默改用其他模型
                 ok2, msg2 = wctrl.start_task({
                     "mode": "auto",
                     "brain": "onnx",
                     "model_path": "alphaark_bloodwolf",
                     "zone": "coop",
                 })
-                self.assertTrue(ok2, msg2)
-                cmd2 = captured[-1]
-                self.assertEqual(cmd2[cmd2.index("--model") + 1], "alphaark_bloodwolf")
-                self.assertEqual(cmd2[cmd2.index("--play-mode") + 1], "coop")
-                self.assertNotIn("--decision-mode", cmd2)
+                self.assertFalse(ok2)
+                self.assertIn("已下架", msg2)
+                self.assertEqual(len(captured), 1)
 
                 # 3) 联机允许显式选择的通用 ONNX
                 ok3, msg3 = wctrl.start_task({
