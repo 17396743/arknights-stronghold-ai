@@ -227,3 +227,60 @@ def test_portable_rejects_unsafe_entries(tmp_path, bad):
     with pytest.raises(updates.UpdateError):
         updates.unpack_portable(path, lambda: None, lambda *args: None)
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_update_mirror_routes(monkeypatch):
+    from agent import model_catalog as catalog
+
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            if request.full_url.startswith("https://gh-proxy.com/"):
+                raise TimeoutError()
+            return io.BytesIO(b"ok")
+
+    monkeypatch.setattr(catalog, "build_opener", lambda *args: Opener())
+    monkeypatch.delenv("STRONGHOLD_GH_PROXY", raising=False)
+    updates._get(updates.RELEASES_URL).close()
+    assert calls == [updates.RELEASES_URL]
+    monkeypatch.setenv("STRONGHOLD_GH_PROXY", "1")
+    for url in (updates.RELEASES_URL, catalog.CATALOG_URL,
+                "https://github.com/a/b/releases/download/v1/pack.zip"):
+        calls.clear()
+        updates._get(url).close()
+        assert calls == ["https://gh-proxy.com/" + url, url]
+    for url in ("https://www.modelscope.cn/a", "https://github.com/a/b/releases/download/v1/x?sig=1",
+                "https://raw.githubusercontent.com.example.org/catalog.json"):
+        calls.clear()
+        updates._get(url).close()
+        assert calls == [url]
+
+
+def test_mirror_gzip_and_read_fallback(monkeypatch):
+    import gzip
+    from email.message import Message
+    from agent import model_catalog as catalog
+
+    raw = json.dumps([release("8.3")]).encode()
+    calls = []
+    monkeypatch.setenv("STRONGHOLD_GH_PROXY", "1")
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            mirrored = request.full_url.startswith("https://gh-proxy.com/")
+            data = gzip.compress(raw) if mirrored else raw
+            response = io.BytesIO(data if len(calls) != 2 else data[:8])
+            response.status = 200
+            response.geturl = lambda: request.full_url
+            response.headers = Message()
+            if mirrored:
+                response.headers["Content-Encoding"] = "gzip"
+            return response
+
+    monkeypatch.setattr(catalog, "build_opener", lambda *args: Opener())
+    assert updates.fetch_releases() == updates.parse_releases(raw)
+    assert updates.fetch_releases() == updates.parse_releases(raw)
+    assert calls == ["https://gh-proxy.com/" + updates.RELEASES_URL] * 2 + [updates.RELEASES_URL]
