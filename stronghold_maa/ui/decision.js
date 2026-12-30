@@ -47,7 +47,7 @@ function syncWeights() {
   byId("fieldPlacement").hidden = !info && !solo;
   byId("btnWeights").hidden = !info && !model?.files;
   byId("btnWeights").textContent = info ? "查看与导入权重 ›" : "查看权重文件 ›";
-  byId("btnBondPrefs").hidden = model?.preference_kind !== "bonds";
+  syncBondTrigger(model);
   if (!info && !solo) return;
   const old = restoredWeights;
   const currentEcon = old?.economyWeight || (weightModel === selected ? byId("selEconomy").value : "");
@@ -161,18 +161,82 @@ async function submitWeight() {
     btn.disabled = false;
   }
 }
-async function bondPreferences(patch) {
+const bondTrigger = byId("btnBondPrefs");
+const bondPicker = byId("bondDialog");
+const bondForm = byId("bondForm");
+let bondRead = null;
+let bondSaving = false;
+
+async function bondPreferences(model, patch) {
   const res = await fetch("/api/weights/preferences", {
-    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({model:activePrefModel, patch})
+    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({model, patch})
   });
   const data = await res.json();
   if (!res.ok || !data.ok) throw new Error(data.error || "偏好读取失败");
   return data;
 }
+
+function bondSummary({prefs, bonds}) {
+  const chosen = bonds.filter(b => prefs.pref_bonds.includes(b.id)).map(b => b.name);
+  byId("bondSummary").textContent = chosen.length > 1 ? "已选 " + chosen.length + " 个" : chosen[0] || "模型决定";
+  bondTrigger.title = chosen.join("、") || "未指定盟约，由模型决定";
+}
+
+function syncBondTrigger(model) {
+  const next = model?.preference_kind === "bonds" ? model.id : "";
+  bondTrigger.hidden = !next;
+  if (activePrefModel === next) return;
+  activePrefModel = next;
+  bondRead = null;
+  if (bondPicker.open) bondPicker.close();
+  if (!next) return;
+  byId("bondSummary").textContent = "读取中";
+  bondTrigger.title = "";
+  // Reuse the pending read when the player opens the list immediately.
+  const request = bondPreferences(next);
+  bondRead = request;
+  request.then(data => {
+    if (request === bondRead) bondSummary(data);
+  }).catch(() => {
+    if (request === bondRead) byId("bondSummary").textContent = "点击重试";
+  }).finally(() => {
+    if (request === bondRead) bondRead = null;
+  });
+}
+
+function positionBondPicker() {
+  if (!bondPicker.open) return;
+  const r = bondTrigger.getBoundingClientRect();
+  const w = bondPicker.offsetWidth, h = bondPicker.offsetHeight;
+  const below = r.bottom + 6;
+  const y = below + h <= innerHeight - 10 ? below : r.top - h - 6;
+  bondPicker.style.left = Math.max(10, Math.min(r.left, innerWidth - w - 10)) + "px";
+  bondPicker.style.top = Math.max(10, Math.min(y, innerHeight - h - 10)) + "px";
+}
+
+function refreshBondChoices() {
+  const query = byId("bondQuery").value.trim().toLowerCase();
+  let count = 0, visible = 0;
+  for (const row of byId("prefBonds").children) {
+    row.hidden = !row.textContent.toLowerCase().includes(query);
+    if (!row.hidden) visible++;
+    if (row.firstElementChild.checked) count++;
+  }
+  byId("noMatchingBonds").hidden = visible !== 0;
+  byId("bondSelectionCount").textContent = count ? "已选 " + count + " 个" : "由模型决定";
+  byId("clearBondPrefs").disabled = !count;
+  positionBondPicker();
+}
+
 async function openBondPreferences() {
-  activePrefModel = byId("selModel").value;
+  const model = activePrefModel;
+  if (!model || bondSaving || bondPicker.open || bondTrigger.disabled) return;
+  bondTrigger.disabled = true;
   try {
-    const {prefs, bonds} = await bondPreferences();
+    const data = await (bondRead || bondPreferences(model));
+    if (model !== activePrefModel || model !== byId("selModel").value) return;
+    const {prefs, bonds} = data;
+    bondSummary(data);
     byId("prefBonds").replaceChildren(...bonds.map(bond => {
       const label = document.createElement("label");
       const item = document.createElement("input");
@@ -185,22 +249,70 @@ async function openBondPreferences() {
     byId("prefSafety").value = prefs.safety_profile;
     byId("prefFloor").value = prefs.emergency_lp_floor;
     byId("prefCandidates").value = prefs.place_candidates;
-    byId("bondDialog").showModal();
+    byId("bondQuery").value = "";
+    byId("bondError").hidden = true;
+    bondTrigger.setAttribute("aria-expanded", "true");
+    bondPicker.showModal();
+    refreshBondChoices();
+    byId("bondQuery").focus({preventScroll:true});
+    bondPicker.scrollTop = 0;
   } catch (error) { showToast(error.message); }
+  finally { bondTrigger.disabled = false; }
 }
-async function saveBondPreferences() {
+
+bondTrigger.addEventListener("click", openBondPreferences);
+byId("bondQuery").addEventListener("input", refreshBondChoices);
+byId("bondQuery").addEventListener("keydown", event => {
+  if (event.key === "Enter") event.preventDefault();
+});
+byId("prefBonds").addEventListener("change", refreshBondChoices);
+byId("clearBondPrefs").addEventListener("click", () => {
+  for (const input of byId("prefBonds").querySelectorAll("input")) input.checked = false;
+  byId("bondQuery").value = "";
+  refreshBondChoices();
+});
+window.addEventListener("resize", positionBondPicker);
+byId("cancelBondPrefs").addEventListener("click", () => bondPicker.close());
+bondPicker.addEventListener("cancel", event => { if (bondSaving) event.preventDefault(); });
+bondPicker.addEventListener("close", () => {
+  bondTrigger.setAttribute("aria-expanded", "false");
+  if (!bondTrigger.hidden) bondTrigger.focus({preventScroll:true});
+});
+bondPicker.addEventListener("click", event => {
+  if (event.target !== bondPicker || bondSaving) return;
+  const r = bondPicker.getBoundingClientRect();
+  if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom)
+    bondPicker.close();
+});
+
+bondForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const model = activePrefModel;
+  if (!model || bondSaving || model !== byId("selModel").value || !bondForm.reportValidity()) return;
+  const patch = {
+    pref_bonds:[...byId("prefBonds").querySelectorAll(":checked")].map(x => x.value),
+    safety_profile:byId("prefSafety").value, emergency_lp_floor:Number(byId("prefFloor").value),
+    place_candidates:Number(byId("prefCandidates").value)
+  };
+  bondSaving = true;
+  byId("bondError").hidden = true;
+  byId("cancelBondPrefs").disabled = true;
+  bondForm.inert = true;
   try {
-    for (const id of ["prefFloor","prefCandidates"]) {
-      if (!byId(id).value || !byId(id).reportValidity()) return;
-    }
-    const patch = {pref_bonds:[...document.querySelectorAll("#prefBonds :checked")].map(x => x.value),
-      safety_profile:byId("prefSafety").value, emergency_lp_floor:Number(byId("prefFloor").value),
-      place_candidates:Number(byId("prefCandidates").value)};
-    await bondPreferences(patch);
-    byId("bondDialog").close();
+    const data = await bondPreferences(model, patch);
+    if (model !== activePrefModel) return;
+    bondSummary(data);
+    bondPicker.close();
     showToast("盟约和保命偏好已更新");
-  } catch (error) { showToast(error.message); }
-}
+  } catch (error) {
+    byId("bondError").textContent = error.message || "保存失败，请重试";
+    byId("bondError").hidden = false;
+  } finally {
+    bondForm.inert = false;
+    byId("cancelBondPrefs").disabled = false;
+    bondSaving = false;
+  }
+});
 
 // One saved value, shared by the OCR and packet control paths.
 const placementSlider = byId("selBattleSimPreference");

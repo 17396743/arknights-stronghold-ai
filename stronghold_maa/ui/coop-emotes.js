@@ -48,8 +48,11 @@
       current = mc.coop_emotes;
       const active = Object.keys(events).filter(k => current[k]);
       open.classList.toggle("configured", active.length > 0);
-      open.textContent = "自动表情" + (active.length ? " · " + active.length + " 项" : "");
+      el("emoteCaption").textContent = "自动表情" + (active.length ? " · " + active.length + " 项" : "");
+      el("emoteState").dataset.summary = active.length
+        ? Object.keys(events).map((k, i) => ["开", "胜", "负"][i] + (current[k] || "–")).join("  ") : "联机 · 关闭";
       open.title = active.map(k => events[k] + " " + current[k] + " 号").join("、") || "联机自动表情已关闭";
+      open.setAttribute("aria-label", "自动表情，" + open.title);
     }
     // The status poll can update the summary, never the open form's draft.
     if (!available || error.dataset.offline) {

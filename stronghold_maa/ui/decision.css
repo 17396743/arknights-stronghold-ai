@@ -107,9 +107,6 @@
 }
 .asset-paths dt { color:var(--ink-dim); }
 .asset-paths dd { margin:0; min-width:0; overflow-wrap:anywhere; user-select:text; font-family:monospace; }
-#prefBonds { display:flex; flex-wrap:wrap; gap:7px; }
-#prefBonds label { display:inline-flex; align-items:center; gap:6px; margin:0; padding:5px 8px; background:var(--well); border-radius:5px; cursor:pointer; }
-#prefBonds label:has(:checked) { background:var(--accent-soft); color:var(--accent-hi); }
 @media (max-height: 925px), (max-width: 1100px) {
   #decisionSettings .decision-header { padding:10px 15px; }
   .decision-body { padding:12px 15px 16px; }
@@ -243,33 +240,137 @@
 #buildHealth.build-warning, #btnBuildInfo.build-warning, #settingsBuildInfo.build-warning { color: #ffad68; }
 
 /* Keep the same two-by-three layout as the in-game communication panel. */
-#openEmotes.configured { color:var(--accent-hi); border-color:var(--accent-line); }
+/* Keep the frequently used controls visible even when the launch panel scrolls. */
+.battle-actions {
+  display:grid; gap:8px; min-width:0; margin-bottom:14px;
+}
+.rail-section .battle-actions .section-title { margin:0 0 2px; }
+.rail .preference-entry {
+  display:flex; min-height:44px; padding:8px 12px; width:100%; gap:9px;
+  justify-content:flex-start; align-items:center; min-width:0;
+  background:var(--well); border:1px solid var(--line-hi); border-radius:9px;
+  font-size:15px; font-weight:650; color:var(--ink);
+}
+.rail .preference-entry[hidden], #prefBonds [hidden] { display:none; }
+.rail .preference-entry:hover, #openEmotes.configured, #btnBondPrefs[aria-expanded="true"] {
+  border-color:var(--accent-line); background:var(--accent-soft);
+}
+.rail .preference-entry > :first-child { color:var(--accent-hi); width:20px; height:20px; }
+.rail .preference-entry > :last-child { width:16px; height:16px; color:var(--ink-sub); }
+#btnBondPrefs > :last-child { transform:rotate(90deg); }
+#btnBondPrefs[aria-expanded="true"] > :last-child { transform:rotate(-90deg); }
+#emoteState, #bondSummary {
+  min-width:0; margin-left:auto; font-size:13px; font-weight:500; color:var(--ink-sub);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+#emoteState::after { content:attr(data-summary); }
+#openEmotes.configured #emoteState { color:var(--accent-hi); font-variant-numeric:tabular-nums; font-weight:650; }
+#emoteDialog { width:min(740px,94vw); }
+#emoteDialog .config-heading h2 { font-size:20px; }
+#emoteHint { margin:0; font-size:14px; color:var(--ink-sub); }
 #emoteChoices {
-  display:grid; gap:12px; grid-template-columns:repeat(3,minmax(0,1fr));
-  margin:16px 0;
+  display:grid; gap:14px; grid-template-columns:repeat(3,minmax(0,1fr)); margin:20px 0;
 }
 #emoteChoices fieldset { min-width:0; border:none; padding:0; margin:0; }
-#emoteChoices legend { padding:0; margin-bottom:8px; font-size:14px; font-weight:600; color:var(--ink); }
+#emoteChoices legend { padding:0; margin-bottom:10px; font-size:16px; font-weight:650; color:var(--ink); }
 #emoteChoices fieldset > div {
-  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px;
-  padding:9px; border:1px solid var(--line); border-radius:9px; background:var(--well);
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px;
+  padding:10px; border:1px solid var(--line); border-radius:10px; background:var(--well);
 }
 #emoteChoices label { margin:0; position:relative; cursor:pointer; }
 #emoteChoices label:last-child { grid-column:1/-1; }
-#emoteChoices input { position:absolute; inset:0; opacity:0; height:100%; margin:0; padding:0; cursor:pointer; }
+#emoteChoices input { position:absolute; inset:0; opacity:0; width:100%; height:100%; margin:0; padding:0; cursor:pointer; }
 #emoteChoices span {
-  display:grid; place-items:center; min-height:38px; color:var(--ink-sub); font-size:15px;
-  border:1px solid var(--line-hi); border-radius:6px; background:var(--surface-2);
+  display:grid; place-items:center; min-height:52px; color:var(--ink); font-size:20px;
+  font-weight:600; background:var(--surface); border:1px solid var(--line-hi); border-radius:7px;
 }
-#emoteChoices label:last-child span { min-height:31px; font-size:13px; }
+#emoteChoices label:last-child span { min-height:38px; font-size:14px; }
 #emoteChoices label:hover span { border-color:var(--accent-line); }
 #emoteChoices input:checked + span {
   color:var(--accent-hi); background:var(--accent-soft); border-color:var(--accent); font-weight:700;
 }
 #emoteChoices input:focus-visible + span { outline:2px solid var(--ink); outline-offset:1px; }
 .emote-actions { display:flex; align-items:center; justify-content:space-between; margin-top:18px; }
-@media (max-width:510px) {
+.emote-actions .btn { min-height:39px; font-size:14px; }
+#bondDialog {
+  position:fixed; margin:0; width:min(566px,100vw - 20px); max-height:calc(100dvh - 20px);
+  overflow:auto; overscroll-behavior:contain;
+}
+#bondDialog::backdrop { background:#04061166; }
+#bondDialog .config-heading { gap:12px; padding:13px 18px; }
+#bondDialog .config-content { padding:14px 18px 16px; }
+#bondSelectionCount { margin-right:auto; color:var(--accent-hi); font-weight:600; font-size:13px; }
+#bondDialog .bond-filter { display:flex; gap:10px; align-items:center; margin-bottom:12px; }
+#bondDialog .bond-filter button { flex:none; min-height:36px; }
+#prefBonds {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; max-height:min(254px,35dvh);
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+}
+#prefBonds label {
+  display:flex; align-items:center; gap:6px; margin:0; min-height:36px; padding:6px 7px;
+  border:1px solid var(--line); background:var(--well); border-radius:6px; cursor:pointer;
+  font-size:14px; line-height:1.35;
+}
+#prefBonds label:hover { border-color:var(--line-hi); }
+#prefBonds input { flex:none; width:15px; height:15px; margin:0; accent-color:var(--accent); }
+#prefBonds label:has(:checked) { border-color:var(--accent-line); background:var(--accent-soft); color:var(--accent-hi); }
+#prefBonds label:focus-within { box-shadow:inset 0 0 0 1px var(--ink); }
+#bondDialog .settings-pair { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+#bondDialog .settings-pair > label { font-size:13px; margin:0; }
+#bondDialog .settings-pair :is(input,select) { height:36px; }
+#saveBondPrefs { width:100%; min-height:40px; font-size:15px; }
+@media (max-width:630px) {
   #emoteChoices { grid-template-columns:1fr; }
   #emoteChoices fieldset > div { grid-template-columns:repeat(3,1fr) 1.4fr; }
   #emoteChoices label:last-child { grid-area:1/4/3/5; display:grid; }
+  #emoteChoices span { min-height:42px; font-size:18px; }
+  #prefBonds { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (max-width:430px) {
+  #prefBonds { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #bondDialog .settings-pair { gap:6px; }
+  #bondDialog .settings-pair > label { display:flex; flex-direction:column; justify-content:space-between; height:100%; }
+}
+@media (min-width:861px) and (max-height:960px) {
+  .rail .rail-section { padding-block:8px; }
+  .rail-section .section-title { margin-bottom:6px; }
+  .rail .mode-opt { padding-block:5px; }
+  .rail .repeat-row { margin-bottom:7px; }
+  .rail .launch-options:has(#brainZoneSwitch) {
+    display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 12px; align-items:center;
+  }
+  .launch-options:has(#brainZoneSwitch) .section-title { margin:0; }
+  #zoneNote { grid-column:1/-1; margin:0; }
+  .battle-actions { gap:6px; margin-bottom:10px; }
+  .rail .preference-entry { min-height:42px; }
+}
+@media (min-width:861px) and (max-height:815px) {
+  .rail .mode-opt:not([data-mode="advisor"]) small { display:none; }
+  .rail .mode-opt { padding-block:6px; }
+  .rail .rail-section { padding-block:6px; }
+}
+@media (max-width:860px) {
+  .battle-actions { grid-column:1/-1; margin-bottom:4px; gap:6px; }
+  .rail .battle-actions .section-title { display:none; }
+}
+@media (max-height:815px), (max-width:860px) {
+  .battle-actions:has(#btnBondPrefs:not([hidden])) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .battle-actions .section-title { grid-column:1/-1; }
+  .battle-actions:has(#btnBondPrefs:not([hidden])) .preference-entry {
+    display:grid; grid-template-columns:19px 1fr; align-items:center; justify-items:start;
+    min-height:53px; gap:2px 6px; padding:6px 9px; font-size:14px;
+  }
+  .battle-actions:has(#btnBondPrefs:not([hidden])) .preference-entry > :last-child { display:none; }
+  .battle-actions #btnBondPrefs { position:relative; }
+  .battle-actions:has(#btnBondPrefs:not([hidden])) #btnBondPrefs > :last-child {
+    display:inline-flex; position:absolute; right:9px; top:8px;
+  }
+  .battle-actions:has(#btnBondPrefs:not([hidden])) :is(#emoteState,#bondSummary) {
+    grid-column:2; margin:0; font-size:12px; line-height:1.3; max-width:100%;
+  }
+}
+@media (min-width:861px) and (max-height:750px) {
+  .rail .rail-section { padding-block:4px; }
+  .rail .mode-opt { padding-block:5px; }
+  .rail .repeat-row { margin-bottom:5px; }
 }

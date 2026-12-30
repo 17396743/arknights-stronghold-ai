@@ -437,3 +437,69 @@ def test_active_dialog_keeps_the_same_pause_and_stop_buttons(desk, monkeypatch, 
     page.wait_for("lastTaskStatus === 'idle' && !pendingTask")
     assert stop.is_set()
     assert page.eval_js("document.querySelector('.top-right').contains(window.qaControls) && byId('topStop').hidden")
+
+
+def test_battle_preferences_search_keep_hidden_checks_clear_and_cancel(desk, monkeypatch):
+    import web_ui
+
+    page = desk.page
+    page.view.resize(1366, 860)
+    desk.open()
+    assert page.eval_js("byId('btnBondPrefs').hidden")
+    assert page.eval_js("byId('openEmotes').closest('.rail-bottom') && byId('openEmotes').offsetHeight >= 40")
+    prefs = dict(pref_bonds=["yan"], safety_profile="balanced", emergency_lp_floor=8, place_candidates=4)
+    options = [dict(id="yan", name="炎"), dict(id="siracusa", name="叙拉古"),
+               dict(id="victoria", name="维多利亚")]
+    saved = []
+
+    def update(_root, patch):
+        if patch is not None:
+            saved.append(patch)
+            prefs.update(patch)
+        return dict(ok=True, prefs=dict(prefs), bonds=options)
+
+    monkeypatch.setattr(web_ui, "BUNDLED_POLICIES", {"test_bonds": SimpleNamespace(preferences=update)})
+    page.eval_js("availableModels.push({id:'test_bonds', display_name:'双网', bundled:true,"
+                 "exists:true, preference_kind:'bonds', alphaark:{}})")
+    page.eval_js("setBrainZone('solo','test_bonds')")
+    page.wait_for("byId('bondSummary').textContent === '炎'")
+    assert page.click("#btnBondPrefs")
+    page.wait_for("byId('bondDialog').open")
+    assert page.eval_js("byId('btnBondPrefs').getAttribute('aria-expanded') === 'true'")
+    assert page.set_value("#bondQuery", "叙拉")
+    page.wait_for("document.querySelectorAll('#prefBonds label:not([hidden])').length === 1")
+    assert page.click("#prefBonds label:not([hidden])")
+    assert page.eval_js("byId('bondSelectionCount').textContent === '已选 2 个'")
+    assert page.click("#saveBondPrefs")
+    page.wait_for("!byId('bondDialog').open && byId('bondSummary').textContent === '已选 2 个'")
+    assert saved == [dict(pref_bonds=["yan", "siracusa"], safety_profile="balanced",
+                          emergency_lp_floor=8, place_candidates=4)]
+    assert page.click("#btnBondPrefs")
+    page.wait_for("byId('bondDialog').open")
+    assert page.click("#clearBondPrefs")
+    assert page.click("#cancelBondPrefs")
+    assert len(saved) == 1
+    assert page.click("#btnBondPrefs")
+    page.wait_for("byId('bondDialog').open")
+    assert page.eval_js("document.querySelectorAll('#prefBonds :checked').length === 2")
+    assert page.click("#clearBondPrefs")
+    assert page.click("#saveBondPrefs")
+    page.wait_for("!byId('bondDialog').open && byId('bondSummary').textContent === '模型决定'")
+    assert len(saved) == 2 and saved[-1]["pref_bonds"] == []
+    page.eval_js("setBrainZone('solo', 'alphaark_bloodwolf')")
+    assert page.eval_js("byId('btnBondPrefs').hidden")
+    assert not desk.requests
+
+
+@pytest.mark.parametrize("width,height", [(1366, 768), (960, 646), (390, 844)])
+def test_emote_choices_are_readable_in_the_left_battle_preferences(desk, width, height):
+    page = desk.page
+    page.view.resize(width, height)
+    desk.open()
+    assert page.click("#openEmotes")
+    page.wait_for("byId('emoteDialog').open")
+    assert page.eval_js("byId('emoteDialog').scrollWidth <= byId('emoteDialog').clientWidth + 1")
+    assert page.eval_js("""[...document.querySelectorAll('#emoteChoices input:not([value="0"]) + span')]
+        .every(x => parseFloat(getComputedStyle(x).fontSize) >= 18 && x.offsetHeight >= 42 && x.offsetWidth >= 40)""")
+    assert page.click("#cancelEmotes")
+    assert not desk.requests

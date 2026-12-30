@@ -114,7 +114,6 @@
           <div class="rail-section launch-options">
             <div class="section-title">
               <h2>开局方式</h2>
-              <button type="button" id="openEmotes" class="btn btn-xs" aria-haspopup="dialog" disabled>自动表情</button>
             </div>
             <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
               <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人</button>
@@ -145,6 +144,13 @@
           </div>
         </div>
         <div class="rail-section rail-bottom">
+          <div class="battle-actions" role="group" aria-label="战斗偏好">
+            <div class="section-title"><h2>战斗偏好</h2></div>
+            <button type="button" id="openEmotes" class="btn preference-entry" aria-haspopup="dialog" aria-controls="emoteDialog" disabled><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 10v.5m7-.5v.5m-7 4q3.5 4 7 0"/></svg><span id="emoteCaption">自动表情</span><span id="emoteState" aria-hidden="true"></span><i data-icon="right"></i></button>
+            <button type="button" class="btn preference-entry" id="btnBondPrefs" aria-haspopup="dialog" aria-expanded="false" aria-controls="bondDialog" hidden>
+              <i data-icon="sliders"></i><span>盟约偏好</span><span id="bondSummary">模型决定</span><i data-icon="right"></i>
+            </button>
+          </div>
           <label class="repeat-row" for="chkAutoNext">
             <span><i data-icon="refresh"></i>自动连打</span>
             <small id="repeatHint" title="自动选策优先沿用上局实选。手选、锁定与联机自定义顺位优先。">优先沿用上局策略</small>
@@ -194,7 +200,6 @@
             <div class="setting-line">
               <h3>模型与权重</h3>
               <button id="btnWeights" class="link" type="button" onclick="openWeights()" hidden>查看与导入权重 <i data-icon="right"></i></button>
-              <button id="btnBondPrefs" class="link" type="button" onclick="openBondPreferences()" hidden>盟约与保命设置 <i data-icon="right"></i></button>
             </div>
             <div class="decision-grid">
             <div class="field" id="fieldBrainEngine">
@@ -773,8 +778,10 @@
       <dd>主选、备选、权重和模型库按名称前缀分组。在模型库输入系列名可筛选同系列模型，自动换模顺序不变。</dd>
       <dt>联机商店</dt>
       <dd>手选完晋升牌后停止旧操作。刷新超时后核实本人货架和余额，再交给模型判断。PC 快捷键用 S 冻结，D 刷新。</dd>
+      <dt>盟约偏好</dt>
+      <dd>选择支持盟约偏好的模型后，在左下角的「盟约偏好」下拉框搜索并多选，清空后由模型决定。保命血线和摆位候选上限也在这里调整。</dd>
       <dt>自动表情</dt>
-      <dd>点「开局方式」旁的「自动表情」，为开场、战斗胜利、战斗失利分别选 1 到 6 号。默认全关，只在本人联机托管时生效。</dd>
+      <dd>在左下角战斗偏好区点「自动表情」，为开场、战斗胜利、战斗失利分别选 1 到 6 号。默认全关，只在本人联机托管时生效。</dd>
       <dt>铃兰与抓包</dt>
       <dd>「御守之力」按本人回合核对技能次数，识图时复核图标冷却。修复新抓包会话状态文件可能无法读取的问题。</dd>
       <dt>开局搭配</dt>
@@ -1472,20 +1479,29 @@
       </section>
     </div>
   </dialog>
-  <dialog id="bondDialog" class="config-modal" aria-labelledby="bondTitle">
-    <div class="config-heading"><h2 id="bondTitle">盟约与保命设置</h2><button type="button" class="btn" aria-label="关闭偏好" onclick="byId('bondDialog').close()">关闭</button></div>
-    <div class="config-content">
-      <h3>偏好盟约</h3><p class="field-hint">可多选。留空时由模型决定。</p>
-      <div id="prefBonds"></div>
+  <dialog id="bondDialog" class="config-modal bond-picker" aria-labelledby="bondTitle">
+    <div class="config-heading">
+      <h2 id="bondTitle">盟约偏好</h2>
+      <span id="bondSelectionCount" role="status"></span>
+      <button type="button" class="btn" id="cancelBondPrefs">取消</button>
+    </div>
+    <form class="config-content" id="bondForm">
+      <div class="bond-filter">
+        <input id="bondQuery" type="search" placeholder="搜索盟约，可多选" aria-label="搜索盟约" aria-controls="prefBonds" autocomplete="off" />
+        <button type="button" class="btn" id="clearBondPrefs">清空选择</button>
+      </div>
+      <div id="prefBonds" role="group" aria-label="选择偏好盟约"></div>
+      <p id="noMatchingBonds" class="field-hint" hidden>没有匹配的盟约</p>
       <div class="settings-pair">
         <label>策略<select data-native-select id="prefSafety" aria-describedby="prefSafetyHint"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
-        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" aria-describedby="prefSafetyHint" /></label>
-        <label>最多评估的摆位数<input id="prefCandidates" type="number" min="1" max="16" aria-describedby="prefCandidateHint" /></label>
+        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" required aria-describedby="prefSafetyHint" /></label>
+        <label>摆位候选上限<input id="prefCandidates" type="number" min="1" max="16" required aria-describedby="prefCandidateHint" /></label>
       </div>
-      <p id="prefSafetyHint" class="field-hint">UABQ-GF 仅在盟约偏好有效时应用策略。生命值降到保命血线或以下时，经济和摆位都停用偏好。高于血线但不超过 14 时，经济转为保守，普通波摆位沿用所选策略。首领波摆位停用偏好。</p>
-      <p id="prefCandidateHint" class="field-hint">候选数包含贪心方案。重复摆位会合并，实际评估数可能少于上限。</p>
-      <button type="button" class="btn btn-primary" onclick="saveBondPreferences()">保存并应用</button>
-    </div>
+      <p id="prefSafetyHint" class="field-hint">留空由模型决定。禁用的盟约会跳过。达到保命血线或更低时暂停偏好。高于血线但不超过 14 时，经济转为保守，普通波摆位沿用所选策略。首领波摆位停用偏好。</p>
+      <p id="prefCandidateHint" class="field-hint">候选数含贪心方案，重复摆位会合并。</p>
+      <div class="feedback" id="bondError" role="alert" hidden></div>
+      <button type="submit" class="btn btn-primary" id="saveBondPrefs">保存并应用</button>
+    </form>
   </dialog>
   <script src="/ui/state.js"></script>
   <script src="/ui/selects.js"></script>
