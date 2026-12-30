@@ -188,7 +188,17 @@ def test_release_acceptance_full_chain_blackbox_e2e(tmp_path: Path) -> None:
         assert isinstance(ov["routes"], list) and len(ov["routes"]) >= 1
         assert isinstance(ov["board_cells"], list) and len(ov["board_cells"]) >= 1
         assert isinstance(ov["battle_prediction"], dict) and "win_prob" in ov["battle_prediction"]
-        assert isinstance(ov["hand_advice"], dict) and len(ov["hand_advice"].get("advices") or []) >= 1
+        from agent.model_registry import BUNDLED_POLICIES
+
+        advice = ov["hand_advice"]
+        assert isinstance(advice, dict) and advice["engine_name"] == "啊噗噜派 0.6"
+        if "uabq_gf_split" in BUNDLED_POLICIES:
+            assert 1 <= len(advice["advices"]) <= 3
+            assert not advice.get("notice")
+        else:
+            assert advice["advices"] == []
+            assert "未安装啊噗噜派" in advice["notice"]
+            assert advice.get("ready_rank") is None and advice.get("ready_probability") is None
         mood = ov["exusiai_mood"]
         assert mood in ("idle", "battle", "alert", "victory")
 
@@ -295,7 +305,9 @@ def wait_ms(ms):
 for _ in range(40):
     wait_ms(120)
     ok_ready = eval_js(
-        "Boolean(metadataReady && document.querySelectorAll('#advisorList .adv-card').length >= 1 "
+        "Boolean(metadataReady && document.querySelector('#advisorEngineTag')?.textContent.includes('啊噗噜派 0.6') "
+        "&& (document.querySelector('#advisorList .adv-card') "
+        "|| document.querySelector('#advisorList .advisor-empty-note')?.textContent.includes('未安装啊噗噜派')) "
         "&& document.getElementById('exusiaiAvatarImg') && document.getElementById('exusiaiAvatarImg').complete "
         "&& document.getElementById('exusiaiAvatarImg').naturalWidth > 0)"
     )
@@ -321,6 +333,8 @@ web_info = eval_js('''(() => {
     advisorVisible: Boolean(panel && panel.getBoundingClientRect().height > 20),
     winProbText: winProb ? String(winProb.textContent || '').trim() : '',
     advCardCount: document.querySelectorAll('#advisorList .adv-card').length,
+    advisorName: document.getElementById('advisorEngineTag')?.textContent || '',
+    advisorNotice: document.querySelector('#advisorList .advisor-empty-note')?.textContent || '',
     advFirstTitle: (document.querySelector('#advisorList .adv-card') || {}).textContent || '',
   };
 })()''')
@@ -386,7 +400,9 @@ app.processEvents()
         assert web_info["settingsFirst"] and web_info["logsOpened"]
         assert web_info["advisorVisible"] is True
         assert re.search(r"\d+%", web_info["winProbText"]), f"预测胜率格式异常: {web_info['winProbText']!r}"
-        assert web_info["advCardCount"] >= 1
+        assert advice["engine_name"] in web_info["advisorName"]
+        assert web_info["advCardCount"] == len(advice["advices"])
+        assert web_info["advisorNotice"] == (advice.get("notice") or "")
     finally:
         srv.shutdown()
         srv.server_close()

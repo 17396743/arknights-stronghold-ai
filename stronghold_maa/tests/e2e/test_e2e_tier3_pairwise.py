@@ -24,14 +24,20 @@ from .harness import (
     FakeScreenDevice,
     ensure_maa_import_paths,
     find_free_port,
+    register_test_policy,
     run_cli_subprocess,
     wait_port_closed,
     write_png_file,
 )
 
 
-def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root: Path, tmp_path: Path) -> None:
+def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(
+    make_isolated_root: Callable[..., Path], tmp_path: Path,
+) -> None:
     """T3-01 (F1×F3): 无 PyTorch 桌面端启动并校验 DOM 默认不避开阿戈尔、手动勾选提交不回退及关窗释放端口。"""
+    # 默认模型取决于本机预装项。此处实际启动演练，原生权重校验会拒绝夹具的目录联接。
+    isolated_root = make_isolated_root(models_mode="empty")
+    register_test_policy(isolated_root)
     app_py = isolated_root / "desktop_app.py"
     if not app_py.is_file():
         pytest.fail("契约缺失：stronghold_maa/desktop_app.py 尚未合入（M4）")
@@ -147,6 +153,7 @@ def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root
     assert dom["initCnt"] == "未禁用任何阵营"
     assert dom["afterSel"] == ["阿戈尔"]
     assert "阿戈尔" in dom["afterCnt"]
+    assert out["status_started"]["model_path"] == "models/local_e2e.onnx"
     assert out["status_started"]["avoid_covenants"] == ["阿戈尔"]
     assert out["status_stopped"]["avoid_covenants"] == ["阿戈尔"]
     assert wait_port_closed(port)
