@@ -26,6 +26,15 @@ CHECKPOINT = "dfbade1cc0185401dff04fa437979e1262fe87aaf2413f540ea0f7d40cb69d30"
 LEAD = "ce669c3ea31c4748e69c66cc4dfa74dd2faafff0d4ad0518a9ae79145a24fac1"
 LEADERS = {"placement/told1.genrs": TOLD, "placement/lead2.genrs": LEAD}
 LIMIT = 10 * 1024 * 1024
+# Data files in the verified runtime-community-siracusa.zip. Existing installs
+# can obtain just the missing networks, without fetching a legacy executable.
+RULE_TABLES = {
+    "data/gain.json": "e186c899f1aecc455203e37f874a0c1eaaea6adeed5f6ef2e9d47f417e75d548",
+    "runner_data/diy.json": "02d0ab1ecb0b93813855147ca6c0a6edcad5050e491fb8a5e6e00db97fe5997b",
+    "runner_data/loadout.json": "2fbe94ded6bca24aabca5c1c4ad4ed8eb788213e6a1ec30461378f0fea1bbb57",
+    "runner_data/tables.json": "ab01f7a413577776633d6d8a5b0ed1e067fabe67efdc1bc1e33f6ca256597a01",
+    "runner_data/victoria/diy.json": "9382996c6c567681d01eb8540fde5af6c3e2479504c822e19f261a5e1e8fe662"
+}
 
 
 def export_lead(raw: bytes, told: bytes) -> bytes:

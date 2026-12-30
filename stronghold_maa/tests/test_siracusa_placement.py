@@ -90,3 +90,31 @@ def test_explicit_custom_placement_remains_in_force(model, tmp_path):
         assert (view / primary).read_bytes() == b"user"
         assert not any((view / n).exists() for n in roles.LEADERS)
     assert all((model / n).exists() for n in roles.LEADERS)
+
+
+def test_reuse_siracusa_tables_requires_complete_pinned_data(tmp_path, monkeypatch):
+    from agent import model_community
+    from agent.model_library import ModelLibrary
+
+    monkeypatch.delenv("STRONGHOLD_COMMUNITY_RUNNERS_DIR", raising=False)
+    store = ModelLibrary(tmp_path)
+    root = store.models / SIRACUSA_V23_ID
+    dest = tmp_path / "stage"
+    tables = {"data/gain.json": digest(b"gain"), "runner_data/diy.json": digest(b"diy")}
+    monkeypatch.setattr(roles, "RULE_TABLES", tables)
+    for rel in tables:
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(f.stem.encode())
+    reuse = model_community._reuse_siracusa_tables
+    # Neither incomplete file sets nor altered inputs may be reused.
+    assert not reuse(store, dest, {"data/gain.json"})
+    (root / "runner_data/diy.json").write_bytes(b"bad")
+    assert not reuse(store, dest, set(tables))
+    assert not dest.exists()
+    (root / "runner_data/diy.json").write_bytes(b"diy")
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_RUNNERS_DIR", str(tmp_path))
+    assert not reuse(store, dest, set(tables))
+    monkeypatch.delenv("STRONGHOLD_COMMUNITY_RUNNERS_DIR")
+    assert reuse(store, dest, set(tables))
+    assert all(digest((dest / rel).read_bytes()) == sha for rel, sha in tables.items())

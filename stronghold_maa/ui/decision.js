@@ -137,7 +137,7 @@ function openWeights() {
         row("14 回合及已知核心", "models/siracusa_v23/placement/told1.genrs");
         row("15 回合核心未知", "models/siracusa_v23/placement/lead2.genrs");
       } else {
-        row("首领摆位", "当前仅有 gen3，请重新安装叙拉古 V23 补齐两份首领权重。");
+        row("首领摆位", "当前仅有 gen3，请到「模型库 → 本机 → 叙拉古 V23」点击「补齐首领摆位」。");
       }
     } else {
       row("摆位", place.startsWith("local_") ? "weights/placement/" + place + "/data.bin" :

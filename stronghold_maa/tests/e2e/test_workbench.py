@@ -40,6 +40,28 @@ def test_model_endpoints_are_local_and_never_accept_paths(tmp_path, live_server_
     assert not (tmp_path / "model_library").exists()
 
 
+def test_old_siracusa_install_can_add_leader_weights_once(workbench, monkeypatch):
+    page, ctrl = workbench
+    item = dict(id="siracusa_v23", name="叙拉古 V23", description="旧版", adapter="alphaark",
+                installed="1", present=True, published=False, versions=["1"], needs_leaders=True)
+    calls = []
+
+    def install(pack, *, report):
+        calls.append(pack)
+        item.update(needs_leaders=False, installed="2", versions=["1", "2"])
+        return "首领摆位已补齐"
+
+    monkeypatch.setattr(ctrl.library, "list", lambda: {"models": [item]})
+    monkeypatch.setattr(ctrl.library, "community_install", install)
+    assert page.click(".library-open")
+    page.wait_for("byId('libraryRows').textContent.includes('补齐首领摆位')")
+    assert page.click("#libraryFilters [data-filter='local']")
+    assert page.click("#libraryRows [data-model-id='siracusa_v23'] button.btn-primary")
+    page.wait_for("byId('libraryRows').textContent.includes('切换至 1')")
+    assert not page.eval_js("byId('libraryRows').textContent.includes('补齐首领摆位')")
+    assert calls == ["jayzili_siracusa_v23"]
+
+
 def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
     page, ctrl = workbench
     from agent.model_catalog import ModelError

@@ -206,6 +206,7 @@ const refreshModelLibrary = (() => {
         attachEconomy(actions, installed);
       }
       if (p.status === "ready_selectable") {
+        if (p.id === "jayzili_siracusa_v23" && p.installable) offerLeaderUpdate(summary, actions);
         if (isValidModelId(p.selectable_profile_id)) {
           actions.append(button("选用", () => choose(p.selectable_profile_id)));
         }
@@ -240,6 +241,13 @@ const refreshModelLibrary = (() => {
     if (cls) node.className = cls;
     if (text) node.textContent = text;
     return node;
+  }
+
+  function offerLeaderUpdate(summary, actions) {
+    const old = models.find(m => m.id === "siracusa_v23" && m.needs_leaders);
+    if (!old) return;
+    summary.append(element("p", "当前只有 gen3。补齐后按回合切换首领摆位，可复用本机缓存，在线下载约 18 MB。"));
+    actions.append(button("补齐首领摆位", () => submit("community_install", "jayzili_siracusa_v23"), true));
   }
 
   function button(text, onClick, primary = false) {
@@ -326,6 +334,7 @@ const refreshModelLibrary = (() => {
       if (published && (!present || upgrade)) info.push(size ? "需下载 " + amount : "已有缓存");
       summary.append(header, element("p", description), element("small", info.join("  ·  ")));
       const actions = element("div", "", "library-actions");
+      if (id === "siracusa_v23") offerLeaderUpdate(summary, actions);
       if (incomplete && registered && model.versions.includes(registered)) {
         actions.append(button("从缓存恢复 " + registered, () => submit("use", id, registered), true));
       }
