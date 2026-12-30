@@ -189,6 +189,7 @@ class Seat:
     pieces: dict[int, dict] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     unknown_board: set[tuple[int, int]] = field(default_factory=set)
+    ambiguous_equipment: tuple[int, ...] = ()
     layout_control: LayoutControl = field(default_factory=LayoutControl, repr=False, compare=False)
 
     def identity(self, uid: int) -> dict:
@@ -1869,15 +1870,22 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                      and rd.name in self.gear and self.env.shop[pos].name == rd.name
                      and self.env.shop[pos].kind == rd.kind]
             if len(items) > 1:
-                raise AlphaArkError("商店出现多个装备列，无法核实槽位")
-            if items:
-                self._equipment_slot = items[0]
-            item_col = self._equipment_slot if self._equipment_slot in columns else columns[0]
+                if all(rd.kind == "equipment" and rd.price == 0 for rd in st.shop_cards.values()):
+                    raise AlphaArkError("商店出现多个装备列，尚未确认是促销券页面")
+                # The engine has only one equipment index. Leave all disputed
+                # columns empty and do not train the next shop's slot mapping.
+                seat.ambiguous_equipment = tuple(sorted(items))
+                item_col = self._equipment_slot if self._equipment_slot in items else min(items)
+                seat.notes.append("商店多个装备列，仅核对首选干员")
+            else:
+                if items:
+                    self._equipment_slot = items[0]
+                item_col = self._equipment_slot if self._equipment_slot in columns else columns[0]
             columns.remove(item_col)
             columns.append(item_col)
         unsupported_shop_entries: list[str] = []
         for pos, rd in sorted(st.shop_cards.items()):
-            if rd.bought:
+            if rd.bought or (seat.ambiguous_equipment and rd.kind != "operator"):
                 continue
             canonical = self.operator_name(rd.name, rd) if rd.kind == "operator" else rd.name
             if (pos in st.uncertain_shop_slots or rd.uncertain or rd.slot != pos or pos not in range(6)
@@ -1938,7 +1946,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     detail={"promo": True, "entries": list(uniq_entries)},
                 )
             raise AlphaArkError("晋升页未识别到可核实的卡牌")
-        if not promo and not seat.slots:
+        if not promo and not seat.slots and not seat.ambiguous_equipment:
             # An OCR miss looks exactly like an empty shop. Require a receipt or
             # an explicit sold marker for every slot before accepting a sellout.
             sold = (

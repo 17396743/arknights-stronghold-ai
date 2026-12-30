@@ -45,6 +45,30 @@ def complete_shelf(payload: dict, state) -> bool:
     return True
 
 
+def complete_shop_inventory(event: PacketEvent | None, state: PacketMatchState) -> bool:
+    """Require a current, unambiguous personal inventory before a disputed shop input."""
+    from .packet_receipts import PendingReceipt
+
+    if event is None or event.seq != state.last_seq or not full_snapshot(event) or not _inventory(event, state):
+        return False
+    p = event.payload
+    if (not state.my_seat or not (p.get("seat") == p.get("my_seat") == state.my_seat)
+            or p.get("view_seat") not in (None, state.my_seat) or p.get("mode_id") != state.mode_id
+            or p.get("ok") is False or p.get("success") is False or not complete_shelf(p, state)
+            or any(p.get(k) for k in ("is_battle", "is_ready", "is_decision_phase", "is_spectating",
+                                      "in_promo_pick", "unknown_ids", "error", "restored_from_cache"))
+            or state.overflow_bench or state.summon_board_cells):
+        return False
+    for group, rows, ids in (("units", state.board_units, state.board_entity_ids),
+                             ("bench", state.bench_units, state.bench_entity_ids),
+                             ("equip_bag", state.equip_bag, state.equip_entity_ids)):
+        if (len(p[group]) != len(rows) or ids.keys() != rows.keys()
+                or any(row.get("uncertain") or PendingReceipt.inventory_id(event, group, k, row) != ids[k]
+                       for k, row in rows.items())):
+            return False
+    return True
+
+
 def full_snapshot(event: PacketEvent) -> bool:
     """Only a replacement inventory can supersede an earlier inventory in the same poll."""
     p = event.payload or {}
@@ -155,6 +179,7 @@ class ReceiptWait:
     choice: Any = None
     confirmed: bool = False
     require_next_turn: bool = False
+    confirmed_layout: tuple | None = None
 
     @classmethod
     def begin(cls, state, receipt=None, choice=None):
@@ -198,6 +223,8 @@ class ReceiptWait:
             moving = self.receipt is not None and self.receipt.kind in ("layout", "bench")
             if moving:
                 if p.get("source_msg") != 328 or not p.get("layout_observed"):
+                    if self.confirmed_layout != state.layout_snapshot():
+                        self.confirmed = False
                     return
             elif not full_snapshot(event):
                 return
@@ -211,6 +238,7 @@ class ReceiptWait:
         r = self.receipt
         if r is not None and r.kind in ("layout", "bench"):
             self.confirmed = late_layout_matches(r, event, state)
+            self.confirmed_layout = state.layout_snapshot() if self.confirmed else None
             return
         if not _inventory(event, state):
             return
