@@ -73,8 +73,6 @@ def test_mumu_pe_export_detection_enables_paired_extras(tmp_path: Path, pe64: bo
 def test_mumu_pe_export_detection_rejects_incomplete_corrupt_or_unpaired_shot(tmp_path: Path) -> None:
     dll = tmp_path / "shell" / "sdk" / "external_renderer_ipc.dll"
     dll.parent.mkdir(parents=True)
-    incomplete = sorted(run_live._MUMU_REQUIRED_IPC_EXPORTS - {"nemu_input_event_touch_up"})
-    dll.write_bytes(_build_synthetic_pe(incomplete))
     target = Obj(
         name="MuMu12",
         adb_path="",
@@ -82,7 +80,10 @@ def test_mumu_pe_export_detection_rejects_incomplete_corrupt_or_unpaired_shot(tm
         screencap_methods=Shot.EmulatorExtras,
         config={"extras": {"mumu": {"enable": True, "path": str(tmp_path)}}},
     )
-    assert run_live._resolve_adb_input_methods(target) == Input.AdbShell
+    for missing in ("nemu_input_event_touch_up", "nemu_input_event_touch_move"):
+        incomplete = sorted(run_live._MUMU_REQUIRED_IPC_EXPORTS - {missing})
+        dll.write_bytes(_build_synthetic_pe(incomplete))
+        assert run_live._resolve_adb_input_methods(target) == Input.AdbShell
     dll.write_bytes(b"NOT_A_PE")
     assert run_live._resolve_adb_input_methods(target) == Input.AdbShell
     dll.write_bytes(_build_synthetic_pe(sorted(run_live._MUMU_REQUIRED_IPC_EXPORTS)))

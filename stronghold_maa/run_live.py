@@ -117,6 +117,7 @@ _MUMU_REQUIRED_IPC_EXPORTS: frozenset[str] = frozenset(
         "nemu_connect",
         "nemu_capture_display",
         "nemu_input_event_touch_down",
+        "nemu_input_event_touch_move",
         "nemu_input_event_touch_up",
     }
 )
