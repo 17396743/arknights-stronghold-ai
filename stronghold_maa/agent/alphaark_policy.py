@@ -1699,7 +1699,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     seat.notes.append(f"场上 {cell} 的「{name or '?'}」身份待核对")
                 continue
             if mp is not None and cell not in mp.tiles:
-                raise AlphaArkError(f"记录的「{name}」不在当前地图内，请重新识别地图")
+                # 首领战扩场/镜头右移后，抓包或画面复核可能把干员记到基础地图之外的扩展格。
+                # 不因单个格子越界整回合反复中止，保留为未知占位并按其余可核对单位继续决策。
+                blocked.add(cell)
+                seat.notes.append(f"场上 {cell} 的「{name}」不在当前地图格内，已按未知占位跳过")
+                continue
             unit = self._unit(canonical, self.board_uid(cell), meta)
             direction = str(meta.get("facing", "")).lower()
             seat.add("board", dict(unit, cell=list(cell), dir=direction if direction in FACING else "right"),
