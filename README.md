@@ -1,4 +1,4 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V0.8.38 测试版 (2.8.01) · 实机工作台与 RL 训练框架
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V0.8.39 测试版 (2.8.01) · 实机工作台与 RL 训练框架
 
 > **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
@@ -8,15 +8,15 @@
 
 ## Windows 64 位使用指南
 
-桌面和 Web 共用作战台。这里介绍当前源码。下方下载链接指向已发布的 0.8.38，早期同版本安装包的模型清单与界面可能不同。新版点左上角「本版改动」可以核对目录、提交版本和文件状态。
+桌面和 Web 共用作战台。0.8.39 修复了开局简报已确认第二组后，程序仍按第一组判断禁用阵营、导致固定铃兰误选复奏的问题。点左上角「本版改动」可核对目录、提交版本和文件状态。
 
 ### 1. 下载和启动
 
-[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.38-2.8.01/StrongholdAI-V0.8.38-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.38-2.8.01/StrongholdAI-V0.8.38-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.38-2.8.01)
+[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.39-2.8.01/StrongholdAI-V0.8.39-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.39-2.8.01/StrongholdAI-V0.8.39-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.39-2.8.01)
 
 - **完整版便携 ZIP**　完整解压到新的可写目录，先运行「离线自检.bat」，再运行「启动桌面端控制台.bat」。在「模型库 → 本机」核对实际包含的模型和组件。
-- **按需安装 EXE**　安装到新目录，从开始菜单运行「卫戍协议助手 V0.8.38 按需版 → 离线自检」。在「模型库」里安装想用的模型。纯规则脚本可直接使用。
-- **从 0.8.37 更新**　点右上角「程序更新 → 检查更新」，选择 V0.8.38 和所需文件。小窗口可从设置进入。旧版 8.3.6.0 需要手选版本。停止托管后再切换，保留旧目录和预设。
+- **按需安装 EXE**　安装到新目录，从开始菜单运行「卫戍协议助手 V0.8.39 按需版 → 离线自检」。在「模型库」里安装想用的模型。纯规则脚本可直接使用。
+- **从 0.8.37 或 0.8.38 更新**　点右上角「程序更新 → 检查更新」，选择 V0.8.39 和所需文件。小窗口可从设置进入。旧版 8.3.6.0 需要手选版本。停止托管后再切换，保留旧目录和预设。
 
 **共用设置**　单人和联机共用引擎、基础模型、备选策略和摆位偏好。切换入口会改变大厅、轮选和观战流程。六选一会自动区分单排或双排，等待队友时不操作。
 
@@ -48,7 +48,7 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 
 从「对局设置」选择基础模型，随后按需调整经济和摆位权重。[模型库](stronghold_maa/MODEL_LIBRARY.md)负责安装和验证。在两种模式下选择同一模型时共用文件。自动换模型只影响当局，下局恢复首选。
 
-0.8.38 作战台会在启动时和窗口可见期间定期检查正式目录与社区权重清单。入口红点提示新动态。「可更新」列出正式包版本变化，「社区」可查看其他项目和适配要求。不会自动下载或切换权重。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查，详见[模型管理指南](stronghold_maa/MODEL_LIBRARY.md#识别模型更新)。
+0.8.39 作战台会在启动时和窗口可见期间定期检查正式目录与社区权重清单。入口红点提示新动态。「可更新」列出正式包版本变化，「社区」可查看其他项目和适配要求。不会自动下载或切换权重。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查，详见[模型管理指南](stronghold_maa/MODEL_LIBRARY.md#识别模型更新)。
 
 | 模型标识 | 适用场景 | 说明 |
 | :--- | :--- | :--- |

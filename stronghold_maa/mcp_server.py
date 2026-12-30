@@ -21,7 +21,7 @@ from agent.mcp_bridge import post_bridge as _post_bridge, read_session_url  # no
 
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "stronghold-ai-mcp", "version": "0.8.38"}
+SERVER_INFO = {"name": "stronghold-ai-mcp", "version": (_ROOT / "VERSION").read_text("ascii").strip()}
 
 READONLY_TOOL_NAMES = frozenset({
     "inspect_operator", "inspect_bond", "inspect_enemy", "inspect_item",
