@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/ui/ready-review.css" />
   <link rel="stylesheet" href="/ui/model_library.css" />
   <link rel="stylesheet" href="/ui/program_updates.css" />
+  <link rel="stylesheet" href="/ui/gpu.css" />
   <link rel="stylesheet" href="/ui/decision.css" />
 </head>
 <body>
@@ -915,6 +916,29 @@
       </div>
     </details>
 
+    <details class="rail-fold" id="gpuPanel">
+      <summary><span>GPU 推理加速</span><span class="fold-meta"><span id="gpuBadge">读取中…</span><span class="fold-caret" aria-hidden="true">▾</span></span></summary>
+      <div class="rail-fold-body">
+        <fieldset id="gpuFields" disabled>
+          <label class="gpuMain"><span>使用 DirectML 加速</span><input type="checkbox" role="switch" id="gpuEnabled"></label>
+          <div class="field"><label for="gpuDevice">推理设备</label><select id="gpuDevice" data-native-select><option value="-1">自动选择</option></select></div>
+          <div class="gpuGrid">
+            <label><input type="checkbox" data-accel="ocr">Maa OCR</label>
+            <label><input type="checkbox" data-accel="vision">视觉识别</label>
+            <label><input type="checkbox" data-accel="policy">ONNX 策略</label>
+            <label><input type="checkbox" data-accel="native">原生经济网络</label>
+          </div>
+          <small>初始化失败自动回退 CPU。原生模型需配套桥接引擎和编码器，仅加速经济编码层。设备或模块更改后，请重新启动对局。</small>
+          <div id="gpuCurrent" hidden></div>
+          <div class="gpuActions">
+            <button class="btn btn-sm" type="button" id="gpuTest">性能测试</button>
+            <button class="btn btn-sm btn-primary" type="button" id="gpuSave">保存设置</button>
+          </div>
+        </fieldset>
+        <div id="gpuMsg" role="status" aria-live="polite"></div>
+        <div id="gpuResults" hidden></div>
+      </div>
+    </details>
     <details class="rail-fold" id="avoidPanel" open>
       <summary>
         <span>避开阵营</span>
@@ -1519,6 +1543,7 @@
   <script src="/ui/workbench.js"></script>
   <script src="/ui/ready-review.js"></script>
   <script src="/ui/coop-emotes.js"></script>
+  <script src="/ui/gpu.js"></script>
 <script src="/ui/console.js"></script>
 </body>
 </html>

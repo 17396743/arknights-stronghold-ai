@@ -5971,6 +5971,14 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 mime = "text/css" if name.endswith(".css") else "text/javascript"
                 self._send_bytes(asset.read_bytes(), mime + "; charset=utf-8")
                 return
+            if path == "/api/gpu-settings":
+                from agent import gpu_settings
+                valid, message = self._check_local_origin()
+                if not valid:
+                    self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
+                    return
+                self._send_json(gpu_settings.snapshot(ctrl))
+                return
             if path in ("/api/model-library", "/api/program-updates"):
                 valid, message = self._check_local_origin()
                 if not valid:
@@ -6199,6 +6207,22 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             try:
                 if path in ("/api/model-library/preview", "/api/model-library/import"):
                     self._model_upload(preview=path.endswith("/preview"))
+                    return
+                if path == "/api/gpu-settings":
+                    from agent import gpu_settings
+                    valid, message = self._check_local_origin()
+                    if (not valid or self.headers.get_content_type() != "application/json"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")):
+                        self._send_json({"error": "请从本机控制台操作"}, HTTPStatus.FORBIDDEN)
+                        return
+                    self._parse_content_length(limit=2048)
+                    body, err = self._read_json_strict()
+                    try:
+                        if err:
+                            raise ValueError(err)
+                        self._send_json(gpu_settings.action(body))
+                    except (ValueError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
                 if path == "/api/program-updates":
                     valid, message = self._check_local_origin()

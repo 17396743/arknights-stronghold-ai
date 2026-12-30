@@ -361,12 +361,13 @@ def _connect_target(
     return kind, None, 3
 
 
-def _register_local_resource(core: StrongholdAgentController):
+def _register_local_resource(core: StrongholdAgentController, force_cpu=False):
     from maa.custom_action import CustomAction
     from maa.custom_recognition import CustomRecognition
     from agent.maa_ocr import create_ocr_resource
 
-    res = create_ocr_resource()
+    from agent import gpu_settings as gpu
+    res = create_ocr_resource(force_cpu=force_cpu)
     register_guarded_click(res, core)
     register_coop_emotes(res, core)
 
@@ -480,7 +481,15 @@ def _register_local_resource(core: StrongholdAgentController):
     register_screen_self_check(res, core)
 
     bundle_dir = _ROOT / "resource" / "base"
-    if not res.post_bundle(str(bundle_dir)).wait().succeeded:
+    try:
+        loaded = res.post_bundle(str(bundle_dir)).wait().succeeded
+    except Exception:
+        if force_cpu or not gpu.enabled("ocr"):
+            raise
+        loaded = False
+    if not loaded:
+        if not force_cpu and gpu.enabled("ocr"):
+            return _register_local_resource(core, force_cpu=True)
         raise RuntimeError(f"加载资源目录失败：{bundle_dir}")
     return res
 

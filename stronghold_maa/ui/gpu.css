@@ -1,0 +1,20 @@
+#gpuFields {border:0; padding:0; margin:0; min-width:0; display:grid; gap:12px}
+#gpuPanel .gpuMain,#gpuPanel .gpuActions {display:flex; align-items:center; justify-content:space-between; gap:8px}
+#gpuPanel .gpuMain {font-weight:600; color:var(--ink); cursor:pointer}
+#gpuPanel input[type=checkbox] {margin:0; width:16px; height:16px; accent-color:var(--accent); flex:none; cursor:pointer}
+#gpuPanel #gpuEnabled {appearance:none; width:36px; height:20px; border-radius:12px; background:var(--ink-dim); padding:3px; border:0}
+#gpuEnabled:before {display:block; content:""; width:14px; height:14px; border-radius:50%; background:#fff}
+#gpuPanel #gpuEnabled:checked {background:var(--accent)}
+#gpuEnabled:checked:before {transform:translateX(16px); background:#10212b}
+#gpuPanel .gpuGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:12px 6px}
+#gpuPanel .gpuGrid label {display:flex; align-items:center; gap:7px; font-size:13px; color:var(--ink); cursor:pointer}
+#gpuPanel #gpuDevice {display:block; width:100%; padding:7px; color:var(--ink); background:var(--surface); border:1px solid var(--line-hi); border-radius:7px; font-size:13px}
+#gpuPanel small,#gpuCurrent,#gpuMsg,#gpuResults {font-size:12px; line-height:1.65; color:var(--ink-dim); overflow-wrap:anywhere; white-space:pre-line}
+#gpuMsg:not(:empty),#gpuResults:not([hidden]) {margin-top:9px}
+#gpuPanel #gpuMsg[data-error=true] {color:#ff9b85}
+#gpuPanel #gpuMsg[data-error=false] {color:var(--accent)}
+#gpuResults table {border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; margin-bottom:6px}
+#gpuResults td,#gpuResults th {text-align:right; padding:5px 0; border-bottom:1px solid var(--line-hi)}
+#gpuResults td:first-child,#gpuResults th:first-child{text-align:left}
+#gpuResults strong {color:var(--accent)}
+#gpuFields:disabled {opacity:.65}
