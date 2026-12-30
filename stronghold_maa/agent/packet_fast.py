@@ -4079,6 +4079,9 @@ class PacketFastController:
         vis, actor = self.owner.vision, self.actor
         turn = (self.state.match_epoch, st.round_num)
         expected = {i: c.name for i, c in st.shop_cards.items() if c.name and not c.bought}
+        short = (st.in_promo_pick and expected.keys() in ({5}, {4, 5})
+                 and all(st.shop_cards[i].kind == "operator" and st.shop_cards[i].price == 0
+                         and not st.shop_cards[i].uncertain for i in expected))
 
         def still_current() -> bool:
             if self._retry_interrupted(stop_event):
@@ -4143,9 +4146,10 @@ class PacketFastController:
                     if n < 6 or label is False:
                         continue
                     screen = vis.read_state(self._receipt_context, img, k=actor.k, read_shop=True,
-                                            read_covenants=False)
+                                            read_covenants=False, packet_short_offer=expected if short else None)
                     if (not screen.in_promo_pick or screen.is_ready or screen.is_battle
                             or screen.round_num != st.round_num or not expected
+                            or (short and (screen.shop_layout_conflict or screen.shop_cards.keys() != expected.keys()))
                             or (len(expected) > 3 and (
                                 screen.shop_layout_conflict or set(screen.shop_cards) != set(expected)
                                 or any(c.kind != "equipment" or c.bought for c in screen.shop_cards.values())))

@@ -125,6 +125,9 @@ def test_short_offer_rechecks_the_cards_after_opening_once(offer, count, fault):
     pf.actor.buy_shop_card.assert_not_called()
     assert vis.read_state.call_count >= 1
     assert all(c.kwargs["read_shop"] and not c.kwargs["read_covenants"] for c in vis.read_state.call_args_list)
+    assert vis.read_state.call_args.kwargs["packet_short_offer"] == {
+        i: card.name for i, card in screen.shop_cards.items()
+    }
     if not fault:
         assert vis.shop_toggle_expanded.call_count == 3
         vis.read_state.assert_called_once()
