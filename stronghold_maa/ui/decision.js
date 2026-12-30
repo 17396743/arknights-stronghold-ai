@@ -37,12 +37,23 @@ function setWeightOptions(id, entries, value, fallback) {
   el.value = entries.some(row => row[0] === value) ? value : fallback;
   syncCustomSelect(el);
 }
+function placementAvailable(entry, selected, solo) {
+  const source = weightIndex.bases[entry.base];
+  if (solo) return source?.format === "GenRS4" && (!entry.format || entry.format === "GenRS4");
+  if (entry.id.startsWith("local_")) return entry.base === selected;
+  const info = weightIndex.bases[selected];
+  return info?.compatible ? info.compatible.includes(entry.base) : info?.format === "GenRS4";
+}
+function autoPlacement(selected, solo = false) {
+  return weightIndex.placement.find(row => !row.id.startsWith("local_")
+    && placementAvailable(row, selected, solo)
+    && (solo || weightIndex.bases[selected]?.format === "GenRS4" || row.format === "GenRS5"));
+}
 function syncWeights() {
   const selected = byId("selBrain").value === "onnx" ? byId("selModel").value : "";
   const info = weightIndex.bases[selected];
   const model = availableModels.find(row => row.id === selected);
   const solo = selected === SOLO20_MODEL_ID;
-  const sharedLayout = solo || info?.format === "GenRS4";
   byId("fieldEconomy").hidden = !info;
   byId("fieldPlacement").hidden = !info && !solo;
   byId("btnWeights").hidden = !info && !model?.files;
@@ -58,13 +69,13 @@ function syncWeights() {
   for (const entry of weightIndex.economy) {
     if (entry.base === selected || entry.base === "*") econ.push([entry.id, entry.name]);
   }
-  const options = weightIndex.placement.filter(row => !row.id.startsWith("local_"));
-  const recommended = options[0]?.name?.replace(/（.*?）/g, "").split(" · ")[0];
-  const place = [["auto", sharedLayout && recommended ? "自动 · " + recommended : "自动 · 模型原配"]];
+  const preferred = autoPlacement(selected, solo);
+  const recommended = preferred?.format === "GenRS5" ? "AlphaArk 0.4.0" :
+    preferred?.name?.replace(/（.*?）/g, "").split(" · ")[0];
+  const place = [["auto", recommended ? "自动 · " + recommended : "自动 · 模型原配"]];
   if (!solo) place.push(["original", "跟随经济模型"]);
   for (const entry of weightIndex.placement) {
-    const mine = entry.id.startsWith("local_");
-    if (mine ? (entry.base === selected || (solo && weightIndex.bases[entry.base]?.format === "GenRS4")) : sharedLayout) {
+    if (placementAvailable(entry, selected, solo) && (solo || entry.id !== selected || currentPlace === selected)) {
       place.push([entry.id, entry.name.replace(/（单人\/联机通用）/g, "")]);
     }
   }
@@ -112,7 +123,7 @@ function openWeights() {
   if (meta) {
     const choices = selectedWeights(entry.id);
     const econ = choices.economy_weight, place = choices.placement_weight;
-    const sel = place === "auto" && meta.format === "GenRS4" ? weightIndex.placement[0]?.id : place;
+    const sel = place === "auto" ? autoPlacement(entry.id)?.id : place;
     row("经济", econ.startsWith("local_") ? "weights/economy/" + econ + "/data.bin" : meta.economy);
     const reranker = weightIndex.economy.find(item => item.id === econ && item.base === "*");
     if (reranker?.path) {

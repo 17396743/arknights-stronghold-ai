@@ -1698,6 +1698,28 @@ _FRONTEND_SOURCE = (
 )
 
 
+def _stage_optional_assets(repo: Path, stage: Path, model: Path | None, gpu: Path | None) -> None:
+    """Copy only verified data and provider files. Never traverse a model's programs."""
+    if model is None and gpu is None:
+        return
+    src = repo / "stronghold_maa"
+    dest = stage / "stronghold_maa"
+    sys.path.insert(0, str(src))
+    try:
+        from agent import alphaark_v040 as aa, gpu_assets
+        if model is not None:
+            aa.check(root=model, force=True)
+            names = json.loads((model / "manifest.json").read_bytes())["sha256"]
+            for name in ["manifest.json", *names]:
+                _copy_file(model / name, dest / "models" / aa.ID / name)
+        if gpu is not None:
+            for name in gpu_assets.validate(gpu):
+                _copy_file(gpu / name, dest / "gpu" / name)
+            _copy_file(src / "GPU.md", dest / "GPU.md")
+    finally:
+        sys.path.pop(0)
+
+
 def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
     """Ship rebuildable Rust sources alongside a release, once per distinct input."""
     maa = stage / "stronghold_maa"
@@ -1708,9 +1730,11 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
     else:
         from build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
     src = repo / "stronghold_maa"
-    for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", *ADAPTERS.values()):
+    for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", "gpu_bridge.rs",
+                 "prepfin_bridge.rs", *ADAPTERS.values()):
         _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
-    for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py"):
+    for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py", "prepare_alphaark040.py",
+                 "export_gpu_encoder.py", "prepare_gpu_runtime.py", "verify_gpu_encoder.py"):
         _copy_file(src / "scripts" / name, maa / "engine_build" / name)
     inputs = inputs or src / "alphaark" / "sources"
     if not inputs.is_dir():
@@ -1737,8 +1761,8 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
         if digest(target) != RELEASE_SOURCES[family]:
             raise ValueError(f"无法复现去除本机路径的源码包 {name}")
     (maa / "alphaark" / "构建说明.md").write_text(
-        "# 统一 CPU 引擎及源码\n\n"
-        "本目录保留 Rust 适配层和运行时配置。sources 保留三个上游源码包、供应商依赖及各自的许可声明。"
+        "# 统一 Rust 引擎及源码\n\n"
+        "本目录保留 Rust 适配层和运行时配置。CPU 与可选的 DirectML 加速共用一个可执行文件。标准引擎来自 AlphaArk v0.4.0。sources 保留三个上游源码包、离线依赖及各自的许可声明。"
         "改编的原生推理引擎按 GPL-3.0-or-later 提供。模型的使用条件见各自声明。\n\n"
         "在 Windows x64 上准备 Rust 的 x86_64-pc-windows-gnu 工具链和 MinGW GCC。"
         "从 stronghold_maa 目录执行下列命令，按实际位置修改变量，使用独立的工作目录。\n\n"
@@ -1897,7 +1921,8 @@ def audit_release_zip(
                         # A single changed byte or another path must fail the usual checks.
                         public_hashes: dict[tuple[str, str], str] = {}
                         for aa_model_dir in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic",
-                                             "unified_metav3", "unified_metav3/carry_v61", *_EXTRA_ALPHAARK_MODELS):
+                                             "unified_metav3", "unified_metav3/carry_v61", "alphaark_v040",
+                                             *_EXTRA_ALPHAARK_MODELS):
                             source = f"{package}/stronghold_maa/models/{aa_model_dir}/training/econ/versions/v3_1_1/"
                             public_hashes[(source + "cycle_dps2.json", "private_gpu_host")] = (
                                 "b76fa6364b5332274355510998608b74a150ab8c796052e214324113a71e0e80"
@@ -1953,6 +1978,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-only", action="store_true", help="仅对现有压缩包执行全量隐私审计")
     parser.add_argument("--alphaark", action="store_true", help="生成独立 AlphaArk 单人包")
     parser.add_argument("--complete", action="store_true", help="生成含 AlphaArk、MetaV3 与纯规则引擎的轻量浏览器便携包")
+    parser.add_argument("--alphaark-v040", type=Path, help="已核验的 AlphaArk v0.4.0 模型目录")
+    parser.add_argument("--gpu-runtime", type=Path, help="包含 encoders 与 runtime 的 DirectML 目录")
     parser.add_argument("--engine-sources", type=Path, help="三个受信任的 Rust 源码 ZIP 所在目录")
     parser.add_argument("--full-experience", action="store_true", help=f"生成 V{FULL_EXPERIENCE_VERSION} 全内容桌面体验版（含完整 PySide6 桌面端、透明悬浮窗、原生抓包器与全系列模型）")
     parser.add_argument("--on-demand", action="store_true", help="生成不附带决策模型的 Windows 桌面按需版")
@@ -2026,6 +2053,16 @@ def main(argv: list[str] | None = None) -> int:
             _customize_complete(stage_root)
         elif args.alphaark:
             _customize_alphaark(stage_root)
+        model = args.alphaark_v040
+        gpu = args.gpu_runtime
+        bundled = repo_root / "stronghold_maa"
+        if model is None and args.full_experience and (bundled / "models/alphaark_v040").is_dir():
+            model = bundled / "models/alphaark_v040"
+        if gpu is None and args.full_experience and (bundled / "gpu/runtime").is_dir():
+            gpu = bundled / "gpu"
+        if (model or gpu) and not desktop:
+            raise ValueError("可选数据和图形运行库仅用于桌面版")
+        _stage_optional_assets(repo_root, stage_root, model, gpu)
         _stage_engine_source(repo_root, stage_root, args.engine_sources)
         _stage_licenses_and_sources(repo_root, stage_root)
         sys.path.insert(0, str(repo_root / "stronghold_maa"))

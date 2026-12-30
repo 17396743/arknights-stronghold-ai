@@ -53,7 +53,7 @@ def test_frames(monkeypatch, tmp_path):
     session = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(shape=(1, 128, 128))],
                               run=lambda _, inputs: [inputs['x']])
     monkeypatch.setattr(gpu, 'dml_session', lambda data: session)
-    bridge = native.Bridge(None, graph)
+    bridge = native.Bridge(graph.read_bytes())
     raw = np.ones(128, dtype='<f4').tobytes()
     reply = BytesIO()
     bridge.handle(b'ENC1 1 128\n', BytesIO(raw), reply)
@@ -69,3 +69,33 @@ def test_frames(monkeypatch, tmp_path):
     reply = BytesIO()
     bridge.handle(b'ENC1 1 128\n', BytesIO(raw), reply)
     assert reply.getvalue() == b'\x00'
+
+
+def test_pick_encoder_from_both_weight_header_and_engine_profile():
+    from agent.gpu_assets import _architecture
+    assert _architecture(dict(d=128, heads=4, layers=6), "gelu") == "128-4-6-gelu"
+    cfg = dict(d=192, heads=6, layers=4, act="relu")
+    assert _architecture(cfg, "relu") == "192-6-4-relu"
+    with pytest.raises(ValueError):
+        _architecture(cfg, "gelu")
+    with pytest.raises(ValueError):
+        _architecture(dict(cfg, layers=3), "relu")
+
+
+def test_bad_templates_and_runtime_do_not_load(tmp_path, monkeypatch):
+    from agent import gpu_assets
+    monkeypatch.setattr(gpu, "GPU", tmp_path)
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime" / "manifest.json").write_text("{}")
+    with pytest.raises(ValueError):
+        gpu_assets.validate(tmp_path)
+    with pytest.raises(ValueError):
+        gpu_assets._json(tmp_path / "runtime" / "manifest.json", gpu_assets.TEMPLATES["128-4-3-gelu"])
+    monkeypatch.setattr(gpu, "_active", dict(gpu.DEFAULT, enabled=True))
+    # A graph path or foreign executable from the model folder must never be run.
+    assert native.select(tmp_path, "alphaark_v040") is None
+
+
+def test_missing_output_stream_is_safe_in_windowed_mode(monkeypatch):
+    monkeypatch.setattr(gpu.sys, "stdout", None)
+    gpu.report("native", "CPU")

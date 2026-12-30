@@ -974,7 +974,11 @@ def test_recheck_wallet_before_inference(game):
     ctrl, brain, fake = game
     st = screen(money=7, shop_cards={5: ShopSlotReading(5, "陨星", "operator", price=0)})
     ctrl.vision.read_money = Mock(return_value=1)
-    ctrl.vision.read_state = Mock(side_effect=[screen(money=1), st, screen(is_rest_phase=False)])
+    # A free roll changes the shelf without spending the one remaining coin.
+    # The next full-screen reading still misreads that balance as seven.
+    ctrl.vision.read_state = Mock(side_effect=[
+        screen(money=1, free_refreshes=1, refresh_cost=0), st, screen(is_rest_phase=False),
+    ])
     seen = []
     def predict():
         seen.append((brain.env.money, bool(brain.env.action_mask()[ACT_BUY_START + 5])))
@@ -2166,7 +2170,8 @@ def test_round_ocr_glitch_spike_and_non_r1_rollback_do_not_wipe_board(game):
     # 同休整回合内 R6 -> R15 -> R6 单帧跳变不得触发 boss_push 或清空棋盘与地图
     ctrl.vision.read_state = Mock(side_effect=[
         screen(round_num=6, money=6),
-        screen(round_num=15, money=5),
+        screen(round_num=15, money=5,
+               shop_cards={0: ShopSlotReading(0, "陨星", "operator", price=2)}),
         screen(round_num=6, money=4),
         screen(round_num=6, money=4),
     ])

@@ -21,12 +21,20 @@ def run(key):
     rng = np.random.default_rng(2026)
     ort = gpu.runtime()
     if key == 'native':
-        path = next((gpu.GPU/'encoders').glob('*.onnx'), None)
+        from . import gpu_native as native
+        from .model_registry import NATIVE_PROFILES
+        for name in ("alphaark_v040", *NATIVE_PROFILES):
+            folder = gpu.ROOT / "models" / name
+            if folder.is_dir() and all(p.is_file() for p in native.paths(folder, name)):
+                model = native.graph(folder, name)
+                break
+        else:
+            raise ValueError("未安装兼容的原生经济模型")
     else:
         path = next((gpu.ROOT/'models'/'vision_ai').rglob('rec.onnx'), None)
-    if path is None:
-        raise ValueError("未安装对应模型")
-    model = path.read_bytes()
+        if path is None:
+            raise ValueError("未安装对应视觉模型")
+        model = path.read_bytes()
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
     cpu = ort.InferenceSession(model, opts, providers=['CPUExecutionProvider'])

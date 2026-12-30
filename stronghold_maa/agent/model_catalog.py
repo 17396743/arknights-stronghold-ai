@@ -16,7 +16,7 @@ import zlib
 from . import engine_profiles as profiles
 from .update_network import mirror_enabled as _mirror_enabled
 from .model_registry import (
-    ALPHAARK_COND_V031_ID,
+    ALPHAARK_COND_V031_ID, ALPHAARK_V040_ID,
     LEGACY_SOLO_NATIVE_IDS,
     NATIVE_CARRY_IDS,
     SIRACUSA_V23_ID,
@@ -62,7 +62,7 @@ class ModelError(ValueError):
 
 def shared_data(models: Path, *tables: str) -> Path:
     """The 2.8.01 packages ship identical game data, independent of the runner."""
-    for key in RUNNERS:
+    for key in (*RUNNERS, ALPHAARK_V040_ID):
         data = models / key / "data"
         if all((data / name).is_file() for name in tables):
             return data
@@ -113,10 +113,14 @@ def check_model(key: str, item: dict) -> None:
     mode = item.get("play_mode", "both")
     require(mode == "both" or (mode == "solo" and key in LEGACY_SOLO_NATIVE_IDS),
             "原生配置的玩法由客户端确定")
-    require(item["adapter"] == "alphaark" and key in RUNNERS, "此版本不支持该模型适配器")
+    require(item["adapter"] == "alphaark" and (key in RUNNERS or key == ALPHAARK_V040_ID), "此版本不支持该模型适配器")
     require(key + "/manifest.json" in files)
     config_paths = profiles.bindings(key)
     engines = {p.removesuffix(profiles.PROFILE) + profiles.OLD_RUNNER for p in config_paths}
+    if key == ALPHAARK_V040_ID:
+        from .alphaark_v040 import MANIFEST_SHA256
+        require(files[key + "/manifest.json"] == MANIFEST_SHA256 and not engines.intersection(files),
+                "AlphaArk 0.4.0 仅支持固定的数据清单")
     if engines.intersection(files):
         require(all(files.get(name) == RUNNERS[key] for name in engines)
                 and not config_paths.keys() & files.keys(), "原生引擎未通过信任校验")

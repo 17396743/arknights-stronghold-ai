@@ -19,7 +19,7 @@ from .alphaark_ready import REVIEW_ACTIONS, ranked_probabilities
 from .diy_slots import DiyPickOrder
 from .model_catalog import shared_data
 from .model_registry import (
-    ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID,
+    ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID, ALPHAARK_V040_ID,
     ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
@@ -565,6 +565,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = CARRY_V23_ROOT if v23 else CARRY_V2_ROOT
             default_runner = carry_v23_runtime if v23 else carry_v2_runtime
             init_band = BAND
+        elif variant == ALPHAARK_V040_ID:
+            from . import alphaark_v040
+            self.variant = variant
+            self._asset_root = alphaark_v040.ROOT
+            default_runner = alphaark_v040.Runner(bool(clean_diff and clean_diff.startswith("mode_multi_")))
+            init_band = BAND
         elif variant == RAIN_ID:
             self.variant = RAIN_ID
             self._asset_root = RAIN_ROOT
@@ -724,6 +730,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return NATIVE_PROFILES[self.variant].display_name
         if self.variant in NATIVE_CARRY_IDS:
             return CARRY_V23_LABEL if self.variant == CARRY_V23_ID else CARRY_V2_LABEL
+        if self.variant == ALPHAARK_V040_ID:
+            return NATIVE_PROFILES[self.variant].display_name
         if self.variant == RAIN_ID:
             return RAIN_LABEL
         if self.variant in COMMUNITY_NATIVE_IDS:
@@ -955,6 +963,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def _new_round(self, rnd):
         self._round = rnd
+        self._swap_plan = None
         self.counts = {"steps": 0, "buys": 0, "sells": 0, "refreshes": 0}
         self._paid_slots: set[int] = set()
         self._equipment_slot: int | None = None
@@ -1611,6 +1620,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.record("buy")
 
     def record(self, kind: str, *, uid: int | None = None, dest: int | None = None):
+        if getattr(self, "_swap_plan", None) is not None:
+            self._swap_plan.record(kind, uid, dest)
         self.counts["steps"] += 1
         if kind in ("buy", "sell", "refresh"):
             key = {"buy": "buys", "sell": "sells", "refresh": "refreshes"}[kind]
@@ -1998,6 +2009,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  cap=int(e.deploy_cap), bans=sorted(self._match_banned_core | self._match_banned_add),
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
+        if self.variant == ALPHAARK_V040_ID:
+            if boss_id:
+                q["boss"] = boss_id
+            if wave_key:
+                q["wave_enemy_key"] = wave_key
         seat = Seat(q)
         seat.layout_control = LayoutControl(
             read_control=getattr(owner, "read_manual_control", None),
@@ -3586,6 +3602,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=(),
                ready_review_pct=0, ready_review_actions=None, preview=False):
+        if self.variant == ALPHAARK_V040_ID and not preview and getattr(self, "_swap_plan", None):
+            from .alphaark_swaps import finish_step
+            return finish_step(self, seat, st, locked, blocked)
         rank_state = seat.state
         if self.variant == STABLE_ID and STABLE_NO_LINK:
             rank_state = {**seat.state, "no_link": True}
@@ -3674,6 +3693,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     and ACT_REFRESH not in blocked and "shop" not in locked
                     and any(r["kind"] == "refresh" for r in ranked[:first])):
                 self.last_decision["refresh_recheck"] = True
+            elif self.variant == ALPHAARK_V040_ID and choice.kind == "end" and not preview:
+                from .alphaark_swaps import finish_step
+                return finish_step(self, seat, st, locked, blocked, choice)
             return choice
         if (seat.state["promo"] and st.hand_full and result["ranked"]
                 and any(c.get("kind") == "operator" for c in seat.state["shop"])

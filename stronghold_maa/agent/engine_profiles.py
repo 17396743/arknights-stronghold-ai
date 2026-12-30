@@ -13,8 +13,8 @@ from .model_registry import NATIVE_PROFILES, UNIFIED_CARRY_ID, UNIFIED_METAV3_ID
 APP = Path(__file__).resolve().parents[1]
 ENGINE = APP / "bin" / "stronghold_engine_cpu.exe"
 REGISTRY = APP / "alphaark" / "engine_profiles.json"
-ENGINE_SHA256 = "67cb78aced6581640e82896a1cc963f54e8fcbb4c6b45d242713a7ab7b0c21b0"
-REGISTRY_SHA256 = "e7ae945bdb3be744febb38f6084626639f0ca6a0f2d5eea48cf2ebbaa3b6915d"
+ENGINE_SHA256 = "023ce993b84510d8e786f9677c0609df4f59a7c084355e7462f39b2f0afe715c"
+REGISTRY_SHA256 = "795003968a71ee50f2cdaccf9c86bf8fc99b0b2618163114c416718fbd092968"
 DAMAZTIC_SHA256 = "af229e7814ff4aab0a48d4a7f293a69a59e31b89dcc817a98322cb35c5ab6ea8"
 PROFILE = "engine_profile.json"
 OLD_RUNNER = "alphaark_cpu.exe"
@@ -103,7 +103,7 @@ def local_item(key: str, item: dict) -> dict:
         legacy = name.removesuffix(PROFILE) + OLD_RUNNER
         sha = hashlib.sha256(descriptor(profile)).hexdigest()
         if legacy in files:
-            require(name not in files and files.pop(legacy) == RUNNERS[key], "原生引擎未通过信任校验")
+            require(key in RUNNERS and name not in files and files.pop(legacy) == RUNNERS[key], "原生引擎未通过信任校验")
             files[name] = sha
         else:
             require(files.get(name) == sha, "原生引擎开关未通过信任校验")

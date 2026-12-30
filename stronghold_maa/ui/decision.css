@@ -349,6 +349,11 @@
   .rail .mode-opt { padding-block:6px; }
   .rail .rail-section { padding-block:6px; }
 }
+/* A 320 × 640 handset needs the height for the terminal. The overview
+   returns immediately with the settings view. */
+@media (max-width:600px) and (max-height:710px) {
+  .monitor:has(#consoleApp:not([hidden])) .session-strip { display:none; }
+}
 @media (max-width:860px) {
   .battle-actions { grid-column:1/-1; margin-bottom:4px; gap:6px; }
   .rail .battle-actions .section-title { display:none; }

@@ -415,7 +415,7 @@ from agent import model_upload  # noqa: E402
 from agent import weight_bank
 from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
-    ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
+    ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, ALPHAARK_V040_ID,
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
     COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
     UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent,
@@ -1738,6 +1738,12 @@ class StrongholdWebController:
                 return BUNDLED_POLICIES[key].status(self.root_dir)
             except Exception as exc:
                 return {"available": False, "error": str(exc)}
+        if key == ALPHAARK_V040_ID:
+            folder = self.root_dir / "models" / key
+            if not (folder / "manifest.json").is_file():
+                return {"available": False, "error": "未安装 AlphaArk 0.4.0"}
+            from agent.alphaark_v040 import status
+            return status(folder)
         if key in COMMUNITY_NATIVE_IDS:
             return self._community_native_status(key)
         if key in CARRY_V4_PREFERRED:
@@ -1761,6 +1767,15 @@ class StrongholdWebController:
                          display_name=BUNDLED_POLICIES[key].label, supports_coop=True, supports_solo=True)
             entry["alphaark"].update(variant=key, economy_version=status.get("econ"),
                                      placement_version=status.get("placement"), portable_default=False)
+            return entry
+        if key == ALPHAARK_V040_ID:
+            entry = self._build_alphaark_model_entry(status)
+            entry.update(id=key, name=key, display_name=NATIVE_PROFILES[key].display_name,
+                         arch_label="AlphaArk · 6 层经济网络 · GenRS5",
+                         desc="按对局自动选择单人或联机层数表，支持 999 层观测、备战换人与叠层摆位。",
+                         supports_coop=True, supports_solo=True, size_mb=15.9)
+            entry["alphaark"].update(variant=key, economy_version=status["econ"],
+                                     placement_version=status["placement"], portable_default=False)
             return entry
         if key in COMMUNITY_NATIVE_IDS:
             return self._build_community_native_entry(key, status)
@@ -2698,7 +2713,7 @@ class StrongholdWebController:
         carry_v2_st = status_for(ALPHAARK_CARRY_V2_ID)
         carry_v23_st = status_for(ALPHAARK_CARRY_V23_ID)
         carry_v4 = {key: status_for(key) for key in CARRY_V4_PREFERRED}
-        community_st = {key: status_for(key) for key in COMMUNITY_NATIVE_IDS}
+        community_st = {key: status_for(key) for key in (*COMMUNITY_NATIVE_IDS, ALPHAARK_V040_ID)}
         portable_default = bool((self.root_dir / "alphaark.only").is_file() and aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models(status_for=status_for, solo20=solo20)
         coop_models = models  # Compatibility for older clients.

@@ -17,7 +17,8 @@
     "siracusa_v23": "siracusa",
     "victoria_v1": "victoria",
     "original_030": "original_030",
-    "original_031": "original_031"
+    "original_031": "original_031",
+    "alphaark_v040": "prepfin"
   },
   "compatibility": {
     "standard": {
@@ -213,6 +214,22 @@
       ],
       "active_strategy": null,
       "placement_mode": "scorer",
+      "strategy_embedding": false
+    },
+    "prepfin": {
+      "rule_version": "v3_1_1",
+      "arch": "attention",
+      "econ": "0.4.0",
+      "placement": "0.3.0",
+      "activation": "gelu",
+      "feature_layer_cap": 999,
+      "offer_lock": true,
+      "allow_link": false,
+      "diy_tiers": [
+        5
+      ],
+      "active_strategy": null,
+      "placement_mode": "prepfin",
       "strategy_embedding": false
     }
   }

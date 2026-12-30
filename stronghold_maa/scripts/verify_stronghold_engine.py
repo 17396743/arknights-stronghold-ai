@@ -220,6 +220,47 @@ def check(key, folder, models, engine, dump=None, *, protocol=False):
                 differences=errors)
 
 
+def check_prepfin(engine: Path, folder: Path) -> dict:
+    """0.4.0 has no historical runner. Exercise both tables and end-of-prep decisions."""
+    key = "alphaark_v040"
+    cases = dict(samples(key, folder))
+    scene = cases["layout-full"]
+    cases.update(field=dict(scene, field_uid=201), swaps=dict(scene, op="swaps"),
+                 boss=dict(scene, round=14), hidden=dict(scene, round=15, boss="boss_2"),
+                 mates=dict(scene, op="rank", mates=[dict(cases["economy"], hp=18)]))
+    errors, modes = {}, {}
+    for coop in (False, True):
+        mode = "coop" if coop else "solo"
+        rows, ms, mib = run(engine, folder, list(cases.values()), "--model", key, *(["--coop"] if coop else []))
+        modes[mode] = {"ms": ms, "peak_mib": mib}
+        for (name, req), row in zip(cases.items(), rows, strict=True):
+            result = row.get("result", {})
+            good = row.get("api") == 1 and not row.get("error") and bool(result)
+            if name == "status":
+                good = good and result.get("coop") is coop and result.get("econ") == "0.4.0" and (
+                    result.get("placement") == "0.3.0" and result.get("scorer") == "prepfin")
+            elif req["op"] == "layout":
+                expected = [201] if name == "field" else [101, 102]
+                plan = result.get("plan", [])
+                good = (good and sorted(p["uid"] for p in plan) == expected
+                        and len({tuple(p["cell"]) for p in plan}) == len(expected)
+                        and result.get("source") == ("field" if name == "field" else "prepfin"))
+            elif req["op"] == "swaps":
+                swaps = result.get("swaps")
+                good = good and isinstance(swaps, list) and len(swaps) <= 3
+                bench, board = {201, 202}, {101, 102}
+                for incoming, outgoing in swaps or []:
+                    good = good and incoming in bench and outgoing in board
+                    bench = (bench - {incoming}) | {outgoing}
+                    board = (board - {outgoing}) | {incoming}
+            elif req["op"] != "catalog":
+                good = good and bool(result.get("ranked")) and all(
+                    math.isfinite(r["logit"]) for r in result["ranked"])
+            if not good:
+                errors[f"{mode}/{name}"] = row.get("error", "invalid response")
+    return dict(checked=2 * len(cases), modes=modes, differences=errors)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True)
@@ -239,11 +280,14 @@ def main():
             folder = args.damaztic
         if key == "alphaark_damaztic" and not folder.is_dir() and not args.damaztic:
             continue
+        if key == "alphaark_v040" and not folder.is_dir():
+            continue
         try:
-            entry = check(key, folder, args.models, binary, args.dump, protocol=args.protocol)
+            entry = (check_prepfin(binary, folder) if key == "alphaark_v040" else
+                     check(key, folder, args.models, binary, args.dump, protocol=args.protocol))
         except (ValueError, OSError, KeyError, ProtocolError, subprocess.SubprocessError) as error:
             entry = dict(differences={"error": str(error)})
-        print(key, entry.get("exact"), str(entry["differences"])[:175], flush=True)
+        print(key, entry.get("exact", entry.get("checked")), str(entry["differences"])[:175], flush=True)
         results[key] = entry
     args.output.write_text(json.dumps({"engine": digest(binary), "profiles": results},
                                       ensure_ascii=False, indent=2) + "\n", encoding="utf8")

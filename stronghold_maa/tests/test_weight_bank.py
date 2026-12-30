@@ -96,3 +96,57 @@ def test_real_installed_defaults_and_split_import(installed, monkeypatch):
     (installed / "weights/economy" / local["id"] / "data.bin").write_bytes(b"bad")
     with pytest.raises(ValueError, match="摘要"):
         bank.selection(installed, RAIN, local["id"])
+
+
+@pytest.mark.parametrize("version", range(1, 6))
+def test_layout_version_checks_route_count_offsets_and_exact_size(version):
+    def bundle(routes, pos=0):
+        header = json.dumps(dict(cfg=dict(routes=routes), tab={},
+                                 tensors=[["tensor", [1], pos]])).encode()
+        return f"SHGENRS{version}".encode() + len(header).to_bytes(8, "little") + header + bytes(4)
+    n = 2 if version == 5 else 1
+    valid = bundle(n)
+    assert bank._layout_header(valid)[1] == len(valid) - 4
+    for bad in [bundle(3 - n), bundle(n, 1), bundle(True), valid[:-1], valid + bytes(4), b"SHGENRS6" + valid[8:]]:
+        with pytest.raises(ValueError):
+            bank._layout_header(bad)
+
+
+def test_new_layout_does_not_change_specialized_or_solo20_paths(tmp_path, monkeypatch):
+    from agent.model_registry import ALPHAARK_V040_ID as NEW, ALPHAARK_COND_V031_ID as COND
+    monkeypatch.setattr(bank, "check_base", lambda *a, **kw: None)
+    assert bank.selection(tmp_path, RAIN)["placement"] == NEW
+    assert bank.selection(tmp_path, NEW)["placement"] == bank.ORIGINAL
+    assert bank.selection(tmp_path, RAIN, placement=bank.ORIGINAL)["placement"] == bank.ORIGINAL
+    assert bank.selection(tmp_path, COND)["placement"] == D2
+    assert bank.selection(tmp_path, "solo20")["base"] == D2
+    for econ, place in [(COND, NEW), ("solo20", NEW), (NEW, D2), ("victoria_v1", NEW)]:
+        with pytest.raises(ValueError):
+            bank.selection(tmp_path, econ, placement=place)
+
+
+def test_official_genrs5_with_legacy_economy_and_reimport(installed):
+    from agent.model_registry import ALPHAARK_V040_ID as NEW
+    if not (ROOT / "models" / NEW / "manifest.json").is_file():
+        pytest.skip("需本地 GenRS5 数据包")
+    base = installed / "models" / NEW
+    shutil.copytree(ROOT / "models" / NEW, base)
+    index = bank.list_weights(installed, [RAIN, NEW])
+    assert index["bases"][NEW]["format"] == "GenRS5"
+    assert index["placement"][0]["id"] == NEW
+    spec = bank.selection(installed, RAIN)
+    assert spec["placement"] == NEW
+    gen5 = (base / bank.paths(NEW)[1]).read_bytes()
+    with bank.mount(installed / "models" / RAIN, spec) as view:
+        assert (view / bank.paths(RAIN)[1]).read_bytes() == gen5
+    imported = bank.import_weight(installed, RAIN, "placement", "路网摆位", gen5)
+    assert bank.selection(installed, RAIN, placement=imported["id"])["placement"] == imported["id"]
+    with pytest.raises(ValueError):
+        bank.selection(installed, "solo20", placement=imported["id"])
+    bank._probe(NEW, base, "placement", base / bank.paths(NEW)[1])
+    h, offset = bank._layout_header(gen5)
+    h["tab"]["T"] += 1
+    raw = json.dumps(h).encode()
+    with pytest.raises(ValueError):
+        bank._validate(gen5[:8] + len(raw).to_bytes(8, "little") + raw + gen5[offset:],
+                       "placement", base / bank.paths(NEW)[1], key=NEW)

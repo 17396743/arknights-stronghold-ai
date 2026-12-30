@@ -224,6 +224,61 @@ def portable_text(repo: Path, package: str, names: set[str]) -> dict[str, bytes]
         return result
 
 
+def verify_engine_assets(names, read):
+    """Check the shipped binary and every optional asset against code-owned digests."""
+    from agent import alphaark_v040 as aa, engine_profiles as profiles, gpu_assets
+
+    def verify(name, digest):
+        if name not in names or hashlib.sha256(read(name)).hexdigest() != digest:
+            raise ValueError(f"程序包组件缺失或已改变 {name}")
+
+    binary = "bin/stronghold_engine_cpu.exe"
+    if "gpu/stronghold_engine_gpu.exe" in names:
+        raise ValueError("混入旧版独立 GPU 引擎")
+    if binary in names:
+        verify(binary, profiles.ENGINE_SHA256)
+        registry = "alphaark/engine_profiles.json"
+        if (registry not in names
+                or hashlib.sha256(read(registry).replace(b"\r\n", b"\n")).hexdigest() != profiles.REGISTRY_SHA256):
+            raise ValueError("统一引擎配置表摘要不符")
+    for prefix, manifest, digest, key in [
+            (f"models/{aa.ID}/", "manifest.json", aa.MANIFEST_SHA256, "sha256"),
+            ("gpu/", "runtime/manifest.json", gpu_assets.RUNTIME, "files")]:
+        present = {n for n in names if n.startswith(prefix) and not n.endswith("/")}
+        if not present:
+            continue
+        verify(binary, profiles.ENGINE_SHA256)
+        verify(prefix + manifest, digest)
+        folder = (prefix + manifest).rsplit("/", 1)[0] + "/"
+        expected = {folder + k: v for k, v in json.loads(read(prefix + manifest))[key].items()}
+        if prefix == "gpu/":
+            expected.update({"gpu/encoders/" + k + ".json": v for k, v in gpu_assets.TEMPLATES.items()})
+        if prefix.startswith("models/") and "model_library/packed-v1" in names:
+            # The compact archive stores each shared object just once. Work
+            # from verified bytes without opening an untrusted SQLite file.
+            if not present <= set(expected) | {prefix + manifest}:
+                raise ValueError(f"预装模型包含未知文件 {prefix}")
+            # A single object can supply multiple model paths, including
+            # another path in this very release (e.g. the v3.1.1 loadout).
+            missing = set(expected.values())
+            for name, check in expected.items():
+                if name in present:
+                    verify(name, check)
+                    missing.discard(check)
+            for path in sorted(names - present):
+                if not missing:
+                    break
+                if path.startswith(("models/", "weights/")):
+                    missing.discard(hashlib.sha256(read(path)).hexdigest())
+            if missing:
+                raise ValueError("AlphaArk v0.4.0 预装对象缺失")
+        else:
+            if present != set(expected) | {prefix + manifest}:
+                raise ValueError(f"程序包组件清单不一致 {prefix}")
+            for name, check in expected.items():
+                verify(name, check)
+
+
 def verify_archive(path: Path, head: str, repo: Path = ROOT, *, staged: Path | None = None) -> dict:
     """Verify the actual program selected for a repack, without unpacking any assets."""
     sys.path.insert(0, str(ROOT / "stronghold_maa"))
@@ -254,6 +309,7 @@ def verify_archive(path: Path, head: str, repo: Path = ROOT, *, staged: Path | N
         def read(name):
             return z.read(prefix + name)
 
+        verify_engine_assets(names, read)
         doc = json.loads(read("BUILD.json"))
         rev = doc.get("revision") if isinstance(doc, dict) else None
         if not isinstance(rev, str) or not re.fullmatch("[a-f0-9]{7,40}", rev):

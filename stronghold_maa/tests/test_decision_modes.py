@@ -404,7 +404,9 @@ def test_model_only_receipt_full_does_not_abort_shop_loop_as_unchanged(game, mon
         hand_full=True,
         shop_cards={0: ShopSlotReading(slot=0, name="源石溶剂", kind="equipment", price=1)},
     )
-    st2 = screen(round_num=14, money=0, hand_full=True, shop_cards={})
+    st1.refresh_cost = 2
+    st2 = screen(round_num=14, money=0, hand_full=True,
+                 shop_cards={0: ShopSlotReading(slot=0, name="伪装服", kind="equipment", price=1)})
     seq = iter([st0, st0, st1, st1, st2, st2])
     cur_st = {"v": st0}
 

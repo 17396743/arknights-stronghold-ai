@@ -7,7 +7,7 @@ import zipfile
 
 from . import engine_profiles as profiles
 from .model_catalog import ModelError, require
-from .model_registry import COMMUNITY_NATIVE_IDS, NATIVE_CARRY_IDS
+from .model_registry import COMMUNITY_NATIVE_IDS, NATIVE_CARRY_IDS, ALPHAARK_V040_ID
 
 
 def _native(root: Path, key: str, files: dict) -> None:
@@ -16,6 +16,10 @@ def _native(root: Path, key: str, files: dict) -> None:
     from .alphaark_rain import check_rain
 
     directory = root / key
+    if key == ALPHAARK_V040_ID:
+        from .alphaark_v040 import check as check_v040
+        check_v040(root=directory, force=True, members=files)
+        return
     meta = json.loads((directory / "manifest.json").read_bytes())
     # The inner manifest is read by the CPU engine. Check every path before
     # invoking even its file validator. Keep the original bytes unchanged.

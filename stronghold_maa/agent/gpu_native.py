@@ -1,11 +1,9 @@
 """Optional local encoder for the three unified Rust economic policy architectures."""
-import hashlib
 from pathlib import Path
 
 from . import engine_profiles as profiles
 from . import gpu_settings as gpu
-
-BRIDGE_SHA256 = "86d3c6122db3c8967b9e30b95f9a76fe1235763195412e77dbf4fba550ebdc21"
+from .gpu_assets import encoder
 
 
 def paths(folder, key):
@@ -16,30 +14,25 @@ def paths(folder, key):
     return folder / name, folder / (name + ".json")
 
 
+def graph(folder, key):
+    return encoder(gpu.GPU, *paths(Path(folder), key), profiles.switches(key)["activation"])
+
+
 def select(folder, key):
     if not gpu.enabled("native"):
         return None
     try:
-        exe = gpu.GPU / "stronghold_engine_gpu.exe"
-        profiles._check_digest.__wrapped__(exe, BRIDGE_SHA256, profiles._signature(exe))
-        digest = hashlib.sha256()
-        for path in paths(Path(folder), key):
-            with path.open("rb") as stream:
-                while block := stream.read(1024 * 1024):
-                    digest.update(block)
-        graph = gpu.GPU / "encoders" / (digest.hexdigest() + ".onnx")
-        return Bridge(exe, graph)
+        return Bridge(graph(folder, key))
     except Exception as exc:
         gpu.report("native", "CPU 回退 · " + type(exc).__name__)
         return None
 
 
 class Bridge:
-    def __init__(self, exe, graph):
-        self.exe = exe
+    def __init__(self, model):
         self.count = 0
         self.ready = False
-        self.session = gpu.dml_session(graph.read_bytes())
+        self.session = gpu.dml_session(model)
         _, self.limit, self.dim = self.session.get_inputs()[0].shape
         if self.limit != 128 or self.dim not in (128, 192):
             raise ValueError("编码器维度不符")

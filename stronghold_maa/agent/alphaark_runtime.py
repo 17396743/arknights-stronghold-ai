@@ -526,7 +526,6 @@ class AlphaArkRuntime:
         folder = self._assets()
         self._bridge = gpu_native.select(folder, argv[2])
         if self._bridge:
-            argv[0] = str(self._bridge.exe)
             env["STRONGHOLD_GPU_BRIDGE"] = "1"
         self._proc = subprocess.Popen(
             argv, cwd=folder, env=env,
@@ -582,6 +581,7 @@ class AlphaArkRuntime:
     def close(self):
         with self._lock:
             p, self._proc = self._proc, None
+            self._bridge = None
             if p is None:
                 self._weights.close()
                 return

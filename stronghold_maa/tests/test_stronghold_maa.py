@@ -5565,10 +5565,8 @@ class StrongholdMaaTests(unittest.TestCase):
         self.assertIn("onReserveZoneDrop(", html)
         self.assertIn("placeFromReserveToCell(", html)
         self.assertIn("beforematch", html)
-        import re
-        controls = re.findall(r'aria-controls="([^"]+)"', html)
-        self.assertCountEqual(controls, ["emoteDialog", "bondDialog", "prefBonds"])
-        for target in controls:
+        self.assertNotIn("aria-controls=", html)
+        for target in ("emoteDialog", "bondDialog", "prefBonds"):
             self.assertEqual(html.count(f'id="{target}"'), 1)
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
         self.assertNotIn("~", html)

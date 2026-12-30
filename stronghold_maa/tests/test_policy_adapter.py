@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from agent.model_catalog import ModelError, RUNNERS
 from agent.model_library import ModelLibrary
 from agent.model_registry import (
-    ARCHIVED_NATIVE_IDS, NATIVE_IDS, NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS,
+    ALPHAARK_V040_ID, ARCHIVED_NATIVE_IDS, NATIVE_IDS, NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS,
     native_intent, package_profiles,
 )
 from agent.onnx_adapter import PolicySession, load_policy
@@ -19,7 +19,10 @@ from policy_fixture import policy_bytes
 
 
 def test_native_catalog_profiles_are_complete_and_stay_code_owned():
-    profile_ids = [r["id"] for key in RUNNERS for r in package_profiles(key, "alphaark")]
+    # The v0.4.0 pack must never introduce its own legacy executable.
+    assert ALPHAARK_V040_ID not in RUNNERS
+    profile_ids = [r["id"] for key in (*RUNNERS, ALPHAARK_V040_ID)
+                   for r in package_profiles(key, "alphaark")]
     assert sorted(profile_ids) == sorted(UNIVERSAL_ALPHAARK_IDS)
     assert {"siracusa_v23", "victoria_v1"} <= set(profile_ids)
     assert set(profile_ids) - set(ROUTE_FALLBACK_IDS) == {"siracusa_v23"}

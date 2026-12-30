@@ -2348,7 +2348,7 @@ class PacketFastController:
             try:
                 if getattr(self.brain, "is_alphaark", False) and self.owner is not None:
                     seat = self.brain.observe(self.owner, st)
-                    choice = self.brain.decide(seat, st, auto_equip=True)
+                    choice = self.brain.decide(seat, st, auto_equip=True, preview=True)
                     preview_decision = {
                         "kind": choice.kind,
                         "label": choice.label,

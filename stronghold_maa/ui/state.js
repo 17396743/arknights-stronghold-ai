@@ -6,6 +6,7 @@ const ALPHAARK_STABLE_ID = "alphaark_stable";
 const ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf";
 const UNIFIED_METAV3_ID = "unified_metav3";
 const RAIN_ID = "alphaark_rain_hs5";
+const ALPHAARK_V040_ID = "alphaark_v040";
 const RAIN_TITLE = "AlphaArk · 幻雨之秋 · 999 层";
 const UNIFIED_CARRY_ID = "unified_metav3_carry";
 const ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2";
@@ -19,6 +20,12 @@ let coreBondCatalog = [];
 let fixedOpenings = {};
 let solo20Meta = { available: false, installed_count: 0, total_count: 7, installed_bonds: [], bonds: [] };
 const COMMUNITY_NATIVE_META = new Map([
+  [ALPHAARK_V040_ID, {
+    name: "AlphaArk · v0.4.0（经济与叠层摆位）",
+    tag: "AlphaArk · v0.4.0",
+    note: "经济 v0.4.0 · 摆位 v0.3.0 · 按对局切换层数表",
+    bands: [],
+  }],
   [ALPHAARK_COND_V031_ID, {
     name: "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）",
     tag: "条件单网 · v0.3.1-cond",

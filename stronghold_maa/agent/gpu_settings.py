@@ -102,7 +102,9 @@ def device():
 
 
 def report(key, text):
-    print(f"[推理] {LABELS[key]} · {text}", flush=True)
+    # Offline tools and model bridges reserve stdout for JSON receipts.
+    if sys.stderr is not None:
+        print(f"[推理] {LABELS[key]} · {text}", file=sys.stderr, flush=True)
     if os.environ.get('SH_GPU_PROBE') == '1':
         return
     try:
@@ -126,8 +128,33 @@ def snapshot(ctrl):
 
 
 def runtime():
-    import onnxruntime as ort
-    return ort
+    """Choose the verified provider once, before any ONNX sessions are built."""
+    with _LOCK:
+        if ("onnxruntime" not in sys.modules and config()["enabled"]
+                and sys.platform == "win32" and sys.version_info[:2] == (3, 14)
+                and (GPU / "runtime" / "manifest.json").is_file()):
+            from .gpu_assets import runtime_files
+            try:
+                runtime_files(GPU)
+                # Restrict the alternative search path to this import. Do not
+                # install packages into the CPU environment or the user's Python.
+                previous = sys.dont_write_bytecode
+                sys.dont_write_bytecode = True
+                path = str(GPU / "runtime")
+                sys.path.insert(0, path)
+                try:
+                    import onnxruntime as ort
+                    return ort
+                finally:
+                    sys.path.remove(path)
+                    sys.dont_write_bytecode = previous
+            except (ValueError, RuntimeError, ImportError, OSError):
+                for name, mod in list(sys.modules.items()):
+                    if name == "onnxruntime" or name.startswith("onnxruntime."):
+                        if Path(getattr(mod, "__file__", "") or "").is_relative_to(GPU / "runtime"):
+                            sys.modules.pop(name, None)
+        import onnxruntime as ort
+        return ort
 
 
 def dml_session(data, opts=None):
@@ -171,7 +198,8 @@ class Guarded:
 def session(key, data, sess_options=None):
     ort = runtime()
     def cpu():
-        return ort.InferenceSession(data, sess_options, providers=['CPUExecutionProvider'])
+        options = {} if sess_options is None else {'sess_options': sess_options}
+        return ort.InferenceSession(data, providers=['CPUExecutionProvider'], **options)
     if enabled(key):
         try:
             s = dml_session(data, sess_options)

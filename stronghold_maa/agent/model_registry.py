@@ -20,6 +20,7 @@ ALPHAARK_CARRY_V4_AMIYA_ID = "alphaark_carry_v4_amiya"
 ALPHAARK_CARRY_V4_BONUS_ID = "alphaark_carry_v4_bonus"
 METAV3_SPLIT_D2_ID = "metav3_split_d2"
 RAIN_ID = "alphaark_rain_hs5"
+ALPHAARK_V040_ID = "alphaark_v040"
 ALPHAARK_COND_V031_ID = "alphaark_cond_v031"
 SIRACUSA_V23_ID = "siracusa_v23"
 VICTORIA_V1_ID = "victoria_v1"
@@ -102,6 +103,7 @@ _PROFILES = (
     NativeProfile(ALPHAARK_CARRY_V23_ID, "AlphaArk · 四策略兜底 V2.3 IT64（999 层）", 4),
     NativeProfile(ALPHAARK_CARRY_V4_AMIYA_ID, "AlphaArk V4 · 阿米娅特化 S62 IT64", 4),
     NativeProfile(ALPHAARK_CARRY_V4_BONUS_ID, "AlphaArk V4 · 复奏特化 S54 IT24", 4),
+    NativeProfile(ALPHAARK_V040_ID, "AlphaArk · v0.4.0（经济与叠层摆位）", 5),
     NativeProfile(RAIN_ID, "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）", 5),
     NativeProfile(ALPHAARK_COND_V031_ID, "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）", 5),
     NativeProfile(SIRACUSA_V23_ID, "Siracusa AI · 叙拉古 V23（铃兰）", 5),

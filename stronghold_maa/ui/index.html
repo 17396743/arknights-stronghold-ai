@@ -147,8 +147,8 @@
         <div class="rail-section rail-bottom">
           <div class="battle-actions" role="group" aria-label="战斗偏好">
             <div class="section-title"><h2>战斗偏好</h2></div>
-            <button type="button" id="openEmotes" class="btn preference-entry" aria-haspopup="dialog" aria-controls="emoteDialog" disabled><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 10v.5m7-.5v.5m-7 4q3.5 4 7 0"/></svg><span id="emoteCaption">自动表情</span><span id="emoteState" aria-hidden="true"></span><i data-icon="right"></i></button>
-            <button type="button" class="btn preference-entry" id="btnBondPrefs" aria-haspopup="dialog" aria-expanded="false" aria-controls="bondDialog" hidden>
+            <button type="button" id="openEmotes" class="btn preference-entry" aria-haspopup="dialog" disabled><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 10v.5m7-.5v.5m-7 4q3.5 4 7 0"/></svg><span id="emoteCaption">自动表情</span><span id="emoteState" aria-hidden="true"></span><i data-icon="right"></i></button>
+            <button type="button" class="btn preference-entry" id="btnBondPrefs" aria-haspopup="dialog" aria-expanded="false" hidden>
               <i data-icon="sliders"></i><span>盟约偏好</span><span id="bondSummary">模型决定</span><i data-icon="right"></i>
             </button>
           </div>
@@ -1511,7 +1511,7 @@
     </div>
     <form class="config-content" id="bondForm">
       <div class="bond-filter">
-        <input id="bondQuery" type="search" placeholder="搜索盟约，可多选" aria-label="搜索盟约" aria-controls="prefBonds" autocomplete="off" />
+        <input id="bondQuery" type="search" placeholder="搜索盟约，可多选" aria-label="搜索盟约" autocomplete="off" />
         <button type="button" class="btn" id="clearBondPrefs">清空选择</button>
       </div>
       <div id="prefBonds" role="group" aria-label="选择偏好盟约"></div>

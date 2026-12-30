@@ -1,32 +1,27 @@
 # Windows DirectML 推理
 
-在「设备与偏好 → GPU 推理加速」中打开总开关，选择设备与模块，保存并重新启动对局。总开关默认关闭。自动模式按 DXGI 独立显存大小选择支持 D3D12 的设备。性能测试使用独立进程和固定输入，执行一次预热后取七次中位数，不改变已保存的设置。
+## 在作战台打开
 
-- Maa OCR 使用 Maa 的 DirectML 接口，资源加载失败后尝试 CPU。关闭时保持原有 Maa 资源初始化行为。
-- ONNX 策略包括通用策略、Solo20、AlphaStronghold 和 Garrison SP3。视觉识别单独控制，默认关闭。小模型的显存传输开销可能超过推理收益。
-- 原生经济网络支持 standard、conditional、ops15 的编码层。候选生成、摆位、模拟和排序仍在 Rust 中执行。测试页只抽取一个已导出的编码器，对比 ONNX Runtime 的 CPU 和 DirectML，不含进程通信。
-- 运行时可把不支持的算子分配给 CPU。设备、运行库或模型不可用时检查当前对局状态和推理日志。通用 ONNX 会在 DirectML 运行异常时重建 CPU 会话并重试一次。
+在右上角「设备与偏好」展开「GPU 推理加速」。总开关默认关闭。可先点「性能测试」，再选择显卡和需要加速的模块。保存后，下次启动对局生效。自动选择会优先考虑支持 D3D12 且独立显存较大的设备。
 
-## 准备依赖
+- **原生经济**　统一的 Rust 引擎按需调用 DirectML 执行经济编码层。候选生成、模拟、摆位与排序仍在 CPU 上运行。支持的网络使用三份无权重模板，按当前模型在内存中生成计算图。切换经济模型无需导出另一套 ONNX 权重。
+- **ONNX 策略**　通用策略、Solo20、AlphaStronghold 和 Garrison SP3 使用所选设备。若推理失败，将重建 CPU 会话并重试一次。
+- **Maa OCR 和视觉识别**　Maa 使用自己的 DirectML 接口。视觉识别可独立开关，默认关闭。小模型的传输开销可能抵消加速收益。
+- **性能测试**　在独立进程使用固定输入，比较一份已安装的经济编码器和一份视觉模型。各预热一次，显示七次耗时中位数和最大输出偏差。结果不含截图、游戏响应、进程通信或整轮决策。测试不会连接设备、启动对局或修改已保存的配置。
 
-在单独的 Windows x64 Python 环境中使用项目依赖，将 CPU 版 onnxruntime 依赖替换为 onnxruntime-directml。两者共用 Python 模块名，避免在同一环境混装。本次验证使用 onnxruntime-directml 1.24.4。导出编码器还需要 numpy 和 onnx。只启用 Maa OCR 时无需导出编码器。
+设备或运行库不可用时，请看模块状态和日志中的 CPU 回退提示。需要排查时可关掉对应模块，保存后重新启动对局。
 
-## 可选的原生经济网络
+## 源码构建
 
-保留原有 CPU 引擎及其校验。从 stronghold_maa 目录运行下列 PowerShell 7 命令。需要已安装的 GNU Rust 工具链、PATH 中的 MinGW gcc、项目的三个源码归档和已校验的本地模型。
+已带 `gpu/runtime` 与 `gpu/encoders` 的完整版可直接使用。作战台只保留 `bin/stronghold_engine_cpu.exe` 一份原生引擎，CPU 环境保留原有 onnxruntime。请勿向同一个 Python 环境混装两个 onnxruntime 包。
+
+以下命令在 Windows x64 的 `stronghold_maa` 目录执行。使用 Python 3.14、项目依赖和 onnx 1.23.2。便携包内的构建脚本目录名为 `engine_build`。先准备统一引擎及模型。选用官方 Python wheel，脚本会核对文件名和摘要，仅提取运行需要的文件和许可声明。
 
 ```powershell
-$work = Join-Path $env:TEMP ("stronghold-gpu-" + (New-Guid))
-$rust = Join-Path $HOME '.rustup\toolchains\stable-x86_64-pc-windows-gnu'
-$gcc = (Get-Command gcc.exe -ErrorAction Stop).Source
-python scripts/build_stronghold_engine.py --gpu-bridge --inputs alphaark/sources --work $work --toolchain $rust --gcc $gcc --dist gpu
-if ($LASTEXITCODE -ne 0) { throw '构建失败' }
-$weights = Get-ChildItem models -File -Recurse | Where-Object { $_.Name -match '^(econ-v[0-9.]+|cur|siracusa-v23\.bin|victoria-v1\.bin)$' }
-if ($weights) { python scripts/export_gpu_encoder.py @($weights.FullName) }
+python -m pip download --only-binary=:all: --no-deps onnxruntime-directml==1.24.4 --dest .\wheels
+python scripts/prepare_gpu_runtime.py .\wheels\onnxruntime_directml-1.24.4-cp314-cp314-win_amd64.whl
+python scripts/export_gpu_encoder.py
+python scripts/verify_gpu_encoder.py --models models --output gpu-check.json
 ```
 
-构建脚本检查输入摘要和生成的程序，单独输出 gpu/stronghold_engine_gpu.exe 和 gpu/gpu-manifest.json。不同工具链可能生成不同摘要。发布者应复核来源、离线验证结果和二进制 SHA-256，确认后在 agent/gpu_native.py 中维护 BRIDGE_SHA256。摘要不符时继续使用 CPU。模型包不能指定程序路径或命令。
-
-导出工具使用权重和 JSON 元数据的联合摘要命名图文件，保存在 gpu/encoders。仅使用可信本地导出结果。模型更新后需要重新导出。禁止把二进制或权重随源码提交。
-
-桥接程序通过原有串行管道发送最多 128 个词元的浮点输入。首轮同时计算 CPU 与 GPU 输出，使用 CPU 结果。逐元素绝对误差不超过 0.002 加 CPU 值绝对值的 0.02% 时，后续请求才采用 GPU 结果。超长输入走 CPU，首轮不符或收到推理失败标志后本进程停用 GPU 编码。
+运行最后一步需要可用的 DirectML 显卡。它比较本机模型在同一批模拟局面下的 CPU 和 GPU 候选分数及首选动作。打包时可向 `scripts/build_portable_release.py` 传入 `--gpu-runtime gpu`。发布校验会检查运行库与三份模板的摘要，并拒绝旧的独立 GPU 引擎。
