@@ -1408,6 +1408,8 @@ class AlphaArkTurn(ShopActionVerifier):
         if skill_blocked and seat_round is not None:
             brain._strategy_skill_blocked_round = seat_round
         seat = brain.observe(o, st_for_observe, locked, map_id=map_id)
+        if getattr(seat, "ambiguous_equipment", ()):
+            return Step(guard_reason="装备列冲突，等待本人库存和商店同步")
         if guarded:
             held = self._guarded_identity(seat)
             if held is not None:
@@ -1822,6 +1824,41 @@ class AlphaArkTurn(ShopActionVerifier):
                     f"部署名额增加 1，另核实差异格{diff}，无需全盘查名")
         return True
 
+    def _departure_evidence(self, snap, sent_ms, src, hand, *, sale):
+        """Do not treat an old or missing sidecar board as evidence of departure."""
+        from .packet_adapter import packet_bench_entries
+
+        if not isinstance(snap, dict):
+            return False
+        stamp = snap.get("lastFrameAtEpochMs")
+        if (type(stamp) is not int or stamp < sent_ms or stamp > time.time_ns() // 1_000_000 + 1000
+                or snap.get("phase") != "prep" or snap.get("prepReady")
+                or snap.get("round") != self.st.round_num or snap.get("term") != self.st.level
+                or snap.get("viewSeat") not in (None, snap.get("mySeat")) or snap.get("isSpectating")
+                or type(snap.get("gold")) is not int or not isinstance(snap.get("board"), list)
+                or not isinstance(snap.get("bench"), list)):
+            return False
+        expected = dict(self.owner.board_unit_records)
+        if src is not None and not expected.pop(src, None):
+            return False
+        if self.owner.occupied_board_cells - {src} != expected.keys() or len(snap["board"]) != len(expected):
+            return False
+        for row in snap["board"]:
+            if not isinstance(row, dict) or row.get("uncertain"):
+                return False
+            pos = (row.get("col"), row.get("row"))
+            if (not all(type(x) is int for x in pos) or not row.get("name")
+                    or expected.pop(pos, None) != row["name"]):
+                return False
+        if any(not isinstance(row, dict) or type(row.get("slot")) is not int or row.get("uncertain")
+               for row in snap["bench"]):
+            return False
+        actual = packet_bench_entries(snap)
+        if len(actual) != len(snap["bench"]) or actual.keys() != hand:
+            return False
+        names = dict(self.owner.live_bench_slots)
+        return all(row["name"] == names.get(i) for i, row in actual.items() if sale or i in names)
+
     def _remove(self, p, *, sale):
         """Verify the exact source, send one drag, require two consistent postconditions."""
         o, a = self.owner, self.actor
@@ -1855,6 +1892,7 @@ class AlphaArkTurn(ShopActionVerifier):
                     )
                 else:
                     raise AlphaArkError("棋盘原位在操作前发生变化")
+            sent_ms = time.time_ns() // 1_000_000
             if sale:
                 a.sell_board_unit(*src, shop_expanded=True, unit_name=p["name"])
             else:
@@ -1865,6 +1903,7 @@ class AlphaArkTurn(ShopActionVerifier):
         else:
             if p["slot"] not in hand:
                 raise AlphaArkError("出售前整备格已发生变化")
+            sent_ms = time.time_ns() // 1_000_000
             a.sell_bench_unit(p["slot"], shop_expanded=True)
         ignore_bench = set(o.live_bench_summon_slots) - (set() if src is not None else {p["slot"]})
         allow_vanish: set[tuple[int, int]] = set()
@@ -1946,10 +1985,14 @@ class AlphaArkTurn(ShopActionVerifier):
                 continue
             after = self._hand(img)
             pk_snap = None
-            if o.info_source != "vision" and o._packet_in_rest_fresh() is True:
-                _s = o._packet_fresh_snapshot(st_need_prep=True)
-                if isinstance(_s, dict):
-                    pk_snap = _s
+            if o.info_source != "vision":
+                snap = o._packet_fresh_snapshot(st_need_prep=True)
+                if snap is not None:
+                    if not self._departure_evidence(snap, sent_ms, src, after, sale=sale):
+                        previous = None
+                        last_fail_reason = "packet_departure_unverified"
+                        continue
+                    pk_snap = snap
             # 仅忽略已知召唤物的帧间闪现重现（after - hand），不放过非关联召唤物的异常消失（hand - after）
             after_eff = after - ((after - hand) & ignore_bench)
             below_overlap = False
@@ -2085,7 +2128,7 @@ class AlphaArkTurn(ShopActionVerifier):
                 f"  [离场核验未通过] 「{p['name']}」src={src} sale={sale} reason={last_fail_reason}"
                 f" checks={checks} valid_frames={valid_frames}"
             )
-            raise AlphaArkError(f"「{p['name']}」离场结果无法确认，请手动核对，未重放操作")
+            raise _UnconfirmedShopAction(f"「{p['name']}」离场结果无法确认，请手动核对，未重放操作")
         if need_below_verify and src is not None:
             pt_src = o.geo.board_cell_point(*src, a.w, a.h, shop_expanded=True)
             rd_src = o.inspect_point_via_detail(
@@ -2095,7 +2138,7 @@ class AlphaArkTurn(ShopActionVerifier):
                 avoid_cells=last_visible | o.occupied_board_cells,
             )
             if not (rd_src.panel_opened is False and not rd_src.name):
-                raise AlphaArkError(f"「{p['name']}」离场结果无法确认，请手动核对，未重放操作")
+                raise _UnconfirmedShopAction(f"「{p['name']}」离场结果无法确认，请手动核对，未重放操作")
             if src_visually_untracked:
                 _safe_print(f"  [离场复核] 「{p['name']}」已离开 {src}（低对比棋盘格，已通过余额/人口与详情空位核验）")
             elif rd_src.kind == "terrain_platform" or below_verify_reason == "special_terrain":
@@ -2138,7 +2181,7 @@ class AlphaArkTurn(ShopActionVerifier):
         self._forget_item_identity(slot)
         o = self.owner
         o._alpha_uncertain_items.add((o._state_round_token(self.st), slot, name))
-        raise AlphaArkError(f"未能确认「{name}」是否消耗，不转移目标或重复使用")
+        raise _UnconfirmedShopAction(f"未能确认「{name}」是否消耗，不转移目标或重复使用")
 
     def _gain_confirmed(self, st, frame=None) -> bool:
         pending = self._pending_gain
@@ -2312,7 +2355,7 @@ class AlphaArkTurn(ShopActionVerifier):
                 _safe_print(
                     f"  [穿装补位] 装备 #{slot} 原「{name}」已消耗，顺移新装备为「{rd_after.name}」"
                 )
-            elif rd_after.panel_opened is False or not rd_after.name:
+            elif rd_after.panel_opened is False and not rd_after.name:
                 ghost_slot = True
                 _safe_print(
                     f"  [穿装伪占确认] 装备 #{slot} 原「{name}」已消耗（格位无装备详情，疑似下方角标伪占或遮挡清空）"

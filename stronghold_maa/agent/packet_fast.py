@@ -41,7 +41,7 @@ from .alphaark_sim_rerank import format_layout_rerank_note, format_layout_source
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt, sale_entity
-from .packet_wait import ReceiptWait, complete_shelf, full_snapshot, original_effect
+from .packet_wait import ReceiptWait, complete_shelf, complete_shop_inventory, full_snapshot, original_effect
 from . import muelsyse
 from .packet_layout import LayoutProbe, independent_step, late_layout_matches
 from .stronghold_proto import is_coupon_offer, resolve_room_bans
@@ -252,6 +252,8 @@ class PacketMatchState:
     # A confirmed local pick may still be visible while the client animates into prep.
     reward_prep: tuple[int, int, int, float] | None = None
     match_epoch: int = 0
+    ready_cancel: tuple[int, int, int, int] | None = None  # epoch, round, seat, first cancel seq
+    ready_cancel_until: float = 0.0
     strategy_explicit_in_match: bool = False
     strategy_update_seq: int = 0
     banned_core_seq: int = 0
@@ -330,6 +332,35 @@ class PacketMatchState:
                 and (b.epoch, b.round_num, b.seat) == (self.match_epoch, self.round_num, self.my_seat)):
             return b
         return None
+
+    def layout_snapshot(self) -> tuple:
+        """Capture positions, directions and actual identities before draining the next batch."""
+        return (self.match_epoch, self.round_num, self.my_seat, self.mode_id, self.map_id,
+                self.roster_known, self.board_entity_ids.copy(), self.bench_entity_ids.copy(),
+                self.summon_board_cells.copy(), deepcopy(self.board_units), deepcopy(self.bench_units))
+
+    def _observe_ready(self, ev: PacketEvent) -> None:
+        """Only a new Ready arms another cancel. Repeated 307s do not extend the hold."""
+        p = ev.payload or {}
+        if (ev.kind != "round_sync" or p.get("source_msg") != 307
+                or not self.round_num or not self.my_seat or not self.is_rest_phase
+                or self.is_battle or self.is_spectating or self.decision_active
+                or p.get("round_num") != self.round_num or p.get("my_seat") != self.my_seat
+                or p.get("seat", self.my_seat) != self.my_seat):
+            return
+        key = (self.match_epoch, self.round_num, self.my_seat)
+        if p.get("is_ready") is True:
+            self.ready_cancel = None
+        elif p.get("is_ready") is False and (not self.ready_cancel or self.ready_cancel[:3] != key):
+            self.ready_cancel = (*key, ev.seq)
+            self.ready_cancel_until = time.monotonic() + 3.0
+
+    @property
+    def yielding_after_cancel(self) -> bool:
+        return bool(self.is_coop_mode and self.ready_cancel and self.is_rest_phase
+                    and not (self.is_ready or self.is_battle or self.is_spectating)
+                    and self.ready_cancel[:3] == (self.match_epoch, self.round_num, self.my_seat)
+                    and time.monotonic() < self.ready_cancel_until)
 
     def _observe_prep(self, p: dict[str, Any]) -> None:
         # R3/9/11 的六选一同样叫 prep，必须等本人的 code=3 休整帧。
@@ -846,9 +877,15 @@ class PacketMatchState:
             )
 
     def apply_event(self, ev: PacketEvent, *, briefing_core: set[str] | None = None) -> None:
+        p = ev.payload or {}
+        if ev.kind == "round_sync" and p.get("source_msg") == 307 and (
+                ev.seq <= self.last_seq
+                or (self.round_num and p.get("round_num", self.round_num) != self.round_num)
+                or (self.my_seat and any(p.get(k, self.my_seat) != self.my_seat for k in ("my_seat", "seat")))):
+            self.last_seq = max(self.last_seq, int(ev.seq))
+            return
         self.last_seq = max(self.last_seq, int(ev.seq))
         self.last_ts = float(ev.ts)
-        p = ev.payload or {}
         kind = str(ev.kind or "").strip()
         if (kind == "ban_sync" and "ban_sets" in p
                 and (p.get("source_msg") == 802 or p.get("source") == "prematch")):
@@ -968,6 +1005,7 @@ class PacketMatchState:
 
         if kind == "round_sync":
             self._observe_prep(p)
+            self._observe_ready(ev)
             dec_phase = _safe_bool(p.get("is_decision_phase"))
             if "is_rest_phase" not in p:
                 self.is_rest_phase = False if dec_phase is True else True
@@ -1394,6 +1432,7 @@ class PacketFastController:
         self._last_roster_resyncs = 0
         self._synced_mode_key: tuple[int, int, str] | None = None
         self._saved_coop_sample_keys: set[tuple[int, int | None, str]] = set()
+        self._coop_reward_submitted: tuple[Any, ...] | None = None
         self._coop_locate_miss: tuple[tuple[int, int | None, str, int], float, bool] | None = None
         self._settled_round: int | None = None
         self._projected_bench: _ProjectedBench | None = None
@@ -1411,6 +1450,7 @@ class PacketFastController:
         self._shop_input_blocked = False
         self._last_confirmed_step: tuple[int, int, int, int] | None = None
         self._last_confirmed_inventory: PacketEvent | None = None
+        self._disputed_shop_inventory: PacketEvent | None = None
         self._classic_drawer_turn: tuple[int, int, int | None] | None = None
         self._drawer_covered = False
         self._last_probe_cancel_btn: tuple[int, int] | None = None
@@ -1533,6 +1573,10 @@ class PacketFastController:
                 self.state.apply_event(ev, briefing_core=self._confirmed_briefing_core())
             else:
                 self.state.apply_event(ev)
+            if full_snapshot(ev):
+                cards = self.state.shop_cards.values()
+                disputed = not self.state.in_promo_pick and sum(c.get("kind") == "equipment" for c in cards) > 1
+                self._disputed_shop_inventory = ev if disputed else None
             if waiting is not None:
                 waiting.observe(ev, self.state, getattr(self.owner, "vision", None))
             # 同一批可能包含开战、战报和多份血量同步。逐条处理才能保留中间状态。
@@ -2834,6 +2878,7 @@ class PacketFastController:
             if self._check_source_unreadable() is not None:
                 return False
             matched = False
+            confirmed_layout = None
             progress = None
             inventory = None
             for ev in events:
@@ -2843,8 +2888,19 @@ class PacketFastController:
                 self._consume_events([ev])
                 probe = receipt.layout_probe
                 data = ev.payload or {}
+                if confirmed_layout is not None and confirmed_layout != self.state.layout_snapshot():
+                    # The first matching move in a batch is not final if the next
+                    # personal report contradicts it, including another unit's turn.
+                    matched = False
+                    confirmed_layout = progress = inventory = None
+                    self._alphaark_layout_seen.clear()
+                    continue
                 if matched and (
-                    (receipt.kind == "sell" and any(key in data for key in ("units", "bench", "overflow_bench", "money")))
+                    # A typed ACK can precede the board update in this very poll.
+                    # Only freeze a position once we actually observe the board.
+                    (receipt.kind in ("layout", "bench") and confirmed_layout is None
+                     and ("units" in data or "bench" in data))
+                    or (receipt.kind == "sell" and any(key in data for key in ("units", "bench", "overflow_bench", "money")))
                     or (receipt.kind in ("equip", "buy", "refresh") and full_snapshot(ev))
                 ):
                     # Re-evaluate against a newer inventory, never against a heartbeat alone.
@@ -2863,6 +2919,8 @@ class PacketFastController:
                         or receipt.shop != self.state.shop_cards or receipt.frozen != self.state.frozen
                         or not receipt.refresh_origin_matches(self.state))
                 if receipt.matches(ev, self.state):
+                    if receipt.kind in ("layout", "bench") and probe is None and "units" in data:
+                        confirmed_layout = self.state.layout_snapshot()
                     # A partial 306 with only a different card cannot settle a zero-debit roll.
                     check_effect = full_snapshot(ev) or (
                         receipt.kind == "refresh" and data.get("source_msg") == 306)
@@ -2954,6 +3012,8 @@ class PacketFastController:
 
     def _retry_interrupted(self, stop_event: threading.Event | None) -> bool:
         control = self._read_manual_control_safe()
+        if self.state.yielding_after_cancel:
+            return True
         if (stop_event is not None and stop_event.is_set()) or control.get("paused") or control.get("pending_commands"):
             self.trace.degraded_reason = "manual_paused"
             return True
@@ -4262,6 +4322,54 @@ class PacketFastController:
             st.shop_expanded = bool(expanded)
             self.state.shop_expanded = bool(expanded)
 
+    def _check_disputed_shop(self, choice, seat, st, stop_event, on_status=None) -> bool:
+        """The top operator must match its physical card in two fresh, unselected frames."""
+        from .packet_ocr_review import read_shop_observation, shop_snapshot_current
+
+        slot = getattr(choice, "slot", None)
+        card = st.shop_cards.get(slot)
+        raw = getattr(choice, "raw", {}) or {}
+        state = self.state
+        inventory = self._disputed_shop_inventory
+        if (choice.kind != "buy" or card is None or card.kind != "operator" or not card.name
+                or card.uncertain or card.bought or type(card.price) is not int or card.price <= 0
+                or raw.get("price") != card.price or seat.slots.get(raw.get("idx")) != slot
+                or (getattr(self.brain, "last_decision", None) or {}).get("rank") != 1
+                or st.hand_full or len(state.bench_units) >= 10 or seat.unknown_board
+                or self._receipt_context is None or self.actor is None or self.actor.dry_run
+                or str(getattr(self.source, "source_kind", "")).startswith("replay")
+                or not complete_shop_inventory(inventory, state) or card.price > state.money):
+            return False
+        pending = PendingReceipt(state, "buy", slot=slot, name=card.name)
+        if any(pending.shop.get(slot, {}).get(k) != getattr(card, k) for k in ("name", "kind", "price")):
+            return False
+
+        def current():
+            self._consume_events(self.source.poll_events(timeout=0.0) or [])
+            mc = self._read_manual_control_safe()
+            return (not self._retry_interrupted(stop_event) and not mc.get("control_unavailable")
+                    and mc.get("click_inspect_uncertain", True) and not state.is_spectating
+                    and not state.decision_active and self._check_source_unreadable() is None
+                    and self._disputed_shop_inventory is inventory and state.last_seq == inventory.seq
+                    and shop_snapshot_current(pending, state))
+
+        if not current() or not self._prepare_live_action_view(
+                st, on_status=on_status, stop_event=stop_event, shop=True):
+            return False
+        for index in range(2):
+            if index:
+                if stop_event is None:
+                    time.sleep(0.12)
+                elif stop_event.wait(0.12):
+                    return False
+                if not current():
+                    return False
+            view = read_shop_observation(pending, owner=self.owner, actor=self.actor,
+                                         context=self._receipt_context, trace=self.trace)
+            if view is None or not view.unchanged or not current():
+                return False
+        return True
+
     def _review_price_conflict(
         self, exc: AlphaArkPriceMismatch, st: LiveScreenState, *,
         stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
@@ -5285,7 +5393,7 @@ class PacketFastController:
                 prep = self.state.current_prep
                 control.turn_started = prep.started_mono if prep is not None else self.state.round_started_mono
                 control.stopped = stop_event.is_set if stop_event is not None else None
-            before = deepcopy((self.state.board_units, self.state.summon_board_cells, self.state.map_id))
+            before = self.state.layout_snapshot()
             layout = self.brain.layout(seat)
             rerank_note = format_layout_rerank_note(layout)
             if rerank_note and on_status is not None:
@@ -5323,7 +5431,8 @@ class PacketFastController:
             state = self.state
             if ((state.match_epoch, state.round_num) != turn or not state.is_rest_phase
                     or state.is_ready or state.is_battle or state.in_promo_pick
-                    or before != (state.board_units, state.summon_board_cells, state.map_id)):
+                    or state.is_spectating or state.decision_active or state.yielding_after_cancel
+                    or before != state.layout_snapshot()):
                 self.trace.degraded_reason = "phase_changed"
                 if on_status is not None:
                     on_status("[抓包摆位] 推演期间局面已变化，取消当前计划并重新读盘")
@@ -6178,6 +6287,12 @@ class PacketFastController:
         is_coop = bool(snap0["is_coop"])
         event_id = snap0["event_id"]
         layout_tag = "coop_6" if is_coop else "solo_3"
+        reward_key = (snap0["match_epoch"], snap0["round_num"], snap0["my_seat"],
+                      event_id, tuple(snap0["options"]), snap0["turn_seq"])
+        if (is_coop and not dry_run and self._coop_reward_submitted is not None
+                and self._coop_reward_submitted[:-1] == reward_key
+                and self._coop_reward_submitted[-1] in dict(avail)):
+            return _stop("decision_confirmation_pending")
 
         def _capture_frame() -> Any:
             if controller is None or not hasattr(controller, "post_screencap"):
@@ -6442,17 +6557,22 @@ class PacketFastController:
 
         def _decision_changed(snapshot: dict[str, Any]) -> bool:
             return snapshot["match_epoch"] != snap0["match_epoch"] or (
-                snapshot["active"] and any(snapshot[key] != snap0[key] for key in ("round_num", "event_id", "options"))
+                snapshot["active"] and any(snapshot[key] != snap0[key]
+                                           for key in ("round_num", "event_id", "options", "my_seat"))
             )
 
         def _click_point(pt: tuple[int, int], label: str, opt_idx: int) -> str | None:
             # OCR、推理及两次点击之间，后台线程可能已更新选奖顺位或进入下一屏。
+            if is_coop:
+                # Reading the button can take longer than receiving the local result.
+                _drive_poll()
             if _manual_blocked():
                 return "manual_control"
             latest = _snapshot_decision()
             if self.state.is_spectating:
                 return "spectator"
-            if (_decision_changed(latest) or not latest["is_my_turn"] or latest["is_battle"]
+            if (_decision_changed(latest) or not latest["active"] or not latest["is_my_turn"] or latest["is_battle"]
+                    or (is_coop and latest["turn_seq"] != snap0["turn_seq"])
                     or opt_idx not in dict(latest["available_options"])):
                 return "decision_changed"
             px, py = int(pt[0]), int(pt[1])
@@ -6520,7 +6640,9 @@ class PacketFastController:
                 self._coop_locate_miss = None
                 hit = loc["matched"]
                 hit_idx = int(hit["opt_idx"])
-                chosen_c = next((c for c in cur_ranked if int(c["opt_idx"]) == hit_idx), cur_ranked[0])
+                chosen_c = next((c for c in cur_ranked if int(c["opt_idx"]) == hit_idx), None)
+                if chosen_c is None:
+                    return None, None, None, "coop_unavailable"
                 if hit_idx != int(cur_ranked[0]["opt_idx"]):
                     self._emit_status(
                         f"[联机选卡顺延] 首选 #{cur_ranked[0]['opt_idx']}「{cur_ranked[0]['name']}」未在画面定位，"
@@ -6574,8 +6696,8 @@ class PacketFastController:
                 return True
             return False
 
-        def _wait_decision_ack(seq_before: int) -> tuple[bool, dict[str, Any]]:
-            deadline = time.monotonic() + ack_timeout_sec
+        def _wait_decision_ack(seq_before: int, timeout: float) -> tuple[bool, dict[str, Any]]:
+            deadline = time.monotonic() + timeout
             while True:
                 _drive_poll()
                 cur_s = _snapshot_decision()
@@ -6632,6 +6754,11 @@ class PacketFastController:
                 )
                 blocked = _click_point(tap_pt, f"{label}奖励:{chosen_card['name']}", int(chosen_card["opt_idx"]))
                 if blocked:
+                    if blocked == "decision_changed":
+                        final_snap = _snapshot_decision()
+                        if not _decision_changed(final_snap) and _is_ack_confirmed(final_snap, seq_before):
+                            ack_ok = True
+                            break
                     return _stop(blocked)
                 if click_wait_sec > 0.0:
                     time.sleep(click_wait_sec)
@@ -6663,7 +6790,17 @@ class PacketFastController:
                 try:
                     fresh = vis.locate_decision_card_by_meta(context, cur_img, [target], coop_mode=is_coop)
                     if fresh and fresh.get("confirm_point"):
-                        confirm_pt = tuple(fresh["confirm_point"])
+                        hit = fresh.get("matched") or {}
+                        btn = tuple(fresh["confirm_point"])
+                        # The selected card rises. OCR can still read its inline button
+                        # when the title is covered. Use the same local bounds as vision.
+                        ih, iw = cur_img.shape[:2]
+                        local_button = (not hit and not fresh.get("all_matches")
+                                        and abs(btn[0] - tap_pt[0]) <= iw * .16
+                                        and 0 < btn[1] - tap_pt[1] <= ih * .38
+                                        and ih * .36 <= btn[1] <= ih * .95)
+                        if not is_coop or hit.get("opt_idx") == chosen_card["opt_idx"] or local_button:
+                            confirm_pt = btn
                     elif not is_coop and fresh:
                         exact = next(
                             (m for m in (fresh.get("all_matches") or ())
@@ -6687,18 +6824,25 @@ class PacketFastController:
                             break
                     return _stop(blocked)
                 if is_coop:
+                    self._coop_reward_submitted = (*reward_key, int(chosen_card["opt_idx"]))
                     self._emit_status(
                         f"[联机选奖] 已点击确认键 @{confirm_pt}，等待本机选奖结果（event={event_id or '-'}）",
                         on_status=eff_on_status,
                     )
-            ack_ok, final_snap = _wait_decision_ack(seq_before)
+            # One early re-read for the button animation. Once submitted, spend
+            # the remaining budget on receipts only, never on a second confirm.
+            timeout = ack_timeout_sec
+            if is_coop and not attempt:
+                timeout = min(0.4, timeout) if confirm_pt is None else 2 * timeout
+            ack_ok, final_snap = _wait_decision_ack(seq_before, timeout)
             if self.state.is_spectating:
                 return spectator
             if _decision_changed(final_snap):
                 return _stop("decision_changed")
             if _manual_blocked():
                 return _stop("manual_control")
-            if ack_ok:
+            if ack_ok or (is_coop and confirm_pt is not None
+                          and int(chosen_card["opt_idx"]) in dict(final_snap["available_options"])):
                 break
 
         if not ack_ok or chosen_card is None:
@@ -6873,14 +7017,19 @@ class PacketFastController:
     def _ready_input_still_current(self, st: LiveScreenState, stop_event: threading.Event | None) -> bool:
         """The game can auto-start between our last decision and the Ready tap."""
         state = self.state
-        if not state.is_coop_mode or not self._requires_live_camera():
-            return True
+        if not self._requires_live_camera():
+            return not state.yielding_after_cancel
+        before = state.layout_snapshot()
         turn = (state.match_epoch, st.round_num, state.my_seat)
         # Non-blocking: use events already queued, never reserve seconds for Ready.
         for ev in self.source.poll_events(timeout=0.0):
             if ev.seq > state.last_seq:
                 self._consume_events([ev])
         if self._check_source_unreadable() is not None or self._retry_interrupted(stop_event):
+            return False
+        if state.layout_snapshot() != before:
+            self._alphaark_layout_seen.clear()
+            self._emit_status("[抓包摆位] 准备前收到新的站位或朝向，取消旧操作并重新读盘")
             return False
         return bool(
             turn == (state.match_epoch, state.round_num, state.my_seat)
@@ -7048,9 +7197,10 @@ class PacketFastController:
                 else:
                     time.sleep(self.poll_interval_sec)
 
-        if self.state.is_spectating:
+        if self.state.is_spectating or self.state.yielding_after_cancel:
             return {"ok": True, "actions": [], "ready_clicked": False,
-                    "round": self.state.round_num, "reason": "spectator"}
+                    "round": self.state.round_num,
+                    "reason": "spectator" if self.state.is_spectating else "ready_cancelled"}
         if self.state.decision_active:
             return {"ok": True, "actions": [], "ready_clicked": False,
                     "round": self.state.round_num, "reason": "decision_active"}
@@ -7133,6 +7283,9 @@ class PacketFastController:
 
             if self.brain is None or st.round_num is None:
                 break
+            if self.state.yielding_after_cancel:
+                return {"ok": True, "actions": actions_log, "ready_clicked": False,
+                        "round": self.state.round_num, "reason": "ready_cancelled"}
             if self.state.decision_active or (not st.is_rest_phase and not st.in_promo_pick):
                 break
 
@@ -7218,6 +7371,14 @@ class PacketFastController:
                         if on_status is not None:
                             on_status(f"[抓包决策暂缓] AlphaArk 观测未通过（已跳过本步防崩溃，不盲点就绪）: {exc2 or exc}")
                         break
+                dispute = getattr(seat, "ambiguous_equipment", ())
+                disputed = isinstance(dispute, tuple) and bool(dispute)
+                if disputed and dry_run:
+                    return {"ok": True, "degraded": True, "degraded_reason": "ambiguous_shop",
+                            "ready_clicked": False, "actions": actions_log, "round": st.round_num}
+                if disputed and not seat.slots:
+                    self._guard_wait("多个装备列，未找到可核实的干员", on_status)
+                    return self._waiting_result(actions_log)
                 try:
                     rejected_now = aa_rejected_equips | {(i, None) for i in held_equips}
                     # Only a new, correlated personal inventory may narrow a hold.
@@ -7268,6 +7429,9 @@ class PacketFastController:
                         on_status(f"[抓包决策暂缓] {exc}")
                     break
                 except AlphaArkPriceMismatch as exc:
+                    if disputed:
+                        self._guard_wait("多个装备列且价格不符", on_status)
+                        return self._waiting_result(actions_log)
                     verdict = None
                     if not dry_run and not price_retried and cfg.get("mode", "auto") in ("auto", "single"):
                         try:
@@ -7334,12 +7498,18 @@ class PacketFastController:
                             "packet_status": asdict(self.source.status()),
                             "trace": asdict(self.trace),
                         }
+                    if disputed:
+                        self._guard_wait(f"多个装备列，未取得可核实的首选干员：{exc}", on_status)
+                        return self._waiting_result(actions_log)
                     observe_aborted = True
                     if on_status is not None:
                         on_status(f"[抓包决策暂缓] AlphaArk 决策异常（不盲点就绪）: {exc}")
                     break
                 action_label = str(getattr(choice, "label", "") or getattr(choice, "kind", ""))
                 c_kind = str(getattr(choice, "kind", "") or "")
+                if disputed and c_kind != "buy":
+                    self._guard_wait("多个装备列，首选不是可核实的干员购买", on_status)
+                    return self._waiting_result(actions_log)
                 if review_command and self._needs_command_review(st, c_kind):
                     # The OCR turn re-reads the shop, target and controls before
                     # any input. Never replay a packet choice across this handoff.
@@ -7402,12 +7572,32 @@ class PacketFastController:
                 else:
                     is_shop_action = c_kind in ("buy", "offer", "refresh", "level", "upgrade", "freeze")
                     is_equip_action = c_kind == "equip"
-                    if not dry_run and (is_shop_action or c_kind in ("equip", "field", "deploy", "sell", "bench")):
+                    if not dry_run and not disputed and (
+                            is_shop_action or c_kind in ("equip", "field", "deploy", "sell", "bench")):
                         if not self._prepare_live_action_view(
                             st, on_status=on_status, stop_event=stop_event, shop=is_shop_action,
                         ):
                             observe_aborted = True
                             break
+                    if disputed:
+                        origin = (self.state.match_epoch, st.round_num, self.state.my_seat)
+                        try:
+                            allowed = self._check_disputed_shop(choice, seat, st, stop_event, on_status)
+                        except (AutoInputStopped, InputChannelError):
+                            raise
+                        except Exception as exc:
+                            allowed = False
+                            if on_status:
+                                on_status(f"[商店复核] 检查中断，未购买：{exc}")
+                        if not allowed:
+                            if (origin != (self.state.match_epoch, self.state.round_num, self.state.my_seat)
+                                    or self.state.is_battle or self.state.is_ready or self.state.is_spectating):
+                                return {"ok": True, "actions": actions_log, "ready_clicked": False,
+                                        "degraded_reason": "phase_changed"}
+                            self._guard_wait("多个装备列，首选干员未通过本人库存与两帧核对", on_status)
+                            return self._waiting_result(actions_log)
+                        if on_status:
+                            on_status(f"[商店复核] 多个装备列，库存及两帧均确认首选干员 #{choice_slot}")
                     if not dry_run and c_kind == "refresh" and self._should_sample_refresh():
                         refresh_before_thumb = self._capture_shop_strip_thumb()
                     if redirected:
@@ -7753,7 +7943,7 @@ class PacketFastController:
         is_single_mode = str(cfg.get("mode") or "").strip().lower() == "single"
         pause_before_ready = bool(cfg.get("pause_before_ready", False)) or bool(mc_end.get("pause_before_ready", False)) or is_single_mode
         can_finish = (
-            not self.state.is_spectating
+            not self.state.is_spectating and not self.state.yielding_after_cancel
             and not self.state.decision_active
             and not self.trace.degraded_reason
             and not observe_aborted
@@ -7817,6 +8007,7 @@ class PacketFastController:
         if live_wait:
             last_published_state = ""
             last_ready_round: int | None = None
+            handled_cancel = None
             # 抓包自动模式每个回合只执行一次完整休整流程。开启「每回合摆完暂停等我纠正」
             # 或 auto_ready=False 时，执行完就安静等待人工点就绪/关闭暂停，绝不能把“还没就绪”
             # 当成“重新进休整回合”，否则会无限重复采购结算与终局站位优化。
@@ -7852,6 +8043,9 @@ class PacketFastController:
                 if (self.state.is_battle or self.state.match_epoch != last_epoch
                         or self.state.round_num != last_ready_round):
                     last_ready_round = None
+                if self.state.ready_cancel and self.state.ready_cancel != handled_cancel:
+                    handled_cancel = self.state.ready_cancel
+                    last_ready_round = None
                 if self.state.is_battle or held_rest_turn != turn:
                     held_rest_turn = hold_announced_turn = None
                 last_epoch = self.state.match_epoch
@@ -7881,7 +8075,8 @@ class PacketFastController:
 
                 waiting = self._still_waiting(on_status)
                 can_run_turn = (
-                    not waiting and (self.state.is_rest_phase or self.state.in_promo_pick)
+                    not waiting and not self.state.yielding_after_cancel
+                    and (self.state.is_rest_phase or self.state.in_promo_pick)
                     and not self.state.decision_active
                     and not self.state.is_question_round
                     and self.state.round_num is not None
@@ -8060,6 +8255,7 @@ class BackgroundPacketBridge:
         self._opening_capture_deadline: float | None = None
         self._opening_wait_logged = False
         self._last_ready_round: int | None = None
+        self._handled_cancel: tuple[int, int, int, int] | None = None
         self._held_rest_turn: tuple[int, int | None] | None = None
         # Pin an interrupted turn to recovery. Never send its economic action again
         # just because the pipeline re-entered before the client changed phases.
@@ -8325,7 +8521,7 @@ class BackgroundPacketBridge:
                     and turn == (st.match_epoch, st.round_num) and not st.is_battle
                     and not st.is_spectating and not st.decision_active and self._recovery_seat == st.my_seat
                     and not st.is_ready and (st.is_rest_phase or st.in_promo_pick)
-                    and self._last_ready_round != st.round_num)
+                    and not st.yielding_after_cancel and self._last_ready_round != st.round_num)
 
     def recovery_seat_hp(self, turn, screen: LiveScreenState) -> int | None:
         """Prefer this seat's confirmed HP to the co-op boss HUD during OCR recovery."""
@@ -8710,29 +8906,35 @@ class BackgroundPacketBridge:
                 self._last_ready_round = turn[1]
                 self._last_ready_ts = time.monotonic()
 
-    def _handle_round_or_match_transition(self, events: list[PacketEvent]) -> None:
+    def _honor_ready_cancel(self) -> None:
+        """The action poll can consume a cancellation with no later event to wake the bridge."""
         st = self.pf.state
-        # 307 is an explicit local Ready/Cancel. A teammate's 310 delta or a
-        # disappearing button cannot unlock the OCR finish-only path.
-        if (st.round_num and st.my_seat is not None and st.is_rest_phase
-                and not (st.is_ready or st.is_battle or st.is_spectating or st.decision_active)
-                and self._seen_match_epoch == st.match_epoch
-                and any(e.kind == "round_sync" and e.payload.get("source_msg") == 307
-                        and e.payload.get("is_ready") is False
-                        and e.payload.get("my_seat") == st.my_seat
-                        and e.payload.get("seat", st.my_seat) == st.my_seat
-                        and e.payload.get("round_num") == st.round_num for e in events)):
+        if (st.ready_cancel and st.ready_cancel != self._handled_cancel
+                and st.ready_cancel[:3] == (st.match_epoch, st.round_num, st.my_seat)
+                and st.is_rest_phase and not (st.is_ready or st.is_battle or st.is_spectating or st.decision_active)
+                and self._seen_match_epoch == st.match_epoch):
+            self._handled_cancel = st.ready_cancel
             self._last_ready_round = None
             self._last_ready_ts = 0.0
             self._observe_abort_round = None
             self._observe_abort_count = 0
-            self._clear_recovery()
+            # A cancellation doesn't confirm an in-flight move, purchase or sale.
             for name in ("_finish_only_round", "_alpha_ready_submitted_round", "_alpha_ready_retry_round"):
                 token = getattr(self.owner, name, None)
                 if token == st.round_num or (token == "?" and st.round_num == 15):
                     setattr(self.owner, name, None)
             if self.on_status is not None:
-                self.on_status(f"[抓包恢复] R{st.round_num} 本机取消准备已确认，重新读取当前阵容和商店")
+                suffix = "，留出 3 秒手动调整" if st.yielding_after_cancel else ""
+                self.on_status(f"[抓包恢复] R{st.round_num} 本机取消准备已确认{suffix}")
+
+    def _handle_round_or_match_transition(self, events: list[PacketEvent]) -> None:
+        st = self.pf.state
+        # A 307 can also arrive inside the action controller's final poll.
+        if self._seen_match_epoch == st.match_epoch:
+            for ev in events:
+                if ev.seq > st.last_seq:
+                    st._observe_ready(ev)
+        self._honor_ready_cancel()
         if st.is_spectating or st.is_battle or st.is_ready or self._recovery_turn != (st.match_epoch, st.round_num):
             self._clear_recovery()
         elif self._recovery_turn is not None:
@@ -8938,6 +9140,7 @@ class BackgroundPacketBridge:
 
     def is_in_battle(self) -> bool:
         with self._lock:
+            self._honor_ready_cancel()
             if self.pf._check_source_unreadable() is not None:
                 return False
             st = self.pf.state
@@ -8953,6 +9156,8 @@ class BackgroundPacketBridge:
         """Keep the desktop rest detector out of the OCR fallback during manual corrections."""
         with self._lock:
             st = self.pf.state
+            if st.yielding_after_cancel:
+                return True
             if (self._held_rest_turn != (st.match_epoch, st.round_num)
                     or not st.is_rest_phase or st.is_ready or st.in_promo_pick):
                 return False
@@ -8970,6 +9175,7 @@ class BackgroundPacketBridge:
 
     def is_rest_turn_ready(self) -> tuple[bool, str]:
         with self._lock:
+            self._honor_ready_cancel()
             if self.is_spectating:
                 return False, "联机观战中，不操作队友棋盘"
             unreadable = self.pf._check_source_unreadable()
@@ -8984,6 +9190,8 @@ class BackgroundPacketBridge:
                 return False, "当前处于战术/悬赏决策弹窗，交由弹窗节点处理"
             if not (st.is_rest_phase or st.in_promo_pick):
                 return False, "当前协议状态尚未切入休整期"
+            if st.yielding_after_cancel:
+                return False, "本机刚取消准备，等待手动调整"
             if st.is_ready or self._last_ready_round == st.round_num:
                 return False, "本回合抓包已点击就绪，等待战斗开始"
             if (self.pf.trace.degraded_reason == _UNSUPPORTED_VERSION_REASON_CODE
@@ -9167,8 +9375,8 @@ class BackgroundPacketBridge:
 
             st = self.pf.state
             turn = (st.match_epoch, st.round_num)
-            # A manual ready or a battle transition can arrive after the UI scheduled this action.
-            if st.is_spectating or st.decision_active or st.is_ready or st.is_battle or (
+            self._honor_ready_cancel()
+            if st.is_spectating or st.decision_active or st.is_ready or st.is_battle or st.yielding_after_cancel or (
                 st.round_num is not None and self._last_ready_round == st.round_num
             ):
                 return {"ok": True, "actions": [], "ready_clicked": False, "round": st.round_num}

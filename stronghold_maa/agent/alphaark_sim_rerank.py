@@ -953,7 +953,7 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     head = "[AlphaArk 战斗推演]"
     if type(evaluated) is int and evaluated > 0:
         head += f" 评估 {evaluated} 组"
-    if not any(key in meta for key in ("current_included", "search_before", "search")):
+    if not any(key in meta for key in ("current_included", "search_before", "search", "picked_source")):
         original = meta.get("original") if isinstance(meta.get("original"), Mapping) else {}
         picked = meta.get("picked") if isinstance(meta.get("picked"), Mapping) else {}
         if meta.get("changed"):
@@ -968,29 +968,32 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     picked = meta.get("picked") if isinstance(meta.get("picked"), Mapping) else {}
     search = meta.get("search") if isinstance(meta.get("search"), Mapping) else {}
     pref = normalize_battle_sim_preference(meta.get("preference")) if "preference" in meta else "combat"
-    show_stack = (
-        pref != "combat"
-        or float(picked.get("stack_score", 0.0) or 0.0) > 0.0
-        or float(original.get("stack_score", 0.0) or 0.0) > 0.0
-    )
+    def stack_value(metrics):
+        value = metrics.get("stack_score")
+        return value if type(value) in (float, int) and math.isfinite(value) else None
+
+    show_stack = pref != "combat" or any((stack_value(item) or 0) > 0 for item in (picked, original))
 
     def _fmt(metrics: Mapping[str, Any]) -> str:
         text = _metric_text(metrics)
-        if show_stack and "stack_score" in metrics:
-            text += f"/叠层 {float(metrics.get('stack_score', 0.0) or 0.0):.1f}"
+        stack = stack_value(metrics)
+        if show_stack and stack is not None:
+            text += f"/叠层 {stack:.1f}"
         return text
 
     try:
         search_evals = int(search.get("evals", 0) or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         search_evals = 0
     try:
         search_rounds = int(search.get("rounds", 1) or 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         search_rounds = 1
     picked_source = str(meta.get("picked_source") or "")
     baseline_source = str(meta.get("baseline_source") or "")
-    if meta.get("changed"):
+    if picked_source == "current_board":
+        action = "保留当前阵"
+    elif meta.get("changed"):
         if picked_source == "local_search":
             action = "换用搜索改进"
         else:
@@ -1017,8 +1020,8 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     if isinstance(meta.get("elapsed_ms"), int):
         head += f"，推演用时 {meta['elapsed_ms']} 毫秒"
     validation = meta.get("validation") if isinstance(meta.get("validation"), Mapping) else None
-    if validation and validation.get("seed_count"):
-        head += f"，终选 {int(validation.get('seed_count') or 1)} 种子复核"
+    if validation and type(validation.get("seed_count")) is int and validation["seed_count"] > 0:
+        head += f"，终选 {validation['seed_count']} 种子复核"
     steps = []
     if current is not None:
         steps.append("当前阵 " + _fmt(current))

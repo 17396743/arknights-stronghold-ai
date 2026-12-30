@@ -554,7 +554,8 @@ def test_coop_confirm_only_uses_new_frame_even_with_delayed_ack(ctrl, tmp_path, 
     ])
 
     def on_poll():
-        if ctrl.vision.locate_decision_card_by_meta.call_count == 2:
+        if (ctrl.vision.locate_decision_card_by_meta.call_count == 2
+                and (fresh_confirm is None or dev.clicks[-1] == fresh_confirm)):
             pf.state.apply_event(PacketEvent(seq=2, ts=2., kind="decision_pick", payload={
                 "seat": 4, "opt_idx": 4, "turn_seq": 3, "decision_current_seat": 1, "source_msg": 332,
             }))

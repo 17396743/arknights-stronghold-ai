@@ -414,8 +414,7 @@ class _ShopPurchase:
         if debit is True and (target_slots or shop_changed or len(added) == 1):
             return _PurchaseReceipt(True, True, new_slot, occupied, packet_bench=names)
         # 0 金免费领取（三合一晋升三选一、免费干员卡）：金币不变，凭手牌新增同名牌直接确认。
-        if not self.paid and (target_slots or (len(added) == 1 and (
-                added[0][1] == self.card.name or self.state.in_promo_pick))):
+        if not self.paid and debit is not True and len(target_slots) == 1:
             return _PurchaseReceipt(True, bool(debit), new_slot, occupied, packet_bench=names)
         return None
 
@@ -497,8 +496,22 @@ class _ShopPurchase:
         if any(c.get("cmd") == "skip_shop_round" for c in self.owner.read_manual_control()["pending_commands"]):
             raise _AutoInputStopped("收到停买指令，未继续购买")
 
+    def _same_promo_candidates(self, view, *, confirming=False) -> bool:
+        """核对整页。确认键只允许遮住正在确认的那一格。"""
+        before = getattr(self.state, "shop_cards", None) or {}
+        if len(before) != 3:
+            return True  # Two-card pagers and coupons have their own checks.
+        current = getattr(view, "shop_cards", None) or {}
+        required = before.keys() - ({self.card.slot} if confirming else set())
+        return (not getattr(view, "shop_layout_conflict", "")
+                and not set(getattr(view, "uncertain_shop_slots", ()) or ()).intersection(required)
+                and required <= current.keys() <= before.keys()
+                and all(c.name and not c.bought and not c.uncertain and c.price in (0, None)
+                        and (c.kind, c.name) == (before[i].kind, before[i].name)
+                        for i, c in current.items()))
+
     def _promo_card_still_same(self, frame) -> bool:
-        """免费晋升三选一页面的入场动画/卡面样式与普通货架不同，像素复核会误判；改用最新抓包状态核对同槽同名卡。"""
+        """晋升动画会改变像素，需要按槽核实仍是同一页免费候选。"""
         if not (self.state.in_promo_pick and self.price == 0 and self.context is not None):
             return False
         try:
@@ -510,7 +523,9 @@ class _ShopPurchase:
         if pk is None or not bool(getattr(pk, "in_promo_pick", False)):
             return False
         chk = (getattr(pk, "shop_cards", None) or {}).get(self.card.slot)
-        return bool(chk is not None and not chk.bought and chk.name == self.card.name)
+        return bool(chk is not None and not chk.bought and not chk.uncertain and chk.price == 0
+                    and (chk.name, chk.kind) == (self.card.name, self.card.kind)
+                    and self._same_promo_candidates(pk))
 
     def _recheck_card_face(self):
         """Wait out a highlight only if a fresh, complete reading matches the intended purchase."""
@@ -567,7 +582,12 @@ class _ShopPurchase:
 
     def _verify_ocr_reward(self, frame, *, confirming: bool) -> None:
         """A reward can disappear between the decision, selection and confirmation."""
-        if not self.state.in_promo_pick or getattr(self, "_packet_base", None) is not None:
+        if not self.state.in_promo_pick:
+            return
+        if getattr(self, "_packet_base", None) is not None:
+            if len(getattr(self.state, "shop_cards", {}) or {}) == 3 and not self._promo_card_still_same(frame):
+                error = _AutoInputStopped if confirming else _CardChangedBeforeTouch
+                raise error(f"{self.label} 未核实原三选一候选，未继续触控")
             return
         card = self.card
         short = getattr(self.state, "short_free_slots", frozenset())
@@ -593,6 +613,8 @@ class _ShopPurchase:
                     or any(c.kind != "equipment" or c.bought or c.price != 0 or c.uncertain
                            or c.name != expected[i].name for i, c in visible.items())):
                 reason = "促销券候选或可选位置已变化"
+        if not short and not coupon and not self._same_promo_candidates(view, confirming=confirming):
+            reason = reason or "免费三选一候选已变化或未读全"
         if short or getattr(view, "short_free_slots", None):
             if not short or not self._short_free_pick_matches(frame, view, confirming=confirming):
                 reason = reason or "寻呼模块零价栏、卡名或详情与选卡前不符"
@@ -10151,6 +10173,22 @@ class StrongholdAgentController:
             if self._reward_confirmed_in_prep():
                 return {"picked": None, "reason": "packet_reward_confirmed"}
             after_reading = self.vision.read_reward_decision_screen(context, after_img, coop_mode=True)
+            if (after_reading is not None and not after_reading.waiting_for_others
+                    and after_reading.confirm_point is None and any(
+                        o.col_idx == best.col_idx and o.label == best.label and o.available
+                        for o in after_reading.options)):
+                # Some co-op buttons appear after the card has finished moving.
+                actor._sleep(400)
+                if self._reward_confirmed_in_prep():
+                    return {"picked": None, "reason": "packet_reward_confirmed"}
+                fresh = controller.post_screencap().wait().get()
+                if fresh is None or not getattr(fresh, "size", 0):
+                    return {"picked": None, "reason": "empty_frame"}
+                if self._watching_teammate(fresh, is_coop=True):
+                    return {"picked": None, "reason": "spectator"}
+                after_reading = self.vision.read_reward_decision_screen(context, fresh, coop_mode=True)
+                if self._reward_confirmed_in_prep():
+                    return {"picked": None, "reason": "packet_reward_confirmed"}
             if after_reading is None or after_reading.waiting_for_others:
                 # 无独立确认键的联机卡片可以单击生效。需要确认的页面不能仅凭按钮消失报成功。
                 if cur_reading.confirm_point is not None:
@@ -10163,6 +10201,9 @@ class StrongholdAgentController:
             current = next(
                 (o for o in after_reading.options if o.col_idx == best.col_idx and o.available), None
             )
+            if (after_reading.kind != cur_reading.kind or after_reading.title != cur_reading.title
+                    or (current is not None and current.label != best.label)):
+                return {"picked": None, "reason": "reward_layout_changed"}
             if current is None or (btn_pt is not None and not after_reading.confirm_lit):
                 _safe_print(f"[联机选奖保护] 「{best.label}」已不可选或确认键未亮，排除该项")
                 excluded_cols.add(best.col_idx)
@@ -15213,6 +15254,9 @@ class StrongholdAgentController:
                 ):
                     self._reset_match_flow_guards()
                 return res
+            if not dry_run and getattr(bridge, "waiting_for_manual_ready", lambda: False)() is True:
+                return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False,
+                        "waiting_for_ready": True, "reason": "manual_ready"}
             if not dry_run and getattr(bridge, "waiting_for_packet", lambda: False)() is True:
                 return {"ok": True, "degraded": True, "degraded_reason": "waiting_for_packet",
                         "packet_wait": True, "actions": [], "gestures": 0, "ready_clicked": False}
@@ -15349,7 +15393,26 @@ class StrongholdAgentController:
         finally:
             geo.ocr_boss_rest = previous
 
+    def _stop_packet_review(self, cfg, exc=None):
+        guard = self._packet_recovery_guard
+        if guard is None:
+            return None
+        stopped = {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False}
+        if not guard():
+            return {**stopped, "reason": "phase_changed"}
+        turn = cfg.get("_packet_recovery_turn")
+        if (turn and getattr(exc, "reason_code", None) in {"unconfirmed_shop_action", "shop_price_conflict"}
+                and self.read_manual_control().get("block_risky_fallbacks", True)):
+            self._held_ocr_action = (turn[1], str(exc))
+            _safe_print(f"  [抓包复核] {exc}，保留本轮交易保护，等待本人回执或换轮")
+            return {**stopped, "degraded": True, "degraded_reason": "waiting_for_verification",
+                    "guard_reason": str(exc)}
+        return None
+
     def _ocr_rest_actions(self, context: Any, controller: Any, cfg: dict[str, Any]) -> dict[str, Any]:
+        stopped = self._stop_packet_review(cfg)
+        if stopped:
+            return stopped
         alphaark = cfg.get("model_path") in NATIVE_IDS or cfg.get("model_path") in VIRTUAL_ROUTE_IDS
         model_only = route_decision_mode(
             self._normalize_brain_mode(cfg.get("brain")), str(cfg.get("model_path") or ""), cfg.get("decision_mode"),
@@ -15368,6 +15431,9 @@ class StrongholdAgentController:
             except InputChannelError:
                 raise
             except Exception as exc:
+                stopped = self._stop_packet_review(cfg, exc)
+                if stopped:
+                    return stopped
                 if self._watching_teammate():
                     return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": "spectator"}
                 if self.read_manual_control()["paused"]:
@@ -15410,6 +15476,9 @@ class StrongholdAgentController:
                 # 输入通道异常时无法确认先前手势的结果，不能进入自动就绪恢复。
                 raise
             except Exception as exc:
+                stopped = self._stop_packet_review(cfg, exc)
+                if stopped:
+                    return stopped
                 # 不重放可能已经收款、卖牌或落地的手势。退出本轮操作，另起新帧复核就绪。
                 if isinstance(exc, _AutoInputStopped) and self.read_manual_control()["paused"]:
                     raise
@@ -15540,7 +15609,8 @@ class StrongholdAgentController:
         return result
 
     def _can_force_recover(self, cfg: dict[str, Any]) -> bool:
-        if self._watching_teammate():
+        if (cfg.get("mode") == "single" or cfg.get("pause_before_ready") or self._watching_teammate()
+                or (self._packet_recovery_guard is not None and not self._packet_recovery_guard())):
             return False
         mc = self.read_manual_control()
         return bool(cfg.get("auto_ready", True) and not cfg.get("dry_run") and mc["force_continue"]

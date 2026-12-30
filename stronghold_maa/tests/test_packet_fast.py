@@ -7031,7 +7031,8 @@ def test_skill_change_solo_pause_vs_coop_antitimeout_fallback(tmp_path: Path) ->
         "ocr_box_count": 4,
     }
     pfc_coop = PacketFastController(
-        _ScriptedPacketSource([[ev_skill_coop], [ev_skill_ack]]),
+        # The final pre-input poll has no receipt yet. Simulate the ACK after the tap.
+        _ScriptedPacketSource([[ev_skill_coop], [], [ev_skill_ack]]),
         owner=owner_coop,
         brain=brain_coop,
         actor=actor_coop,
