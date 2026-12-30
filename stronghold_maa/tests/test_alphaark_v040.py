@@ -121,6 +121,61 @@ def test_recheck_same_operator_after_withdraw(case):
     assert b._swap_plan is None
 
 
+def test_shared_worker_restarts_on_rain_and_table_changes(monkeypatch):
+    runner = v._SharedRuntime()
+    monkeypatch.setattr(v, "_worker", runner)
+    monkeypatch.setattr(runner, "close", Mock())
+    calls = []
+    monkeypatch.setattr(v.AlphaArkRuntime, "request", lambda self, op, st: calls.append((self.coop, self.rain)))
+    modes = [(False, False), (False, True), (False, True), (True, True), (True, False)]
+    for coop, rain in modes:
+        v.Runner(coop, rain=rain).request("status")
+    assert calls == modes
+    assert runner.close.call_count == 3
+
+
+def test_rain_economy_is_scoped_to_preset(tmp_path, monkeypatch):
+    import json
+    from agent import rain040, weight_bank as bank
+    from agent.model_registry import RAIN_ID
+
+    monkeypatch.delenv(bank.ENV, raising=False)
+    assert not rain040.active(tmp_path, RAIN_ID)
+    with pytest.raises(FileNotFoundError):
+        rain040.runtime_weights(tmp_path)
+    (tmp_path / rain040.FOLDER).mkdir(parents=True)
+    assert rain040.active(tmp_path, RAIN_ID)
+    assert not rain040.active(tmp_path, v.ID)
+    monkeypatch.setattr(rain040, "check", lambda app: {})
+    spec = bank.selection(tmp_path, RAIN_ID, placement=RAIN_ID)
+    assert spec == dict(base=RAIN_ID, economy=bank.ORIGINAL, placement=bank.ORIGINAL)
+    for choice in (bank.ORIGINAL, bank.V440, bank.SP3):
+        monkeypatch.setenv(bank.ENV, json.dumps(dict(spec, economy=choice)))
+        assert bank.requested(v.ID) is None
+        assert rain040.runtime_weights(tmp_path) == dict(
+            base=v.ID, economy=rain040.TOKEN, placement=bank.ORIGINAL)
+    custom = "local_" + "1" * 64
+    monkeypatch.setenv(bank.ENV, json.dumps(dict(spec, economy=custom)))
+    assert rain040.runtime_weights(tmp_path)["economy"] == custom
+    monkeypatch.setenv(bank.ENV, json.dumps(dict(spec, base=v.ID, economy=custom)))
+    assert rain040.runtime_weights(tmp_path)["economy"] == rain040.TOKEN
+
+
+def test_incomplete_rain_does_not_fall_back_silently(tmp_path, monkeypatch):
+    from agent import alphaark_rain as legacy, rain040
+    monkeypatch.setattr(legacy, "RAIN_ROOT", tmp_path / "models" / legacy.RAIN_ID)
+    old = Mock(return_value={"econ": "hs5"})
+    monkeypatch.setattr(legacy, "check_rain", old)
+    monkeypatch.setattr(v, "check", lambda **kw: dict(v.VERSION))
+    assert legacy.rain_status()["econ"] == "hs5"
+    folder = tmp_path / rain040.FOLDER
+    folder.mkdir(parents=True)
+    assert not legacy.rain_status()["available"]
+    old.assert_called_once()
+    folder.rename(tmp_path / "backup")
+    assert legacy.rain_status()["econ"] == "hs5"
+
+
 def test_one_serial_runtime_switches_tables(monkeypatch):
     runner = v._SharedRuntime()
     monkeypatch.setattr(v, "_worker", runner)

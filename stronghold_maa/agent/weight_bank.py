@@ -19,6 +19,7 @@ import struct
 import tempfile
 
 from . import engine_profiles as profiles
+from . import rain040
 from .model_catalog import digest, require, _safe_path
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_COND_V031_ID, COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
@@ -248,9 +249,10 @@ def list_weights(app: Path, keys) -> dict:
                                           pack="carlosdjy_garrison_rl_sp3"))
         except (OSError, ValueError):
             pass
+    rain = RAIN_ID in installed and rain040.installed(app)
     seen = set()
     for key in (*_SHARED, *OPS15):
-        if key not in installed:
+        if key not in installed or (rain and key == RAIN_ID):
             continue
         economy, placement = paths(key)
         folder = app / "models" / key
@@ -273,13 +275,24 @@ def list_weights(app: Path, keys) -> dict:
             if sig not in seen:
                 seen.add(sig)
                 result["placement"].append(dict(id=key, base=key, name=prefs["label"], format=_format(key)))
+    if rain:
+        _, placement = paths(ALPHAARK_V040_ID)
+        result["bases"][RAIN_ID] = dict(
+            economy=(rain040.FOLDER / "data.bin").as_posix(),
+            placement=f"models/{ALPHAARK_V040_ID}/{placement}",
+            label=rain040.TITLE, arch=profiles.switches(ALPHAARK_V040_ID)["arch"],
+            format=_format(ALPHAARK_V040_ID), compatible=[ALPHAARK_V040_ID],
+            weight_base=ALPHAARK_V040_ID, economy_label="幻雨之秋 · hs040_r3_it3",
+        )
     for kind in KINDS:
         try:
             folder = _folder(app, kind)
             for path in sorted(folder.glob("local_*"))[:128]:
                 try:
                     doc = _record(app, kind, path.name)
-                    if doc["base"] in installed:
+                    if rain and (doc["id"] == rain040.TOKEN or doc["base"] == RAIN_ID):
+                        continue
+                    if doc["base"] in installed or (rain and doc["base"] == ALPHAARK_V040_ID):
                         result[kind].append(doc)
                 except (OSError, ValueError, TypeError, RecursionError):
                     continue
@@ -309,6 +322,14 @@ def resolve_layout(app: Path, keys, choice: str = DEFAULT) -> str:
 def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
     require(isinstance(economy, str) and isinstance(placement, str), "权重编号无效")
     require(key in (*WEIGHT_COMPAT_IDS, "solo20"), "此模型不接受独立权重")
+    rain = rain040.active(app, key)
+    if rain:
+        # Store the selection under Rain so auto-switching to the official model
+        # can never carry this economic network into the official preset.
+        rain040.check(app)
+        key = ALPHAARK_V040_ID
+        if placement == RAIN_ID:
+            placement = ORIGINAL
     solo = key == "solo20"
     if solo:
         require(economy == ORIGINAL, "Solo20 的经济权重由盟约决定")
@@ -335,7 +356,7 @@ def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
         check_base(placement, app / "models" / placement, force=False)
         if key == placement:
             placement = ORIGINAL
-    return {"base": key, "economy": economy, "placement": placement}
+    return {"base": RAIN_ID if rain else key, "economy": economy, "placement": placement}
 
 
 def requested(key: str) -> dict | None:
@@ -424,6 +445,9 @@ def import_weight(app: Path, key: str, kind: str, name: str, raw: bytes) -> dict
     require(kind in KINDS and isinstance(name, str) and _LABEL.fullmatch(name.strip()),
             "请输入 1 到 64 字的名称，可用中文、英文、数字、空格、点、括号和短横线")
     require(key in UNIVERSAL_ALPHAARK_IDS, "请先选择已安装的基础经济模型")
+    if rain040.active(app, key) or (key == RAIN_ID and kind == "economy"
+                                     and hashlib.sha256(raw).hexdigest() == rain040.SHA256):
+        key = ALPHAARK_V040_ID
     base = app / "models" / key
     check_base(key, base)
     rel = paths(key)[KINDS.index(kind)]

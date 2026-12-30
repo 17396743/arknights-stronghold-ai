@@ -73,6 +73,14 @@ def status(root: Path) -> dict:
 
 class _SharedRuntime(AlphaArkRuntime):
     coop = False
+    rain = False
+
+    def _assets(self):
+        if not self.rain:
+            return super()._assets()
+        from . import rain040, weight_bank
+        spec = rain040.runtime_weights(self._root.parents[1])
+        return self._weights.enter_context(weight_bank.mount(self._root, spec))
 
     def _launch_spec(self, expected_version):
         argv, expected = super()._launch_spec(expected_version)
@@ -80,13 +88,13 @@ class _SharedRuntime(AlphaArkRuntime):
             argv.insert(3, "--coop")
         return argv, {**expected, "coop": self.coop}
 
-    def for_mode(self, coop, op, state):
-        # Mode tables are Rust process constants. Serialize the switch and
-        # the request so even a cached brain cannot use the other table.
+    def for_mode(self, coop, op, state, *, rain=False):
+        # Both the layer table and the economic network are process constants.
+        # Switch them under the same lock, including when reusing a cached brain.
         with self._lock:
-            if self.coop != coop:
+            if (self.coop, self.rain) != (coop, rain):
                 self.close()
-                self.coop = coop
+                self.coop, self.rain = coop, rain
             return super().request(op, state)
 
 
@@ -97,9 +105,10 @@ atexit.register(_worker.close)
 @dataclass(frozen=True)
 class Runner:
     coop: bool
+    rain: bool = False
 
     def request(self, op: str, state: dict | None = None) -> dict:
-        return _worker.for_mode(self.coop, op, state)
+        return _worker.for_mode(self.coop, op, state, rain=self.rain)
 
     def close(self):
         _worker.close()

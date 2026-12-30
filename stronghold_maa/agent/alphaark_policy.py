@@ -33,6 +33,7 @@ from .siracusa_front import (
     adjust_siracusa_front,
 )
 from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
+from . import rain040
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
     AlphaArkError,
@@ -576,11 +577,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = CARRY_V23_ROOT if v23 else CARRY_V2_ROOT
             default_runner = carry_v23_runtime if v23 else carry_v2_runtime
             init_band = BAND
-        elif variant == ALPHAARK_V040_ID:
+        elif variant == ALPHAARK_V040_ID or rain040.active(RAIN_ROOT.parents[1], variant):
             from . import alphaark_v040
             self.variant = variant
             self._asset_root = alphaark_v040.ROOT
-            default_runner = alphaark_v040.Runner(bool(clean_diff and clean_diff.startswith("mode_multi_")))
+            self._rain040 = variant == RAIN_ID
+            default_runner = alphaark_v040.Runner(bool(clean_diff and clean_diff.startswith("mode_multi_")),
+                                                   rain=self._rain040)
             init_band = BAND
         elif variant == RAIN_ID:
             self.variant = RAIN_ID
@@ -730,6 +733,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("地图与当前版本不匹配")
 
     @property
+    def _uses_v040(self):
+        return self.variant == ALPHAARK_V040_ID or getattr(self, "_rain040", False)
+
+    @property
     def active_engine_name(self):
         if self.variant in BUNDLED_POLICIES:
             return BUNDLED_POLICIES[self.variant].label
@@ -744,7 +751,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if self.variant == ALPHAARK_V040_ID:
             return NATIVE_PROFILES[self.variant].display_name
         if self.variant == RAIN_ID:
-            return RAIN_LABEL
+            return rain040.TITLE if getattr(self, "_rain040", False) else RAIN_LABEL
         if self.variant in COMMUNITY_NATIVE_IDS:
             return NATIVE_PROFILES[self.variant].display_name
         if self.variant == UNIFIED_CARRY_ID:
@@ -2020,9 +2027,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  cap=int(e.deploy_cap), bans=sorted(self._match_banned_core | self._match_banned_add),
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
-        if boss_id and self.variant in (ALPHAARK_V040_ID, SIRACUSA_V23_ID):
+        if boss_id and (self._uses_v040 or self.variant == SIRACUSA_V23_ID):
             q["boss"] = boss_id
-        if wave_key and self.variant == ALPHAARK_V040_ID:
+        if wave_key and self._uses_v040:
             q["wave_enemy_key"] = wave_key
         seat = Seat(q)
         seat.layout_control = LayoutControl(
@@ -3424,7 +3431,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         allowed = {(c, r) for c, r, _ in q["tiles"]}
         self.last_layout_rerank = None
         unit_cache: dict[int, Any] = {}
-        if (incoming is None and self.enable_battle_sim_rerank
+        if (incoming is None and self.enable_battle_sim_rerank and not self._uses_v040
                 and self.variant in (ID, RAIN_ID, "solo20", *BUNDLED_POLICIES, *NATIVE_CARRY_IDS, *UNIFIED_IDS)):
             try:
                 meta = self._rerank_layout_candidates(
@@ -3745,7 +3752,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=(),
                ready_review_pct=0, ready_review_actions=None, preview=False):
-        if self.variant == ALPHAARK_V040_ID and not preview and getattr(self, "_swap_plan", None):
+        if self._uses_v040 and not preview and getattr(self, "_swap_plan", None):
             from .alphaark_swaps import finish_step
             return finish_step(self, seat, st, locked, blocked)
         rank_state = seat.state
@@ -3843,7 +3850,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     and ACT_REFRESH not in blocked and "shop" not in locked
                     and any(r["kind"] == "refresh" for r in ranked[:first])):
                 self.last_decision["refresh_recheck"] = True
-            elif self.variant == ALPHAARK_V040_ID and choice.kind == "end" and not preview:
+            elif self._uses_v040 and choice.kind == "end" and not preview:
                 from .alphaark_swaps import finish_step
                 return finish_step(self, seat, st, locked, blocked, choice)
             return choice

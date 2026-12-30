@@ -2013,6 +2013,15 @@ class StrongholdWebController:
 
     def _build_rain_entry(self, status):
         entry = self._build_alphaark_model_entry(status)
+        if status.get("rain040"):
+            from agent.rain040 import TITLE
+            entry.update(id=RAIN_ID, name=RAIN_ID, display_name=TITLE,
+                         arch_label="AlphaArk · 0.4.0 微调 · 6 层经济网络 · GenRS5",
+                         desc="幻雨之秋 hs040_r3_it3，使用独立经济权重。与官方 0.4.0 共用摆位、叠层表和引擎。",
+                         supports_coop=True, supports_solo=True, size_mb=6.79)
+            entry["alphaark"].update(variant=RAIN_ID, economy_version="hs040_r3_it3 · 0.4.0",
+                                     placement_version=status["placement"], portable_default=False)
+            return entry
         entry.update(
             id=RAIN_ID, name=RAIN_ID, display_name=RAIN_DISPLAY_NAME,
             arch_label="AlphaArk · hs-iter5 · 999 层观测",
@@ -6256,7 +6265,10 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                             raise ValueError("文件传输不完整")
                         with ctrl._model_file_job("校验本地权重"):
                             weight = weight_bank.import_weight(ctrl.root_dir, *args, raw)
-                        self._send_json({"ok": True, "weight": weight})
+                        response = {"ok": True, "weight": weight}
+                        if args[1] == "economy" and weight["id"] == weight_bank.rain040.TOKEN:
+                            response["preset"] = RAIN_ID
+                        self._send_json(response)
                     except (OSError, ValueError, RuntimeError, KeyError, TypeError, RecursionError) as exc:
                         self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
