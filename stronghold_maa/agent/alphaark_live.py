@@ -1111,6 +1111,21 @@ class AlphaArkTurn(ShopActionVerifier):
         self._snapshot("AlphaArk · 局部复核完成")
         return True
 
+    @staticmethod
+    def _same_promo_point(old, new, shape):
+        # 同一张卡的 OCR 字框和卡框边缘可能抖动。只接受两个卡框内的小幅像素偏移。
+        if old.tap_point == new.tap_point:
+            return True
+        if not old.tap_point or not new.tap_point or not old.norm_rect or not new.norm_rect:
+            return False
+        h, w = shape[:2]
+        tolerance = max(1, round(2 * min(w / 1280, h / 720)))
+        if max(abs(a - b) for a, b in zip(old.tap_point, new.tap_point)) > tolerance:
+            return False
+        return all(x <= px / w < x + width and y <= py / h < y + height
+                   for x, y, width, height in (old.norm_rect, new.norm_rect)
+                   for px, py in (old.tap_point, new.tap_point))
+
     def _promo_frame(self):
         """晋升腾位只认同一回合、同一批免费牌和实际满员的整备区。"""
         o, st = self.owner, self.st
@@ -1126,7 +1141,8 @@ class AlphaArkTurn(ShopActionVerifier):
                 or self._shop_sig(fresh) != self._shop_sig(st)
                 or not 1 <= len(fresh.shop_cards) <= 3
                 or any(c.kind != "operator" or c.bought or c.uncertain or c.price != 0
-                       or c.tap_point != st.shop_cards[i].tap_point for i, c in fresh.shop_cards.items())
+                       or not self._same_promo_point(st.shop_cards[i], c, img.shape)
+                       for i, c in fresh.shop_cards.items())
                 or o.vision.has_detail_panel(img) or o.vision.is_sell_overlay_visible(self.context, img)
                 or set(o.vision.detect_occupied_bench_slots(img, k=self.k)) != set(range(10))):
             raise _UnconfirmedShopAction("晋升牌面、回合或整备区已变化，未卖牌")

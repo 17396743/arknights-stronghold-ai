@@ -136,6 +136,24 @@ def test_read_personal_counter_and_only_verified_panel(controls, event):
         assert BattlePanel.read(a, core.vision) is None
 
 
+def test_closure_90_requires_personal_hud_and_six_dark_panel_icons(controls):
+    _, core = controls
+    image = np.zeros((540, 960, 3), np.uint8)
+    image[342:522, :216] = cv2.resize(frame()[320:520, :240], (216, 180))
+    image[14:30, 446:457] = (31, 177, 222)
+    assert BattlePanel.read(image, core.vision) is None
+    image[15:30, 375:396] = image[15:30, 574:586] = (200, 180, 20)
+    image[475:478, 108:120] = 220
+    for y in (383, 443):
+        for x in (51, 112, 174):
+            cv2.circle(image, (x, y), 17, (230, 230, 230), 3)
+    panel = BattlePanel.read(image, core.vision)
+    assert panel and panel.is_open()
+    assert (panel.point(1).x, panel.point(1).y) == (51, 382)
+    image[420:465, 150:198] = 0
+    assert not BattlePanel.read(image, core.vision).is_open()
+
+
 def test_reward_and_joint_defence_not_personal_battles(controls):
     web, core = controls
     enable(web, core)

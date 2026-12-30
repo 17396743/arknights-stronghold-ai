@@ -4099,6 +4099,11 @@ class PacketFastController:
         vis, actor = self.owner.vision, self.actor
         turn = (self.state.match_epoch, st.round_num)
         expected = {i: c.name for i, c in st.shop_cards.items() if c.name and not c.bought}
+        short = st.in_promo_pick and expected.keys() in ({5}, {4, 5})
+        owner = (self.state.my_seat, self.state.mode_id)
+        if short and any(st.shop_cards[i].kind != "operator" or st.shop_cards[i].price != 0
+                         or st.shop_cards[i].uncertain for i in expected):
+            return None
 
         def still_current() -> bool:
             if self._retry_interrupted(stop_event):
@@ -4107,6 +4112,12 @@ class PacketFastController:
             if events:
                 self._consume_events(events)
             state = self.state
+            # A later packet may keep the same names while changing the seat, price or type.
+            if short and (owner != (state.my_seat, state.mode_id) or state.is_spectating
+                          or not state.is_rest_phase or any(
+                              c.get("kind") != "operator" or c.get("price") != 0 or c.get("uncertain")
+                              for i, c in state.shop_cards.items() if i in expected)):
+                return False
             return (
                 (state.match_epoch, state.round_num) == turn and state.in_promo_pick
                 and not state.is_ready and not state.is_battle and self._check_source_unreadable() is None
@@ -4163,9 +4174,11 @@ class PacketFastController:
                     if n < 6 or label is False:
                         continue
                     screen = vis.read_state(self._receipt_context, img, k=actor.k, read_shop=True,
-                                            read_covenants=False)
+                                            read_covenants=False, packet_short_offer=expected if short else None)
                     if (not screen.in_promo_pick or screen.is_ready or screen.is_battle
                             or screen.round_num != st.round_num or not expected
+                            or (short and (screen.shop_layout_conflict or screen.shop_cards.keys() != expected.keys()
+                                       or any(c.kind != "operator" or c.bought for c in screen.shop_cards.values())))
                             or (len(expected) > 3 and (
                                 screen.shop_layout_conflict or set(screen.shop_cards) != set(expected)
                                 or any(c.kind != "equipment" or c.bought for c in screen.shop_cards.values())))

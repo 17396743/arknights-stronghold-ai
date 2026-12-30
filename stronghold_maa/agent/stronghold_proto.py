@@ -4395,6 +4395,8 @@ class StrongholdBinaryDecoder:
                 "source": "battle_cache",
                 **self._stand_in_payload(),
                 "map_id": self.map_id,
+                "boss_id": self.boss_id,
+                "hidden_boss_id": self.hidden_boss_id,
                 "banned_core": list(self._banned_core_cache),
                 "banned_add": list(self._banned_add_cache),
                 "restored_from_cache": True,

@@ -5723,6 +5723,7 @@ class StrongholdVision:
         read_covenants: bool = True,
         read_hp: bool = True,
         confirming_short_slot: int | None = None,
+        packet_short_offer: dict[int, str] | None = None,
     ) -> LiveScreenState:
         """controls_only 跳过经济和商品详情，保留商店条晋升判断。叠加 read_shop=False 时仅核验阶段。"""
         img = _normalize_bgr_uint8(image)
@@ -6095,6 +6096,13 @@ class StrongholdVision:
 
             if eff_theme == "closure":
                 free = self._closure_free_slots(img, k)
+                # 寻呼模块可能只剩一两名候选。须有本轮协议确认，不能凭折扣价签认定。
+                if packet_short_offer:
+                    if free not in ({5}, {4, 5}) or packet_short_offer.keys() != free:
+                        st.shop_layout_conflict = "寻呼模块的零价签与本轮候选槽位不符"
+                        return st
+                    st.short_free_slots = free
+                    st.in_promo_pick = True
                 if len(free) in (5, 6):
                     st.free_equipment_slots = free
                     st.in_promo_pick = True
@@ -6192,6 +6200,8 @@ class StrongholdVision:
                     # 强证据 D：同时显式读出 >=2 张同阶(>=2 阶)纯数字 0 金干员卡（严禁单张误检 0 把常规商店变成免费三选一！）
                     if (
                         above_level
+                        # 寻呼模块的三名干员可以不同阶。须同时读全卡名和右侧三个零价环。
+                        or (eff_theme == "closure" and free == {3, 4, 5} and len(deduped_cards) == 3)
                         or (has_left_no_more and len(deduped_cards) >= 2 and single_promo_tier >= 2
                             and (st.level is None or st.level >= 6))
                         or (zero_price_cnt >= 2 and len(deduped_cards) >= 2 and single_promo_tier >= 2)
@@ -6248,6 +6258,12 @@ class StrongholdVision:
                         or any(c[3] != "equipment" for c in deduped_cards)):
                     st.shop_layout_conflict = "促销券的装备名称与零价签不符"
                     return st
+            if st.short_free_slots and packet_short_offer and eff_theme == "closure" and (
+                    set(physical) != st.short_free_slots or any(
+                        c[3] != "operator" or c[2] != packet_short_offer[i] or c[5] < 0.85
+                        for i, c in zip(physical, deduped_cards))):
+                st.shop_layout_conflict = "寻呼模块的免费招募与本轮候选不符"
+                return st
             if st.short_free_slots and set(physical) != st.short_free_slots:
                 # 仅确认购买时允许目标列被按钮遮名。保留其它列给调用方逐一核对；
                 # 单列全被遮住时返回空表，绝不合成三张占位牌。

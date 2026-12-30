@@ -166,11 +166,8 @@ def roster(mode, outcome):
     return before, after
 
 
-@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
-@pytest.mark.parametrize("outcome", ["same_slot", "other_slot", "worn", "normal"])
-@pytest.mark.parametrize("late", [False, True])
-def test_r15_live_flow_stays_in_packet_mode_and_never_repeats_the_drag(mode, outcome, late):
-    before, after = roster(mode, outcome)
+def run_communicator_flow(before, after, late):
+    mode = before["mode_id"]
     mapper = StrongholdCatalogMapper()
     source = Mock()
     source.status.return_value = PacketIngestStatus(state="active_plaintext", source_kind="passive_sniffer")
@@ -205,17 +202,65 @@ def test_r15_live_flow_stays_in_packet_mode_and_never_repeats_the_drag(mode, out
     retry.assert_not_called()
     assert len(pf.actor.method_calls) == 1 and not r.can_retry(pf.state)
     pf.actor.click_ready.assert_not_called()
-    field, bench = pf.state.board_units, pf.state.bench_units
+    assert pf.trace.ack_timeouts == int(late)
+    return pf.state
+
+
+@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
+@pytest.mark.parametrize("outcome", ["same_slot", "other_slot", "worn", "normal"])
+@pytest.mark.parametrize("late", [False, True])
+def test_r15_live_flow_stays_in_packet_mode_and_never_repeats_the_drag(mode, outcome, late):
+    before, after = roster(mode, outcome)
+    state = run_communicator_flow(before, after, late)
+    field, bench = state.board_units, state.bench_units
     assert len(field) == 8 and len(bench) == 2
-    assert bench[9]["name"] == "承曦格雷伊" and pf.state.bench_entity_ids[9] == 322
+    assert bench[9]["name"] == "承曦格雷伊" and state.bench_entity_ids[9] == 322
     assert field[3, 0]["name"] == "荒芜拉普兰德"
-    assert field[4, 2]["name"] == "塔露拉" and pf.state.board_entity_ids[4, 2] == 2019
+    assert field[4, 2]["name"] == "塔露拉" and state.board_entity_ids[4, 2] == 2019
     if outcome == "worn":
         assert field[4, 2]["equip_items"] == [{"name": SCOPE, "elite": True}]
-        assert 4 not in pf.state.equip_bag
+        assert 4 not in state.equip_bag
     else:
-        gear = pf.state.equip_bag[3 if outcome == "other_slot" else 4]
+        gear = state.equip_bag[3 if outcome == "other_slot" else 4]
         assert gear["name"] == SCOPE and gear["elite"] is (outcome != "normal") and not field[4, 2]["equips"]
+
+
+def reported_r14(mode):
+    before, after = scene(mode, "communicator", bearer="bench")
+    for snapshot in (before, after):
+        snapshot.update(round_num=14, level=6)
+        snapshot["units"][0]["name"] = "空弦"
+        names = ([SCOPE] if snapshot is before else []) + ["变形同构体"]
+        snapshot["bench"][-1].update(equips=names, equip_items=[dict(name=n, elite=False) for n in names])
+    return before, after
+
+
+@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
+@pytest.mark.parametrize("late", [False, True])
+def test_r14_archetto_recruits_greyy_and_combines_a_reserve_scope(mode, late):
+    before, after = reported_r14(mode)
+    state = run_communicator_flow(before, after, late)
+    assert state.board_units[5, 3]["name"] == "空弦" and state.board_entity_ids[5, 3] == 47
+    assert state.bench_units[9]["name"] == "承曦格雷伊" and state.bench_entity_ids[9] == 322
+    assert state.bench_units[0]["name"] == "塔露拉" and state.bench_entity_ids[0] == 2019
+    assert state.bench_units[0]["equips"] == ["变形同构体"]
+    assert state.equip_entity_ids[4] == 323 and state.equip_bag[4]["name"] == SCOPE
+    assert state.equip_bag[4]["elite"] is True
+
+
+@pytest.mark.parametrize("bad", ["before_overflow", "after_overflow", "removed", "stand_in", "wrong_mode"])
+def test_r14_rejects_ambiguous_bench_combinations(bad):
+    pre, post = reported_r14("mode_multi_abyss")
+    if bad.endswith("_overflow"):
+        frame = pre if bad.startswith("before") else post
+        frame["overflow_bench"] = [dict(entity_id=818, name="伊桑", y=-11, elite=False)]
+    elif bad == "removed":
+        post["bench"][-1]["removed"] = True
+    elif bad == "stand_in":
+        post["bench"][1].update(is_stand_in=True, canonical_name="承曦格雷伊")
+    elif bad == "wrong_mode":
+        post["mode_id"] = "mode_multi_other"
+    assert settle(pre, post, "communicator") == (False, False)
 
 
 @pytest.mark.parametrize("bad", ["wrong_item", "wrong_id", "wrong_gift", "duplicate", "missing"])

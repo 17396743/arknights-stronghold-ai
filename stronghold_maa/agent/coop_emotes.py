@@ -57,6 +57,7 @@ class BattlePanel:
     panel: Any
     badge: Any
     damage: bool
+    ui_scale: float = 1.0
 
     @classmethod
     def read(cls, image: Any, vision: Any) -> BattlePanel | None:
@@ -69,14 +70,24 @@ class BattlePanel:
         vp = vision.geo.resolve_viewport(w, h)
         vx, vy, vw, vh = vp
         scale = min(vw / 960, vh / 540)
-        if scale < .75 or not vision._classic_battle_banner(image):
+        if scale < .75:
             return None
+        classic = vision._classic_battle_banner(image)
+        ui_scale = 1.0 if classic else .9
+        scale *= ui_scale
 
         def crop(x: float, y: float, width: int, height: int):
             # Anchor the button to the lower left and the battle counter to the top centre.
             area = image[round(y):round(y + height * scale), round(x):round(x + width * scale), :3]
             return cv2.resize(area, (width, height), interpolation=cv2.INTER_AREA)
 
+        if not classic:
+            # 可露希尔 90%：核对中央战斗计数两侧的青色回合牌、耐久塔。
+            hud = crop(vx + vw / 2 - 120 * scale, vy, 240, 40)
+            cyan = (hud[:, :, 0] > 125) & (hud[:, :, 1] > 125) & (hud[:, :, 2] < 100)
+            if (cyan[17:32, 3:26].mean() < .35 or cyan[17:33, 224:237].mean() < .15
+                    or (hud[12:34, 66:174].max(axis=2) < 110).mean() < .50):
+                return None
         panel = crop(vx, vy + vh - 220 * scale, 240, 200)
         white = np.min(panel[160:196], axis=2) > 187
         # The smile, its dark inset, three rays and the label must all be present.
@@ -92,12 +103,14 @@ class BattlePanel:
         if tower[13:32, 8:24].mean() < .19:
             return None
         damage = (r - g > 75) & (r > 130) & (b < 95)
-        return cls(vp, panel, top[:, 31:92].copy(), bool(damage[15:34, 184:220].mean() > .10))
+        left = 31 if classic else 39
+        return cls(vp, panel, top[:, left:left + 61].copy(), bool(damage[15:34, 184:220].mean() > .10),
+                   ui_scale)
 
     def point(self, slot: int):
         from agent.geometry import PixelPoint
         vx, vy, vw, vh = self.viewport
-        scale = min(vw / 960, vh / 540)
+        scale = min(vw / 960, vh / 540) * self.ui_scale
         if slot == 0:
             x, y = 58, 500  # Communication toggle
         elif type(slot) is int and 1 <= slot <= 6:
@@ -116,6 +129,18 @@ class BattlePanel:
         if (gray[147:152, 102:141] > 151).sum() < 6:
             return False
         white = gray > 122
+        if self.ui_scale == .9:
+            # 可露希尔的表情没有白边。核对深色外框、格间分隔与六个图案的占用。
+            dark = self.panel.max(axis=2) < 70
+            if any(dark[18:141, x:x+4].mean() < .90 for x in (14, 86, 155, 222)):
+                return False
+            for y in (45, 112):
+                for x in (57, 125, 193):
+                    icon = white[y-24:y+24, x-24:x+24]
+                    if (not .05 < icon.mean() < .65 or icon.any(axis=0).sum() < 30
+                            or icon.any(axis=1).sum() < 30):
+                        return False
+            return True
         for y in (45, 112):
             for x in (57, 125, 193):
                 box = white[y-30:y+31, x-30:x+31]
@@ -155,6 +180,9 @@ class BattlePanel:
         a = gold[:, left[0]:left[-1]+1]
         if 8 <= a.shape[1] <= 11:
             # Only 0/N can trigger the greeting, never a late takeover of R1.
+            if self.ui_scale == .9:
+                rows = np.flatnonzero((a > 50).any(axis=1))
+                a = a[rows[0]:rows[-1]+1]
             digit = cv2.resize(a, (10, 12)) > 49
             if (digit[4:8, 3:7].mean() < .07 and digit[4:8, :2].mean() > .55
                     and digit[4:8, -2:].mean() > .55 and digit[1:3, 3:7].mean() > .55
@@ -165,13 +193,14 @@ class BattlePanel:
     def event(self) -> str | None:
         import numpy as np
         status = self.counter()
-        b, g, r = self.badge[33:41, 9:51].astype(np.int16).transpose(2, 0, 1)
+        strip = self.badge[33:41, 9:51] if self.ui_scale == 1 else self.badge[35:45, :43]
+        b, g, r = strip.astype(np.int16).transpose(2, 0, 1)
         # The orange runner disappears when the red HP deduction appears.
         leaks = int(((r - g > 80) & (r > 140) & (b < 75)).sum())
         if status == "start" and leaks < 5 and not self.damage:
             return "opening"
         if status == "complete":
-            if leaks >= 25 or self.damage:
+            if leaks >= (25 if self.ui_scale == 1 else 16) or self.damage:
                 return "loss"
             if leaks < 5:
                 return "win"

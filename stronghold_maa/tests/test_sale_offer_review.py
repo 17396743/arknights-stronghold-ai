@@ -4,12 +4,19 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.alphaark_live import _UnconfirmedShopAction
+from agent.alphaark_live import AlphaArkTurn, _UnconfirmedShopAction
 from agent.packet_fast import BackgroundPacketBridge
 from test_alphaark_live import demo, game  # noqa: F401
 from test_alphaark_receipts import make_turn
 from test_ethan_promotion_receipt import _r11
 from test_packet_ocr_review import game as packet_game  # noqa: F401
+
+
+@pytest.mark.parametrize("dx,inside,ok", [(2, True, True), (3, True, False), (1, False, False)])
+def test_promo_tap_jitter_needs_both_points_inside_both_cards(dx, inside, ok):
+    old = Obj(tap_point=(640, 610), norm_rect=(.45, .8, .1, .1))
+    new = Obj(tap_point=(640 + dx, 610), norm_rect=(.45 if inside else .501, .8, .1, .1))
+    assert AlphaArkTurn._same_promo_point(old, new, (720, 1280, 3)) is ok
 
 
 def recover(g, kind="sell", reason="ack_timeout"):
