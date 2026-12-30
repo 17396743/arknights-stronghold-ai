@@ -1926,6 +1926,14 @@ def audit_release_zip(
                 for rule_name, pat in patterns:
                     m = pat.search(txt)
                     if m:
+                        # The public rebuild script matches a literal upstream
+                        # Cargo path to replace it with "./upstream/". Pin the
+                        # entire reviewed source, including the replacement.
+                        if (rule_name == "project_third_party_ref"
+                                and name == f"{package}/stronghold_maa/engine_build/build_stronghold_engine.py"
+                                and hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+                                == "64037e7d5c5c75b21c993da646e69b0c5b0804aa1b0aef54d8de970f7c60ff5b"):
+                            continue
                         # Two byte-identical public AlphaArk tables contain a literal
                         # 5090.4 DPS value and the original relative upstream reference.
                         # A single changed byte or another path must fail the usual checks.

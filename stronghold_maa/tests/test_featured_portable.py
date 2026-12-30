@@ -75,3 +75,20 @@ def test_six_model_manifests_and_advice_are_pinned():
             }
     assert {"stronghold_maa/agent/uabq_gf_runtime.py", "模型自检.cmd", featured.INVENTORY} <= pins.keys()
     assert "啊噗噜派 0.6" in featured.guide(featured.portable.FULL_EXPERIENCE_VERSION)
+
+
+@pytest.mark.parametrize("fault", ["none", "modified", "renamed"])
+def test_upstream_path_replacement_is_allowed_only_in_the_verified_rebuild_script(tmp_path, fault):
+    source = featured.full.MAA / "scripts/build_stronghold_engine.py"
+    package = featured.portable.ON_DEMAND_DIR
+    archive = tmp_path / "engine.zip"
+    leaf = "other.py" if fault == "renamed" else source.name
+    name = f"{package}/stronghold_maa/engine_build/{leaf}"
+    data = source.read_bytes() + (b"\n# other build\n" if fault == "modified" else b"")
+    with zipfile.ZipFile(archive, "w") as target:
+        target.writestr(zipfile.ZipInfo(name, featured.portable.NEUTRAL_ZIP_TIME), data)
+    if fault == "none":
+        featured.portable.audit_release_zip(archive, package, allow_desktop=True)
+    else:
+        with pytest.raises(SystemExit):
+            featured.portable.audit_release_zip(archive, package, allow_desktop=True)
