@@ -30,3 +30,14 @@ def test_hardware_opt_in_and_headless_priority():
     assert not configure(windows=False)[0]
     with pytest.raises(SystemExit):
         configure("--software-gpu", "--hardware-gpu")
+
+
+def test_title_keeps_application_and_model_versions_separate(tmp_path, monkeypatch):
+    import desktop_app
+
+    monkeypatch.setattr(desktop_app, "_ROOT", tmp_path)
+    assert desktop_app._window_title(False) == "卫戍助手 · 作战台"
+    (tmp_path / "VERSION").write_text("0.8.40\n", encoding="utf-8-sig")
+    assert desktop_app._window_title(True) == "卫戍助手 0.8.40 · 作战台 · 兼容渲染"
+    (tmp_path / "VERSION").write_text("invalid", encoding="utf-8")
+    assert desktop_app._window_title(False) == "卫戍助手 · 作战台"

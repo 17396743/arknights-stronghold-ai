@@ -48,7 +48,7 @@ def selfcheck(library: ModelLibrary) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="卫戍协议 · 模型库")
+    parser = argparse.ArgumentParser(description="卫戍助手 · 模型库")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="查看缓存目录、安装状态与历史版本")
     actions.add_parser("sync", help="从公开模型库更新目录")

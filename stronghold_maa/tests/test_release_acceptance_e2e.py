@@ -380,7 +380,7 @@ app.processEvents()
 
         web_info = res["web_info"]
         assert isinstance(web_info, dict)
-        assert "卫戍协议" in web_info["title"]
+        assert web_info["title"] == "卫戍助手 · 作战台"
         assert web_info["avatarComplete"] is True
         assert web_info["avatarNaturalWidth"] > 0
         assert web_info["settingsFirst"] and web_info["logsOpened"]

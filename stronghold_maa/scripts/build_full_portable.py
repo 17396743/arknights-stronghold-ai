@@ -209,7 +209,7 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
               "\n叙拉古 V23 固定铃兰并按回合切换摆位，维多利亚 V1 固定变形者集群。维多利亚以模拟评测为主，请留意实机表现。"
               "\n社区页还会列出非决策类及需独立引擎的项目。启动时自动检查公开模型清单，离线可直接使用已装模型。"
               if community else "")
-    return f"""卫戍协议助手 {version} 测试版  |  含模型完整版  |  Windows 64 位  |  游戏 {GAME}
+    return f"""卫戍助手 {version} 测试版  |  含模型完整版  |  Windows 64 位  |  游戏 {GAME}
 
 只下载这个 ZIP 就够了。已预装 {len(models)} 个模型包、{count} 个可选配置，首次使用无需联网下载模型。{detail}
 

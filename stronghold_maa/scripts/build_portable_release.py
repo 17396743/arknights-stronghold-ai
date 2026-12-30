@@ -746,7 +746,7 @@ def _customize_complete(stage_root: Path) -> None:
     )
     (stage_root / "离线自检.bat").write_bytes(bat.encode("utf-8"))
 
-    guide = """# 卫戍协议实机助手 V8.2 · AlphaArk 高胜率全系列绿色便携版（Windows x64）
+    guide = """# 卫戍助手 V8.2 · AlphaArk 高胜率全系列绿色便携版（Windows x64）
 
 本压缩包为**完整开箱即用绿色便携版（单人 20 难 / 联机通用模型版）**，已内置隔离便携 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员彩色头像库、日志可视化回放台，以及**AlphaArk 系列、MetaV3 和两套纯规则脚本**。无需安装 Python、Rust 或 CUDA，解压即可直接运行。
 
@@ -887,13 +887,13 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         'setlocal\r\n'
         'cd /d "%~dp0"\r\n'
         'chcp 65001 >nul\r\n'
-        'title 卫戍协议独立桌面端（管理员·抓包快速推荐）\r\n'
+        'title 卫戍助手 · 独立桌面端（管理员·抓包快速推荐）\r\n'
         'if not exist "%~dp0runtime\\python\\python.exe" (\r\n'
         '  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n'
         '  pause\r\n'
         '  exit /b 1\r\n'
         ')\r\n'
-        'echo [卫戍协议] 正在以管理员权限启动独立桌面端（后续开启 ETW 抓包快速模式免重复 UAC 弹窗）...\r\n'
+        'echo [卫戍助手] 正在以管理员权限启动独立桌面端（后续开启 ETW 抓包快速模式免重复 UAC 弹窗）...\r\n'
         'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0runtime\\launch_portable_admin.ps1" %*\r\n'
         'if errorlevel 1 pause\r\n'
     )
@@ -907,14 +907,14 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         'set PYTHONIOENCODING=utf-8\r\n'
         'set PYTHONNOUSERSITE=1\r\n'
         'set PYTHONDONTWRITEBYTECODE=1\r\n'
-        'title 卫戍协议独立桌面端控制台\r\n'
+        'title 卫戍助手 · 独立桌面端控制台\r\n'
         'set "PY_EXE=%~dp0runtime\\python\\python.exe"\r\n'
         'if not exist "%PY_EXE%" (\r\n'
         '  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n'
         '  pause\r\n'
         '  exit /b 1\r\n'
         ')\r\n'
-        'echo [卫戍协议] 正在启动独立桌面端控制台（内嵌窗口，无需外部浏览器）...\r\n'
+        'echo [卫戍助手] 正在启动独立桌面端控制台（内嵌窗口，无需外部浏览器）...\r\n'
         '"%PY_EXE%" -X utf8 -s -E "%~dp0stronghold_maa\\desktop_app.py" %*\r\n'
         'if errorlevel 1 pause\r\n'
     )
@@ -933,7 +933,7 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         'set PYTHONIOENCODING=utf-8\r\n'
         'set PYTHONNOUSERSITE=1\r\n'
         'set PYTHONDONTWRITEBYTECODE=1\r\n'
-        'title 卫戍协议棋盘透明悬浮窗\r\n'
+        'title 卫戍助手 · 棋盘透明悬浮窗\r\n'
         'set "PY_EXE=%~dp0runtime\\python\\python.exe"\r\n'
         'if not exist "%PY_EXE%" (\r\n'
         '  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n'
@@ -997,7 +997,7 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
     (stage_root / "离线自检.bat").write_bytes(bat_selfcheck.encode("utf-8"))
 
     if on_demand:
-        guide = f"""# 卫戍协议助手 V{FULL_EXPERIENCE_VERSION} · 桌面按需版
+        guide = f"""# 卫戍助手 V{FULL_EXPERIENCE_VERSION} · 桌面按需版
 
 本包自带 Python、桌面控制台、OCR 识别资源和单人规则脚本。作战台启动时检查 GitHub 模型清单，权重由你选择并手动安装。「模型库 → 可更新」查看正式包升级，「社区」查看收录动态。
 
@@ -1028,7 +1028,7 @@ def _customize_full_experience(stage_root: Path, *, on_demand: bool = False) -> 
         (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
         return
 
-    guide = """# 卫戍协议实机助手 V{app_version} · Windows x64 桌面体验版
+    guide = """# 卫戍助手 V{app_version} · Windows x64 桌面体验版
 
 **本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
 
@@ -1593,14 +1593,14 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
         "set PYTHONIOENCODING=utf-8\r\n"
         "set PYTHONNOUSERSITE=1\r\n"
         "set PYTHONDONTWRITEBYTECODE=1\r\n"
-        "title 卫戍协议单人实机控制台\r\n"
+        "title 卫戍助手 · 单人实机控制台\r\n"
         "set \"PY_EXE=%~dp0runtime\\python\\python.exe\"\r\n"
         "if not exist \"%PY_EXE%\" (\r\n"
         "  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n"
         "  pause\r\n"
         "  exit /b 1\r\n"
         ")\r\n"
-        "echo [卫戍协议] 正在启动本地实机控制台（自动打开浏览器）...\r\n"
+        "echo [卫戍助手] 正在启动本地实机控制台（自动打开浏览器）...\r\n"
         "\"%PY_EXE%\" -X utf8 -s -E \"%~dp0stronghold_maa\\web_ui.py\" %*\r\n"
         "if errorlevel 1 pause\r\n"
     )
@@ -1614,7 +1614,7 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
         "set PYTHONIOENCODING=utf-8\r\n"
         "set PYTHONNOUSERSITE=1\r\n"
         "set PYTHONDONTWRITEBYTECODE=1\r\n"
-        "title 卫戍协议实机日志可视化演示台\r\n"
+        "title 卫戍助手 · 实机日志可视化演示台\r\n"
         "set \"PY_EXE=%~dp0runtime\\python\\python.exe\"\r\n"
         "if not exist \"%PY_EXE%\" (\r\n"
         "  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n"
@@ -1635,7 +1635,7 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
         "set PYTHONIOENCODING=utf-8\r\n"
         "set PYTHONNOUSERSITE=1\r\n"
         "set PYTHONDONTWRITEBYTECODE=1\r\n"
-        "title 卫戍协议单人实机命令行\r\n"
+        "title 卫戍助手 · 单人实机命令行\r\n"
         "set \"PY_EXE=%~dp0runtime\\python\\python.exe\"\r\n"
         "if not exist \"%PY_EXE%\" (\r\n"
         "  echo [错误] 未找到内置便携 Python，请先完整解压压缩包后再双击运行！\r\n"
@@ -1653,7 +1653,7 @@ def _write_launchers_and_docs(stage_root: Path) -> None:
     )
     (stage_root / "启动命令行模式.bat").write_bytes(bat_cli.encode("utf-8"))
 
-    readme = """# 卫戍协议单人实机助手（Windows 绿色便携版）
+    readme = """# 卫戍助手（Windows 绿色便携版）
 
 本版本已内置精简隔离版 Python 运行环境、MaaFramework、ONNX Runtime、PP-OCRv4 识别模型、干员头像库与单人决策引擎，**无需安装 Python 或配置环境，解压后即可直接运行**。
 

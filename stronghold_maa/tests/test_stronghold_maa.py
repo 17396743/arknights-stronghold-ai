@@ -757,7 +757,8 @@ class StrongholdMaaTests(unittest.TestCase):
         # 2) 本地 Web 前端控制器与页面完整性自测（零网络依赖，离线也可稳定运行）
         ctrl = StrongholdWebController()
         html = workbench_sources(ctrl.ui_dir)
-        self.assertIn("卫戍协议强化学习实机助手", html)
+        self.assertIn("<title>卫戍助手 · 作战台</title>", html)
+        self.assertIn("<h1>卫戍助手</h1>", html)
         self.assertIn("阿戈尔", html)
         self.assertIn("/api/start", html)
         self.assertNotIn("btnSyncModel", html)
@@ -809,9 +810,17 @@ class StrongholdMaaTests(unittest.TestCase):
             if (real_models_dir / fn).is_file()
         }
         from agent.model_registry import LAYOUT_PROFILES, NATIVE_PROFILES, ROUTE_FALLBACK_IDS, UNIVERSAL_ALPHAARK_IDS
+        from agent import rain040
+        from agent.model_registry import BUNDLED_POLICIES, RAIN_ID
         for key in UNIVERSAL_ALPHAARK_IDS:
             if ctrl._native_status(key).get("available"):
-                expected_names[key] = NATIVE_PROFILES[key].display_name
+                expected_names[key] = (rain040.TITLE if rain040.active(ROOT, key)
+                                       else NATIVE_PROFILES[key].display_name)
+        if RAIN_ID in expected_names:
+            self.assertEqual(ctrl._model_display_label(RAIN_ID), expected_names[RAIN_ID])
+        for key, policy in BUNDLED_POLICIES.items():
+            if ctrl._native_status(key).get("available"):
+                expected_names[key] = policy.label
         self.assertFalse({"auto_route", "solo20"} & set(model_names))
         self.assertEqual(model_names, expected_names)
         self.assertEqual(len(meta["models"]), len(expected_names))
