@@ -176,6 +176,12 @@ class PendingReceipt:
         self.rejected = False
         self.refresh_declined = False
         self.refresh_ack_only = False
+        self.refresh_progress = False
+        if self.kind == "refresh":
+            # The shadow is the pre-click packet ledger. Never replace it with an OCR read.
+            self.refresh_seq = state.last_seq
+            self.refresh_capacity = state.shop_capacity
+            self.refresh_entities = self._refresh_entities(state)
         self.refresh_retry_sent = False
         self.refresh_cost = state.refresh_cost
         self.upgrade_cost = state.upgrade_cost
@@ -187,6 +193,19 @@ class PendingReceipt:
         self.auto_sale_attempted = False
         self.aim_sent = False
         self.replacement_closed = False
+
+    @staticmethod
+    def _refresh_entities(state: PacketMatchState) -> tuple:
+        return (dict(state.board_entity_ids), dict(state.bench_entity_ids),
+                dict(state.equip_entity_ids), frozenset(state.overflow_entity_ids))
+
+    def refresh_origin_matches(self, state: PacketMatchState) -> bool:
+        """A refresh must not double as a purchase, equipment change or seat switch."""
+        return (self.kind == "refresh" and self.mode_id == state.mode_id and self.seat == state.my_seat
+                and not self.interrupted(state) and not state.decision_active and not state.is_spectating
+                and self.refresh_capacity == state.shop_capacity and self.level == state.level
+                and self.board == state.board_units and self.bench == state.bench_units
+                and self.bag == state.equip_bag and self.refresh_entities == self._refresh_entities(state))
 
     def interrupted(self, state: PacketMatchState) -> bool:
         if (state.match_epoch, state.round_num) != (self.epoch, self.round):
@@ -1249,6 +1268,10 @@ class PendingReceipt:
 
     def describe(self, state: PacketMatchState) -> str:
         info = f"动作={self.kind or '未指定'} 最近事件={self.last_event}"
+        if self.kind == "refresh":
+            info += (f" 余额={self.money}→{state.money} 免费次数={self.free}→{state.free_refreshes}"
+                     f" 货架={'有变化' if self.shop != state.shop_cards else '未变'}"
+                     f" 已补点={self.refresh_retry_sent}")
         if self.slot is not None:
             info += f" 槽位=#{self.slot}"
         if self.kind == "layout" and self.slot is not None:

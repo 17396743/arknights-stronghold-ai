@@ -250,6 +250,7 @@ def shop_snapshot_current(r: PendingReceipt, s: PacketMatchState, *, allow_offer
                                  and s.board_entity_ids == r.board_entity_ids
                                  and s.overflow_entity_ids == r.overflow_before.keys()))
         and s.equip_bag == r.bag
+        and (r.kind != "refresh" or (not r.refresh_progress and r.refresh_origin_matches(s)))
     )
 
 

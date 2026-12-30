@@ -2855,8 +2855,18 @@ class PacketFastController:
                     # A later inventory in the same batch supersedes the earlier position.
                     probe.confirmed = probe.original_done = matched = False
                     progress = inventory = None
+                if receipt.kind == "refresh" and not receipt.refresh_progress:
+                    # Even if a later frame reverts, an intervening debit or changed shelf
+                    # makes a second physical click unsafe. Still accept a matching late reply.
+                    receipt.refresh_progress = (
+                        receipt.money != self.state.money or receipt.free != self.state.free_refreshes
+                        or receipt.shop != self.state.shop_cards or receipt.frozen != self.state.frozen
+                        or not receipt.refresh_origin_matches(self.state))
                 if receipt.matches(ev, self.state):
-                    if (full_snapshot(ev) and not original_effect(
+                    # A partial 306 with only a different card cannot settle a zero-debit roll.
+                    check_effect = full_snapshot(ev) or (
+                        receipt.kind == "refresh" and data.get("source_msg") == 306)
+                    if (check_effect and not original_effect(
                             receipt, ev, self.state, getattr(self.owner, "vision", None))):
                         continue
                     if (receipt.kind == "refresh" and self._receipt_context is not None
@@ -4385,7 +4395,7 @@ class PacketFastController:
                     return late_ack
                 second = read_shop_observation(receipt, **args)
                 # A late update can arrive while the second frame is being read.
-                if preview and not current():
+                if not current():
                     return late_ack
                 if seen != second:
                     return False
@@ -4440,7 +4450,7 @@ class PacketFastController:
                                 getattr(self.owner, "_override_locked_fields", ()) or ())):
                         return False
                     if on_status:
-                        on_status(f"[刷新恢复] R{receipt.round} 卡位、余额和免费次数均未变，按当前刷新按钮补点一次")
+                        on_status(f"[刷新恢复] R{receipt.round} 已核对操作前影子记忆，卡位、余额和免费次数均未变，按当前刷新按钮补点一次")
                     if not current():
                         return late_ack
                     if receipt.refresh_ack_only:
@@ -4827,6 +4837,9 @@ class PacketFastController:
         """First finish/repair the original gesture. A timeout never hands an entire turn to OCR."""
         ok, paused = self._wait_ack_with_retry(
             prev_seq, label, retry, receipt=receipt, on_status=on_status, **kwargs)
+        if (ok and receipt.kind == "refresh" and receipt.money == self.state.money
+                and not receipt.free and receipt.shop != self.state.shop_cards and on_status):
+            on_status(f"[抓包刷新] R{receipt.round} 本人完整货架已更换，余额仍为 {receipt.money} 金，已确认刷新")
         if not ok and not paused and not receipt.interrupted(self.state):
             guarded = self._read_manual_control_safe().get("block_risky_fallbacks", True)
             # The optional legacy equip path can wait for an independent inventory in packet mode.
@@ -5086,7 +5099,11 @@ class PacketFastController:
             return False, False
         self.trace.degraded_reason = "ack_timeout"
         if on_status is not None:
-            on_status(f"[抓包复核] {receipt.describe(self.state)} 可重试={receipt.can_retry(self.state)}")
+            action = receipt.describe(self.state)
+            if receipt.kind == "refresh":
+                on_status(f"[抓包复核] {action}，未取得完整刷新证据，停止补点")
+            else:
+                on_status(f"[抓包复核] {action} 可重试={receipt.can_retry(self.state)}")
         if self._force_continue_enabled() or (pause_on_timeout and not self._pause_after_error()):
             if self._receipt_context is not None and receipt.kind in ("layout", "bench"):
                 self._pending_move = receipt
