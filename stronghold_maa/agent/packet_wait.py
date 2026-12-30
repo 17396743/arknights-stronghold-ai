@@ -98,8 +98,31 @@ def equip_arrived(r: PendingReceipt, state: PacketMatchState, vision=None) -> bo
     return count(after) == count(before) + 1
 
 
+def _uncharged_roll(r, event, state) -> bool:
+    """Native 306 may omit the free counter and quote even when a whole roll costs no gold."""
+    p = event.payload
+    if (event.kind != "round_sync" or not _inventory(event, state) or not full_snapshot(event)
+            or not state.is_rest_phase or state.in_promo_pick or p.get("action") not in (None, "", "refresh")
+            or event.seq <= r.refresh_seq or event.seq != state.last_seq or r.seat is None
+            or p.get("seat") != r.seat or p.get("my_seat") != r.seat
+            or p.get("view_seat") not in (None, r.seat) or not r.mode_id or p.get("mode_id") != r.mode_id
+            or not state.roster_known or not r.refresh_origin_matches(state)
+            or p.get("is_rest_phase") is not True or p.get("frozen") is not False or r.frozen is True
+            or any(p.get(key) for key in ("restored_from_cache", "is_spectating", "is_decision_phase",
+                                          "is_battle", "is_ready", "in_promo_pick", "incremental"))
+            or r.refresh_cost not in (None, 0) or "free_refreshes" in p or "refresh_cost" in p
+            or state.free_refreshes != 0 or not r.shop or r.rejected):
+        return False
+    # A corrected label, the return of a sold slot or a mere permutation is not a reroll.
+    before = {i: c.get("name") for i, c in r.shop.items() if not c.get("bought")}
+    names = set(before.values())
+    return (bool(before) and all(names)
+            and any(i in before and before[i] != c["name"] for i, c in state.shop_cards.items())
+            and sum(c["name"] not in names for c in state.shop_cards.values()) >= 2)
+
+
 def _refresh_settled(r, event, state) -> bool:
-    """一次刷新必须同时对上新货架和消费。单独的余额或站位回执均无效。"""
+    """消费和货架同时核对。净扣款为零且协议省略次数时，只认本人的完整换店快照。"""
     p = event.payload
     # Some in-flight 306 messages carry the changed shelf and balance only.
     # After a timeout observe() always requires a complete personal inventory.
@@ -113,6 +136,8 @@ def _refresh_settled(r, event, state) -> bool:
         return False
     if r.free:
         return state.money == r.money and state.free_refreshes == r.free - 1
+    if state.money == r.money:
+        return _uncharged_roll(r, event, state)
     # Native inventory events can omit the standard one-gold refresh quote.
     cost = 1 if r.refresh_cost is None else r.refresh_cost
     return (type(cost) is int and 0 < cost <= r.money and state.money == r.money - cost
