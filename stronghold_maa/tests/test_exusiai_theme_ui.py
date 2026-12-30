@@ -114,7 +114,8 @@ class TestExusiaiThemeUi(unittest.TestCase):
         self.assertEqual(opts, ["onnx", "astra", "nana", "mcp"])
 
         # 精确单次命中锚点与必含/禁含契约
-        self.assertIn("卫戍协议强化学习实机助手", html)
+        self.assertIn("<title>卫戍助手 · 作战台</title>", html)
+        self.assertIn("<h1>卫戍助手</h1>", html)
         exact_once_anchors = (
             '<div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">',
             '<label id="lblModelSelect" for="selModel">通用 AI 模型</label>',

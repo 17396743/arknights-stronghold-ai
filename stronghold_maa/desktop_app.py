@@ -33,8 +33,17 @@ for _p in (str(_ROOT), str(_RL_DIR)):
         sys.path.insert(0, _p)
 
 
+def _window_title(software: bool) -> str:
+    try:
+        version = (_ROOT / "VERSION").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError):
+        version = ""
+    suffix = f" {version}" if version and all(p.isdecimal() for p in version.split(".")) else ""
+    return f"卫戍助手{suffix} · 作战台" + (" · 兼容渲染" if software else "")
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="StrongholdMAA 独立桌面控制台")
+    parser = argparse.ArgumentParser(description="卫戍助手 · 独立桌面控制台")
     parser.add_argument("--host", default="127.0.0.1", help="本地内嵌服务监听地址（默认 127.0.0.1）")
     parser.add_argument("--port", type=int, help=f"指定监听端口，0 自动分配。省略时优先使用 {_DEFAULT_PORT}，占用时自动换端口")
     parser.add_argument("--headless", action="store_true", help="无头自检模式：启动并验证服务与组件后立即安全退出")
@@ -493,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
             self._cleaned_up = False
             self._page_frozen = False
             self.overlay_manager = overlay_mgr
-            self.setWindowTitle("卫戍协议 · 作战台 | StrongholdMAA" + (" · 兼容渲染" if software else ""))
+            self.setWindowTitle(_window_title(software))
             self.resize(1380, 900)
             self.view = QWebEngineView(self)
             self.setCentralWidget(self.view)

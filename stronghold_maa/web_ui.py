@@ -2379,7 +2379,11 @@ class StrongholdWebController:
     def _model_display_label(self, model_rel: str) -> str:
         if model_rel == "auto":
             return "自动按Ban选绝活"
-        profile = NATIVE_PROFILES.get(str(model_rel or "").strip())
+        key = str(model_rel or "").strip()
+        if key == RAIN_ID and self._rain_status().get("rain040"):
+            from agent.rain040 import TITLE
+            return TITLE
+        profile = NATIVE_PROFILES.get(key)
         if profile is not None:
             return profile.display_name
         low_key = str(model_rel or "").strip().lower()

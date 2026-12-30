@@ -13,12 +13,12 @@ SetDateSave off
 !include "x64.nsh"
 
 !ifdef ON_DEMAND
-    !define APP "卫戍协议助手 V${VERSION} 按需版"
+    !define APP "卫戍助手 V${VERSION} 按需版"
     !define INSTALL_ID "${VERSION}-OnDemand"
     !define FEATURES "Python、桌面控制台和 OCR 资源，决策模型可在「模型库」按需安装"
     !define COMPONENTS "包含单人和联机模式、悬浮窗、抓包组件、OCR 和模型库客户端。"
 !else
-    !define APP "卫戍协议助手 V${VERSION}"
+    !define APP "卫戍助手 V${VERSION}"
     !define INSTALL_ID "${VERSION}"
     !define FEATURES "Python、桌面控制台、OCR 资源和模型"
     !define COMPONENTS "包含单人和联机模式、悬浮窗、抓包组件、OCR 与本地模型。"
@@ -74,7 +74,8 @@ Function .onInit
         SetErrorLevel 1
         Abort
     ${EndIf}
-    ${If} ${FileExists} "${MENU}\卫戍协议助手.lnk"
+    ${If} ${FileExists} "${MENU}\卫戍助手.lnk"
+    ${OrIf} ${FileExists} "${MENU}\卫戍协议助手.lnk"
     ${OrIf} ${FileExists} "${MENU}\管理员启动.lnk"
     ${OrIf} ${FileExists} "${MENU}\离线自检.lnk"
     ${OrIf} ${FileExists} "${MENU}\卸载.lnk"
@@ -107,7 +108,7 @@ Function CheckLocation
     ClearErrors
 FunctionEnd
 
-Section "卫戍协议助手与运行环境" Main
+Section "卫戍助手与运行环境" Main
     SectionIn RO
     Call CheckLocation
     !include "install.nsh"
@@ -125,7 +126,7 @@ Section "卫戍协议助手与运行环境" Main
     WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
     WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
     CreateDirectory "${MENU}"
-    CreateShortcut "${MENU}\卫戍协议助手.lnk" "$INSTDIR\启动桌面端控制台.bat" "" "$INSTDIR\stronghold.ico"
+    CreateShortcut "${MENU}\卫戍助手.lnk" "$INSTDIR\启动桌面端控制台.bat" "" "$INSTDIR\stronghold.ico"
     CreateShortcut "${MENU}\管理员启动.lnk" "$INSTDIR\启动桌面端控制台(管理员·抓包推荐).bat" "" "$INSTDIR\stronghold.ico"
     CreateShortcut "${MENU}\离线自检.lnk" "$INSTDIR\离线自检.bat" "" "$INSTDIR\stronghold.ico"
     CreateShortcut "${MENU}\卸载.lnk" "$INSTDIR\Uninstall.exe"
@@ -162,7 +163,7 @@ Section "Uninstall"
     ${If} $0 == 1
         Delete "${DESKTOP_LINK}"
     ${EndIf}
-    Delete "${MENU}\卫戍协议助手.lnk"
+    Delete "${MENU}\卫戍助手.lnk"
     Delete "${MENU}\管理员启动.lnk"
     Delete "${MENU}\离线自检.lnk"
     Delete "${MENU}\卸载.lnk"

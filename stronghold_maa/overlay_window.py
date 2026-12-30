@@ -67,6 +67,7 @@ _NON_GAME_CLASSES: tuple[str, ...] = (
 _SELF_TITLE_TOKENS: tuple[str, ...] = (
     "StrongholdOverlay",
     "StrongholdMAA",
+    "卫戍助手",
     "卫戍协议 V7 实机战术控制台",
 )
 _EMULATOR_TITLE_TOKENS: tuple[str, ...] = (
@@ -1170,7 +1171,7 @@ class StrongholdOverlayWindow(QWidget):
         )
 
         self.setObjectName("StrongholdOverlay")
-        self.setWindowTitle("StrongholdOverlay // 卫戍协议战术叠加层")
+        self.setWindowTitle("卫戍助手 · 棋盘悬浮窗")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
