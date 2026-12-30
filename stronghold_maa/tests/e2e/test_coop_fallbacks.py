@@ -87,9 +87,9 @@ def test_coop_disabled_strategy_stays_disabled(live_server, qt_browser):
     }, false)""")
     assert qt_browser.eval_js("selectedBrainConfig().strategy_fallbacks") == saved
 
-    qt_browser.eval_js("setBrainZone('coop', 'alphaark_bloodwolf')")
+    qt_browser.eval_js("setBrainZone('coop', 'alphaark_rain_hs5')")
     cfg = qt_browser.eval_js("selectedBrainConfig()")
-    assert cfg["model_path"] == "alphaark_bloodwolf"
+    assert cfg["model_path"] == "alphaark_rain_hs5"
     options = qt_browser.eval_js("Array.from(byId('selStrategy').options, o => o.value).filter(Boolean)")
     assert options and set(cfg["strategy_fallbacks"]) <= set(options)
     assert "band_bonus" in options

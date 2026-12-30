@@ -22,7 +22,7 @@ from .model_feeds import community_play_mode, apply_catalog, fetch_runners_manif
 from .model_registry import (
     COMMUNITY_NATIVE_IDS,
     ALPHAARK_COMPAT_PACK_ID, COMMUNITY_NATIVE_PACK_MAP, COMMUNITY_DESCRIPTIONS,
-    NATIVE_PROFILES,
+    NATIVE_PROFILES, SIRACUSA_V23_ID,
 )
 from .model_store import ModelStore, _matches, _plain, _validated
 
@@ -1112,6 +1112,22 @@ def _install_alphaark_compat_native(
     return f"{pack['name']} 已复用权重并激活原版 alphaark"
 
 
+def _reuse_siracusa_tables(store: ModelStore, dest: Path, required: set[str]) -> bool:
+    """Reuse only byte-identical tables, and respect an explicit runner archive."""
+    from .siracusa_placement import RULE_TABLES
+    if os.environ.get("STRONGHOLD_COMMUNITY_RUNNERS_DIR", "").strip() or required != RULE_TABLES.keys():
+        return False
+    sources = {}
+    for name, sha in RULE_TABLES.items():
+        leaf, state = _check_chain(store.models, SIRACUSA_V23_ID, *name.split("/"))
+        if state != "present" or leaf is None or leaf.stat().st_size > catalog.MAX_PART or digest(leaf) != sha:
+            return False
+        sources[name] = leaf
+    for name, src in sources.items():
+        _copy_verified_to_path(src, dest / name, RULE_TABLES[name])
+    return True
+
+
 def assemble_community_native_pack(
     store: ModelStore,
     db: sqlite3.Connection,
@@ -1156,7 +1172,10 @@ def assemble_community_native_pack(
         from . import engine_profiles
         report(f"正在校验统一引擎和规则数据 {profile_id}")
         engine_profiles.validate_engine(force=True)
-        if set(spec["zip_files"]) - {engine_profiles.OLD_RUNNER}:
+        tables = set(spec["zip_files"]) - {engine_profiles.OLD_RUNNER}
+        if profile_id == SIRACUSA_V23_ID and _reuse_siracusa_tables(store, prof_dir, tables):
+            report("已复用叙拉古本机规则数据")
+        elif tables:
             _extract_community_runner(store, profile_id, prof_dir, report)
 
         # 源 1：已验证落盘于 objects/ 的社区权重文件
@@ -1166,6 +1185,17 @@ def assemble_community_native_pack(
             obj_path = store.objects / sha
             require(_plain(obj_path) and obj_path.is_file(), "社区权重对象缺失")
             _copy_verified_to_path(obj_path, prof_dir / rel, sha)
+
+        if profile_id == SIRACUSA_V23_ID:
+            from . import siracusa_placement as roles
+            caches = [p / pack_id / "placement" for p in community_cache_roots(store.root)
+                      if _plain(p / pack_id)]
+            paired = roles.prepare(
+                prof_dir, caches, objects=store.objects,
+                offline=bool(os.environ.get("STRONGHOLD_COMMUNITY_CACHE_DIR", "").strip()), report=report,
+            )
+            if not paired and profile_id in store.active(db):
+                raise ModelError("离线目录缺少 told1.genrs 和 lead2.pt，已保留当前的叙拉古安装")
 
         # 写入 runner_profile.json
         profile_bytes = json.dumps(spec["profile_data"], ensure_ascii=False, indent=2).encode("utf-8")

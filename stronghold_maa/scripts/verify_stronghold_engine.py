@@ -206,6 +206,13 @@ def check(key, folder, models, engine, dump=None, *, protocol=False):
                     or cur["result"].get("legacy") is not True):
                 raise ValueError("旧版兼容开关未生效")
             cur = {"api": cur["api"], "result": {k: cur["result"].get(k) for k in prev["result"]}}
+        # OPS15 now reports the decoder on layout replies. Check those two
+        # extra fields separately, then compare every original result field.
+        if key in ("siracusa_v23", "victoria_v1") and cases[name]["op"] == "layout":
+            info = cur["result"]
+            if info.get("placement") != config["placement"] or info.get("placement_boss") is not None:
+                errors[name] = "普通回合误用首领摆位"
+            cur = dict(cur, result={k: v for k, v in info.items() if k not in {"placement", "placement_boss"}})
         if prev == cur:
             exact += 1
         if diff := difference(prev, cur):
@@ -261,11 +268,43 @@ def check_prepfin(engine: Path, folder: Path) -> dict:
     return dict(checked=2 * len(cases), modes=modes, differences=errors)
 
 
+def check_siracusa(engine: Path, folder: Path) -> dict:
+    """Exercise both leader networks, including stale and missing final-core IDs."""
+    from agent.siracusa_placement import LEADERS, GEN3
+    for name, sha in {"placement/gen3.genrs": GEN3, **LEADERS}.items():
+        if digest(folder / name) != sha:
+            raise ValueError(f"叙拉古摆位摘要不符 {name}")
+    key = "siracusa_v23"
+    cases = dict(samples(key, folder))
+    q = cases["layout-full"]
+    roles = [(13, None, "gen3"), (14, "boss_1", "told1"), (14, None, "told1"),
+             (15, "boss_8", "told1"), (15, "boss_15", "told1"), (15, None, "lead2"),
+             (15, "boss_1", "lead2"), (15, "boss_99", "lead2"), (15, "boss_16", "told1"),
+             (1, None, "gen3")]
+    team = {p["uid"] for p in q["board"]}
+    for coop in (False, True):
+        # Unlike prepfin, OPS15 shares a single weights table in both modes.
+        tasks = [dict(q, round=r, boss=b, is_coop=coop) for r, b, _ in roles]
+        replies, _, _ = run(engine, folder, [cases["status"], *tasks], "--model", key)
+        if not replies[0].get("result", {}).get("leader_pair"):
+            raise ValueError("叙拉古未加载首领摆位配置")
+        for (rnd, boss, role), row in zip(roles, replies[1:], strict=True):
+            result = row.get("result", {})
+            plan = result.get("plan") or []
+            target = "boss_15" if role == "lead2" else boss if role == "told1" else None
+            if (result.get("placement") != role or result.get("placement_boss") != target
+                    or result.get("fallback") or {p["uid"] for p in plan} != team
+                    or len(plan) != len(team) or len({tuple(p["cell"]) for p in plan}) != len(team)):
+                raise ValueError(f"叙拉古摆位验证失败 R{rnd} {boss} {role} coop={coop}")
+    return dict(checked=2 * len(roles), differences={})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--damaztic", type=Path)
+    parser.add_argument("--siracusa-only", action="store_true", help="仅验证新版叙拉古三套摆位权重")
     parser.add_argument("--dump", type=Path)
     parser.add_argument("--protocol", action="store_true", help="逐条核对新旧规则的 SBP 输出")
     parser.add_argument("--output", type=Path, required=True)
@@ -273,6 +312,8 @@ def main():
     binary = args.engine.resolve(strict=True)
     results = {}
     for key, profile in NATIVE_PROFILES.items():
+        if args.siracusa_only and key != "siracusa_v23":
+            continue
         folder = args.models / profile.package_id
         if key == "unified_metav3_carry":
             folder = folder / "carry_v61"
@@ -283,7 +324,8 @@ def main():
         if key == "alphaark_v040" and not folder.is_dir():
             continue
         try:
-            entry = (check_prepfin(binary, folder) if key == "alphaark_v040" else
+            entry = (check_siracusa(binary, folder) if args.siracusa_only else
+                     check_prepfin(binary, folder) if key == "alphaark_v040" else
                      check(key, folder, args.models, binary, args.dump, protocol=args.protocol))
         except (ValueError, OSError, KeyError, ProtocolError, subprocess.SubprocessError) as error:
             entry = dict(differences={"error": str(error)})

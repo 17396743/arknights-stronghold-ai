@@ -11,7 +11,7 @@ import shutil
 import tempfile
 
 from .model_catalog import _safe_path, digest, require
-from .model_registry import UNIVERSAL_ALPHAARK_IDS
+from .model_registry import WEIGHT_COMPAT_IDS
 from .runtime import file_lock
 
 MARKER = "packed-v1"
@@ -25,10 +25,13 @@ def layout(active: dict) -> dict[str, tuple[str, list[str]]]:
     preferred = {}
     for key, item in sorted(active.items()):
         labels = {}
-        if key in UNIVERSAL_ALPHAARK_IDS:
+        if key in WEIGHT_COMPAT_IDS:
             econ, place = paths(key)
             meta = econ.removesuffix(".bin") + ".json"
             labels = {econ: "economy", meta: "economy", place: "placement"}
+            if key == "siracusa_v23":
+                from .siracusa_placement import LEADERS
+                labels.update(dict.fromkeys(LEADERS, "placement"))
         for rel, sha in item["files"].items():
             require(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{64}", sha),
                     "预装模型摘要无效")

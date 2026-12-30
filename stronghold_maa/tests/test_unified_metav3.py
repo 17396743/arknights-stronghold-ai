@@ -94,7 +94,7 @@ def test_unified_metav3_install_and_isolation() -> None:
 
 @windows_model
 def test_unified_metav3_live_engine_rank_layout_and_link_unlocked() -> None:
-    assert "unified_metav3" in UNIVERSAL_ALPHAARK_IDS
+    assert "unified_metav3" not in UNIVERSAL_ALPHAARK_IDS
     assert default_coop_fallbacks_for_model("unified_metav3")[0] == "band_bonus"
     assert route_decision_mode("onnx", "unified_metav3", "model") == ASSISTED
 
@@ -190,16 +190,16 @@ def test_unified_metav3_live_engine_rank_layout_and_link_unlocked() -> None:
 
 
 @windows_model
-def test_web_ui_exposes_and_validates_unified_metav3() -> None:
+def test_web_ui_delists_and_can_validate_legacy_unified_metav3() -> None:
     wctrl = web_ui.StrongholdWebController(root_dir=MAA_ROOT)
     meta = wctrl.get_meta()
     assert meta["alphaark"]["unified_metav3_available"] is True
     assert meta["alphaark"]["unified_metav3_error"] == ""
     solo_ids = [m["id"] for m in meta["models"]]
     coop_ids = [m["id"] for m in meta["coop_models"]]
-    assert "unified_metav3" in solo_ids
-    assert "unified_metav3" in coop_ids
-    assert meta["default_coop_fallbacks"]["unified_metav3"][0] == "band_bonus"
+    assert "unified_metav3" not in solo_ids
+    assert "unified_metav3" not in coop_ids
+    assert "unified_metav3" not in meta["default_coop_fallbacks"]
 
     assert (
         wctrl._validate_alphaark_request(

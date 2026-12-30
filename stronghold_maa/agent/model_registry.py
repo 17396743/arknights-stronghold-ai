@@ -27,7 +27,11 @@ VICTORIA_V1_ID = "victoria_v1"
 
 # Keep the old IDs for reading historical manifests and replaying saved runs.
 # New releases expose a single cross-mode set of economic profiles.
-ARCHIVED_NATIVE_IDS = frozenset({
+# Kept for loading old runs, manifests and compact 0.8.39 archives only.
+DELISTED_040 = frozenset({
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V2_ID, ALPHAARK_COND_V031_ID, UNIFIED_METAV3_ID,
+})
+ARCHIVED_NATIVE_IDS = DELISTED_040 | frozenset({
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, UNIFIED_CARRY_ID,
     ALPHAARK_CARRY_V23_ID, ALPHAARK_CARRY_V4_AMIYA_ID, ALPHAARK_CARRY_V4_BONUS_ID,
 })
@@ -53,7 +57,7 @@ COMMUNITY_NATIVE_PACK_MAP = {
 ALPHAARK_COMPAT_PACK_ID = "archettto_alphaark_v032"
 COMMUNITY_DESCRIPTIONS = {
     ALPHAARK_COND_V031_ID: "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。",
-    SIRACUSA_V23_ID: "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），支持单人与联机。",
+    SIRACUSA_V23_ID: "叙拉古 V23 固定铃兰，支持单人与联机。完整版内置 gen3、told1 和 lead2，按回合和核心识别结果切换摆位。",
     VICTORIA_V1_ID: "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），支持单人与联机。原作者仅完成模拟器评测，实机运行请留意观察。",
 }
 
@@ -103,7 +107,7 @@ _PROFILES = (
     NativeProfile(ALPHAARK_CARRY_V23_ID, "AlphaArk · 四策略兜底 V2.3 IT64（999 层）", 4),
     NativeProfile(ALPHAARK_CARRY_V4_AMIYA_ID, "AlphaArk V4 · 阿米娅特化 S62 IT64", 4),
     NativeProfile(ALPHAARK_CARRY_V4_BONUS_ID, "AlphaArk V4 · 复奏特化 S54 IT24", 4),
-    NativeProfile(ALPHAARK_V040_ID, "AlphaArk · v0.4.0（经济与叠层摆位）", 5),
+    NativeProfile(ALPHAARK_V040_ID, "AlphaArk · v0.4.0（经济与叠层摆位）", 0),
     NativeProfile(RAIN_ID, "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）", 5),
     NativeProfile(ALPHAARK_COND_V031_ID, "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）", 5),
     NativeProfile(SIRACUSA_V23_ID, "Siracusa AI · 叙拉古 V23（铃兰）", 5),
@@ -121,6 +125,7 @@ except ModuleNotFoundError as exc:
     BUNDLED_POLICIES = {}
 NATIVE_IDS = (*NATIVE_PROFILES, *BUNDLED_POLICIES)
 UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.selectable)
+WEIGHT_COMPAT_IDS = frozenset(UNIVERSAL_ALPHAARK_IDS) | DELISTED_040
 # A ban on the primary route must never select that same route as its fallback.
 ROUTE_FALLBACK_IDS = tuple(key for key in UNIVERSAL_ALPHAARK_IDS if key != SIRACUSA_V23_ID)
 # Catalog revision 1 also distributed these policies. Keep their files and

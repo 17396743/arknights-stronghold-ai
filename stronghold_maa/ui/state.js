@@ -14,11 +14,8 @@ const ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23";
 const ALPHAARK_COND_V031_ID = "alphaark_cond_v031";
 const SIRACUSA_V23_ID = "siracusa_v23";
 const VICTORIA_V1_ID = "victoria_v1";
-const AUTO_ROUTE_ID = "auto_route";
-const SOLO20_MODEL_ID = "solo20";
 let coreBondCatalog = [];
 let fixedOpenings = {};
-let solo20Meta = { available: false, installed_count: 0, total_count: 7, installed_bonds: [], bonds: [] };
 const COMMUNITY_NATIVE_META = new Map([
   [ALPHAARK_V040_ID, {
     name: "AlphaArk · v0.4.0（经济与叠层摆位）",
@@ -35,7 +32,7 @@ const COMMUNITY_NATIVE_META = new Map([
   [SIRACUSA_V23_ID, {
     name: "Siracusa AI · 叙拉古 V23（铃兰）",
     tag: "叙拉古 V23",
-    note: "ops15_env 双网 · 含铃兰主动技头",
+    note: "固定铃兰 · 在「查看与导入权重」中查看分回合摆位",
     bands: ["band_gain"],
   }],
   [VICTORIA_V1_ID, {

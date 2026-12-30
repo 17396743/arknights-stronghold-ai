@@ -26,7 +26,7 @@ installed = pytest.mark.skipif(
 
 
 def test_two_slots_are_independent_and_have_separate_preferences():
-    assert CID not in UNIVERSAL_ALPHAARK_IDS and PREVIOUS in UNIVERSAL_ALPHAARK_IDS
+    assert CID not in UNIVERSAL_ALPHAARK_IDS and PREVIOUS not in UNIVERSAL_ALPHAARK_IDS
     assert rt.carry_v23_runtime is not rt.carry_v2_runtime
     assert rt.CARRY_V2_ROOT != ROOT
     assert route_decision_mode("onnx", CID, "model") == ASSISTED

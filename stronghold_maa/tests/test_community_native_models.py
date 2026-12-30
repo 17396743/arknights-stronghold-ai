@@ -351,11 +351,11 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
     assert "alphaark" in compat_msg.lower() or "原版" in compat_msg
     assert (lib.models / "alphaark" / "manifest.json").is_file()
 
-    # 仅显示当前三个原生模型，归档的兼容包仍可读取。
+    # 只显示两个仍在架的社区模型，旧版离线目录仍可校验。
     listed = {row["id"]: row for row in lib.community_list()}
     assert "archettto_alphaark_v032" not in listed
+    assert "jiyideshenke_alphaark_cond_v031" not in listed
     for pack_id, profile_id in (
-        ("jiyideshenke_alphaark_cond_v031", "alphaark_cond_v031"),
         ("jayzili_siracusa_v23", "siracusa_v23"),
         ("jayzili_victoria_v1", "victoria_v1"),
     ):
@@ -367,7 +367,7 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
     from agent import alphaark_runtime
     monkeypatch.setattr(alphaark_runtime, "ROOT", lib.models / "alphaark")
     sc_msg = cli.selfcheck(lib)
-    assert "已校验 3 个登记模型包" in sc_msg
+    assert "已校验 2 个登记模型包" in sc_msg
     assert downloads
     assert all(
         url.endswith(("catalog.json", "shared-data.zip", "shared-placement.zip", "runtime-alphaark.zip"))
@@ -449,7 +449,8 @@ def test_community_native_shared_in_coop_but_blocked_in_alphaark_only(tmp_path, 
     solo_models = {m["id"]: m for m in ctrl.list_available_models()}
     coop_models = {m["id"]: m for m in ctrl.list_coop_models()}
 
-    for mid in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
+    assert "alphaark_cond_v031" not in solo_models
+    for mid in ("siracusa_v23", "victoria_v1"):
         assert mid in solo_models, f"单人列表缺少 {mid}"
     assert solo_models == coop_models
     assert coop_models["siracusa_v23"]["coop_fallback_ids"][0] == "band_gain"
@@ -465,6 +466,10 @@ def test_community_native_shared_in_coop_but_blocked_in_alphaark_only(tmp_path, 
     for key in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
         with mock.patch("web_ui.subprocess.Popen", return_value=_DummyProc()) as popen_mock:
             ok, msg = ctrl.start_task(dict(mode="dry", brain="onnx", play_mode="coop", model_path=key))
+            if key == "alphaark_cond_v031":
+                assert not ok and "下架" in msg
+                popen_mock.assert_not_called()
+                continue
             assert ok, msg
             cmd = popen_mock.call_args.args[0]
             assert cmd[cmd.index("--model") + 1] == key

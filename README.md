@@ -1,4 +1,4 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V0.8.39 测试版 (2.8.01) · 实机工作台与 RL 训练框架
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V0.8.40 开发版 (2.8.01) · 实机工作台与 RL 训练框架
 
 > **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
@@ -13,6 +13,8 @@
 桌面和 Web 共用作战台。0.8.39 修复了开局简报已确认第二组后，程序仍按第一组判断禁用阵营、导致固定铃兰误选复奏的问题。点左上角「本版改动」可核对目录、提交版本和文件状态。
 
 ### 1. 下载和启动
+
+下方下载链接指向上一版 0.8.39。0.8.40 的模型列表和摆位切换需要使用新版源码构建。
 
 [完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.39-2.8.01/StrongholdAI-V0.8.39-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.39-2.8.01/StrongholdAI-V0.8.39-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.39-2.8.01)
 
@@ -50,19 +52,16 @@ MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止
 
 从「对局设置」选择基础模型，随后按需调整经济和摆位权重。[模型库](stronghold_maa/MODEL_LIBRARY.md)负责安装和验证。在两种模式下选择同一模型时共用文件。自动换模型只影响当局，下局恢复首选。
 
-0.8.39 作战台会在启动时和窗口可见期间定期检查正式目录与社区权重清单。入口红点提示新动态。「可更新」列出正式包版本变化，「社区」可查看其他项目和适配要求。不会自动下载或切换权重。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查，详见[模型管理指南](stronghold_maa/MODEL_LIBRARY.md#识别模型更新)。
+作战台会在启动时和窗口可见期间定期检查正式目录与社区权重清单。入口红点提示新动态。「可更新」列出正式包版本变化，「社区」可查看其他项目和适配要求。不会自动下载或切换权重。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查，详见[模型管理指南](stronghold_maa/MODEL_LIBRARY.md#识别模型更新)。
+
+0.8.40 默认选 AlphaArk 0.4.0。已保存的在架模型沿用上次选择。旧版的 Solo20 和智能自动路由退出选择器，偏好被禁时临时换模仍可单独开启。
 
 | 模型标识 | 适用场景 | 说明 |
 | :--- | :--- | :--- |
-| `alphaark_cond_v031` | 单人、联机 | 社区 AlphaArk 通用条件模型，结合策略与屏蔽阵营推理。 |
-| `siracusa_v23` | 单人、联机 | 固定保留叙拉古，选御守之力（铃兰）。主动技参数在经济文件中。 |
+| `alphaark_v040` | 单人、联机 | 官方 0.4.0 经济网络与 GenRS5 摆位，按对局选择层数表。 |
+| `siracusa_v23` | 单人、联机 | 叙拉古与铃兰固定搭配。普通回合用 gen3，首领回合根据核心信息选 told1 或 lead2。 |
 | `victoria_v1` | 单人、联机 | 固定保留维多利亚，选变形同构（变形者集群）。建议自选莫菲丝，作者以模拟评测为主。 |
 | `metav3_split_d2` | 单人、联机 | MetaV3-Split D2，偏好复奏与阿米娅。兼容 GenRS4 时默认优先使用其摆位。 |
-| `alphaark_bloodwolf` | 单人、联机 | P2 速杀超叠，统一引擎使用 999 层上限。 |
-| `auto_route` | 单人、联机 | 优先选叙拉古和铃兰。改用维多利亚 V1 备选时也会核对阵营及指挥官。 |
-| `solo20` | 单人、联机 | 七种主盟约分别对应训练权重。萨尔贡固定选娜仁图亚，其他六种可选兼容指挥官。共用 GenRS4 摆位，需配套编码运行库。 |
-| `alphaark_carry_v2` | 单人、联机 | 保留 IT20 的经济、摆位双网。 |
-| `unified_metav3` | 单人、联机 | MetaV3 血狼版上限经济网络。 |
 | `alphaark_rain_hs5` | 单人、联机 | 幻雨之秋高叠层经济权重，可选兼容的摆位。 |
 | 本地导入 ONNX | 单人、联机 | 支持兼容的 V6、V7、V8 接口，可搭配朝向和采购网络。详见[导入说明](stronghold_maa/MODEL_LIBRARY.md#本地导入)。 |
 

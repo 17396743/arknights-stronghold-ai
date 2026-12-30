@@ -22,9 +22,15 @@ from .model_registry import (
     ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID, ALPHAARK_V040_ID,
     ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
+    SIRACUSA_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
     COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
     CARRY_V4_PREFERRED, NATIVE_PROFILES, BUNDLED_POLICIES,
+)
+from .siracusa_front import (
+    FRONT_LAST as SIRACUSA_FRONT_LAST,
+    SiracusaFrontTables,
+    adjust_siracusa_front,
 )
 from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
@@ -83,6 +89,8 @@ STABLE_CYCLE_PENALTY = 0.03
 STABLE_NO_LINK = True
 BAND = "band_bonus"
 DAMAZTIC_BAND = "band_damaztic"
+SIRACUSA_TINMAN_NAME = "锡人"
+INVESTOR_OP_NAMES = frozenset({"锡人", "山", "凛御银灰", "可露希尔", "老鲤"})
 # 保留旧 14 非复奏策略元组供外部导入兼容
 BLOODWOLF_BANDS: tuple[str, ...] = (
     "band_harold",
@@ -535,6 +543,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self._deferred_field_cells: set[tuple[int, int]] = set()
         self.enable_lookahead_placement = False
         self.auto_flip_ethan = False
+        self.siracusa_keep_tinman: bool = True
+        self._siracusa_front_tables: SiracusaFrontTables | None = None
+        self._siracusa_front_tables_loaded: bool = False
         if variant == DAMAZTIC_ID:
             self.variant = DAMAZTIC_ID
             self._asset_root = DAMAZTIC_ROOT
@@ -2009,11 +2020,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  cap=int(e.deploy_cap), bans=sorted(self._match_banned_core | self._match_banned_add),
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
-        if self.variant == ALPHAARK_V040_ID:
-            if boss_id:
-                q["boss"] = boss_id
-            if wave_key:
-                q["wave_enemy_key"] = wave_key
+        if boss_id and self.variant in (ALPHAARK_V040_ID, SIRACUSA_V23_ID):
+            q["boss"] = boss_id
+        if wave_key and self.variant == ALPHAARK_V040_ID:
+            q["wave_enemy_key"] = wave_key
         seat = Seat(q)
         seat.layout_control = LayoutControl(
             read_control=getattr(owner, "read_manual_control", None),
@@ -3298,6 +3308,91 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._deferred_field_cells.add(best_cell)
         return {"uid": int(uid), "cell": [best_cell[0], best_cell[1]], "dir": default_face}
 
+    def _get_siracusa_front_tables(self) -> SiracusaFrontTables | None:
+        if getattr(self, "_siracusa_front_tables_loaded", False):
+            return getattr(self, "_siracusa_front_tables", None)
+        self._siracusa_front_tables_loaded = True
+        tables: SiracusaFrontTables | None = None
+        asset_root = getattr(self, "_asset_root", None)
+        if asset_root is not None:
+            root_path = Path(asset_root)
+            tables = SiracusaFrontTables.from_data_dir(root_path / "data")
+            if tables is None:
+                fallback_dir = shared_data(
+                    root_path.parent, "chess.json", "garrisons.json", "bonds.json", "items.json"
+                )
+                tables = SiracusaFrontTables.from_data_dir(fallback_dir)
+        self._siracusa_front_tables = tables
+        return tables
+
+    def _investor_op_names(self) -> frozenset[str]:
+        names = set(INVESTOR_OP_NAMES)
+        catalog = getattr(getattr(self, "env", None), "catalog", None)
+        operators = getattr(catalog, "operators", None) or {}
+        for op_name, op in operators.items():
+            core = getattr(op, "core_covenants", ()) or ()
+            add = getattr(op, "additional_covenants", ()) or ()
+            if "投资人" in core or "投资人" in add:
+                names.add(str(op_name))
+        return frozenset(names)
+
+    def _siracusa_keep_tinman_active(self, q) -> bool:
+        avoid = getattr(self, "avoid_covenants", ()) or ()
+        return (
+            self.variant == SIRACUSA_V23_ID
+            and bool(getattr(self, "siracusa_keep_tinman", True))
+            and not {"投资人", "investShip"}.intersection(avoid)
+            and not {"投资人", "investShip"}.intersection(q.get("bans") or ())
+        )
+
+    def _siracusa_investor_inventory(self, q) -> tuple[int, set[str]]:
+        investors = self._investor_op_names()
+        tinman_count = 0
+        other_investors: set[str] = set()
+        for area in ("board", "bench"):
+            for piece in q.get(area) or ():
+                name = str(piece.get("canonical_name") or piece.get("name") or "")
+                if name == SIRACUSA_TINMAN_NAME:
+                    tinman_count += 1
+                elif name in investors:
+                    other_investors.add(name)
+        return tinman_count, other_investors
+
+    def _siracusa_tinman_sell_guard(self, q, piece) -> str | None:
+        if not self._siracusa_keep_tinman_active(q):
+            return None
+        pname = str(piece.get("canonical_name") or piece.get("name") or "")
+        if pname != SIRACUSA_TINMAN_NAME:
+            return None
+        tinman_count, other_investors = self._siracusa_investor_inventory(q)
+        rnd = int(q.get("round") or 0)
+        if tinman_count <= 1 and len(other_investors) < 3 and (rnd <= 14 or len(other_investors) >= 1):
+            return f"叙拉古留锡人保护：保留「锡人」凑投资人（其他投资人 {len(other_investors)}/3）"
+        return None
+
+    def _find_siracusa_tinman_buy(self, checked, seat, st, locked, blocked) -> tuple[int, Choice] | None:
+        # Buy candidates have already passed the same price, identity and capacity
+        # checks as execution. A stale lower-ranked offer must not abort a refresh.
+        if not self._siracusa_keep_tinman_active(seat.state) or "shop" in locked or ACT_REFRESH in blocked:
+            return None
+        q = seat.state
+        if q.get("promo"):
+            return None
+        tinman_count, other_investors = self._siracusa_investor_inventory(q)
+        rnd = int(q.get("round") or 0)
+        if not (tinman_count == 0 and len(other_investors) < 3 and (rnd <= 13 or len(other_investors) >= 2)):
+            return None
+        for j, choice in enumerate(checked):
+            if not isinstance(choice, Choice) or choice.kind != "buy":
+                continue
+            card = st.shop_cards[choice.slot]
+            if (card.kind == "operator" and not getattr(card, "bought", False)
+                    and not getattr(card, "uncertain", False)
+                    and choice.slot not in (getattr(st, "uncertain_shop_slots", ()) or ())
+                    and self.operator_name(card.name, card) == SIRACUSA_TINMAN_NAME):
+                return j, choice
+        return None
+
     def layout(self, seat, incoming: int | None = None):
         q = seat.state.copy()
         raw_mid = str(q.get("map") or "")
@@ -3344,6 +3439,49 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if meta is not None:
                 self.last_layout_rerank = meta
                 reply["sim_rerank"] = meta
+        if (incoming is None
+                and self.variant == SIRACUSA_V23_ID
+                and 1 <= int(q.get("round") or 0) <= SIRACUSA_FRONT_LAST
+                and reply.get("plan")
+                and "front" not in reply):
+            try:
+                front_tables = self._get_siracusa_front_tables()
+                if front_tables is not None:
+                    try:
+                        from combat_sim import can_place_unit_on_tile
+                    except Exception:
+                        try:
+                            from stronghold_rl_ai.combat_sim import can_place_unit_on_tile
+                        except Exception:
+                            can_place_unit_on_tile = None
+
+                    def _cell_legal(uid: int, cell: tuple[int, int]) -> bool:
+                        if cell not in allowed:
+                            return False
+                        tile = mp.tiles.get(cell)
+                        if tile is None:
+                            return False
+                        if can_place_unit_on_tile is None:
+                            # Facing may change in place. Moving requires terrain verification.
+                            return any(p["uid"] == uid and tuple(p["cell"]) == cell for p in reply["plan"])
+                        unit_spec = unit_cache.get(uid)
+                        if unit_spec is None:
+                            unit_spec = self._mirror_unit(seat.identity(uid)).to_combat_spec()
+                            unit_cache[uid] = unit_spec
+                        return bool(can_place_unit_on_tile(unit_spec, tile))
+
+                    adj_plan, front_info = adjust_siracusa_front(
+                        front_tables, q, reply["plan"], allowed, _cell_legal
+                    )
+                    if front_info is not None:
+                        reply["front"] = front_info
+                        if front_info.get("moved"):
+                            reply["plan"] = adj_plan
+            except Exception as exc:
+                reply["front"] = {
+                    "moved": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
         placed = []
         for p in reply["plan"]:
             cell = tuple(p["cell"])
@@ -3439,6 +3577,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if kind == "sell":
                 if on_board and len(q["board"]) <= 1:
                     return "禁止卖出场上最后一名已确认干员"
+                tinman_guard = self._siracusa_tinman_sell_guard(q, p)
+                if tinman_guard:
+                    return tinman_guard
                 return Choice(kind, f"卖出{loc}「{p['name']}」", row)
             if kind == "bench" and on_board:
                 if _bench_is_full(q, st):
@@ -3644,6 +3785,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             checked, probabilities = self._inspect_ranking(
                 ranked, seat, st, locked, blocked, auto_equip, rejected_equips)
             i = first
+            if result.get("phase") == "econ" and not seat.state.get("promo"):
+                tinman_pick = self._find_siracusa_tinman_buy(checked, seat, st, locked, blocked)
+                if tinman_pick is not None:
+                    tj, tchoice = tinman_pick
+                    if tj != first:
+                        i, choice = tj, tchoice
+                        reasons.append("[叙拉古留锡人] 商店出现「锡人」，优先买入留牌（凑投资人）")
             threshold = ready_review_pct if (not preview and result["phase"] == "econ"
                 and not getattr(st, "is_ready", False) and not getattr(st, "is_battle", False)) else 0
             actions = REVIEW_ACTIONS if ready_review_actions is None else ready_review_actions
@@ -3731,6 +3879,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if (row["kind"] != "sell" or not piece or piece["elite"] or piece["items"]
                     or piece["name"] == "伊桑"
                     or ("unverified", piece["uid"]) in blocked):
+                continue
+            if self._siracusa_tinman_sell_guard(q, piece):
                 continue
             # 伊桑离场会再补一张牌。场上、未知、召唤物、精锐、带装及本批晋升未核实干员均不能用于腾位。
             after = dict(q, bench=[p for p in q["bench"] if p["uid"] != piece["uid"]])

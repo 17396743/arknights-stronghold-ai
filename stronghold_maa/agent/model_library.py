@@ -17,7 +17,9 @@ from .model_community import (
 )
 from .model_feeds import COMMUNITY_URL, ModelFeeds, apply_catalog, parse_community
 from .model_packages import read_package, stage_onnx
-from .model_registry import COMMUNITY_DESCRIPTIONS, LEGACY_SOLO_NATIVE_IDS, NATIVE_PROFILES, package_profiles
+from .model_registry import (
+    COMMUNITY_DESCRIPTIONS, LEGACY_SOLO_NATIVE_IDS, NATIVE_PROFILES, SIRACUSA_V23_ID, package_profiles,
+)
 from .model_store import ModelStore, _matches, _plain, _validated
 
 _PACK_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}")
@@ -99,6 +101,11 @@ class ModelLibrary(ModelStore):
                     "facing": key + ".facing.npz" in (active.get(key) or item)["files"],
                     "items": key + ".item.npz" in (active.get(key) or item)["files"],
                 })
+                if key == SIRACUSA_V23_ID and current and present:
+                    from .siracusa_placement import LEADERS
+                    result[-1]["needs_leaders"] = any(
+                        current["files"].get(f"{key}/{name}") != sha for name, sha in LEADERS.items()
+                    )
             return {"sequence": doc["sequence"], "models": result}
 
     def install(self, key: str, source: Path | None = None, report=_silent, *, expected_version=""):

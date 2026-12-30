@@ -120,7 +120,7 @@ def test_real_native_runners_keep_their_selected_weights_when_band_changes(tmp_p
 
 
 @windows
-def test_only_upper_is_offered_and_legacy_preferences_are_readable(tmp_path):
+def test_both_unified_profiles_are_delisted_and_legacy_preferences_are_readable(tmp_path):
     import web_ui
     from agent.launch_preferences import launch_choices
     from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, default_coop_fallbacks_for_model
@@ -133,12 +133,11 @@ def test_only_upper_is_offered_and_legacy_preferences_are_readable(tmp_path):
     assert launch_choices(saved) == saved
     for key, mode, level in (("models", "solo", "mode_single_20"), ("coop_models", "coop", "mode_multi_abyss")):
         entries = [x for x in meta[key] if x["id"] in {upper, carry}]
-        assert [x["id"] for x in entries] == [upper]
-        assert "血狼版" in entries[0]["display_name"]
-        assert carry not in UNIVERSAL_ALPHAARK_IDS
-        for entry in entries:
-            identifier = entry["id"]
-            assert identifier in UNIVERSAL_ALPHAARK_IDS
+        assert entries == []
+        assert {upper, carry} <= set(meta["retired_models"])
+        for identifier in (upper, carry):
+            assert identifier not in UNIVERSAL_ALPHAARK_IDS
+            entry = ctrl._native_entry(identifier, ctrl._native_status(identifier))
             assert entry["alphaark"]["variant"] == identifier
             assert meta["alphaark"][identifier + "_available"]
             assert default_coop_fallbacks_for_model(identifier)[0] == "band_bonus"

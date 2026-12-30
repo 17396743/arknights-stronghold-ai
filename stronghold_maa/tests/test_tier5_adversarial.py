@@ -507,12 +507,7 @@ class TestTier5Adversarial(unittest.TestCase):
             available = {key for key in UNIVERSAL_ALPHAARK_IDS
                          if (not only_aa or key == "alphaark") and wctrl._native_status(key).get("available")}
             expected_virtual = sorted(available, key=lambda key: (NATIVE_PROFILES[key].order, key))
-            if "siracusa_v23" in available and set(ROUTE_FALLBACK_IDS) & available:
-                expected_virtual.append("auto_route")
-            s20 = meta["solo20"]
-            from agent.model_registry import LAYOUT_PROFILES
-            if set(LAYOUT_PROFILES) & available and s20["installed_count"] and s20["runtime_ready"]:
-                expected_virtual.append("solo20")
+            self.assertFalse({"auto_route", "solo20"} & set(virtual))
             self.assertEqual(virtual, expected_virtual)
             self.assertNotIn("alphaark_damaztic", virtual)
 

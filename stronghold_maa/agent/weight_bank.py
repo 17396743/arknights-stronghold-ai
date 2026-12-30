@@ -23,7 +23,7 @@ from .model_catalog import digest, require, _safe_path
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_COND_V031_ID, COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
     ALPHAARK_V040_ID, LAYOUT_PROFILES, NATIVE_CARRY_IDS, NATIVE_PROFILES, RAIN_ID, SIRACUSA_V23_ID,
-    UNIVERSAL_ALPHAARK_IDS, UNIFIED_METAV3_ID, VICTORIA_V1_ID,
+    UNIVERSAL_ALPHAARK_IDS, UNIFIED_METAV3_ID, VICTORIA_V1_ID, WEIGHT_COMPAT_IDS,
 )
 
 MAX_WEIGHT = 24 * 1024 * 1024
@@ -41,7 +41,7 @@ _U32 = struct.Struct("<Q")
 
 def paths(key: str) -> tuple[str, str]:
     """Only accept code-owned file names."""
-    require(key in UNIVERSAL_ALPHAARK_IDS, "需要选择已登记的原生经济模型")
+    require(key in WEIGHT_COMPAT_IDS, "需要选择已登记的原生经济模型")
     if key in COMMUNITY_NATIVE_IDS:
         from .alphaark_community import COMMUNITY_RUNNER_SPECS
         desc = COMMUNITY_RUNNER_SPECS[key]["profile_data"]
@@ -198,7 +198,7 @@ def _record(app: Path, kind: str, token: str) -> dict:
     require(meta.stat().st_size <= 2048, "权重描述过长")
     doc = json.loads(meta.read_bytes())
     require(isinstance(doc, dict) and doc.get("schema") == 1 and doc.get("kind") == kind
-            and doc.get("base") in UNIVERSAL_ALPHAARK_IDS and isinstance(doc.get("name"), str)
+            and doc.get("base") in WEIGHT_COMPAT_IDS and isinstance(doc.get("name"), str)
             and _LABEL.fullmatch(doc["name"]) and _token(doc.get("id")) and doc["id"] == token,
             "权重描述损坏")
     _plain_file(folder / "data.bin")
@@ -230,7 +230,7 @@ def sp3_file(app: Path) -> Path:
 
 
 def list_weights(app: Path, keys) -> dict:
-    installed = set(keys) & set(UNIVERSAL_ALPHAARK_IDS)
+    installed = set(keys) & WEIGHT_COMPAT_IDS
     result = {"bases": {}, "economy": [], "placement": [], "engine": "bin/stronghold_engine_cpu.exe"}
     if (app / "weights/economy/alpha_stronghold_v440/v440.onnx").is_file():
         from . import alpha_stronghold
@@ -259,7 +259,10 @@ def list_weights(app: Path, keys) -> dict:
         spec = profiles.switches(key)
         prefs = dict(economy=f"models/{key}/{economy}", placement=f"models/{key}/{placement}",
                      label=NATIVE_PROFILES[key].display_name, arch=spec["arch"],
-                     format=_format(key), compatible=list(_choices(key)))
+                     format=_format(key), compatible=[k for k in _choices(key) if k in installed])
+        if key == SIRACUSA_V23_ID:
+            from .siracusa_placement import LEADERS
+            prefs["leader_pair"] = all((folder / name).is_file() for name in LEADERS)
         result["bases"][key] = prefs
         if key in _SHARED:
             try:
@@ -305,7 +308,7 @@ def resolve_layout(app: Path, keys, choice: str = DEFAULT) -> str:
 
 def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
     require(isinstance(economy, str) and isinstance(placement, str), "权重编号无效")
-    require(key in (*UNIVERSAL_ALPHAARK_IDS, "solo20"), "此模型不接受独立权重")
+    require(key in (*WEIGHT_COMPAT_IDS, "solo20"), "此模型不接受独立权重")
     solo = key == "solo20"
     if solo:
         require(economy == ORIGINAL, "Solo20 的经济权重由盟约决定")
@@ -375,6 +378,11 @@ def mount(root: Path, spec: dict | None, *, candidate: tuple[str, Path] | None =
         sources = {n: root / n for n in manifest if _safe_path(n) and not n.startswith("carry_v61/")
                    and (n in paths(key) or n.endswith((".json", ".bin", ".genrs")))}
         require(swaps.keys() <= sources.keys(), "模板缺少权重文件")
+        if key == SIRACUSA_V23_ID and paths(key)[1] in swaps:
+            # A deliberate placement override applies to the entire match.
+            from .siracusa_placement import LEADERS
+            for rel in LEADERS:
+                sources.pop(rel, None)
         sources.update(swaps)
         if (root / profiles.PROFILE).is_file():
             sources[profiles.PROFILE] = root / profiles.PROFILE

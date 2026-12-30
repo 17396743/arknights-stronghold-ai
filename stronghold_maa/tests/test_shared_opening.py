@@ -69,7 +69,7 @@ class Device:
 def test_committed_strategy_switch_updates_both_paths_and_resets(tmp_path, monkeypatch, mode, enabled):
     core = StrongholdAgentController(preview_path=tmp_path / "preview.png")
     core.set_play_mode(mode)
-    core.configure_runtime_lock(model_path="unified_metav3", play_mode=mode, allow_model_handoff=enabled)
+    core.configure_runtime_lock(model_path="alphaark_v040", play_mode=mode, allow_model_handoff=enabled)
     core._ai_state_path = tmp_path / "state.json"
     core._control_path = tmp_path / "manual.json"
     monkeypatch.setattr(opening, "installed", lambda key: key == D2)
@@ -82,7 +82,7 @@ def test_committed_strategy_switch_updates_both_paths_and_resets(tmp_path, monke
     core._unavailable_strategies.add("band_bonus")
     core._taken_strategies.add("band_bonus")
     first, second = [MagicMock(active_engine_name=name, is_alphaark=True, model_only=False, avoid_covenants=set())
-                     for name in ("unified_metav3", D2)]
+                     for name in ("alphaark_v040", D2)]
     def load(mode, model, **kw):
         brain = second if model == D2 else first
         core._brains[model] = brain
@@ -92,12 +92,12 @@ def test_committed_strategy_switch_updates_both_paths_and_resets(tmp_path, monke
     bridge = NS(is_spectating=False, set_match_brain=Mock())
     core._packet_bridge = bridge
     result = core.execute_pick_strategy(None, device, dict(
-        brain="onnx", model_path="unified_metav3", play_mode=mode, strategy_fallbacks=["band_bonus", "band_amiya"],
+        brain="onnx", model_path="alphaark_v040", play_mode=mode, strategy_fallbacks=["band_bonus", "band_amiya"],
         allow_model_handoff=True, model_priority=[D2], dry_run=False,
     ))
     assert result["picked"] == "band_amiya" and result["confirmed"]
-    expected = D2 if enabled else "unified_metav3"
-    assert core._effective_model_path("onnx", "unified_metav3", None) == expected
+    expected = D2 if enabled else "alphaark_v040"
+    assert core._effective_model_path("onnx", "alphaark_v040", None) == expected
     assert result["runtime_model"] == expected
     if enabled:
         bridge.set_match_brain.assert_called_once_with(second)
@@ -108,7 +108,7 @@ def test_committed_strategy_switch_updates_both_paths_and_resets(tmp_path, monke
         bridge.set_match_brain.assert_called_with(first)
         second.runner.close.assert_called_once()
         assert list(core._brains.values()) == [first]
-        assert core._effective_model_path("onnx", "unified_metav3", None) == "unified_metav3"
+        assert core._effective_model_path("onnx", "alphaark_v040", None) == "alphaark_v040"
     else:
         bridge.set_match_brain.assert_not_called()
         first.runner.close.assert_not_called()

@@ -579,7 +579,8 @@ class ModelFeeds:
                 if not isinstance(overlay_map, dict):
                     overlay_map = {}
                 for key, item in packs.items():
-                    if key == ALPHAARK_COMPAT_PACK_ID:
+                    native = COMMUNITY_NATIVE_PACK_MAP.get(key)
+                    if key == ALPHAARK_COMPAT_PACK_ID or (native and lib.hidden(native)):
                         continue
                     hashes = set(item.pop("sha"))
                     matches = next((k for k, known in installed.items()

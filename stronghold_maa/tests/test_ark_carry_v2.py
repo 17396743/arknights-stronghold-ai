@@ -182,7 +182,7 @@ def test_real_native_gelu_999_layer_rank_layout_and_waiting_offer(tmp_path) -> N
 
 
 @windows
-def test_web_ui_exposes_validates_and_routes_alphaark_carry_v2() -> None:
+def test_carry_v2_is_delisted_but_legacy_metadata_is_readable() -> None:
     import web_ui
     from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, default_coop_fallbacks_for_model
     from agent.launch_preferences import launch_choices
@@ -192,19 +192,19 @@ def test_web_ui_exposes_validates_and_routes_alphaark_carry_v2() -> None:
     meta = ctrl.get_meta()
     cid = web_ui.ALPHAARK_CARRY_V2_ID
 
-    assert cid in UNIVERSAL_ALPHAARK_IDS
+    assert cid not in UNIVERSAL_ALPHAARK_IDS
     assert meta["alphaark"]["alphaark_carry_v2_available"] is True
     assert meta["alphaark"]["alphaark_carry_v2_error"] == ""
     assert default_coop_fallbacks_for_model(cid)[0] == "band_bonus"
-    assert meta["default_coop_fallbacks"][cid][0] == "band_bonus"
+    assert cid not in meta["default_coop_fallbacks"]
     assert route_decision_mode("onnx", cid, "model") == ASSISTED
     saved = {"lastSoloModelId": cid, "lastCoopModelId": cid}
     assert launch_choices(saved) == saved
 
     for key, mode, level in (("models", "solo", "mode_single_20"), ("coop_models", "coop", "mode_multi_abyss")):
         ids = [m["id"] for m in meta[key]]
-        assert cid in ids
-        entry = next(m for m in meta[key] if m["id"] == cid)
+        assert cid not in ids and cid in meta["retired_models"]
+        entry = ctrl._native_entry(cid, ctrl._native_status(cid))
         assert entry["display_name"] == web_ui.ALPHAARK_CARRY_V2_DISPLAY_NAME
         assert entry["alphaark"]["variant"] == cid
         opts = dict(raw_brain="onnx", raw_focus="", play_mode=mode, game_mode=level)

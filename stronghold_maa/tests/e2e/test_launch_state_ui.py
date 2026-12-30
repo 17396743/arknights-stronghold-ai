@@ -32,8 +32,8 @@ def desk(tmp_path, live_server_factory, qt_browser, monkeypatch):
     monkeypatch.setattr(ctrl, "get_status", lambda *a, **kw: {**status(*a, **kw), **task})
     monkeypatch.setattr(ctrl, "start_task", start)
     monkeypatch.setattr(ctrl, "discover_devices", lambda **kw: {"adb": devices, "win32": []})
-    monkeypatch.setattr(ctrl, "get_alphaark_bloodwolf_status", lambda: {"available": True})
-    monkeypatch.setattr(ctrl, "get_unified_metav3_status", lambda *, carry=False: {"available": not carry})
+    monkeypatch.setattr(ctrl, "_rain_status", lambda: {"available": True})
+    monkeypatch.setattr(ctrl, "_native_carry_status", lambda key: {"available": key == "metav3_split_d2"})
     yield SimpleNamespace(ctrl=ctrl, page=page, open=opened, devices=devices, requests=requests, task=task,
                           saved=lambda: load_launch_choices(ctrl.launch_file))
     assert not page.console_errors
@@ -66,15 +66,15 @@ def test_offline_ldplayer_stays_selected_across_reload_without_start_or_capture(
 
 def test_live_model_and_device_do_not_overwrite_next_launch(desk):
     page = desk.page
-    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_bloodwolf",
+    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_rain_hs5",
                      play_mode="coop", device="ldplayer9", adb_address="emulator-5556", ld_touch="maatouch"))
     desk.open()
-    assert page.set_value("#selModel", "unified_metav3")
+    assert page.set_value("#selModel", "metav3_split_d2")
     page.wait_for("!launchSaving && !launchPending")
-    assert desk.saved()["lastModelId"] == "unified_metav3"
+    assert desk.saved()["lastModelId"] == "metav3_split_d2"
     desk.open()
-    assert page.eval_js("byId('activeTaskSummary').textContent.includes('血狼') && !byId('activeTaskSummary').hidden")
-    assert page.eval_js("byId('selModel').value") == "unified_metav3"
+    assert page.eval_js("byId('activeTaskSummary').textContent.includes('幻雨之秋') && !byId('activeTaskSummary').hidden")
+    assert page.eval_js("byId('selModel').value") == "metav3_split_d2"
     assert page.eval_js("brainZone") == "solo"
     page.eval_js("captureFrame()")
     page.wait_for("!byId('btnCapture').disabled")
@@ -86,24 +86,24 @@ def test_live_model_and_device_do_not_overwrite_next_launch(desk):
     assert page.click("[data-mode=auto]")
     assert page.click("#btnStart")
     page.wait_for("!pendingTask")
-    assert [req["model_path"] for req in desk.requests] == ["unified_metav3"]
+    assert [req["model_path"] for req in desk.requests] == ["metav3_split_d2"]
 
 
 def test_missing_saved_model_requires_an_explicit_replacement(desk, monkeypatch):
     from agent.launch_preferences import save_launch_choices
 
-    save_launch_choices(desk.ctrl.launch_file, dict(mode="auto", lastModelId="unified_metav3"))
-    monkeypatch.setattr(desk.ctrl, "get_unified_metav3_status", lambda **kw: {"available": False})
+    save_launch_choices(desk.ctrl.launch_file, dict(mode="auto", lastModelId="metav3_split_d2"))
+    monkeypatch.setattr(desk.ctrl, "_native_carry_status", lambda key: {"available": False})
     page = desk.page
     desk.open()
     assert page.eval_js("byId('selModel').value") == ""
-    assert page.eval_js("byId('btnStart').disabled && byId('modelSelectionIssue').textContent.includes('unified_metav3')")
+    assert page.eval_js("byId('btnStart').disabled && byId('modelSelectionIssue').textContent.includes('metav3_split_d2')")
     page.eval_js("startTask()")
     assert not desk.requests
-    assert desk.saved()["lastModelId"] == "unified_metav3"
-    assert page.set_value("#selModel", "alphaark_bloodwolf")
+    assert desk.saved()["lastModelId"] == "metav3_split_d2"
+    assert page.set_value("#selModel", "alphaark_rain_hs5")
     page.wait_for("!byId('btnStart').disabled && !launchSaving && byId('modelSelectionIssue').hidden")
-    assert desk.saved()["lastModelId"] == "alphaark_bloodwolf"
+    assert desk.saved()["lastModelId"] == "alphaark_rain_hs5"
 
 
 def test_auto_start_is_blocked_until_pause_before_ready_is_saved(desk, monkeypatch):
@@ -161,7 +161,7 @@ def test_queued_preference_ack_does_not_revert_a_later_checkbox(desk, monkeypatc
 @pytest.mark.parametrize("pause_first", [False, True])
 def test_pause_and_preferences_accept_only_their_own_reply(desk, monkeypatch, pause_first):
     ctrl, page = desk.ctrl, desk.page
-    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_bloodwolf"))
+    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_rain_hs5"))
     save = ctrl.update_manual_control
     held, release = threading.Event(), threading.Event()
 
@@ -196,7 +196,7 @@ def test_pause_and_preferences_accept_only_their_own_reply(desk, monkeypatch, pa
 @pytest.mark.parametrize("event", ["pause", "emotes"])
 def test_successful_manual_write_rejects_an_older_status_response(desk, monkeypatch, event):
     ctrl, page = desk.ctrl, desk.page
-    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_bloodwolf"))
+    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_rain_hs5"))
     ctrl.update_manual_control({"coop_emotes": {"opening": 1, "win": 4, "loss": 6}})
     desk.open()
     if event == "emotes":
@@ -304,7 +304,7 @@ def test_ready_review_distinguishes_global_preset_from_the_active_engine(desk):
     ctrl.update_manual_control(dict(ready_review_enabled=True, ready_review_pct=62, ready_review_actions=["buy"]))
     desk.open()
     assert page.click("[data-mode=auto]")
-    assert page.set_value("#selModel", "alphaark_bloodwolf")
+    assert page.set_value("#selModel", "alphaark_rain_hs5")
     summary = "byId('rrPreference').textContent"
     assert page.eval_js(summary) == "62% · 放行 1 项"
     assert page.set_value("#selBrain", "astra")
@@ -312,7 +312,7 @@ def test_ready_review_distinguishes_global_preset_from_the_active_engine(desk):
     assert page.eval_js("byId('rrHelp').textContent.includes('预先保存') && byId('chkReadyReview').checked")
     assert page.eval_js("!byId('chkReadyReview').disabled && !byId('rrShortcut').textContent.includes('%')")
 
-    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_bloodwolf"))
+    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_rain_hs5"))
     page.eval_js("pollStatus()")
     page.wait_for(f"{summary} === '62% · 放行 1 项'")
     assert page.eval_js("byId('selBrain').value") == "astra"
@@ -402,7 +402,7 @@ def test_bundled_versions_and_incomplete_library_entry(desk, monkeypatch):
 @pytest.mark.parametrize("dialog,opener", [("utilityDock", "btnViewShot"), ("settingsDialog", "openSettings")])
 def test_active_dialog_keeps_the_same_pause_and_stop_buttons(desk, monkeypatch, width, height, dialog, opener):
     page = desk.page
-    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_bloodwolf"))
+    desk.task.update(status="running", config=dict(mode="auto", brain="onnx", model_path="alphaark_rain_hs5"))
     stop = threading.Event()
 
     def stop_task():
@@ -486,7 +486,7 @@ def test_battle_preferences_search_keep_hidden_checks_clear_and_cancel(desk, mon
     assert page.click("#saveBondPrefs")
     page.wait_for("!byId('bondDialog').open && byId('bondSummary').textContent === '模型决定'")
     assert len(saved) == 2 and saved[-1]["pref_bonds"] == []
-    page.eval_js("setBrainZone('solo', 'alphaark_bloodwolf')")
+    page.eval_js("setBrainZone('solo', 'alphaark_rain_hs5')")
     assert page.eval_js("byId('btnBondPrefs').hidden")
     assert not desk.requests
 

@@ -273,17 +273,26 @@ def test_parse_runners_manifest_validates_schema_and_rejects_bad_hash():
         parse_runners_manifest(json.dumps(missing_key).encode())
 
 
+def test_retired_cond_is_hidden_even_when_old_feed_lists_it(cloud):
+    feeds, sources, _ = cloud
+    sources[COMMUNITY_URL] = community(pack_id="jiyideshenke_alphaark_cond_v031")
+    assert feeds.request(automatic=True)
+    view = completed(feeds)
+    assert not view["errors"]
+    assert not view["community"]
+
+
 def test_snapshot_exposes_sanitized_community_status_and_runners_failure_is_nonfatal(cloud):
     feeds, sources, _ = cloud
     sources[COMMUNITY_URL] = community(
-        pack_id="jiyideshenke_alphaark_cond_v031",
+        pack_id="jayzili_siracusa_v23",
         auto_download_default=True,
         code_license="GPL-3.0-or-later",
         files=[dict(
             local_relpath="data/model",
             size_bytes=5,
             sha256="a" * 64,
-            url="https://github.com/jiyideshenke/alpha-ark-cond/releases/download/econ-v0.3.1-cond/cur",
+            url="https://raw.githubusercontent.com/JayziLi/siracusa-ai/main/model/placement/gen3.genrs",
         )],
     )
     assert feeds.request(automatic=True)

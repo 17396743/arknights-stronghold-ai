@@ -5,7 +5,7 @@ from collections.abc import Iterable, Callable
 from functools import lru_cache
 
 from .model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V2_ID, CARRY_V4_PREFERRED,
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V2_ID, ALPHAARK_V040_ID, CARRY_V4_PREFERRED,
     COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS, METAV3_SPLIT_D2_ID,
     UNIVERSAL_ALPHAARK_IDS,
 )
@@ -92,7 +92,7 @@ def replacement(model: str, available: Iterable[str], unavailable: set[str], ban
         return None
     check = check or installed
     explicit = parse_priority(priority)
-    candidates = explicit or tuple(dict.fromkeys((METAV3_SPLIT_D2_ID, ALPHAARK_BLOODWOLF_ID, *UNIVERSAL_ALPHAARK_IDS)))
+    candidates = explicit or tuple(dict.fromkeys((ALPHAARK_V040_ID, METAV3_SPLIT_D2_ID, *UNIVERSAL_ALPHAARK_IDS)))
     visible = [sid for sid in available if sid not in unavailable]
     complete = set(BOND_ID_TO_COVENANT.values()).issuperset(disabled) and (confirmed or len(disabled) == 5)
     choices = []

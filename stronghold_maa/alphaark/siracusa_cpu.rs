@@ -500,11 +500,39 @@ fn load_econ_and_suzuran(profile: &RunnerProfile) -> Result<(AttnNet, Option<Hea
     Ok((net, suzuran))
 }
 
+// JayziLi/siracusa-ai live/scripts/ops15/live/places.mjs. Only V23 has
+// separate leader networks. Keep a single decoder resident across matches.
+const TOLD: &str = "placement/told1.genrs";
+const LEAD: &str = "placement/lead2.genrs";
+
+fn has_leader_pair(profile: &RunnerProfile) -> Result<bool> {
+    if profile.profile != "siracusa_v23" || profile.placement_version != "gen3" {
+        return Ok(false);
+    }
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
+    let mut count = 0;
+    for file in [TOLD, LEAD] {
+        validate_safe_relpath(file, &cwd)?;
+        if Path::new(file).try_exists().map_err(|e| e.to_string())? {
+            if !Path::new(file).is_file() || Path::new(file).is_symlink() {
+                return Err(format!("invalid Siracusa placement file: {}", file));
+            }
+            count += 1;
+        }
+    }
+    if count == 1 {
+        return Err("incomplete Siracusa leader weights".into());
+    }
+    Ok(count == 2)
+}
+
 struct Engine {
     profile: RunnerProfile,
     sh: Shared,
     suzuran: Option<Head>,
-    gen: GenRs,
+    gen: std::cell::RefCell<GenRs>,
+    leader_pair: bool,
     scorer: ScorerRs,
     names: HashMap<String, u16>,
     items: HashMap<String, u16>,
@@ -538,7 +566,8 @@ impl Engine {
             }
         }
         Ok(Self {
-            gen: GenRs::load(&profile.placement_file)?,
+            leader_pair: has_leader_pair(&profile)?,
+            gen: std::cell::RefCell::new(GenRs::load(&profile.placement_file)?),
             scorer: ScorerRs::load(&profile.scorer_file)?,
             profile,
             sh,
@@ -1189,9 +1218,37 @@ impl Engine {
             actions: vec![],
             leader,
         };
-        let s = teach::state_of(g, &wave, leader);
+        // Only a valid core of *this* round counts as observed. In particular,
+        // a stale R14 ID cannot select the "known R15" route. The stand-in
+        // affects the network input only, never the live game or its seed plan.
+        let observed = g.boss_id.as_deref().filter(|id| {
+            g.d.round_cfg(g.round).and_then(|cfg| cfg.get("bossTemplates"))
+                .and_then(|table| table.get(*id)).is_some_and(Value::is_string)
+        });
+        let (path, role, network_boss) = if self.leader_pair && leader {
+            if g.round == 15 && observed.is_none() {
+                (LEAD, "lead2", Some("boss_15"))
+            } else {
+                (TOLD, "told1", observed)
+            }
+        } else {
+            (self.profile.placement_file.as_str(), self.profile.placement_version.as_str(), None)
+        };
+        let mut decoder = self.gen.borrow_mut();
+        if decoder.path != path {
+            *decoder = GenRs::load(path)?;
+        }
+        let network_boss = network_boss.map(str::to_owned);
+        let wave = match network_boss.as_deref() {
+            Some(id) => teach::boss_wave(g.d, &g.setup, g.round, id),
+            None => wave,
+        };
+        let mut s = teach::state_of(g, &wave, leader);
+        if self.leader_pair && leader {
+            s["bossId"] = json!(network_boss);
+        }
         let request = json!({"state":s,"seed":num(&q["seed"],0),"mode":if leader{"b"}else{"a"},"K":if leader{0}else{16},"plans":!leader});
-        let reply = self.gen.respond(&request)?;
+        let reply = decoder.respond(&request)?;
         if let Some(why) = reply["fallback"].as_str() {
             if why.starts_with("feats:") {
                 return Err(why.into());
@@ -1274,7 +1331,7 @@ impl Engine {
                         inc_plans.iter().map(|pl| plan_to_rows(pl)).collect();
                     let inc_vals: Vec<f32> = self
                         .scorer
-                        .heads(&self.gen, &s, &inc_rows)?
+                        .heads(&decoder, &s, &inc_rows)?
                         .iter()
                         .zip(&inc_plans)
                         .map(|(h, pl)| self.scorer.objective(&h.0, teach::prep_positional(g, pl)))
@@ -1294,6 +1351,7 @@ impl Engine {
                     return Ok(json!({
                         "plan": out,
                         "source": "scorer",
+                        "placement": role,
                         "picked": best_inc,
                         "scored": inc_vals.len(),
                         "samples": 16,
@@ -1349,7 +1407,7 @@ impl Engine {
             vec![0.0]
         } else {
             self.scorer
-                .heads(&self.gen, &s, &rows)?
+                .heads(&decoder, &s, &rows)?
                 .iter()
                 .zip(&plans)
                 .map(|(h, p)| self.scorer.objective(&h.0, teach::prep_positional(g, p)))
@@ -1450,6 +1508,8 @@ impl Engine {
             "plan": out,
             "source": source,
             "picked": best,
+            "placement": role,
+            "placement_boss": network_boss,
             "scored": if leader { 0 } else { plans.len() },
             "samples": if leader { 0 } else { 16 },
             "fallback": reply["fallback"],
@@ -1504,7 +1564,8 @@ impl Engine {
                 "econ": self.profile.resolved_econ_version(),
                 "placement": self.profile.placement_version,
                 "scorer": self.profile.scorer_version,
-                "device": self.gen.isa_name(),
+                "device": self.gen.borrow().isa_name(),
+                "leader_pair": self.leader_pair,
                 "names": self.names.len(),
                 "items": self.items.len()
             }));

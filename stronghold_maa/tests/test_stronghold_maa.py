@@ -812,11 +812,7 @@ class StrongholdMaaTests(unittest.TestCase):
         for key in UNIVERSAL_ALPHAARK_IDS:
             if ctrl._native_status(key).get("available"):
                 expected_names[key] = NATIVE_PROFILES[key].display_name
-        if "siracusa_v23" in expected_names and set(ROUTE_FALLBACK_IDS) & expected_names.keys():
-            expected_names["auto_route"] = "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）"
-        s20 = meta["solo20"]
-        if s20["installed_count"] and s20["runtime_ready"] and set(LAYOUT_PROFILES) & expected_names.keys():
-            expected_names["solo20"] = f"Solo20 · 盟约专属 ONNX（已装 {s20['installed_count']}/7）"
+        self.assertFalse({"auto_route", "solo20"} & set(model_names))
         self.assertEqual(model_names, expected_names)
         self.assertEqual(len(meta["models"]), len(expected_names))
         v7_specialists = (

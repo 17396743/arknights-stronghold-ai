@@ -418,7 +418,7 @@ from agent.model_registry import (  # noqa: E402
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, ALPHAARK_V040_ID,
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
     COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
-    UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent,
+    ARCHIVED_NATIVE_IDS, DELISTED_040, UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent,
     ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.model_router import (  # noqa: E402
@@ -2543,39 +2543,6 @@ class StrongholdWebController:
                 status = status_for(key)
                 if status.get("available"):
                     items.append((3, self._native_entry(key, status)))
-            sir_avail = bool(status_for(SIRACUSA_V23_ID).get("available"))
-            has_fallback = any(entry["id"] in ROUTE_FALLBACK_IDS for _, entry in items)
-            if sir_avail and has_fallback:
-                # Keep the existing default model on fresh installations.
-                items.append((6, {
-                    "id": AUTO_ROUTE_ID,
-                    "virtual": True,
-                    "name": AUTO_ROUTE_ID,
-                    "display_name": "智能自动路由（叙拉古 V23 优先 / 被禁自动切备选）",
-                    "desc": "开局确认叙拉古可用时选 V23 和铃兰。被禁或未确认时使用备选模型与指挥官。",
-                    "exists": True,
-                    "engine": "auto_route",
-                    "kind": "auto_route",
-                    "obs_dim": 0,
-                    "num_actions": 0,
-                }))
-            s20 = solo20 if solo20 is not None else solo20_summary(self.root_dir)
-            if s20["available"] and s20["runtime_ready"] and any(
-                entry["id"] in LAYOUT_PROFILES for _, entry in items
-            ):
-                bond_names = " / ".join(b["bond_name"] for b in s20["bonds"] if b["installed"])
-                items.append((6, {
-                    "id": SOLO20_MODEL_ID,
-                    "virtual": True,
-                    "name": SOLO20_MODEL_ID,
-                    "display_name": f"Solo20 · 盟约专属 ONNX（已装 {s20['installed_count']}/7）",
-                    "desc": f"按主盟约切换专属 ONNX 权重（已装：{bond_names}），自选编队建议带赤刃明霄陈与莫菲丝。",
-                    "exists": True,
-                    "engine": "solo20",
-                    "kind": "solo20",
-                    "obs_dim": 0,
-                    "num_actions": 0,
-                }))
         if (not only_aa) and models_dir.is_dir():
             try:
                 registered = self.library.onnx_entries()
@@ -2703,7 +2670,6 @@ class StrongholdWebController:
     def get_meta(self) -> dict[str, Any]:
         # Keep the picker and metadata consistent within this response only.
         status_for = cache(self._native_status)
-        solo20 = solo20_summary(self.root_dir)
         aa_st = status_for(ALPHAARK_MODEL_ID)
         st_st = status_for(ALPHAARK_STABLE_ID)
         bw_st = status_for(ALPHAARK_BLOODWOLF_ID)
@@ -2715,7 +2681,7 @@ class StrongholdWebController:
         carry_v4 = {key: status_for(key) for key in CARRY_V4_PREFERRED}
         community_st = {key: status_for(key) for key in (*COMMUNITY_NATIVE_IDS, ALPHAARK_V040_ID)}
         portable_default = bool((self.root_dir / "alphaark.only").is_file() and aa_st.get("available") and self._is_alphaark_portable_default())
-        models = self.list_available_models(status_for=status_for, solo20=solo20)
+        models = self.list_available_models(status_for=status_for)
         coop_models = models  # Compatibility for older clients.
         default_model = models[0] if models else self.inspect_model()
         presets_state = self._ensure_preset_store().load_state()
@@ -2725,8 +2691,7 @@ class StrongholdWebController:
             "core_bonds": [{"id": bid, "name": bname} for bid, bname in CORE_BONDS],
             "fixed_openings": {key: {"bond_id": pair.bond_id, "strategy_id": pair.strategy_id}
                                for key, pair in FIXED_OPENINGS.items()},
-            "solo20": solo20,
-            "auto_route_available": any(m["id"] == AUTO_ROUTE_ID for m in models),
+            "retired_models": sorted(ARCHIVED_NATIVE_IDS | VIRTUAL_ROUTE_IDS),
             "model": default_model,
             "build": build_info(self.root_dir),
             "models": models,
@@ -2772,7 +2737,7 @@ class StrongholdWebController:
                 "preferred_strategy_label": LABELS.get("band_bonus", "二重奏(复奏)"),
             },
             "default_model_id": ALPHAARK_MODEL_ID if portable_default else next(
-                (m["id"] for m in models if m["id"] == METAV3_SPLIT_D2_ID), ""),
+                (key for key in (ALPHAARK_V040_ID, METAV3_SPLIT_D2_ID) if any(m["id"] == key for m in models)), ""),
         }
 
     def _ensure_preset_store(self) -> PresetStoreReader:
@@ -3261,37 +3226,12 @@ class StrongholdWebController:
                 model_priority = parse_priority(payload.get("model_priority"))
             except ValueError as exc:
                 return False, str(exc)
-            is_virtual_route = model_sel in VIRTUAL_ROUTE_IDS
-            if is_virtual_route:
-                if brain != "onnx" or focus_faction:
-                    return False, "路由模型不能搭配阵营脚本。"
-                if model_sel == SOLO20_MODEL_ID:
-                    s20 = solo20_summary(self.root_dir)
-                    req_bond = normalize_bond_key(payload.get("target_bond"))
-                    if not s20["available"]:
-                        return False, "尚未导入任何 Solo20 权重，请先在模型库导入 solo20-*.onnx。"
-                    if not s20["runtime_ready"]:
-                        return False, "请从模型库导入 ArkHarness v0.7.0 原版便携包以安装 Solo20 编码运行库。"
-                    if not any(self._native_status(key).get("available") for key in LAYOUT_PROFILES):
-                        return False, "Solo20 需要一个兼容的摆位权重，请在模型库安装 MetaV3 D2 等模型。"
-                    if not req_bond or req_bond not in s20["installed_bonds"]:
-                        return False, f"尚未安装所选主盟约（{req_bond}）对应的 Solo20 权重。"
-            route_fallback_model = str(payload.get("route_fallback_model") or "").strip()
-            if model_sel == AUTO_ROUTE_ID:
-                if not self._community_native_status(SIRACUSA_V23_ID).get("available"):
-                    return False, "智能自动路由需要先安装叙拉古 V23。"
-                candidates = [key for key in ROUTE_FALLBACK_IDS if self._native_status(key).get("available")]
-                if not route_fallback_model and candidates:
-                    route_fallback_model = "metav3_split_d2" if "metav3_split_d2" in candidates else candidates[0]
-                if route_fallback_model not in candidates:
-                    return False, "请选择已安装的通用原生模型作为备选。"
-            else:
-                route_fallback_model = ""
+            if brain == "onnx" and (model_sel in VIRTUAL_ROUTE_IDS or
+                    model_sel in DELISTED_040):
+                return False, "此模型已下架，请在对局设置中选择当前模型。原文件已保留。"
             is_alphaark_req = (
-                not is_virtual_route and (
-                    raw_brain.lower() == ALPHAARK_MODEL_ID
-                    or self._is_alphaark_model_intent(model_sel)
-                )
+                raw_brain.lower() == ALPHAARK_MODEL_ID
+                or self._is_alphaark_model_intent(model_sel)
             )
             if is_alphaark_req:
                 zone = str(payload.get("zone") or payload.get("brain_zone") or "").strip().lower()
@@ -3314,7 +3254,7 @@ class StrongholdWebController:
                 selected_mode = "assisted" if brain == "mcp" else route_decision_mode(brain, model_sel, payload.get("decision_mode"))
             except ValueError as exc:
                 return False, str(exc)
-            if brain == "onnx" and not is_alphaark_req and not is_virtual_route:
+            if brain == "onnx" and not is_alphaark_req:
                 if not model_sel:
                     avail = [
                         m
@@ -3352,7 +3292,7 @@ class StrongholdWebController:
                         payload.get("placement_weight", weight_bank.DEFAULT))
                 except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
                     return False, f"权重组合不可用，请重新选择。{exc}"
-            selectable = brain == "onnx" and model_sel not in NATIVE_IDS and not is_virtual_route
+            selectable = brain == "onnx" and model_sel not in NATIVE_IDS
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             farm_badges = mode == "auto" and payload.get("farm_badges") is True
@@ -3374,18 +3314,11 @@ class StrongholdWebController:
             )
             try:
                 target_bond, strategy_id = resolve_opening(
-                    model_sel, payload.get("target_bond") if brain == "onnx" and model_sel != AUTO_ROUTE_ID else "",
+                    model_sel, payload.get("target_bond") if brain == "onnx" else "",
                     strategy_id, farm_badges=farm_badges, enabled=() if lock_strategy else strategy_fallbacks,
                 )
             except ValueError as exc:
                 return False, str(exc)
-            if model_sel == SOLO20_MODEL_ID:
-                commanders = SOLO20_SPECS[target_bond].commanders
-                if strategy_id.lower() in ("", "auto", "default"):
-                    strategy_id = commanders[0]
-                if strategy_id not in commanders:
-                    return False, "所选指挥官与 Solo20 盟约权重不兼容。"
-                lock_strategy = True
             if farm_badges and lock_strategy:
                 return False, "自动刷角标需要在刷满后切换策略，请先解除手选锁定"
             map_id = str(payload.get("map_id") or "").strip()
@@ -3430,8 +3363,6 @@ class StrongholdWebController:
                 cmd.extend(["--win32-input", win32_input])
             if target_bond:
                 cmd.extend(["--target-bond", target_bond])
-            if route_fallback_model and model_sel == AUTO_ROUTE_ID:
-                cmd.extend(["--route-fallback-model", route_fallback_model])
             if focus_faction:
                 cmd.extend(["--focus-faction", focus_faction])
             if not prefer_hotkeys:
@@ -3542,7 +3473,6 @@ class StrongholdWebController:
                 "model_path": model_sel,
                 **({"weights": weights} if weights else {}),
                 **({"target_bond": target_bond} if target_bond else {}),
-                **({"route_fallback_model": route_fallback_model} if route_fallback_model else {}),
                 "focus_faction": focus_faction,
                 "prefer_hotkeys": prefer_hotkeys,
                 "auto_next": auto_next,

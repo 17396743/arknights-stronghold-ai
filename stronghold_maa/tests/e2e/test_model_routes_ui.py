@@ -6,7 +6,7 @@ import pytest
 from .harness import MAA_ROOT
 
 
-def test_mcp_launch_config_and_solo20_import_panel(live_server, qt_browser):
+def test_mcp_launch_and_archived_import_is_absent(live_server, qt_browser):
     page = qt_browser
     assert page.open(live_server["base_url"] + "/")
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
@@ -14,9 +14,8 @@ def test_mcp_launch_config_and_solo20_import_panel(live_server, qt_browser):
     assert page.eval_js("selectedBrainConfig().brain") == "mcp"
     assert page.eval_js("selectedBrainConfig().model_path") == "mcp:agent"
     assert page.eval_js("!supportsDecisionMode() && !byId('mcpInlineCard').hidden")
-    page.eval_js("(() => { switchDockTab('model'); byId('solo20ImportPanel').open = true; })()")
-    assert page.eval_js("!!byId('solo20File') && byId('solo20Import').disabled")
-    assert "/7" in page.eval_js("byId('solo20InstallSummary').textContent")
+    page.eval_js("switchDockTab('model')")
+    assert page.eval_js("!byId('solo20ImportPanel') && !byId('solo20File')")
     assert not page.console_errors
 
 
@@ -62,7 +61,7 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     # Link the parent so the installed native engines retain their verified paths.
     # The community runner rejects junctions at the individual model root.
     root = make_isolated_root(models_mode="junction")
-    for key in ("alphaark_bloodwolf", "siracusa_v23", "metav3_split_d2"):
+    for key in ("alphaark_rain_hs5", "siracusa_v23", "metav3_split_d2"):
         if not (root / "models" / key / "manifest.json").exists():
             pytest.skip(f"Optional {key} package not installed")
     live_server = live_server_factory(root)
@@ -73,26 +72,20 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     assert page.eval_js("selectedBrainConfig().target_bond") == "siracusaShip"
     assert page.eval_js("validateAlphaArkStart(selectedBrainConfig())") == ""
     assert page.eval_js("byId('alphaArkInlineState').textContent") == "已就绪"
-    page.eval_js("setBrainZone('solo', 'alphaark_bloodwolf')")
-    assert page.eval_js("selectedBrainConfig().model_path") == "alphaark_bloodwolf"
+    page.eval_js("setBrainZone('solo', 'alphaark_rain_hs5')")
+    assert page.eval_js("selectedBrainConfig().model_path") == "alphaark_rain_hs5"
     assert page.eval_js("!selectedBrainConfig().target_bond && !launchSnapshot().targetBond")
     page.eval_js("setBrainZone('solo', 'siracusa_v23')")
-    page.eval_js("setBrainZone('solo', 'auto_route')")
-    assert page.eval_js("!selectedBrainConfig().target_bond && !launchSnapshot().targetBond")
-    assert page.eval_js("selectedBrainConfig().model_path") == "auto_route", page.eval_js(
-        "availableModels.map(m => m.id)"
-    )
-    assert page.eval_js("selectedBrainConfig().route_fallback_model") == "metav3_split_d2"
-    assert page.eval_js("!supportsDecisionMode()")
-    assert page.eval_js("!Array.from(byId('selRouteFallbackModel').options).some(o => o.value.endsWith('.onnx') || o.value === 'siracusa_v23')")
+    assert page.eval_js("!isValidModelId('auto_route') && !isValidModelId('solo20')")
+    assert page.eval_js("!supportsDecisionMode() && !byId('selRouteFallbackModel')")
+    assert page.eval_js("selectedBrainConfig().target_bond") == "siracusaShip"
     solo_ids = page.eval_js("Array.from(byId('selModel').options, o => o.value)")
     assert page.click("#btnZoneCoop")
     assert page.eval_js("Array.from(byId('selModel').options, o => o.value)") == solo_ids
     config = page.eval_js("selectedBrainConfig()")
-    assert config["model_path"] == "auto_route" and config["coop"] and config["play_mode"] == "coop"
-    assert config["route_fallback_model"] == "metav3_split_d2"
-    assert page.eval_js("!byId('openingRouteRow').hidden && !byId('fieldRouteFallback').hidden")
-    page.eval_js("setBrainZone('coop', 'siracusa_v23')")
+    assert config["model_path"] == "siracusa_v23" and config["coop"] and config["play_mode"] == "coop"
+    assert "route_fallback_model" not in config
+    assert page.eval_js("!byId('openingRouteRow').hidden && !byId('fieldRouteFallback')")
     assert page.eval_js("validateAlphaArkStart(selectedBrainConfig())") == ""
     assert page.eval_js("byId('alphaArkInlineState').textContent") == "已就绪"
     assert page.eval_js("selectedBrainConfig().model_path") == "siracusa_v23"
@@ -101,9 +94,7 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     assert page.eval_js("launchSnapshot().lastModelId") == "siracusa_v23"
     assert page.eval_js("!('lastSoloModelId' in launchSnapshot()) && !('lastCoopModelId' in launchSnapshot())")
 
-    assert page.eval_js("!byId('solo20InstallSummary').textContent.includes('待安装')")
-    # A bundled reranker changes the weights on the existing model. It is not
-    # a separate game brain or a dependency of the Solo20 installation.
+    # A reranker must keep the selected base and its fixed opening.
     page.eval_js("""(() => {
       weightIndex.economy.push({id: 'alpha_stronghold_v440', name: 'AlphaStronghold v440',
         base: '*', path: 'weights/economy/alpha_stronghold_v440/v440.onnx'});
@@ -125,41 +116,24 @@ def test_route_selections_in_real_workbench(make_isolated_root, live_server_fact
     assert not page.console_errors
 
 
-def test_solo20_selection_uses_installed_bond(live_server, qt_browser):
-    from agent.solo20_assets import runtime_ready
-
-    if not runtime_ready(MAA_ROOT):
-        pytest.skip("Optional Solo20 runtime not installed")
-    root = live_server["root_dir"]
-    if not (root / "models/alphaark/manifest.json").exists():
-        pytest.skip("Optional AlphaArk package not installed")
-    shutil.copytree(MAA_ROOT / "models/solo20", root / "models/solo20")
+@pytest.mark.parametrize("archived", ["solo20", "auto_route", "alphaark_cond_v031", "unified_metav3"])
+def test_retired_pick_uses_installed_default(make_isolated_root, live_server_factory, qt_browser, archived):
+    from agent.launch_preferences import save_launch_choices
+    root = make_isolated_root(models_mode="junction")
+    server = live_server_factory(root)
+    ctrl = server["controller"]
+    meta = ctrl.get_meta()
+    if not meta["default_model_id"]:
+        pytest.skip("needs an installed default model")
+    assert archived in meta["retired_models"]
+    save_launch_choices(ctrl.launch_file, dict(mode="auto", lastModelId=archived))
     page = qt_browser
-    assert page.open(live_server["base_url"] + "/")
+    assert page.open(server["base_url"] + "/")
     page.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
-    page.eval_js("setBrainZone('solo', 'solo20')")
-    assert page.eval_js("selectedBrainConfig().model_path") == "solo20"
-    page.eval_js("(() => { byId('selTargetBond').value = 'sargonShip'; onTargetBondChange(); })()")
-    assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
-    assert page.eval_js("byId('selStrategy').value === 'band_sargon' && byId('selStrategy').disabled")
-    assert page.eval_js("!supportsDecisionMode()")
-    assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
-    assert page.click("#btnZoneCoop")
-    cfg = page.eval_js("selectedBrainConfig()")
-    assert cfg["model_path"] == "solo20" and cfg["target_bond"] == "sargonShip"
-    assert cfg["coop"] and cfg["play_mode"] == cfg["zone"] == "coop"
-    assert page.eval_js("!byId('openingRouteRow').hidden && !byId('fieldTargetBond').hidden")
-    assert page.eval_js("Array.from(byId('selStrategy').options).every(o => !o.value || o.value === 'band_sargon')")
-    assert page.click("#btnZoneSolo")
-    assert page.eval_js("selectedBrainConfig().target_bond") == "sargonShip"
-    page.eval_js("""(() => {
-      const other = solo20Meta.bonds.find(b => b.installed && b.commanders.length > 1);
-      if (other) { byId('selTargetBond').value = other.bond_id; onTargetBondChange(); }
-    })()""")
-    assert page.eval_js("""byId('selTargetBond').value === 'sargonShip' ||
-      (!byId('selStrategy').disabled && byId('selStrategy').options.length > 2)""")
+    assert page.eval_js("byId('selModel').value") == meta["default_model_id"]
+    assert not page.eval_js("byId('modelSelectionIssue').textContent.trim()")
+    assert page.eval_js("!byId('solo20ImportPanel') && !byId('fieldRouteFallback')")
     assert not page.console_errors
-
 
 def test_link_and_restore_ui_on_isolated_disposable_files(make_isolated_root, live_server_factory, qt_browser):
     from agent.slim_workbench import MIN_DEDUP_BYTES

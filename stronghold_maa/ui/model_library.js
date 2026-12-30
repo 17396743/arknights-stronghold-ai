@@ -206,6 +206,7 @@ const refreshModelLibrary = (() => {
         attachEconomy(actions, installed);
       }
       if (p.status === "ready_selectable") {
+        if (p.id === "jayzili_siracusa_v23" && p.installable) offerLeaderUpdate(summary, actions);
         if (isValidModelId(p.selectable_profile_id)) {
           actions.append(button("选用", () => choose(p.selectable_profile_id)));
         }
@@ -240,6 +241,13 @@ const refreshModelLibrary = (() => {
     if (cls) node.className = cls;
     if (text) node.textContent = text;
     return node;
+  }
+
+  function offerLeaderUpdate(summary, actions) {
+    const old = models.find(m => m.id === "siracusa_v23" && m.needs_leaders);
+    if (!old) return;
+    summary.append(element("p", "当前只有 gen3。补齐后按回合切换首领摆位，可复用本机缓存，在线下载约 18 MB。"));
+    actions.append(button("补齐首领摆位", () => submit("community_install", "jayzili_siracusa_v23"), true));
   }
 
   function button(text, onClick, primary = false) {
@@ -326,6 +334,7 @@ const refreshModelLibrary = (() => {
       if (published && (!present || upgrade)) info.push(size ? "需下载 " + amount : "已有缓存");
       summary.append(header, element("p", description), element("small", info.join("  ·  ")));
       const actions = element("div", "", "library-actions");
+      if (id === "siracusa_v23") offerLeaderUpdate(summary, actions);
       if (incomplete && registered && model.versions.includes(registered)) {
         actions.append(button("从缓存恢复 " + registered, () => submit("use", id, registered), true));
       }
@@ -582,43 +591,6 @@ const refreshModelLibrary = (() => {
       filters.querySelector('[data-filter="all"]').click();
       await refresh(true);
     } catch (err) { busy(false); say(err.message, true); }
-  }
-
-  const solo20File = byId("solo20File");
-  const solo20Import = byId("solo20Import");
-  const solo20Feedback = byId("solo20Feedback");
-  if (solo20File && solo20Import) {
-    solo20File.onchange = () => {
-      solo20Import.disabled = !solo20File.files.length;
-      solo20Feedback.textContent = "";
-    };
-    solo20Import.onclick = async () => {
-      const file = solo20File.files[0];
-      if (!file) return;
-      const ext = file.name.split(".").pop().toLowerCase();
-      if (!["zip", "onnx"].includes(ext)) {
-        solo20Feedback.textContent = "请选择 ZIP 或 ONNX 文件。";
-        return;
-      }
-      solo20Import.disabled = solo20File.disabled = true;
-      solo20Feedback.textContent = "正在本机校验文件和推理接口…";
-      try {
-        const response = await fetch("/api/solo20/import", {
-          method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Solo20-Format": ext },
-          body: file,
-        });
-        const result = await response.json();
-        if (!response.ok || !result.ok) throw Error(result.error || "导入失败");
-        solo20File.value = "";
-        await loadMeta();
-        solo20Feedback.textContent = "已导入 " + result.imported.map(row => row.bond_name).join("、");
-      } catch (err) {
-        solo20Feedback.textContent = err.message;
-      } finally {
-        solo20File.disabled = false;
-        solo20Import.disabled = !solo20File.files.length;
-      }
-    };
   }
 
   openImport.onclick = () => setImportOpen(importer.hidden);
