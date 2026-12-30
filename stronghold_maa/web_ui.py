@@ -2352,6 +2352,9 @@ class StrongholdWebController:
         if profile is not None:
             return profile.display_name
         low_key = str(model_rel or "").strip().lower()
+        policy = BUNDLED_POLICIES.get(low_key)
+        if policy is not None:
+            return policy.label
         if low_key in self._VIRTUAL_PIVOT_LABELS:
             return self._VIRTUAL_PIVOT_LABELS[low_key]
         fname = Path(model_rel).name

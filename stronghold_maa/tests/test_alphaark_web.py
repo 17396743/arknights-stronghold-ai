@@ -162,6 +162,16 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertEqual(meta["alphaark"]["stable_economy_version"], "v" + econ)
                 self.assertEqual(meta["alphaark"]["stable_placement_version"], "v" + placement + "-stable")
 
+    def test_bundled_policy_launch_log_uses_the_menu_label(self) -> None:
+        key = "demo_policy"
+        policy = types.SimpleNamespace(label="演示模型", metadata={})
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(web_ui.BUNDLED_POLICIES, {key: policy}):
+            ctrl = StrongholdWebController(root_dir=Path(td))
+            entry = ctrl._native_entry(key, {"available": True})
+            self.assertEqual(entry["display_name"], policy.label)
+            self.assertEqual(ctrl._model_display_label(key), entry["display_name"])
+            self.assertEqual(ctrl._model_display_label("models/demo_policy.onnx"), "demo_policy")
+
     def test_available_model_entry_metadata_and_portable_default_behavior(self) -> None:
         stub_ok = _stub_runtime_module(lambda: {"available": True, "error": ""})
         stub_off = _stub_runtime_module(lambda: {"available": False, "error": "未安装权重"})
