@@ -220,6 +220,7 @@ class StrongholdCatalogMapper:
         self.equipment_names: set[str] = set()
         self.strategy_ids: set[str] = set()
         self.map_ids: set[str] = set()
+        self.map_tiles: dict[str, frozenset[tuple[int, int]]] = {}
         self.covenant_names: set[str] = set()
 
         self.op_id_to_info: dict[str, tuple[str, bool | None]] = {}
@@ -320,6 +321,13 @@ class StrongholdCatalogMapper:
                 nm = str(m.get("name") or "").strip()
                 if mid:
                     self.map_ids.add(mid)
+                    # Match combat_sim.load_maps: two cells of padding on the left of the 7 x 4 board.
+                    grid = m.get("cells")
+                    if isinstance(grid, list):
+                        self.map_tiles[mid] = frozenset(
+                            (col, row) for row, line in enumerate(grid[:4]) if isinstance(line, str)
+                            for col, terrain in enumerate(line[2:9]) if terrain in "GTH"
+                        )
                     self.map_alias_to_id[mid] = mid
                     self.map_alias_to_id[mid.lower()] = mid
                     self.map_alias_to_id[f"act3autochess_{mid}"] = mid

@@ -2484,3 +2484,113 @@ def test_decision_pool_solo_3card_and_coop_6card_and_331_332_lifecycle() -> None
     assert dec_coop.decision_active is True
     dec_coop.reset()
     assert dec_coop.decision_active is False and dec_coop.decision_options == []
+
+# PR #45: first four positions from the m05 report, other pieces are synthetic.
+_BOSS_CELLS = [(4, 0), (2, 0), (2, 1), (4, 2), (1, 1), (3, 1), (1, 2), (4, 1)]
+
+
+def _boss_positions(cells, offset=0):
+    return [(101 + i, 5 - r, c + 3 + offset, i % 4, 0) for i, (c, r) in enumerate(cells)]
+
+
+def _boss_sync(dec, rnd, units, *, seat=2):
+    segment = {
+        "seat": seat, "hp": 17, "level": 5, "gold": 9, "price": 7,
+        "offers": [(0, 2, 0, 0)],
+        "chars": [(eid, 0, []) for eid, _, _, _, flag in units if flag == 0], "units": units,
+    }
+    data = _build_302_payload(receiver_seat=seat, code=3, round_num=rnd,
+                              team_segs=[segment], bond_ids=dec.catalog.bond_identifiers)
+    events = dec.feed_frame(ProtoFrame(ts_ms=rnd * 1000, dir="s2c", msg=302, data=data, role="battle"))
+    return next(payload for _, payload, _ in events if "units" in payload)
+
+
+def _boss_decoder():
+    from agent.stronghold_proto import load_catalog
+
+    dec = StrongholdBinaryDecoder(catalog=load_catalog(), mapper=StrongholdCatalogMapper())
+    dec.mode_id, dec.map_id = "mode_multi_1", "m05"
+    return dec
+
+
+def _positions(payload):
+    return {u["entity_id"]: (u["col"], u["row"]) for u in payload["units"] if not u["is_summon"]}
+
+
+def test_boss_final_board_uses_identical_entities_and_keeps_receipts_consistent():
+    dec = _boss_decoder()
+    bench = (151, 0, -4, 0, 0)
+    baseline = _boss_sync(dec, 14, _boss_positions(_BOSS_CELLS) + [bench])
+    assert len(_positions(baseline)) == 8
+    moved = _boss_positions(_BOSS_CELLS, 1) + [bench, (101, 5, 7, 2, 3)]
+    for _ in range(2):
+        current = _boss_sync(dec, 15, moved)
+        assert _positions(current) == _positions(baseline)
+        assert current["bench"] == baseline["bench"]
+        assert [(u["col"], u["row"], u["y"]) for u in current["summons"]] == [(3, 0, 7)]
+        assert [(u["col"], u["row"]) for u in current["units"] if u["is_summon"]] == [(3, 0)]
+        assert next(u for u in dec.layout if u.e == 101 and u.f == 0).y == 8
+    # New layout in the shifted frame, including a different destination and facing.
+    moved[1] = (102, 5, 5, 3, 0)
+    raw = b"".join(struct.pack("!IhhBB", *u) for u in moved)
+    for msg, direction, data in (
+        (327, "c2s", struct.pack("!BH", 0, len(moved)) + raw),
+        (328, "s2c", struct.pack("!BH", 2, len(moved)) + raw + b"\x00\x00"),
+    ):
+        event = dec.feed_frame(ProtoFrame(ts_ms=16000, dir=direction, msg=msg, data=data, role="battle"))
+        payload = event[0][1]
+        assert _positions(payload)[102] == (1, 0)
+        assert next(u for u in payload["units"] if u.get("entity_id") == 102 and not u["is_summon"])["facing"] == "left"
+    assert _positions(_boss_sync(dec, 15, _boss_positions(_BOSS_CELLS))) == _positions(baseline)
+
+
+@pytest.mark.parametrize("case", [
+    "normal", "different_entities", "new_match", "solo", "one_piece", "different_map",
+    "mixed_deltas", "no_previous", "already_legal", "no_catalog",
+])
+def test_boss_final_does_not_guess_a_shift(case):
+    dec = _boss_decoder()
+    cells = _BOSS_CELLS
+    if case == "one_piece":
+        cells = cells[:1]
+    if case == "already_legal":
+        cells = [(1, 0), (2, 1), (3, 0)]
+    if case == "solo":
+        dec.mode_id = "mode_single_1"
+    if case == "no_catalog":
+        dec.mapper = None
+    if case != "no_previous":
+        _boss_sync(dec, 14, _boss_positions(cells))
+    if case == "new_match":
+        dec.reset()
+        dec.mode_id, dec.map_id = "mode_multi_1", "m05"
+    if case == "different_map":
+        dec.map_id = "m04"
+    rows = _boss_positions(cells, int(case != "normal"))
+    if case == "different_entities":
+        rows[0] = (171, *rows[0][1:])
+    if case == "mixed_deltas":
+        rows[0] = (101, 5, 7, 0, 0)
+    assert _positions(_boss_sync(dec, 15, rows)) == {e: (y - 3, 5 - x) for e, x, y, _, _ in rows}
+
+
+def test_boss_shift_does_not_learn_from_request_or_missing_roster_then_resets_on_valid_return():
+    dec = _boss_decoder()
+    _boss_sync(dec, 14, _boss_positions(_BOSS_CELLS))
+    dec.round_num = 15
+    shifted = _boss_positions(_BOSS_CELLS, 1)
+    raw = b"".join(struct.pack("!IhhBB", *u) for u in shifted)
+    intent = struct.pack("!BH", 0, len(shifted)) + raw
+    sent = dec.feed_frame(ProtoFrame(ts_ms=15000, dir="c2s", msg=327, data=intent, role="battle"))
+    assert _positions(sent[0][1])[101] == (5, 0)
+    partial = struct.pack("!BH", 2, len(shifted) - 1) + raw[:-10] + b"\x00\x00"
+    dec.feed_frame(ProtoFrame(ts_ms=15001, dir="s2c", msg=328, data=partial, role="battle"))
+    assert not dec._boss_shifted
+    assert _positions(_boss_sync(dec, 15, shifted))[101] == (4, 0)
+    # Sell the edge units. Both frames now fit the map.
+    inside = [shifted[1], shifted[2], shifted[4], shifted[5], shifted[6]]
+    expected = {e: (y - 4, 5 - x) for e, x, y, _, _ in inside}
+    assert _positions(_boss_sync(dec, 15, inside)) == expected
+    back = [(e, x, y - 1, d, f) for e, x, y, d, f in inside]
+    assert _positions(_boss_sync(dec, 15, back)) == expected
+    assert not dec._boss_shifted

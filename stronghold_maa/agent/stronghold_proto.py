@@ -3907,6 +3907,8 @@ class StrongholdBinaryDecoder:
 
         self.roster: Roster | None = None
         self.layout: tuple[UnitPos, ...] = ()
+        self._boss_anchor: tuple[tuple[str, str, int], dict[int, tuple[int, int]]] | None = None
+        self._boss_shifted = False
         self.layout_known: bool = False
         self.bond_rows: dict[int, BondState] = {}
         self.player_profiles: dict[int, ChessPlayerProfile] = {}
@@ -3974,6 +3976,8 @@ class StrongholdBinaryDecoder:
         self.round_leaks = 0
         self.roster = None
         self.layout = ()
+        self._boss_anchor = None
+        self._boss_shifted = False
         self.layout_known = False
         self.bond_rows.clear()
         self.player_profiles.clear()
@@ -4876,6 +4880,59 @@ class StrongholdBinaryDecoder:
             nm, _el = self._resolve_item(it.chess)
             self._entity_names[it.entity_id] = nm
 
+    def _align_boss_board(
+        self,
+        rows: tuple[UnitPos, ...] | list[UnitPos],
+        board: list[dict[str, Any]],
+        summons: list[dict[str, Any]],
+    ) -> None:
+        """用上一回合的实体号确认联机 R15 的整列偏移。保留原始协议坐标供回放。"""
+        if (self.round_num not in (14, 15) or not self.mode_id.startswith("mode_multi_")
+                or not self._seat_confirmed or self.my_seat is None or self.phase == "spectator"
+                or self.view_seat not in (None, self.my_seat)):
+            return
+        tiles = getattr(self.mapper, "map_tiles", {}).get(self.map_id)
+        if not tiles:
+            return
+        key = (self.mode_id, self.map_id, self.my_seat)
+        # 327 是客户端意图。只有已接收且完整的本机布局能建立或改变参照系。
+        confirmed = rows is self.layout and self.layout_known and self._layout_observed(rows)
+        cells = {u["entity_id"]: (u["col"], u["row"]) for u in board if not u.get("is_summon")}
+        if self.round_num == 14:
+            if confirmed:
+                self._boss_shifted = False
+                self._boss_anchor = None
+                if (len(cells) >= 3 and all(eid > 0 for eid in cells) and tiles.issuperset(cells.values())
+                        and len({c for c, _ in cells.values()}) >= 2 and len({r for _, r in cells.values()}) >= 2):
+                    self._boss_anchor = (key, cells)
+            return
+        if not self._boss_anchor or self._boss_anchor[0] != key:
+            return
+        before = self._boss_anchor[1]
+        left = {eid: (col - 1, row) for eid, (col, row) in cells.items()}
+        raw_valid = tiles.issuperset(cells.values())
+        if not self._boss_shifted and (not confirmed or raw_valid or left != before):
+            return
+        # 后续交易和换位可能改变阵容。两种解释都合法时，优先采用与上一帧
+        # 已确认实体位置吻合更多的坐标。没有足够依据时保留原始记录。
+        if raw_valid:
+            raw_hits = sum(before.get(eid) == pos for eid, pos in cells.items())
+            left_hits = sum(before.get(eid) == pos for eid, pos in left.items())
+            if raw_hits >= left_hits or not tiles.issuperset(left.values()):
+                if confirmed:
+                    self._boss_anchor = None
+                    self._boss_shifted = False
+                return
+        if not tiles.issuperset(left.values()) or any(u["col"] < 1 for u in summons):
+            return
+        if confirmed:
+            self._boss_anchor = (key, left)
+            self._boss_shifted = True
+        for unit in board:
+            unit["col"] -= 1
+        for summon in summons:
+            summon["col"] -= 1
+
     def _project_layout(
         self,
         roster: Roster | None,
@@ -5110,6 +5167,7 @@ class StrongholdBinaryDecoder:
                 board_units.append(su)
         bench_units.extend(bench_summon_entries)
 
+        self._align_boss_board(units_raw, board_units, summons)
         board_units.sort(key=lambda u: (u["row"], u["col"]))
         summons.sort(key=lambda s: (s["row"], s["col"]))
         bench_units.sort(key=lambda b: b["slot"])
