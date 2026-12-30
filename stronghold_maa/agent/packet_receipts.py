@@ -153,6 +153,7 @@ class PendingReceipt:
         ethan = (self.kind == "sell" and slot is not None and origin is None
                  and _rule_name(self.bench.get(slot) or {}) == "伊桑")
         self._communicator_mode = None
+        self._communicator_promotions: tuple[str, ...] = ()
         self._ethan_mode = (state.mode_id if ethan and state.roster_known and state.is_rest_phase
                             and not (state.is_spectating or state.decision_active or state.is_battle
                                      or state.is_ready or state.is_question_round) else None)
@@ -645,12 +646,7 @@ class PendingReceipt:
     def _communicator_worn_gift(self, event, state) -> bool:
         """A recruit can immediately combine its gift with one normal item already worn."""
         source = self.bag.get(self.slot) or {}
-        mode = self._communicator_mode
-        p = event.payload
-        if (not self.recruit_gifts or not isinstance(mode, str)
-                or not mode.startswith(("mode_single_", "mode_multi_"))
-                or mode != state.mode_id or p.get("mode_id", mode) != mode
-                or p.get("view_seat") not in (None, self.seat) or p.get("is_spectating")
+        if (not self.recruit_gifts or self._communicator_mode is None
                 or source.get("name") != "简易通讯机" or source.get("elite") is not False
                 or not self._refill_snapshot(event, state, gold_delta=0, worn_gift=True)
                 or self.board.keys() != state.board_units.keys()
@@ -662,7 +658,8 @@ class PendingReceipt:
         slot = next(iter(added))
         new = state.bench_units[slot]
         item = self.recruit_gifts.get(_rule_name(new))
-        if (not item or new.get("is_summon") or new.get("elite") or new.get("equips") or new.get("equip_items")):
+        if (not item or _rule_name(new) in self._communicator_promotions or new.get("is_summon")
+                or new.get("elite") or new.get("equips") or new.get("equip_items")):
             return False
         gifts = state.equip_bag.keys() - (self.bag.keys() - {self.slot})
         if len(gifts) > 1:
@@ -726,14 +723,23 @@ class PendingReceipt:
                 or not any(_unit_lost_one_normal_equip(before_u, after_u, cn) for cn in candidate_names)):
             return False
 
+        return self._recruit_ids_match(event, state, recruit_slot, slot)
+
+    def _recruit_ids_match(self, event, state, recruit_slot, slot, *, plain_gift=False) -> bool:
+        """Both new IDs must be fresh and all surviving IDs must stay in place."""
         before_ops = operator_ids(self.bench, self.bench_entity_ids, self.board, self.board_entity_ids)
         after_ops = operator_ids(state.bench_units, state.bench_entity_ids, state.board_units, state.board_entity_ids)
         before_eq, after_eq = self.equip_entity_ids, state.equip_entity_ids
+        if before_eq.keys() != self.bag.keys() or after_eq.keys() != state.equip_bag.keys():
+            # Older cooperative snapshots omit IDs of untouched bag slots. This
+            # exception only applies to a direct, ordinary same-slot replacement.
+            if not (plain_gift and state.is_coop_mode and self.slot in before_eq
+                    and before_eq.keys() == after_eq.keys()):
+                return False
         if (before_ops is None or after_ops is None
                 or self.board_entity_ids != state.board_entity_ids
                 or any(self.bench_entity_ids.get(i) != state.bench_entity_ids.get(i)
                        for i in self.bench if i != recruit_slot)
-                or before_eq.keys() != self.bag.keys() or after_eq.keys() != state.equip_bag.keys()
                 or len(set(before_eq.values())) != len(before_eq)
                 or any(after_eq.get(i) != uid for i, uid in before_eq.items()
                        if self.kind != "equip" or i != self.slot)):
@@ -742,12 +748,12 @@ class PendingReceipt:
         if prior_units.intersection(before_eq.values()):
             return False
         previous = prior_units | set(before_eq.values())
-        unit_id = self.inventory_id(event, "bench", recruit_slot, new)
+        unit_id = self.inventory_id(event, "bench", recruit_slot, state.bench_units[recruit_slot])
         if not unit_id or unit_id in previous or unit_id != state.bench_entity_ids.get(recruit_slot):
             return False
         if slot is None:
             return True
-        gift_id = self.inventory_id(event, "equip_bag", slot, gift)
+        gift_id = self.inventory_id(event, "equip_bag", slot, state.equip_bag[slot])
         return bool(gift_id and gift_id != unit_id and gift_id not in previous and gift_id == after_eq.get(slot))
 
     def _ethan_promotion_confirmed(self, event: PacketEvent, state: PacketMatchState) -> bool:
@@ -891,11 +897,34 @@ class PendingReceipt:
         from env import ACQUIRE_EQUIP_BY_OP
 
         receipt._communicator_mode = state.mode_id
+        receipt._communicator_promotions = receipt._promotion_candidates(operators, bonds[0])
         for name, gift in ACQUIRE_EQUIP_BY_OP.items():
             spec = operators.get(name)
             if spec is not None and spec.tier <= receipt.level and bonds[0] in spec.all_covenants:
                 receipt.recruit_gifts[name] = gift
         return receipt
+
+    def _promotion_candidates(self, operators, bond) -> tuple[str, ...]:
+        """A third copy cannot also appear as a new normal reserve in this receipt."""
+        from env import TWO_MERGE_ELITE_OPS
+
+        copies = Counter(_rule_name(u) for group in (self.board, self.bench) for u in group.values()
+                         if not u.get("is_summon") and not u.get("elite"))
+        return tuple(name for name, n in copies.items()
+                     if n >= (1 if name in TWO_MERGE_ELITE_OPS else 2)
+                     and (spec := operators.get(name)) is not None
+                     and spec.tier <= self.level and bond in spec.all_covenants)
+
+    def _refill_mode_matches(self, p: dict, state: PacketMatchState) -> bool:
+        mode = self._communicator_mode
+        if p.get("view_seat") not in (None, self.seat) or p.get("is_spectating"):
+            return False
+        if mode is None:
+            # Coin and older receipts without a catalog have only the cooperative proof.
+            return state.is_coop_mode
+        return (isinstance(mode, str) and mode.startswith(("mode_single_", "mode_multi_"))
+                and state.mode_id == mode == p.get("mode_id", mode)
+                and not state.is_spectating and state.is_rest_phase)
 
     def _refill_snapshot(self, event: PacketEvent, state: PacketMatchState, *, gold_delta: int,
                          worn_gift: bool = False) -> bool:
@@ -905,8 +934,8 @@ class PendingReceipt:
                 or self.rejected or self.interrupted(state) or p.get("incremental") or p.get("error")
                 or p.get("unknown_ids") or p.get("ok") is False or p.get("success") is False
                 or not self.seat or not (self.seat == state.my_seat == p.get("seat") == p.get("my_seat"))
-                or not self.round or p.get("round_num") != self.round or (not worn_gift and not state.is_coop_mode)
-                or (self._communicator_mode is not None and state.mode_id != self._communicator_mode)
+                or not self.round or p.get("round_num") != self.round
+                or not self._refill_mode_matches(p, state)
                 or p.get("inventory_observed") is not True or p.get("roster_known") is not True
                 or p.get("is_rest_phase") is not True or not state.roster_known or self.promo or state.in_promo_pick
                 or p.get("is_ready") or p.get("is_battle") or p.get("in_promo_pick") or p.get("is_question_round")
@@ -956,7 +985,11 @@ class PendingReceipt:
                 or len(set(after.values())) != len(after)
                 or any(state.bench_units.get(i) != u or after.get(i) != before[i] for i, u in self.bench.items())):
             return False
-        recruit = state.bench_units[added.pop()]
+        slot = added.pop()
+        recruit = state.bench_units[slot]
+        if (_rule_name(recruit) in self._communicator_promotions
+                or not self._recruit_ids_match(event, state, slot, self.slot, plain_gift=True)):
+            return False
         gift = self.recruit_gifts.get(_rule_name(recruit))
         replacement = state.equip_bag[self.slot]
         return bool(gift and not recruit.get("elite") and not recruit.get("is_summon")
@@ -971,7 +1004,8 @@ class PendingReceipt:
                 or self.rejected or self.interrupted(state) or p.get("incremental") or p.get("error")
                 or p.get("unknown_ids") or p.get("ok") is False or p.get("success") is False
                 or self.seat is None or not (self.seat == state.my_seat == p.get("seat") == p.get("my_seat"))
-                or not self.round or p.get("round_num") != self.round or not state.is_coop_mode
+                or not self.round or p.get("round_num") != self.round
+                or not self._refill_mode_matches(p, state)
                 or p.get("inventory_observed") is not True or p.get("roster_known") is not True
                 or p.get("is_rest_phase") is not True or not state.roster_known
                 or self.promo or not state.in_promo_pick or p.get("in_promo_pick") is not True
@@ -1043,6 +1077,7 @@ class PendingReceipt:
         elite = added[0]
         name = _rule_name(elite)
         if (not name or not elite.get("elite") or elite.get("is_summon")
+                or (not state.is_coop_mode and name not in self._communicator_promotions)
                 or any(u.get("elite") or u.get("is_summon") or _rule_name(u) != name for u in removed)):
             return False
 

@@ -160,11 +160,14 @@ def roster(mode, outcome):
         after["units"][1].update(equips=[SCOPE], equip_items=[dict(name=SCOPE, elite=True)])
     elif outcome == "other_slot":
         after["equip_bag"][-1]["slot"] = 3
+    elif outcome == "normal":
+        before["units"][1].update(equips=[], equip_items=[])
+        after["equip_bag"][-1]["elite"] = False
     return before, after
 
 
 @pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
-@pytest.mark.parametrize("outcome", ["same_slot", "other_slot", "worn"])
+@pytest.mark.parametrize("outcome", ["same_slot", "other_slot", "worn", "normal"])
 @pytest.mark.parametrize("late", [False, True])
 def test_r15_live_flow_stays_in_packet_mode_and_never_repeats_the_drag(mode, outcome, late):
     before, after = roster(mode, outcome)
@@ -212,7 +215,7 @@ def test_r15_live_flow_stays_in_packet_mode_and_never_repeats_the_drag(mode, out
         assert 4 not in pf.state.equip_bag
     else:
         gear = pf.state.equip_bag[3 if outcome == "other_slot" else 4]
-        assert gear["name"] == SCOPE and gear["elite"] is True and not field[4, 2]["equips"]
+        assert gear["name"] == SCOPE and gear["elite"] is (outcome != "normal") and not field[4, 2]["equips"]
 
 
 @pytest.mark.parametrize("bad", ["wrong_item", "wrong_id", "wrong_gift", "duplicate", "missing"])
@@ -231,3 +234,84 @@ def test_loss_of_communicator_does_not_prove_an_unrelated_upgrade(bad):
         row["equip_items"] = []
         row["equips"] = []
     assert settle(pre, post, "communicator") == (False, False)
+
+
+@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
+@pytest.mark.parametrize("outcome", ["same_slot", "other_slot", "worn", "normal"])
+def test_third_greyy_must_not_appear_as_an_unrelated_normal_recruit(mode, outcome):
+    pre, post = roster(mode, outcome)
+    for p in (pre, post):
+        for slot in (1, 3):
+            p["bench"].append(dict(slot=slot, occupied=True, entity_id=444 + slot, name="承曦格雷伊",
+                                   elite=False, is_summon=False, equips=[], equip_items=[]))
+    assert settle(pre, post, "communicator") == (False, False)
+
+
+@pytest.mark.parametrize("fault", [
+    "round", "mode", "gold", "other_target", "wrong_view", "missing", "same_equipment",
+    "reused", "ineligible", "unknown", "stale_unit", "wrong_gear", "swapped_slots",
+])
+@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
+def test_normal_gift_needs_matching_new_ids_and_an_unchanged_roster(mode, fault):
+    pre, post = roster(mode, "normal")
+    if fault == "round":
+        post["round_num"] -= 1
+    elif fault == "mode":
+        post["mode_id"] = "mode_multi_abyss" if mode.startswith("mode_single") else "mode_single_20"
+    elif fault == "gold":
+        post["money"] += 1
+    elif fault == "other_target":
+        post["units"][0]["entity_id"] = 222
+    elif fault == "wrong_view":
+        post["view_seat"] = 2
+    elif fault == "missing":
+        post["equip_bag"][-1].pop("entity_id")
+    elif fault == "same_equipment":
+        post["equip_bag"][-1]["entity_id"] = 320
+    elif fault == "reused":
+        post["bench"][-1]["entity_id"] = 320
+    elif fault == "ineligible":
+        post["bench"][-1]["name"] = "耶拉"
+    elif fault == "unknown":
+        post["unknown_ids"] = [99]
+    elif fault == "stale_unit":
+        post["equip_bag"][-1]["entity_id"] = 2019
+    elif fault == "wrong_gear":
+        post["equip_bag"][-1]["name"] = "乌萨斯呼吸器"
+    elif fault == "swapped_slots":
+        post["equip_bag"][0]["entity_id"] = 789
+    else:
+        raise AssertionError(fault)
+    assert settle(pre, post, "communicator") == (False, False)
+
+
+@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
+@pytest.mark.parametrize("bad", ["", "money", "unit", "gift", "price", "round", "old_item", "source"])
+def test_proven_communicator_promotion_returns_gear_and_opens_free_selection(mode, bad):
+    from test_live_stability_fixes import _comm_promo_events
+
+    before, after = _comm_promo_events()
+    before.payload["mode_id"] = after.payload["mode_id"] = mode
+    p = after.payload
+    if bad == "money":
+        p["money"] += 1
+    elif bad == "unit":
+        p["units"][0]["name"] = "铃兰"
+    elif bad == "gift":
+        p["equip_bag"][0]["name"] = "随身身份牌"
+    elif bad == "price":
+        p["shop_cards"][0]["price"] = 1
+    elif bad == "round":
+        p["round_num"] += 1
+    elif bad == "old_item":
+        p["equip_bag"][0]["entity_id"] = 50
+    elif bad == "source":
+        before.payload["equip_bag"][0].pop("entity_id")
+    st = PacketMatchState()
+    st.apply_event(before)
+    brain = Obj(env=Obj(catalog=GameCatalog.load(DATA, difficulty_mode=mode)))
+    receipt = PendingReceipt.for_equip(st, 1, (2, 2), brain)
+    wait = ReceiptWait.begin(st, deepcopy(receipt))
+    st.apply_event(after)
+    wait.observe(after, st)
+    assert (receipt.matches(after, st), wait.confirmed) == (not bad, not bad)
