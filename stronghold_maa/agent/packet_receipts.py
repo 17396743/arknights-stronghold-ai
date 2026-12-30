@@ -147,6 +147,9 @@ class PendingReceipt:
         self.grip: tuple[int, int] | None = None
         self.shop_expanded: bool | None = None
         self.rejected = False
+        self.refresh_declined = False
+        self.refresh_ack_only = False
+        self.refresh_retry_sent = False
         self.refresh_cost = state.refresh_cost
         self.upgrade_cost = state.upgrade_cost
         self.verified_unchanged = False
@@ -227,6 +230,7 @@ class PendingReceipt:
             return False
         if ack and (p.get("ok") is False or p.get("success") is False or p.get("error")):
             self.rejected = True
+            self.refresh_declined = self.kind == "refresh" and typed and action == "refresh"
             return False
         if self.layout_probe is not None:
             return self.layout_probe.matches(self, event, state)

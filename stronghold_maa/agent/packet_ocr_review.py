@@ -5,7 +5,9 @@ generate a synthetic action_ack. A missing or contradictory result is not proof.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+
+from .refresh_recovery import Shelf, button, shelf
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -231,6 +233,8 @@ class ShopObservation:
     cards: tuple[tuple[int, str, str, int | None], ...]
     unchanged: bool = False
     target: ReviewTarget | None = None
+    refresh: Shelf | None = field(default=None, compare=False)
+    center: tuple[int, int] | None = field(default=None, compare=False)
 
 
 def shop_snapshot_current(r: PendingReceipt, s: PacketMatchState, *, allow_offer: bool = False) -> bool:
@@ -485,6 +489,14 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
     if (st.level == r.level and st.money == r.money and same_credits and same_freeze and same_shelf()
             and (r.kind != "freeze" or r.frozen is not None)
             and (r.kind != "buy" or r.slot in offers)):
+        if r.kind == "refresh":
+            before = shelf(st)
+            # Some packet versions omit the refresh quote and freeze state.
+            # Only accept the ordinary one-gold quote if OCR also sees an
+            # unfrozen shelf. The caller requires three identical full reads.
+            quote = 0 if r.free else 1 if r.refresh_cost is None else r.refresh_cost
+            if before and before.cost == quote and r.frozen is not True:
+                return ShopObservation(st.money, evidence, unchanged=True, refresh=before, center=button(st, actor))
         return ShopObservation(st.money, evidence, unchanged=True)
 
     if r.kind == "upgrade":

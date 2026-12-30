@@ -3488,9 +3488,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         """Use the same eligibility rules for review, advice and execution."""
         locked = set(locked)
         skip_substitute_sales = False
+        # A held refresh is not evidence that liquidation is intended. Keep
+        # the guard across repeated decisions, even if a reranker omits refresh.
+        protect_sales = ACT_REFRESH in blocked or "shop" in locked
         for i, row in enumerate(ranked):
             # An unverified preferred sale never authorizes a different sale.
             if row.get("kind") == "sell":
+                if protect_sales:
+                    yield i, "刷新受限，保留场上和整备区干员"
+                    continue
                 if ("unverified", row.get("uid")) in blocked:
                     skip_substitute_sales = True
                 if skip_substitute_sales:
@@ -3503,6 +3509,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if not check_only:
                     raise  # Real selection still performs price and identity reconciliation.
                 choice = "候选数据未通过核对"
+            if row.get("kind") == "refresh" and isinstance(choice, str):
+                # Costs may disagree with an otherwise fresh observation.
+                # Suppress lower-ranked sales only for this pass.
+                protect_sales = True
             yield i, choice
 
     @staticmethod
@@ -3660,6 +3670,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 rank=i + 1, logit=float(row["logit"]), value=float(result["value"]),
                 phase=result["phase"], tokens=result["tokens"], engine=self.variant,
             )
+            if (first and not preview and not seat.state["promo"]
+                    and ACT_REFRESH not in blocked and "shop" not in locked
+                    and any(r["kind"] == "refresh" for r in ranked[:first])):
+                self.last_decision["refresh_recheck"] = True
             return choice
         if (seat.state["promo"] and st.hand_full and result["ranked"]
                 and any(c.get("kind") == "operator" for c in seat.state["shop"])
@@ -3670,7 +3684,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
     def promo_bench_sale(self, seat, st, *, locked, blocked):
         """只预演一笔整备出售。先确认腾位后有合法的免费选项，绝不按旧卡号直接买。"""
         q = seat.state
-        if (not q["promo"] or not st.hand_full or not seat.slots
+        if (ACT_REFRESH in blocked or not q["promo"] or not st.hand_full or not seat.slots
                 or not any(c.get("kind") == "operator" for c in q["shop"])
                 or {"bench", "shop", "money"} & set(locked) or self.custom_preset
                 or len(q["bench"]) + len(q["unknown_bench"]) != 10):

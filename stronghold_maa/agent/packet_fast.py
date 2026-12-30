@@ -2839,6 +2839,14 @@ class PacketFastController:
                     probe.confirmed = probe.original_done = matched = False
                     progress = inventory = None
                 if receipt.matches(ev, self.state):
+                    if (receipt.kind == "refresh" and self._receipt_context is not None
+                            and receipt.shop and ev.kind == "action_ack" and "shop_cards" not in data
+                            and receipt.money == self.state.money and receipt.free == self.state.free_refreshes
+                            and receipt.shop == self.state.shop_cards):
+                        # A command ACK without the shop or a debit establishes
+                        # neither a miss nor permission for another roll.
+                        receipt.refresh_ack_only = True
+                        continue
                     matched = True
                     # Track the actual matching local event, not a click or the
                     # last status in this poll. A 328 layout has no round field.
@@ -4364,7 +4372,55 @@ class PacketFastController:
         if not shop_snapshot_current(receipt, self.state):
             return False
         if seen.unchanged:
-            if self._force_continue_enabled() and not matched:
+            # Refresh is normally non-repeatable. Two identical, complete shelf
+            # reads followed by an immediate third check are the only exception.
+            if (receipt.kind == "refresh" and can_repeat and not matched
+                    and not receipt.refresh_retry_sent and not receipt.refresh_ack_only and seen.target is None
+                    and seen.refresh is not None and seen.refresh == second.refresh):
+                from .refresh_recovery import same_button
+                if same_button(seen.center, second.center):
+                    if not current():
+                        return late_ack
+                    try:
+                        final = read_shop_observation(receipt, **args)
+                    except (AutoInputStopped, InputChannelError):
+                        raise
+                    except Exception as exc:
+                        if on_status:
+                            on_status(f"[刷新恢复] 最终核对失败，取消补点（{type(exc).__name__}）")
+                        return False
+                    if not current():
+                        return late_ack
+                    if (not final or not final.unchanged or final.refresh != seen.refresh
+                            or not same_button(second.center, final.center)):
+                        # A late debit or changed shelf is not a failed refresh.
+                        return self._review_missing_shop_update(
+                            prev_seq, receipt, stop_event=stop_event, on_status=on_status, can_repeat=False)
+                    if (self.state.decision_active or self.state.is_spectating
+                            or self.state.refresh_cost != receipt.refresh_cost
+                            or self.state.my_seat != receipt.seat
+                            or {"money", "shop", "free_refreshes", "refresh_cost"} & set(
+                                getattr(self.owner, "_override_locked_fields", ()) or ())):
+                        return False
+                    if on_status:
+                        on_status(f"[刷新恢复] R{receipt.round} 卡位、余额和免费次数均未变，按当前刷新按钮补点一次")
+                    if not current():
+                        return late_ack
+                    if receipt.refresh_ack_only:
+                        return False
+                    receipt.refresh_retry_sent = True
+                    seq = self.state.last_seq
+                    self.actor.refresh_shop(shop_expanded=True, button_center=final.center, force_pointer=True)
+                    self.trace.actions_executed += 1
+                    if self._wait_for_ack_or_delta(seq, receipt, stop_event=stop_event):
+                        return True
+                    if (self._retry_interrupted(stop_event) or receipt.rejected
+                            or not shop_snapshot_current(receipt, self.state)):
+                        return False
+                    # Reconcile the retry, never send a third click.
+                    return self._review_missing_shop_update(
+                        seq, receipt, stop_event=stop_event, on_status=on_status, can_repeat=False)
+            if self._force_continue_enabled() and not matched and not receipt.refresh_ack_only:
                 receipt.verified_unchanged = True
                 self.trace.degraded_reason = ""
                 self.trace.ocr_unchanged_skips += 1
@@ -4512,6 +4568,24 @@ class PacketFastController:
         """True confirms the action, False forbids replay, None keeps the bounded retry policy."""
         from .packet_ocr_review import check_equip_source, inspect_target, review_target, shop_snapshot_current
 
+        if (receipt.refresh_declined and can_repeat and not receipt.refresh_retry_sent
+                and self._read_manual_control_safe().get("click_inspect_uncertain", True)
+                and self.actor is not None and not getattr(self.actor, "dry_run", False)):
+            # A typed refusal ends the first command. Verify its unmodified
+            # snapshot, then track the new command independently of the refusal.
+            from copy import copy
+            attempt = copy(receipt)
+            attempt.rejected = attempt.refresh_declined = False
+            attempt.refresh_preview = None
+            if not shop_snapshot_current(attempt, self.state):
+                return False
+            success = self._review_missing_shop_update(
+                self.state.last_seq, attempt, stop_event=stop_event, on_status=on_status, can_repeat=True)
+            receipt.refresh_retry_sent = attempt.refresh_retry_sent
+            receipt.verified_unchanged = attempt.verified_unchanged
+            if success:
+                receipt.rejected = False
+            return success
         target = review_target(receipt, self.state, prev_seq)
         if target is None:
             if (shop_snapshot_current(receipt, self.state)
@@ -7008,6 +7082,11 @@ class PacketFastController:
                 choice_slot = getattr(choice, "slot", None)
                 if choice_slot is None and c_kind == "buy":
                     choice_slot = (getattr(choice, "raw", None) or {}).get("slot")
+                if c_kind == "sell" and ACT_REFRESH in decision_blocks:
+                    if on_status:
+                        on_status("[刷新保护] 刷新受限，已拦截自动卖牌，重新核对商店")
+                    observe_aborted = True
+                    break
                 if self._shop_action_code(c_kind, choice_slot) in held:
                     observe_aborted = True
                     break
@@ -7093,6 +7172,9 @@ class PacketFastController:
                         last_failed_sig = sig
                         continue
             elif hasattr(self.brain, "predict_live_action"):
+                if ACT_REFRESH in blocked:
+                    blocked.update(range(ACT_SELL_START, ACT_SELL_START + 10))
+                    blocked.add(ACT_SELL_EQUIP)
                 if getattr(self.brain, "brain_mode", "") == "mcp":
                     if not self._read_manual_control_safe().get("auto_equip", True):
                         blocked.update((ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP))
@@ -7107,7 +7189,8 @@ class PacketFastController:
                         break
                 else:
                     act, _val = self.brain.predict_live_action(blocked)
-                if int(act) in held:
+                if (int(act) in held or (ACT_REFRESH in blocked and (
+                        ACT_SELL_START <= int(act) < ACT_SELL_START + 10 or int(act) == ACT_SELL_EQUIP))):
                     observe_aborted = True
                     break
                 action_label = _action_label_from_id(int(act), self.brain)
@@ -7219,7 +7302,8 @@ class PacketFastController:
                                 continue
                             if on_status is not None:
                                 scope = "同步前暂时跳过" if receipt.kind == "refresh" and self.state.is_coop_mode else "本回合将跳过"
-                                on_status(f"[抓包复核] {scope}未确认的「{action_label}」，避免重复操作")
+                                safety = "，同时暂停自动卖牌" if receipt.kind == "refresh" else ""
+                                on_status(f"[抓包复核] {scope}未确认的「{action_label}」，避免重复操作{safety}")
                         return {
                             "ok": bool(paused_manual),
                             "paused": bool(paused_manual),

@@ -2381,7 +2381,8 @@ class StrongholdMaaTests(unittest.TestCase):
             self.assertEqual(core._closeout_used_round, 0)
 
             # R4（跳过 R2/R3 自动补扣 2 -> 进 R4 时消耗=6）：场上已有风絮、资金=7 >= 6、商店有 4 名未买干员 -> 自动点 1 下右上主动策略扫店！
-            state_box = {"swept": False}
+            state_box = {"swept": False, "refreshed": False}
+            refresh_pt = self.geo.refresh_btn(1280, 720, 1.0)
             after_sweep_img = np.zeros((720, 1280, 3), dtype=np.uint8)
             hand_r = self.geo.roi_hand_area(1280, 720)
             slot_w = hand_r.w / 10.0
@@ -2400,11 +2401,13 @@ class StrongholdMaaTests(unittest.TestCase):
                 if rect.x > 1000 and rect.y > 580:
                     return [OcrBox("收起", 1160, 655, 60, 24)]
                 if rect.y > 460 and rect.x > 900 and rect.h < 90:
-                    return [OcrBox("1" if state_box["swept"] else "7", 1200, 520, 28, 24)]
+                    return [OcrBox("0" if state_box["refreshed"] else "1" if state_box["swept"] else "7", 1200, 520, 28, 24)]
                 if rect.y > 300 and rect.x > 800 and rect.h > 120:
                     return [OcrBox("冻结", 1040, 448, 45, 24), OcrBox("剩余可放置角色: 0", 1020, 405, 180, 24)]
                 if state_box["swept"]:
-                    return [
+                    # The rule policy can spend its last gold on a refresh after the sweep.
+                    receipt = [OcrBox("霜叶", card0.x + 20, card0.y + 40, 55, 22)] if state_box["refreshed"] else []
+                    return receipt + [
                         OcrBox("LEVEL", 220, 560, 50, 20),
                         OcrBox("III", 230, 585, 30, 20),
                         OcrBox("8", 230, 515, 25, 20),
@@ -2425,6 +2428,8 @@ class StrongholdMaaTests(unittest.TestCase):
                     if (x, y) == strat_pt_720:
                         state_box["swept"] = True
                         self.image = after_sweep_img
+                    if (x, y) == (refresh_pt.x, refresh_pt.y):
+                        state_box["refreshed"] = True
                     return job
 
             core.board_unit_records = {(2, 2): "风絮"}
@@ -5560,7 +5565,11 @@ class StrongholdMaaTests(unittest.TestCase):
         self.assertIn("onReserveZoneDrop(", html)
         self.assertIn("placeFromReserveToCell(", html)
         self.assertIn("beforematch", html)
-        self.assertNotIn("aria-controls=", html)
+        import re
+        controls = re.findall(r'aria-controls="([^"]+)"', html)
+        self.assertCountEqual(controls, ["emoteDialog", "bondDialog", "prefBonds"])
+        for target in controls:
+            self.assertEqual(html.count(f'id="{target}"'), 1)
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
         self.assertNotIn("~", html)
 
