@@ -2133,6 +2133,7 @@ class StrongholdAgentController:
         self._alpha_refresh_probe: dict | None = None
         self._alpha_refresh_handoff: tuple | None = None
         self._guard_identity = None
+        self._held_ocr_action: tuple[int | str | None, str] | None = None
         self._alpha_skip_refresh_round: int | str | None = None
         self._alpha_delayed_refresh = None
         self._alpha_price_recheck: tuple | None = None
@@ -12075,6 +12076,7 @@ class StrongholdAgentController:
         self._alpha_refresh_probe = None
         self._alpha_refresh_handoff = None
         self._guard_identity = None
+        self._held_ocr_action = None
         self._alpha_skip_refresh_round = None
         self._alpha_delayed_refresh = None
         self._alpha_price_recheck = None
@@ -16034,8 +16036,13 @@ class StrongholdAgentController:
         cleared_selection = False
         confirmed_promo_sale = None
 
-        def _guarded_result(reason):
-            _safe_print(f"  [高危动作额外屏蔽] {reason}，停止改选、摆位和就绪，等待核实或人工接管")
+        def _guarded_result(reason, *, hold=False, silent=False):
+            # A new Maa callback for the same picture is not new evidence. Only
+            # retain the round and reason, never a stale frame or controller.
+            if hold:
+                self._held_ocr_action = (self._state_round_token(st), reason)
+            if not silent:
+                _safe_print(f"  [高危动作额外屏蔽] {reason}，停止改选、摆位和就绪，等待核实或人工接管")
             return {"ok": True, "actions": actions_taken, "gestures": len(actor.history),
                     "degraded": True, "degraded_reason": "waiting_for_verification",
                     "ready_clicked": False, "guard_reason": reason}
@@ -16288,6 +16295,12 @@ class StrongholdAgentController:
             if not st.is_rest_phase or st.is_ready or st.is_battle:
                 break
             # 同一次休整中，数字回合和终局不能互换。沿用已确认的恢复锁，停止后续交易。
+            if not dry_run and self._held_ocr_action is not None:
+                held_round, held_reason = self._held_ocr_action
+                if (self._state_round_token(st) in (None, held_round)
+                        and self.read_manual_control().get("block_risky_fallbacks", True)):
+                    return _guarded_result(held_reason, silent=True)
+                self._held_ocr_action = None
             if (self._unattended and entered_valid_rest
                     and self._last_observed_question_round != bool(st.is_question_round)):
                 raise _AutoInputStopped("休整中途终局标记变化，停止交易并重新确认回合")
@@ -17358,7 +17371,7 @@ class StrongholdAgentController:
                 stale_count += 1
                 if stale_count >= stale_limit:
                     if self.read_manual_control().get("block_risky_fallbacks", True):
-                        return _guarded_result("连续多次操作后资金、商店和阵容均未变化")
+                        return _guarded_result("连续多次操作后资金、商店和阵容均未变化", hold=True)
                     _safe_print(
                         f"  [防死循环熔断] 连续 {stale_limit} 步资金、商店、阵容及装备均未变化，立即结束采购进入部署！"
                     )
@@ -17753,7 +17766,7 @@ class StrongholdAgentController:
                 else:
                     if (not receipt.unchanged and not dry_run
                             and self.read_manual_control().get("block_risky_fallbacks", True)):
-                        return _guarded_result("上一次购买仍未确认")
+                        return _guarded_result("上一次购买仍未确认", hold=True)
                     blocked_actions.add(act)
                     reason = "余额和库存未变" if receipt.unchanged else "成交证据不足"
                     _safe_print(f"  [购买未生效] {purchase.label} {reason}，未记账，暂时屏蔽该卡位")
@@ -17862,7 +17875,7 @@ class StrongholdAgentController:
                                 candidates = [min(candidates, key=lambda idx: (self.live_bench_slots[idx][0], idx))]
                     if len(candidates) != 1:
                         if not dry_run and current_control.get("block_risky_fallbacks", True):
-                            return _guarded_result("没有唯一、可信的出售目标")
+                            return _guarded_result("没有唯一、可信的出售目标", hold=True)
                         blocked_actions.add(act)
                         continue
                     matched_pos = candidates[0]
@@ -17885,7 +17898,7 @@ class StrongholdAgentController:
                             or meta.get("name") not in (None, "", target_sell_name)
                             or (isinstance(meta.get("elite"), bool) and meta["elite"] != bool(shadow.elite))):
                         if current_control.get("block_risky_fallbacks", True):
-                            return _guarded_result(f"整备#{sell_idx} 身份或精锐状态不符")
+                            return _guarded_result(f"整备#{sell_idx} 身份或精锐状态不符", hold=True)
                         _safe_print(f"  [卖牌复核] 整备#{sell_idx} 身份或精锐状态不符，未出售")
                         blocked_actions.add(act)
                         continue
@@ -17981,7 +17994,7 @@ class StrongholdAgentController:
                             continue
                         if context is not None and not self._known_equipment(eq_cached):
                             if current_control.get("block_risky_fallbacks", True):
-                                return _guarded_result(f"格#{eq_slot_to_use} 装备身份未确认")
+                                return _guarded_result(f"格#{eq_slot_to_use} 装备身份未确认", hold=True)
                             _safe_print(f"  [穿装复核] 格#{eq_slot_to_use} 未确认是装备，未发送穿装")
                             blocked_actions.update(equip_actions)
                             continue

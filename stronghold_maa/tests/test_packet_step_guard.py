@@ -197,6 +197,131 @@ def test_live_wait_does_not_spend_the_last_round_or_dispatch_during_silence(new_
     assert pf.brain.record.call_count == int(not new_turn)
 
 
+def _worn(seq, *, board=False, bench=False, uid=101, elite=False, item="灵巧滑轮手套", before=False):
+    gear = dict(name=item, elite=elite)
+    return inventory(
+        seq, balance=3,
+        units=[dict(name="Stormeye", col=2, row=1, entity_id=uid, occupied=True,
+                    equip_items=[gear] if board else [])],
+        bench=[dict(name="慕斯", slot=1, entity_id=111, occupied=True,
+                    equip_items=[gear] if bench else [])],
+        equip_bag=[dict(slot=4, name=item, entity_id=44)] if before else [],
+    )
+
+
+@pytest.mark.parametrize("recipient", [(2, 1), 1])
+@pytest.mark.parametrize("late", [True, False])
+@pytest.mark.parametrize("wrong", ["other", "lost", "tier", "source"])
+def test_missing_item_alone_never_confirms_equipment(recipient, late, wrong):
+    b, _ = delayed_refresh()
+    pf = b.pf
+    pf._receipt_wait = None
+    pf._consume_events([_worn(3, before=True)])
+    r = PendingReceipt(pf.state, "equip", slot=4, recipient=recipient)
+    board = isinstance(recipient, tuple)
+    right = {"board": board, "bench": not board}
+    changes = dict(other={"board": not board, "bench": board}, lost={},
+                   tier=dict(**right, elite=True), source=dict(**right, item="战术电台"))[wrong]
+    bad, good = _worn(4, **changes), _worn(5, **right)
+    if late:
+        pf._guard_wait("equip", None, receipt=r)
+        pf._consume_events([bad])
+        assert pf._still_waiting(None)
+        pf._consume_events([good])
+        assert not pf._still_waiting(None)
+    else:
+        pf.source.poll_events.side_effect = [[bad], [good]]
+        assert not pf._wait_for_ack_or_delta(3, r, timeout=0)
+        assert pf._wait_for_ack_or_delta(4, r, timeout=0)
+
+
+def test_late_equip_must_match_original_entity_even_when_the_name_and_cell_match():
+    b, _ = delayed_refresh()
+    pf = b.pf
+    pf._receipt_wait = None
+    pf._consume_events([_worn(3, before=True)])
+    pf._guard_wait("equip", None, receipt=PendingReceipt(pf.state, "equip", slot=4, recipient=(2, 1)))
+    pf._consume_events([_worn(4, board=True, uid=102)])
+    assert pf._still_waiting(None)
+
+
+def test_late_consumable_does_not_require_a_persistent_equipment_slot():
+    b, _ = delayed_refresh()
+    pf = b.pf
+    pf.owner = Box(vision=Box(consumed_on_equip=Mock(return_value=True)))
+    pf._receipt_wait = None
+    pf._consume_events([_worn(3, before=True, item="拟态物质")])
+    pf._guard_wait("consume", None, receipt=PendingReceipt(pf.state, "equip", slot=4, recipient=(2, 1)))
+    pf._consume_events([_worn(4)])
+    assert not pf._still_waiting(None)
+
+
+@pytest.mark.parametrize("kind", ["sell", "sell_equip", "equip", "bench"])
+def test_no_blind_second_drag_without_a_review_context(kind):
+    b, _ = delayed_refresh()
+    pf = b.pf
+    pf._receipt_wait = None
+    pf._consume_events([_worn(3, before=True)])
+    pf.trace.degraded_reason = "ack_timeout"
+    pf._wait_for_ack_or_delta = Mock(return_value=False)
+    retry = Mock()
+    r = PendingReceipt(pf.state, kind, slot=1 if kind == "sell" else 4, recipient=(2, 1))
+    assert pf._settle_action(3, kind, retry, retries=3, pause_on_timeout=False,
+                             on_status=None, receipt=r) == (False, False)
+    retry.assert_not_called()
+    assert pf._still_waiting(None)
+
+
+def test_temporary_ready_does_not_release_wait_for_same_round():
+    b, _ = delayed_refresh()
+    pf = b.pf
+    pf._consume_events([inventory(3, is_ready=True)])
+    assert pf._still_waiting(None)
+    pf._consume_events([inventory(4, "霜叶", balance=3, is_ready=False)])
+    assert pf._still_waiting(None)
+    pf._consume_events([inventory(5, is_ready=False)])
+    assert not pf._still_waiting(None)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_newer_inventory_cancels_a_reverted_refresh_but_not_a_heartbeat(late):
+    b, _ = delayed_refresh()
+    pf = b.pf
+    r = pf._receipt_wait.receipt
+    reverted = [inventory(3), inventory(4, "霜叶", balance=3)]
+    settled = [inventory(5), local_status(6)]
+    if late:
+        pf._consume_events(reverted)
+        assert pf._still_waiting(None)
+        pf._consume_events(settled)
+        assert not pf._still_waiting(None)
+    else:
+        pf._receipt_wait = None
+        pf.source.poll_events.side_effect = [reverted, settled]
+        assert not pf._wait_for_ack_or_delta(2, r, timeout=0)
+        assert pf._wait_for_ack_or_delta(4, r, timeout=0)
+
+
+def test_refresh_cannot_also_add_an_operator_to_the_bench():
+    b, _ = delayed_refresh()
+    pf = b.pf
+    r = pf._receipt_wait.receipt
+    pf._receipt_wait = None
+    pf.source.poll_events.side_effect = [[inventory(3, bench=[dict(name="慕斯", slot=1, occupied=True)])], [inventory(4)]]
+    assert not pf._wait_for_ack_or_delta(2, r, timeout=0)
+    assert pf._wait_for_ack_or_delta(3, r, timeout=0)
+
+
+def test_prompt_refresh_must_also_match_the_debit():
+    b, _ = delayed_refresh()
+    pf = b.pf
+    r = pf._receipt_wait.receipt
+    pf._receipt_wait = None
+    pf.source.poll_events.side_effect = [[inventory(3, balance=3)], [inventory(4)]]
+    assert not pf._wait_for_ack_or_delta(2, r, timeout=0)
+    assert pf._wait_for_ack_or_delta(3, r, timeout=0)
+
+
 def test_new_round_does_not_commit_the_old_step():
     b, _ = delayed_refresh()
     pf = b.pf

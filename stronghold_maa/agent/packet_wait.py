@@ -45,10 +45,68 @@ def complete_shelf(payload: dict, state) -> bool:
     return True
 
 
+def full_snapshot(event: PacketEvent) -> bool:
+    """Only a replacement inventory can supersede an earlier inventory in the same poll."""
+    p = event.payload or {}
+    return (p.get("source_msg") in (306, 354) and p.get("inventory_observed") is True
+            and not p.get("incremental"))
+
+
+def original_effect(r: PendingReceipt, event: PacketEvent, state: PacketMatchState, vision=None) -> bool:
+    """Use the same evidence for both a prompt reply and a late one."""
+    if r.kind == "refresh":
+        return _refresh_settled(r, event, state)
+    if r.kind == "equip":
+        return equip_arrived(r, state, vision)
+    return True
+
+
+def equip_arrived(r: PendingReceipt, state: PacketMatchState, vision=None) -> bool:
+    """An empty bag slot alone cannot distinguish who received a wearable."""
+    if r.kind != "equip":
+        return True
+    item = r.bag.get(r.slot) or {}
+    name = item.get("name")
+    if not name:
+        return False
+    # Instant-use items are validated by their own inventory and promotion rules.
+    from recruitment import TARGET_ITEMS
+
+    consume = getattr(vision, "consumed_on_equip", None)
+    elite = bool(item.get("elite"))
+    if name in TARGET_ITEMS or (callable(consume) and consume(name, elite) is True):
+        return True
+    pos = r.recipient
+    if isinstance(pos, tuple):
+        units, current = r.board, state.board_units
+        ids, now_ids = r.board_entity_ids, state.board_entity_ids
+    elif type(pos) is int:
+        units, current = r.bench, state.bench_units
+        ids, now_ids = r.bench_entity_ids, state.bench_entity_ids
+    else:
+        return False
+    before, after = units.get(pos) or {}, current.get(pos) or {}
+    if (not before.get("name") or before["name"] != after.get("name")
+            or before.get("elite") != after.get("elite") or before.get("is_summon") or after.get("is_summon")
+            or (pos in ids and ids[pos] != now_ids.get(pos))):
+        return False
+
+    def count(row):
+        return sum(entry.get("name") == name and bool(entry.get("elite")) == elite
+                   for entry in row.get("equip_items") or ())
+
+    return count(after) == count(before) + 1
+
+
 def _refresh_settled(r, event, state) -> bool:
     """一次刷新必须同时对上新货架和消费。单独的余额或站位回执均无效。"""
-    if (not complete_shelf(event.payload, state)
-            or state.in_promo_pick or r.promo or state.level != r.level
+    p = event.payload
+    # Some in-flight 306 messages carry the changed shelf and balance only.
+    # After a timeout observe() always requires a complete personal inventory.
+    if (not isinstance(p.get("shop_cards"), list) or not p["shop_cards"] or type(p.get("money")) is not int
+            or (_inventory(event, state) and not complete_shelf(p, state))
+            or p.get("unknown_ids") or p.get("error") or p.get("success") is False or p.get("ok") is False
+            or len(state.shop_cards) < len(r.shop) or state.in_promo_pick or r.promo or state.level != r.level
             or not any(r.shop.get(i, {}).get("name") != c.get("name") for i, c in state.shop_cards.items())
             or r.board != state.board_units or r.bench != state.bench_units or r.bag != state.equip_bag
             or type(r.money) is not int or type(r.free) is not int or r.free < 0):
@@ -79,8 +137,8 @@ class ReceiptWait:
                    state.last_seq, receipt, choice)
 
     def expired(self, state: PacketMatchState) -> bool:
-        return (self.turn[:2] != (state.match_epoch, state.round_num)
-                or state.is_battle or state.is_ready)
+        # A transient ready flag may be withdrawn in the same round.
+        return self.turn[:2] != (state.match_epoch, state.round_num)
 
     def ignores(self, event: PacketEvent) -> bool:
         """Do not apply a stale or foreign inventory to the ledger while waiting."""
@@ -90,27 +148,35 @@ class ReceiptWait:
         if p.get("source_msg") not in (306, 328, 354) or p.get("is_spectating"):
             return False
         _, rd, seat = self.turn
-        if seat is not None and any(p.get(k, seat) != seat for k in ("seat", "my_seat")):
+        if seat is not None and (p.get("view_seat") not in (None, seat)
+                                 or any(p.get(k, seat) != seat for k in ("seat", "my_seat"))):
             return True
         incoming = p.get("round_num")
         return (type(rd) is int and type(incoming) is int and incoming != rd
                 and (incoming < rd or p.get("source_msg") != 306))
 
-    def observe(self, event: PacketEvent, state: PacketMatchState) -> None:
+    def observe(self, event: PacketEvent, state: PacketMatchState, vision=None) -> None:
         p = event.payload or {}
         if self.require_next_turn or event.seq <= self.after_seq:
             return
         self.after_seq = event.seq
         seat = self.turn[2]
         if (self.expired(state) or seat is None or state.my_seat != seat or state.mode_id != self.mode
-                or state.is_spectating or state.decision_active or not state.roster_known
+                or state.is_spectating or state.decision_active or state.is_ready or state.is_battle
+                or not state.roster_known
                 or not (state.is_rest_phase or state.in_promo_pick)):
             self.confirmed = False
             return
         # The scheduler can receive status events in the same poll as the receipt.
         # Never erase an already matched step just because a heartbeat followed it.
         if self.confirmed:
-            return
+            moving = self.receipt is not None and self.receipt.kind in ("layout", "bench")
+            if moving:
+                if p.get("source_msg") != 328 or not p.get("layout_observed"):
+                    return
+            elif not full_snapshot(event):
+                return
+            self.confirmed = False
         if (p.get("seat") != seat or p.get("my_seat") != seat or p.get("view_seat") not in (None, seat)
                 or p.get("mode_id", self.mode) != self.mode or p.get("incremental")
                 or p.get("success") is False or p.get("ok") is False
@@ -129,6 +195,4 @@ class ReceiptWait:
             return
         if r.interrupted(state) or (r.rejected and not (r.kind == "refresh" and r.refresh_retry_sent)):
             return
-        if r.kind == "refresh" and not _refresh_settled(r, event, state):
-            return
-        self.confirmed = r.matches(event, state)
+        self.confirmed = r.matches(event, state) and original_effect(r, event, state, vision)

@@ -1532,17 +1532,26 @@ def test_r3_equipment_delayed_debit_records_new_slot_once(game):
     assert brain.env.money == 4 and len(brain.env.equip_bag) == 1
 
 
-def test_two_unconfirmed_purchases_halt_before_ready(game):
+@pytest.mark.parametrize("guard", [True, False])
+def test_two_unconfirmed_purchases_halt_before_ready(game, guard):
     ctrl, brain, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "block_risky_fallbacks": guard})
     cards = {i: ShopSlotReading(i, "陨星", "operator") for i in (4, 5)}
     ctrl.vision.read_state = Mock(side_effect=[screen(shop_cards=cards), screen(shop_cards=cards)])
     ctrl.vision.read_money = Mock(return_value=7)
     brain.predict_action = Mock(side_effect=[(ACT_BUY_START + i, 1.0) for i in (4, 5)])
     brain.apply_shadow_action = Mock()
     result = ctrl.execute_rest_turn(None, fake, CFG)
-    assert "连续两次购买" in result["reason"]
-    assert ctrl.read_manual_control()["paused"] and not fake.swipes
-    assert len(fake.clicks) == 4 and (1200, 103) not in fake.clicks
+    if guard:
+        assert result["guard_reason"] == "上一次购买仍未确认"
+        assert not result["ready_clicked"] and not ctrl.read_manual_control()["paused"]
+        assert ctrl.execute_rest_turn(None, fake, CFG)["guard_reason"] == result["guard_reason"]
+        assert len(fake.clicks) == 2
+        brain.predict_action.assert_called_once()
+    else:
+        assert "连续两次购买" in result["reason"]
+        assert ctrl.read_manual_control()["paused"] and len(fake.clicks) == 4
+    assert not fake.swipes and (1200, 103) not in fake.clicks
     brain.apply_shadow_action.assert_not_called()
 
 
@@ -2867,7 +2876,7 @@ def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, 
     assert not ctrl.read_manual_control()["paused"]
 
     # 2) 两张慕斯装备不等（一个带装备、一个空装备）或均为 elite=None -> 拒绝猜测卖牌
-    for bad_meta in (
+    for trial, bad_meta in enumerate((
         {
             9: {"name": "慕斯", "elite": False, "equips": ["不屈弹射器"]},
             7: {"name": "慕斯", "elite": False, "equips": []},
@@ -2876,7 +2885,8 @@ def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, 
             9: {"name": "慕斯", "elite": None, "equips": []},
             7: {"name": "慕斯", "elite": None, "equips": []},
         },
-    ):
+    ), start=8):
+        ctrl.vision.read_state.return_value.round_num = trial
         ctrl.live_bench_slots = [(9, "慕斯"), (7, "慕斯")]
         ctrl.live_bench_meta = bad_meta
         sold_slots.clear()
@@ -2904,7 +2914,7 @@ def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, 
 
     # 3) model_only 买干员遇到 receipt.full -> 必须同步置 st.hand_full = True
     st_buy = screen(
-        round_num=8,
+        round_num=10,
         money=6,
         hand_full=False,
         shop_cards={0: ShopSlotReading(slot=0, name="截云", kind="operator", price=2)},

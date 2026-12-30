@@ -41,7 +41,7 @@ from .alphaark_sim_rerank import format_layout_rerank_note, format_layout_source
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt, sale_entity
-from .packet_wait import ReceiptWait, complete_shelf
+from .packet_wait import ReceiptWait, complete_shelf, full_snapshot, original_effect
 from . import muelsyse
 from .packet_layout import LayoutProbe, independent_step, late_layout_matches
 from .stronghold_proto import is_coupon_offer, resolve_room_bans
@@ -1534,7 +1534,7 @@ class PacketFastController:
             else:
                 self.state.apply_event(ev)
             if waiting is not None:
-                waiting.observe(ev, self.state)
+                waiting.observe(ev, self.state, getattr(self.owner, "vision", None))
             # 同一批可能包含开战、战报和多份血量同步。逐条处理才能保留中间状态。
             ledger = getattr(self, "_calibration_ledger", None)
             if ledger is not None:
@@ -2843,9 +2843,11 @@ class PacketFastController:
                 self._consume_events([ev])
                 probe = receipt.layout_probe
                 data = ev.payload or {}
-                if (matched and receipt.kind == "sell"
-                        and any(key in data for key in ("units", "bench", "overflow_bench", "money"))):
-                    # A newer inventory in this poll may put the same entity back on the board.
+                if matched and (
+                    (receipt.kind == "sell" and any(key in data for key in ("units", "bench", "overflow_bench", "money")))
+                    or (receipt.kind in ("equip", "buy", "refresh") and full_snapshot(ev))
+                ):
+                    # Re-evaluate against a newer inventory, never against a heartbeat alone.
                     matched = False
                     progress = inventory = None
                 if probe and (data.get("source_msg") == 328
@@ -2854,6 +2856,9 @@ class PacketFastController:
                     probe.confirmed = probe.original_done = matched = False
                     progress = inventory = None
                 if receipt.matches(ev, self.state):
+                    if (full_snapshot(ev) and not original_effect(
+                            receipt, ev, self.state, getattr(self.owner, "vision", None))):
+                        continue
                     if (receipt.kind == "refresh" and self._receipt_context is not None
                             and receipt.shop and ev.kind == "action_ack" and "shop_cards" not in data
                             and receipt.money == self.state.money and receipt.free == self.state.free_refreshes
@@ -4784,7 +4789,7 @@ class PacketFastController:
         if not pending.expired(self.state):
             mc = self._read_manual_control_safe()
             if (not pending.confirmed or self.state.my_seat != pending.turn[2] or self.state.is_spectating
-                    or pending.mode != self.state.mode_id
+                    or pending.mode != self.state.mode_id or self.state.is_ready or self.state.is_battle
                     or self.state.decision_active or not self.state.roster_known
                     or mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable")
                     or self._check_source_unreadable() is not None):
@@ -4892,6 +4897,10 @@ class PacketFastController:
         attempts = 0 if receipt.aim_sent or receipt.layout_probe else max(0, int(retries))
         # The last pass is review-only, including when automatic retries are disabled.
         review_enabled = self._receipt_context is not None and receipt.layout_probe is None
+        if (receipt.kind in ("sell", "sell_equip", "bench", "equip")
+                and self._read_manual_control_safe().get("block_risky_fallbacks", True)):
+            # A second drag needs a fresh check of the same source and recipient.
+            attempts = min(1, attempts) if review_enabled else 0
         for attempt_idx in range(1, attempts + 1 + int(review_enabled)):
             if self._retry_interrupted(stop_event):
                 return False, False
@@ -5069,7 +5078,7 @@ class PacketFastController:
             if self._receipt_context is not None and receipt.kind in ("layout", "bench"):
                 self._pending_move = receipt
             if on_status is not None:
-                on_status(f"[强制继续] 「{action_label}」结果不明，不重复操作，等待对应回执")
+                on_status(f"[抓包等待] 「{action_label}」结果不明，不重复操作，等待对应回执")
             if (receipt.kind == "layout" and receipt.origin is None and receipt.target is not None
                     and receipt.slot is not None and self.state.is_coop_mode and self._force_continue_enabled()
                     and self._read_manual_control_safe().get("click_inspect_uncertain", True)):
@@ -5078,7 +5087,7 @@ class PacketFastController:
                 if (receipt.bench_entity_ids and receipt.bench_entity_ids == self.state.bench_entity_ids
                         and movement_snapshot_current(receipt, self.state)):
                     self._unconfirmed_deploy = receipt
-            self.project_to_controller(phase="抓包超时 · 强制继续", save_snapshot=True, refresh_advisor=False)
+            self.project_to_controller(phase="抓包等待 · 核对原动作", save_snapshot=True, refresh_advisor=False)
             return False, False
         if pause_on_timeout:
             self.trace.degraded_reason = "ack_timeout_paused"
