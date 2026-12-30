@@ -198,8 +198,10 @@ class Guarded:
 def session(key, data, sess_options=None):
     ort = runtime()
     def cpu():
-        options = {} if sess_options is None else {'sess_options': sess_options}
-        return ort.InferenceSession(data, providers=['CPUExecutionProvider'], **options)
+        # Keep each CPU adapter's original call shape, including Solo20's options.
+        if sess_options is None:
+            return ort.InferenceSession(data, providers=['CPUExecutionProvider'])
+        return ort.InferenceSession(data, sess_options, providers=['CPUExecutionProvider'])
     if enabled(key):
         try:
             s = dml_session(data, sess_options)

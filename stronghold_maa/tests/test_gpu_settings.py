@@ -98,4 +98,21 @@ def test_bad_templates_and_runtime_do_not_load(tmp_path, monkeypatch):
 
 def test_missing_output_stream_is_safe_in_windowed_mode(monkeypatch):
     monkeypatch.setattr(gpu.sys, "stdout", None)
+    monkeypatch.setattr(gpu.sys, "stderr", None)
     gpu.report("native", "CPU")
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_dml_init_failure_preserves_cpu_arguments(monkeypatch, configured):
+    opts = object() if configured else None
+    seen = []
+    def session(*args, **kwargs):
+        seen.append((args, kwargs))
+        return "cpu"
+    def unavailable(*args):
+        raise RuntimeError("No device")
+    monkeypatch.setattr(gpu, "_active", dict(gpu.DEFAULT, enabled=True))
+    monkeypatch.setattr(gpu, "runtime", lambda: SimpleNamespace(InferenceSession=session))
+    monkeypatch.setattr(gpu, "dml_session", unavailable)
+    assert gpu.session("policy", "weights", opts) == "cpu"
+    assert seen == [(("weights", opts) if configured else ("weights",), {"providers": ["CPUExecutionProvider"]})]
