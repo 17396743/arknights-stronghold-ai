@@ -5976,6 +5976,13 @@ class StrongholdBinaryDecoder:
             return
         ack_seq = _u32(data, 0)
         seat = data[7]
+        # Replayed 354s must not consume the next command label or rewind the
+        # roster, even when two purchases have the same slot, name and cost.
+        if seat == self.my_seat and 0 < ack_seq <= self._last_local_shop_ack:
+            out.append(("action_ack", dict(source_msg=354, ack_seq=ack_seq, seat=seat,
+                                           my_seat=seat, duplicate_ack=True,
+                                           inventory_observed=False), ts_sec))
+            return
         if self._seat_confirmed and 1 <= seat <= 4 and seat != self.my_seat:
             return
         if self.my_seat is None and 1 <= seat <= 4 and data[8] == 0 and data[9] <= 120:

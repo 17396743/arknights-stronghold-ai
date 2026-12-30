@@ -139,6 +139,7 @@ class PendingReceipt:
         self.seat = getattr(state, "my_seat", None)
         self.promo, self.money = state.in_promo_pick, state.money
         self.before_seq = state.last_seq
+        self.shop_ack_floor = getattr(state, "shop_ack_seq", 0)
         self.free, self.frozen, self.level = state.free_refreshes, state.frozen, state.level
         # PacketMatchState replaces records instead of mutating them in place.
         self.shop = state.shop_cards.copy()
@@ -184,6 +185,7 @@ class PendingReceipt:
             self.refresh_capacity = state.shop_capacity
             self.refresh_entities = self._refresh_entities(state)
         self.refresh_retry_sent = False
+        self.reviewed_free_roll = False
         self.refresh_cost = state.refresh_cost
         self.upgrade_cost = state.upgrade_cost
         self.verified_unchanged = False
@@ -284,8 +286,15 @@ class PendingReceipt:
         after = [*state.bench_units.values(), *state.board_units.values(), *state.overflow_bench]
         return copies(after) > copies(before)
 
+    def stale_shop_ack(self, event: PacketEvent) -> bool:
+        p = event.payload or {}
+        return (p.get("source_msg") == 354 and (p.get("duplicate_ack") is True or (
+                type(p.get("ack_seq")) is int and self.shop_ack_floor > 0 and p["ack_seq"] <= self.shop_ack_floor)))
+
     def matches(self, event: PacketEvent, state: PacketMatchState) -> bool:
         p = event.payload or {}
+        if self.stale_shop_ack(event) or p.get("restored_from_cache"):
+            return False
         ack = event.kind == "action_ack"
         action = str(p.get("action") or p.get("acked_action") or p.get("kind") or "").strip().lower()
         action = _ALIASES.get(action, action)

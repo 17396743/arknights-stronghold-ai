@@ -246,6 +246,7 @@ class PacketMatchState:
     last_seq: int = 0
     last_ts: float = 0.0
     last_ack_seq: int = 0
+    shop_ack_seq: int = 0  # Server's 354 sequence. last_ack_seq is a local event cursor.
     last_ack_action: str = ""
     last_battle_result: dict[str, Any] | None = None
     last_reward_info: dict[str, Any] | None = None
@@ -473,6 +474,7 @@ class PacketMatchState:
         self.equip_bag.clear()
         self.equip_entity_ids.clear()
         self.last_ack_seq = 0
+        self.shop_ack_seq = 0
         self.last_ack_action = ""
         self.last_battle_result = None
         self.last_reward_info = None
@@ -1187,6 +1189,9 @@ class PacketMatchState:
 
         elif kind == "action_ack":
             self.last_ack_seq = int(ev.seq)
+            if (p.get("source_msg") == 354 and type(p.get("ack_seq")) is int
+                    and p.get("seat") == p.get("my_seat") == self.my_seat and self.my_seat is not None):
+                self.shop_ack_seq = max(self.shop_ack_seq, p["ack_seq"])
             self.last_ack_action = str(p.get("action") or p.get("acked_action") or p.get("kind") or "")
             if isinstance(p.get("shop_cards"), list):
                 self._apply_shop_list(p["shop_cards"], replace=bool(p.get("replace_shop", False)))
@@ -1444,6 +1449,8 @@ class PacketFastController:
         self._verified_move: _VerifiedMove | None = None
         self._unconfirmed_deploy: PendingReceipt | None = None
         self._receipt_wait: ReceiptWait | None = None
+        self._offer_sale_turn = None
+        self._sale_for_offer: PendingReceipt | None = None
         self._pending_move: PendingReceipt | None = None
         self._pending_move_choice = None
         self._layout_probe_turn: tuple[int, int, int] | None = None
@@ -1451,6 +1458,7 @@ class PacketFastController:
         self._last_confirmed_step: tuple[int, int, int, int] | None = None
         self._last_confirmed_inventory: PacketEvent | None = None
         self._disputed_shop_inventory: PacketEvent | None = None
+        self._latest_inventory: PacketEvent | None = None
         self._classic_drawer_turn: tuple[int, int, int | None] | None = None
         self._drawer_covered = False
         self._last_probe_cancel_btn: tuple[int, int] | None = None
@@ -1574,6 +1582,7 @@ class PacketFastController:
             else:
                 self.state.apply_event(ev)
             if full_snapshot(ev):
+                self._latest_inventory = ev
                 cards = self.state.shop_cards.values()
                 disputed = not self.state.in_promo_pick and sum(c.get("kind") == "equipment" for c in cards) > 1
                 self._disputed_shop_inventory = ev if disputed else None
@@ -2885,6 +2894,9 @@ class PacketFastController:
                 # A replayed packet must not rewrite the current board either.
                 if ev.seq <= max(prev_seq, self.state.last_seq):
                     continue
+                if receipt.stale_shop_ack(ev) or (ev.payload or {}).get("restored_from_cache"):
+                    self.state.last_seq = ev.seq
+                    continue
                 self._consume_events([ev])
                 probe = receipt.layout_probe
                 data = ev.payload or {}
@@ -4157,6 +4169,149 @@ class PacketFastController:
                 return False
         return current()
 
+    def _review_preferred_refresh(self, st, *, context_factory, stop_event):
+        """Re-evaluate the original roll before taking a lower ranked action."""
+        from .packet_ocr_review import read_free_refresh, shop_snapshot_current
+
+        state = self.state
+        proof = PendingReceipt(state, "refresh")
+
+        def current():
+            events = self.source.poll_events(timeout=0.0)
+            if events:
+                self._consume_events(events)
+            if (self._retry_interrupted(stop_event) or self._check_source_unreadable() is not None
+                    or state.is_spectating or state.decision_active or state.mode_id != proof.mode_id
+                    or proof.interrupted(state)):
+                return "stop"
+            if state.refresh_cost != proof.refresh_cost or not shop_snapshot_current(proof, state):
+                return "retry"
+            return None
+
+        changed = current()
+        if changed:
+            return changed
+        # A positive packet quote always wins. Some native snapshots omit both
+        # quote and credit count even while a free roll is visible at zero gold.
+        mc = self._read_manual_control_safe()
+        if (proof.refresh_cost is not None or proof.money != 0 or proof.free or proof.frozen is True
+                or not proof.shop or proof.seat is None or self.actor is None or self.actor.dry_run
+                or not mc.get("force_continue") or not mc.get("click_inspect_uncertain")
+                or any(c.get("uncertain") for c in proof.shop.values())):
+            return None
+        if self._receipt_context is None:
+            if not callable(context_factory):
+                return None
+            self._receipt_context = context_factory()
+        if not self._prepare_live_action_view(st, shop=True, on_status=None, stop_event=stop_event):
+            return "stop"
+        args = dict(owner=self.owner, actor=self.actor, context=self._receipt_context, trace=self.trace)
+        first = read_free_refresh(proof, **args)
+        changed = current()
+        if changed or first is None:
+            return changed
+        self.actor._sleep(110)
+        second = read_free_refresh(proof, **args)
+        changed = current()
+        if changed or first != second:
+            return changed
+        return first[1]
+
+    def _review_full_offer_sale(self, seat, st, blocked, *, context_factory, stop_event, on_status):
+        """Make skip-only free picks legal without handing a whole turn to OCR."""
+        from .alphaark_policy import Choice
+        from .packet_ocr_review import shop_snapshot_current
+
+        state, actor = self.state, self.actor
+        turn = state.match_epoch, state.round_num, state.my_seat, state.mode_id
+        if (self._offer_sale_turn == turn or not state.can_review_full_offer
+                or not state.roster_known or not st.hand_full or not st.in_promo_pick
+                or state.overflow_entity_ids or actor is None or actor.dry_run
+                or state.bench_entity_ids.keys() != state.bench_units.keys()
+                or len(set(state.bench_entity_ids.values())) != 10
+                or not all(state.bench_entity_ids.values())
+                or getattr(self.owner, "_override_locked_fields", None)
+                or self._receipt_wait is not None or self._pending_move is not None
+                or ACT_REFRESH in blocked or self._retry_interrupted(stop_event)):
+            return None
+        plan = self.brain.promo_bench_sale(seat, st, locked=set(), blocked=blocked)
+        if not plan:
+            return None
+        piece, pick = plan
+        slot, name = piece["slot"], piece["name"]
+        unit = state.bench_units.get(slot, {})
+        card = state.shop_cards.get(pick.slot, {})
+        if (not name or unit.get("name") != name or unit.get("elite") or unit.get("equips")
+                or unit.get("equip_items") or sale_entity(state, slot=slot, name=name) is None
+                or card.get("price") != 0 or card.get("kind") != "operator"
+                or card.get("bought") or card.get("uncertain") or not card.get("name")):
+            return None
+        if on_status:
+            on_status(f"[抓包晋升] R{st.round_num} 满员，预演可选「{card['name']}」，核对整备#{slot}「{name}」")
+        proof = PendingReceipt(state, "buy", slot=pick.slot)
+        if self._receipt_context is None:
+            self._receipt_context = context_factory()
+        ctx, vis = self._receipt_context, self.owner.vision
+
+        def current():
+            events = self.source.poll_events(timeout=0.0)
+            if events:
+                self._consume_events(events)
+            mc = self._read_manual_control_safe()
+            return (turn == (state.match_epoch, state.round_num, state.my_seat, state.mode_id)
+                    and state.can_review_full_offer and not self._retry_interrupted(stop_event)
+                    and not mc.get("control_unavailable") and mc.get("force_continue")
+                    and mc.get("click_inspect_uncertain") and not state.decision_active
+                    and self._check_source_unreadable() is None
+                    and shop_snapshot_current(proof, state, allow_offer=True))
+
+        def frame():
+            job = actor.ctrl.post_screencap().wait()
+            img = job.get() if job.succeeded else None
+            if (img is None or img.shape[:2] != (actor.h, actor.w) or vis.has_detail_panel(img)
+                    or vis.is_sell_overlay_visible(ctx, img)):
+                return None
+            self.trace.ocr_calls += 1
+            with vis.same_frame_ocr(ctx, img):
+                screen = vis.read_state(ctx, img, k=actor.k, read_shop=True, read_covenants=False,
+                                        packet_short_offer={i: c["name"] for i, c in proof.shop.items()}
+                                        if len(proof.shop) < 3 else None)
+            if (not screen.is_rest_phase or screen.is_ready or screen.is_battle
+                    or not screen.in_promo_pick or not screen.hand_full or screen.shop_layout_conflict
+                    or screen.round_num != proof.round or screen.money != proof.money
+                    or screen.shop_cards.keys() != proof.shop.keys()
+                    or any(c.name != proof.shop[i]["name"] or c.price != 0 or c.kind != "operator"
+                           or c.bought or c.uncertain for i, c in screen.shop_cards.items())
+                    or set(vis.detect_occupied_bench_slots(img, k=actor.k)) != set(range(10))):
+                if on_status:
+                    on_status(f"[抓包晋升] 画面待核对 R{screen.round_num} 金币={screen.money} "
+                              f"满员={screen.hand_full} 免费={screen.in_promo_pick} "
+                              f"货架={[(i, c.name, c.price) for i, c in screen.shop_cards.items()]}")
+                return None
+            return img
+
+        if not current() or self._prepare_live_offer(st, stop_event=stop_event, on_status=on_status) is None:
+            return None
+        img = frame()
+        if img is None or not current():
+            return None
+        pt = self.owner.geo.bench_slot_point(slot, actor.w, actor.h, shop_expanded=True, k=actor.k)
+        rd = self.owner.inspect_point_via_detail(
+            ctx, actor.ctrl, actor, pt, expected_kind="operator", before_image=img, shop_expanded=True,
+            label=f"晋升腾位整备#{slot}", retry_blank_operator=True, retry_operator_level=True,
+        )
+        if (rd is None or rd.kind != "operator" or rd.name != name or rd.panel_opened is not True
+                or rd.confidence < .80 or rd.elite is None or rd.elite or rd.equips):
+            if on_status:
+                on_status(f"[抓包晋升] 整备#{slot} 详情未确认初始无装备的「{name}」，未出售")
+            return None
+        actor._sleep(240)
+        if not current() or frame() is None or not current():
+            return None
+        self._offer_sale_turn = turn
+        self.owner._alpha_offer_sale_round = st.round_num
+        return Choice("sell", f"晋升腾位，卖整备#{slot}「{name}」", {"uid": piece["uid"]}, slot=slot)
+
     def _prepare_live_offer(
         self, st: LiveScreenState, *, stop_event: threading.Event | None,
         on_status: Callable[[str], None] | None,
@@ -4897,9 +5052,12 @@ class PacketFastController:
         """Hold the same step across pipeline re-entry. Never synthesize an ACK from a screenshot."""
         if self._receipt_wait is None:
             self._receipt_wait = ReceiptWait.begin(self.state, receipt, choice)
-            if on_status:
+            if self._receipt_wait.accept_exhausted_wallet(self._latest_inventory, self.state):
+                if on_status:
+                    on_status(f"[回执保护] R{self.state.round_num} 本人库存已确认 0 金，原购买失效，不重复购买")
+            elif on_status:
                 on_status(f"[回执保护] R{self.state.round_num} {reason}，仅等待本人回执，不改选或自动就绪。"
-                          "长时间无更新可人工接管")
+                          "3 秒未同步将尝试重连直连抓包通道")
         if self.trace.degraded_reason not in ("ack_timeout", "ocr_confirmed_waiting_sync"):
             self.trace.degraded_reason = "waiting_for_packet"
 
@@ -4912,6 +5070,40 @@ class PacketFastController:
                 "failed_kind": pending.receipt.kind if pending and pending.receipt else "",
                 "actions": actions, "packet_status": asdict(self.source.status()), "trace": asdict(self.trace)}
 
+    def _recover_silent_reader(self, on_status):
+        """Called under the reader lock. Never commit a model step on the polling thread."""
+        pending = self._receipt_wait
+        if pending is None or pending.expired(self.state) or not pending.reconnect_due(time.monotonic()):
+            return
+        state = self.state
+        control = self._read_manual_control_safe()
+        if (state.my_seat is None or state.my_seat != pending.turn[2] or state.mode_id != pending.mode
+                or state.is_spectating or state.is_ready or state.is_battle or state.decision_active
+                or not state.roster_known or not (state.is_rest_phase or state.in_promo_pick)
+                or state.yielding_after_cancel or control.get("paused") or control.get("pending_commands")
+                or control.get("control_unavailable")):
+            return
+        fn = getattr(self.source, "restart_stream", None)
+        if not callable(fn):
+            pending.reconnect_disabled = True
+            return
+        try:
+            ok, reason = fn()
+        except Exception as exc:
+            ok, reason = False, type(exc).__name__
+        if ok:
+            pending.reconnect_count += 1
+            pending.last_reconnect_mono = time.monotonic()
+            pending.resync_after = state.last_seq
+            pending.ack_floor = state.shop_ack_seq
+            message = f"抓包已重连（第 {pending.reconnect_count} 次），等待本轮本人新库存"
+        else:
+            pending.reconnect_disabled = True
+            pending.resync_after = None
+            message = f"未重连（{reason}），继续等待本人回执"
+        if on_status:
+            on_status(f"[回执保护] R{state.round_num} {message}")
+
     def _still_waiting(self, on_status):
         """Commit the original action on the decision thread, never on the capture thread."""
         pending = self._receipt_wait
@@ -4919,14 +5111,17 @@ class PacketFastController:
             return False
         if not pending.expired(self.state):
             mc = self._read_manual_control_safe()
-            if (not pending.confirmed or self.state.my_seat != pending.turn[2] or self.state.is_spectating
+            if not pending.confirmed and not pending.resynced:
+                self._recover_silent_reader(on_status)
+                return True
+            if (pending.require_next_turn or self.state.my_seat != pending.turn[2] or self.state.is_spectating
                     or pending.mode != self.state.mode_id or self.state.is_ready or self.state.is_battle
                     or self.state.decision_active or not self.state.roster_known
                     or mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable")
                     or self._check_source_unreadable() is not None):
                 return True
             receipt = pending.receipt
-            if receipt:
+            if receipt and pending.confirmed:
                 if pending.choice is not None:
                     self._record_alphaark_receipt(pending.choice, receipt)
                 if receipt.kind == "refresh":
@@ -4934,7 +5129,9 @@ class PacketFastController:
                         self._held_shop_actions.pop(ACT_BUY_START + slot, None)
                 self._record_boss_animation(receipt)
             if on_status:
-                on_status(f"[回执保护] R{self.state.round_num} 已收到本人完整回执，按抓包状态重新决策")
+                reason = ("已收到本人完整回执" if pending.confirmed else
+                          "新库存已使旧操作失效，未记为成功、不重放")
+                on_status(f"[回执保护] R{self.state.round_num} {reason}，按抓包状态重新决策")
         self._receipt_wait = None
         self._pending_move = self._pending_move_choice = self._verified_move = self._unconfirmed_deploy = None
         if self.trace.degraded_reason in ("waiting_for_packet", "ack_timeout", "ocr_confirmed_waiting_sync"):
@@ -7102,6 +7299,36 @@ class PacketFastController:
             on_status(f"[抓包地图恢复] 已自动锁定本局地图 {mid}，继续本回合决策")
         return mid
 
+    def run_single_turn(self, cfg, *, stop_event, on_status=None):
+        """Keep a live one-turn listener alive while its own receipt is missing."""
+        cfg = dict(cfg, mode="single", auto_ready=False, pause_before_ready=True)
+        actions = []
+        while True:
+            result = self.execute_rest_turn_packet_fast(cfg, stop_event=stop_event, on_status=on_status)
+            actions.extend(result.get("actions", ()))
+            result["actions"] = list(actions)
+            if not (cfg.get("wait_for_rest_phase") and result.get("packet_wait") and self._receipt_wait):
+                return result
+            pending = self._receipt_wait
+            while not stop_event.is_set():
+                if self.source.is_eof() or self._check_source_unreadable() is not None:
+                    return result
+                events = self.source.poll_events(timeout=0.0)
+                if events:
+                    self._consume_events(events)
+                if (pending.expired(self.state) or self.state.is_battle or self.state.is_ready
+                        or self.state.is_spectating or self.state.decision_active):
+                    return {**result, "ok": True, "packet_wait": False, "reason": "phase_changed"}
+                if not self._still_waiting(on_status):
+                    self.project_to_controller(phase="抓包恢复", save_snapshot=True, refresh_advisor=True)
+                    if pending.receipt and pending.receipt.promo and pending.receipt.kind == "buy":
+                        return {**result, "ok": True, "packet_wait": False, "degraded": False,
+                                "degraded_reason": "", "reason": "offer_resolved", "trace": asdict(self.trace)}
+                    break
+                stop_event.wait(self.poll_interval_sec)
+            if stop_event.is_set():
+                return result
+
     def execute_rest_turn_packet_fast(
         self,
         cfg: dict[str, Any] | None = None,
@@ -7270,6 +7497,7 @@ class PacketFastController:
             )
 
         layout_result = None
+        refresh_rechecked = False
         while (max_steps is None or step_idx < max_steps) and not ready_only:
             step_idx += 1
             mc = self._read_manual_control_safe()
@@ -7308,7 +7536,19 @@ class PacketFastController:
             is_shop_action = False
             is_equip_action = False
             facing_target: tuple[int, int, str] | None = None
+            promo_sale = False
+            free_roll = False
             was_in_promo = bool(st.in_promo_pick)
+            if self._sale_for_offer is not None:
+                sale = self._sale_for_offer
+                if not was_in_promo or sale.interrupted(self.state):
+                    self._sale_for_offer = None
+                elif (not sale.sale_departed(self.state) or sale.shop != self.state.shop_cards
+                      or self.state.hand_full or self.state.level != sale.level
+                      or self.state.equip_bag != sale.bag or self.state.mode_id != sale.mode_id
+                      or set(self.state.bench_units) != set(sale.bench) - {sale.slot}):
+                    self._guard_wait("腾位后的免费选项或整备名单有变化，等待本人库存", on_status)
+                    return self._waiting_result(actions_log)
             receipt: PendingReceipt | None = None
             retry_action_fn: Callable[[], None] | None = None
             refresh_before_thumb: Any = None
@@ -7414,20 +7654,39 @@ class PacketFastController:
                         preview=dry_run,
                     )
                 except AlphaArkOfferFull as exc:
-                    # There is no other legal offer while all ten slots are occupied.
-                    # Let the existing OCR turn inspect one model-selected slot now.
-                    observe_aborted = True
-                    if (self._receipt_context is not None and self.state.can_review_full_offer
-                            and cfg.get("mode", "auto") == "auto" and not dry_run and auto_ready
-                            and st.in_promo_pick and st.hand_full and not held and not held_equips
-                            and mc.get("force_continue") and mc.get("click_inspect_uncertain")
-                            and not mc.get("pause_before_ready") and not cfg.get("pause_before_ready")):
+                    # Pausing before ready does not prohibit resolving a full free offer.
+                    review = (self.state.can_review_full_offer and not dry_run and st.in_promo_pick
+                              and st.hand_full and not held and not held_equips and not disputed
+                              and mc.get("force_continue") and mc.get("click_inspect_uncertain"))
+                    factory = cfg.get("packet_review_context")
+                    direct = ((cfg.get("mode") == "single" and callable(factory))
+                              or (cfg.get("mode", "auto") == "auto" and auto_ready
+                                  and (mc.get("pause_before_ready") or cfg.get("pause_before_ready"))
+                                  and self._receipt_context is not None))
+                    choice = None
+                    if review and direct:
+                        try:
+                            choice = self._review_full_offer_sale(
+                                seat, st, decision_blocks, context_factory=factory,
+                                stop_event=stop_event, on_status=on_status,
+                            )
+                        except (AutoInputStopped, InputChannelError):
+                            raise
+                        except Exception as error:
+                            if on_status:
+                                on_status(f"[抓包晋升] 无法核对腾位条件：{error}")
+                    elif (review and self._receipt_context is not None
+                          and cfg.get("mode", "auto") == "auto" and auto_ready):
                         self.trace.degraded_reason = "promo_full"
                         if on_status:
                             on_status(f"[抓包晋升] R{st.round_num} 整备已满，直接复核模型的腾位方案")
-                    elif on_status:
-                        on_status(f"[抓包决策暂缓] {exc}")
-                    break
+                    if choice is None:
+                        observe_aborted = True
+                        if on_status and self.trace.degraded_reason != "promo_full":
+                            on_status(f"[抓包决策暂缓] {exc}")
+                        break
+                    promo_sale = True
+                    prev_seq = self.state.last_seq
                 except AlphaArkPriceMismatch as exc:
                     if disputed:
                         self._guard_wait("多个装备列且价格不符", on_status)
@@ -7505,8 +7764,45 @@ class PacketFastController:
                     if on_status is not None:
                         on_status(f"[抓包决策暂缓] AlphaArk 决策异常（不盲点就绪）: {exc}")
                     break
+                decision = getattr(self.brain, "last_decision", None)
+                if (not dry_run and not was_in_promo and not disputed and not refresh_rechecked
+                        and not held and not held_equips and ACT_REFRESH not in decision_blocks
+                        and isinstance(decision, dict) and decision.get("refresh_recheck") is True
+                        and decision.get("round") == st.round_num and decision.get("action") == choice.kind):
+                    refresh_rechecked = True
+                    try:
+                        quote = self._review_preferred_refresh(
+                            st, context_factory=cfg.get("packet_review_context"), stop_event=stop_event,
+                        )
+                    except (AutoInputStopped, InputChannelError):
+                        raise
+                    except Exception as error:
+                        if on_status:
+                            on_status(f"[刷新复核] 费用未核实：{error}")
+                        quote = "stop"
+                    if quote == "retry":
+                        st = self.project_to_controller(phase="刷新费用已同步", save_snapshot=True,
+                                                        refresh_advisor=False)
+                        if on_status:
+                            on_status("[刷新恢复] 本人库存或免费次数已更新，按新报文重新决策")
+                        continue
+                    if quote == "stop":
+                        observe_aborted = True
+                        break
+                    if isinstance(quote, tuple):
+                        from .alphaark_policy import Choice
+                        choice = Choice("refresh", "刷新商店（两帧确认免费）", {"kind": "refresh"})
+                        st.refresh_button_center = quote
+                        free_roll = True
+                        prev_seq = self.state.last_seq
+                    elif guard_fallback and choice.kind in ("sell", "bench", "equip", "field", "deploy"):
+                        self._guard_wait("余额无法执行原刷新，未改动阵容", on_status)
+                        return self._waiting_result(actions_log)
                 action_label = str(getattr(choice, "label", "") or getattr(choice, "kind", ""))
                 c_kind = str(getattr(choice, "kind", "") or "")
+                if self._sale_for_offer is not None and c_kind != "offer":
+                    self._guard_wait("腾位后未获得合法免费选项", on_status)
+                    return self._waiting_result(actions_log)
                 if disputed and c_kind != "buy":
                     self._guard_wait("多个装备列，首选不是可核实的干员购买", on_status)
                     return self._waiting_result(actions_log)
@@ -7572,7 +7868,7 @@ class PacketFastController:
                 else:
                     is_shop_action = c_kind in ("buy", "offer", "refresh", "level", "upgrade", "freeze")
                     is_equip_action = c_kind == "equip"
-                    if not dry_run and not disputed and (
+                    if not dry_run and not disputed and not promo_sale and not free_roll and (
                             is_shop_action or c_kind in ("equip", "field", "deploy", "sell", "bench")):
                         if not self._prepare_live_action_view(
                             st, on_status=on_status, stop_event=stop_event, shop=is_shop_action,
@@ -7616,6 +7912,10 @@ class PacketFastController:
                     if on_status is not None and not dry_run:
                         on_status(f"[抓包动作] R{st.round_num} {action_label}")
                     executed, receipt = self._execute_alphaark_choice(choice, st, seat, dry_run=dry_run)
+                    if free_roll and receipt is not None:
+                        receipt.reviewed_free_roll = True
+                    if promo_sale and executed:
+                        self._sale_for_offer = receipt
                     needs_ack = receipt is not None
                     retry_action_fn = lambda _c=choice, _st=st, _seat=seat: self._execute_alphaark_choice(
                         _c, _st, _seat, dry_run=False
@@ -7716,7 +8016,7 @@ class PacketFastController:
                         prev_seq,
                         action_label,
                         retry_action_fn,
-                        retries=0 if redirected else ack_retries,
+                        retries=0 if redirected or promo_sale or free_roll else ack_retries,
                         pause_on_timeout=pause_on_timeout,
                         on_status=on_status,
                         stop_event=stop_event,
@@ -7807,8 +8107,14 @@ class PacketFastController:
                                 and receipt.bag.get(receipt.slot) != self.state.equip_bag.get(receipt.slot)):
                             self._held_equip_slots.pop(receipt.slot, None)
                         self._record_alphaark_receipt(choice, receipt)
-                        price_retried = False
+                        refresh_rechecked = price_retried = False
                     st = self.project_to_controller(phase="抓包增量同步", save_snapshot=True, refresh_advisor=True)
+                    if self._sale_for_offer is not None and receipt.kind == "buy" and receipt.promo:
+                        self._sale_for_offer = None
+                        if cfg.get("mode") == "single":
+                            return {"ok": True, "actions": actions_log, "ready_clicked": False,
+                                    "round": st.round_num, "reason": "offer_resolved",
+                                    "packet_status": asdict(self.source.status()), "trace": asdict(self.trace)}
                     if st.in_promo_pick and round_entry_settle_sec > 0.0:
                         # 三连刚触发免费三选一弹窗（1.3s）或二重奏连续第二轮免费三选一刷新（0.85s），留足卡面淡入缓冲
                         promo_wait = 1.3 if not was_in_promo else 0.85
@@ -9051,6 +9357,9 @@ class BackgroundPacketBridge:
                     refresh_advisor=False,
                     status_only=True,
                 )
+
+        if not events and not self._stop_event.is_set():
+            self.pf._recover_silent_reader(self.on_status)
 
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():

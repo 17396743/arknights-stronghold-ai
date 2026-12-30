@@ -447,6 +447,29 @@ def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: An
         return point
 
 
+def read_free_refresh(r: PendingReceipt, *, owner, actor, context, trace) -> tuple[Shelf, tuple[int, int]] | None:
+    """Only fill a missing roll quote. The packet wallet and shelf must already match."""
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    vis = owner.vision
+    if (img is None or img.shape[:2] != (actor.h, actor.w) or vis.has_detail_panel(img)
+            or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
+        return None
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, img):
+        st = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False, read_hp=False)
+        if vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=True):
+            return None
+    seen, center = shelf(st), button(st, actor)
+    expected = tuple(sorted((i, (c.get("kind"), c.get("name"), c.get("price"))) for i, c in r.shop.items()
+                            if not c.get("bought")))
+    if (seen and center and seen.free > 0 and seen.cost == 0 and seen.round == r.round
+            and seen.money == r.money and seen.level == r.level and seen.capacity == r.refresh_capacity
+            and seen.offers == expected):
+        return seen, center
+    return None
+
+
 def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
                           trace: PacketFastTrace) -> ShopObservation | None:
     """Reconcile a missing shop update using the unselected shelf, wallet and new bench slot."""

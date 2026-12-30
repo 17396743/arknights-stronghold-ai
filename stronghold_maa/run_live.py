@@ -1183,7 +1183,7 @@ def _run_packet_fast_task(
     ui_scale: float,
     eff_play_mode: str,
 ) -> int:
-    """抓包快速模式专用运行入口（绝不注册或触发 OCR 节点，check/dry/advisor 零触控）。"""
+    """抓包快速模式。单回合满员选卡可按需局部复核，check/dry/advisor 零触控。"""
     from agent.actions import ActionTimings, COOP_ACTION_TIMINGS, NativeMaaActions
     from agent.packet_capture import JsonlReplaySource, PcapReplaySource, create_packet_source
     from agent.packet_fast import PacketFastController
@@ -1263,7 +1263,13 @@ def _run_packet_fast_task(
             pf.state.map_id = boot_map_id
             core.match_map_id = boot_map_id
             print(f"[地图预热] 首帧零 OCR 颜色匹配识别地图={boot_map_id}（收到开局协议帧 s2c:300 后将以协议为准）", flush=True)
-        print(f"🚀 已启动抓包快速模式 [mode={mode}]（源={packet_source or 'auto'} · 零 OCR / 零点击查名）...", flush=True)
+        def review_context():
+            from agent.maa_ocr import OfflineOCR
+            return OfflineOCR(str(debug_dir()))
+
+        review_offer = mode == "single" and is_live_stream
+        review_label = "满员选卡和刷新费用按需复核" if review_offer else "零 OCR / 零点击查名"
+        print(f"🚀 已启动抓包快速模式 [mode={mode}]（源={packet_source or 'auto'} · {review_label}）...", flush=True)
         if mode == "check":
             res = pf.run_check_or_dry(
                 dry_run=False,
@@ -1286,9 +1292,10 @@ def _run_packet_fast_task(
                 on_status=_log_status,
             )
         elif mode == "single":
-            res = pf.execute_rest_turn_packet_fast(
+            res = pf.run_single_turn(
                 {
                     "mode": "single",
+                    "packet_review_context": review_context if review_offer else None,
                     "dry_run": False,
                     "auto_ready": False,
                     "pause_before_ready": True,
