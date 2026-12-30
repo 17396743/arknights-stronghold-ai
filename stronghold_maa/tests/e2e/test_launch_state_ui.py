@@ -339,6 +339,8 @@ def test_build_details_reachable_from_narrow_settings(desk):
     assert page.click("#settingsBuildInfo")
     page.wait_for("byId('buildInfoDialog').open && !byId('settingsDialog').open")
     assert page.eval_js("byId('buildInfoDialog').scrollWidth <= byId('buildInfoDialog').clientWidth + 1")
+    notes = page.eval_js("byId('buildInfoDialog').textContent")
+    assert "程序更新" in notes and "GitHub 镜像" in notes and "联机首领战" in notes
 
 
 def test_uabq_preferences_explain_economy_and_placement_limits(desk, monkeypatch):
