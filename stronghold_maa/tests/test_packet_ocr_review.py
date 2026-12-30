@@ -507,6 +507,33 @@ def test_equip_unchanged_requires_a_visible_source_before_retry(game, monkeypatc
     assert game.retry.call_count == game.inspect.call_count == int(not occluded)
 
 
+@pytest.mark.parametrize("board", [True, False])
+@pytest.mark.parametrize("case", ["one", "full", "unknown_item", "unknown_target", "refilled",
+                                  "different_owner", "occluded", "detail_mismatch"])
+def test_repeat_wearable_needs_space_and_unchanged_entities(game, monkeypatch, board, case):
+    equipment_review(game, board=board, refill=False)
+    s = game.pf.state
+    pos = (3, 1) if board else 1
+    units, ids = (s.board_units, s.board_entity_ids) if board else (s.bench_units, s.bench_entity_ids)
+    gear = ["力量战盔"] * (2 if case == "full" else 1)
+    units[pos].update(equips=gear, equip_items=[dict(name=x, elite=False) for x in gear])
+    if case != "unknown_target":
+        ids[pos] = 91
+    if case != "unknown_item":
+        s.equip_entity_ids[0] = 99
+    game.receipt = PendingReceipt(s, "equip", slot=0, recipient=pos)
+    if case == "refilled":
+        s.equip_entity_ids[0] = 101
+    if case == "different_owner":
+        ids[pos] = 97
+    game.vis.scan_equip_slots.return_value[0].occluded = case == "occluded"
+    game.inspect.return_value = replace(game.inspect.return_value, equips=[] if case == "detail_mismatch" else gear)
+    game.retry.side_effect = lambda: game.batches.append([sync(629, equip_bag=[])])
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
+    assert attempt(game) == (case == "one", case != "one")
+    assert game.retry.call_count == int(case == "one")
+
+
 @pytest.mark.parametrize("case", ["buy", "bench", "deploy", "move", "swap", "wrong_swap", "same_cell", "wrong_facing"])
 def test_review_candidates_require_only_the_expected_slot_changes(game, case):
     st = game.pf.state

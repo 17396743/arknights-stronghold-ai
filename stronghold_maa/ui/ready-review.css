@@ -32,6 +32,8 @@
 #rrAdvToggle:disabled .rr-caret, #rrAdvRound:empty, #rrAdvMetrics:empty { display: none; }
 #rrAdvToggle[aria-expanded=true] .rr-caret { transform: rotate(180deg); }
 #rrAdvRound { font-weight: 650; color: var(--halo); }
+#rrAdvSource { font-size: 11px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rrAdvNote { color: var(--ink-sub); padding: 2px 0 8px; font-size: 12px; line-height: 1.5; }
 #rrAdvEmpty, #rrAdvFull { font-size: 12px; color: var(--ink-dim); }
 #rrAdvFull { flex: none; line-height: 28px; padding: 0 4px; }
 #rrAdvFull:hover, #rrAdvToggle:enabled:hover .rr-title { color: var(--accent); }

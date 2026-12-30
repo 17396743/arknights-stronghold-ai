@@ -1464,8 +1464,10 @@ async function pollStatus() {
     if (d.manual && !manualWritesPending) applyManualPreferences(d.manual);
 
     if (d.ai_memory && !d.ai_memory.empty) {
+      // Advice can finish or be withdrawn after the board snapshot was saved.
+      // Refresh the drawer and its compact copy together, even at the same ts.
       const sig = (d.ai_memory.ts !== undefined && d.ai_memory.ts !== null)
-        ? String(d.ai_memory.ts)
+        ? JSON.stringify([d.ai_memory.ts, d.ai_memory.hand_advice])
         : JSON.stringify([d.ai_memory.updated_at, d.ai_memory.phase, d.ai_memory.ocr, d.ai_memory.board, d.ai_memory.shop,
             d.ai_memory.battle_prediction, d.ai_memory.hand_advice]);
       if (sig !== lastMemSig) {

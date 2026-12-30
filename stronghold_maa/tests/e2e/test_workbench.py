@@ -301,7 +301,8 @@ def test_main_log_shows_battle_advice_without_opening_the_dock(workbench, monkey
     memory = dict(ocr={"round": 14}, ts=3, battle_prediction=dict(
         round_num=14, win_prob=.73, projected_clear_prob=.77, expected_hp_loss=4.3,
         projected_hp_after=13, combat_power_score=81, key_threats=[dict(message="对空不足")]),
-        hand_advice={"round_num": 14, "ready_rank": 4, "ready_probability": .17, "advices": [
+        hand_advice={"round_num": 14, "engine_name": "啊噗噜派 0.6", "ready_rank": 4,
+                     "ready_probability": .17, "advices": [
             dict(rank=1, kind="link", confidence=.38, title="华法琳 → 迷迭香"),
             dict(rank=2, kind="equip", confidence=.25, title="给卡达穿装"),
             dict(rank=3, kind="buy", confidence=.20, title="购买 <img>"),
@@ -315,6 +316,7 @@ def test_main_log_shows_battle_advice_without_opening_the_dock(workbench, monkey
     assert page.eval_js("!byId('utilityDock').open && byId('decisionOrder').hidden")
     assert page.eval_js("byId('reviewConsole').nextElementSibling === byId('consoleApp')")
     assert page.eval_js("byId('rrAdvList').innerText.includes('华法琳') && !byId('rrAdvList').querySelector('img')")
+    assert page.eval_js("byId('rrAdvSource').textContent === '啊噗噜派 0.6' && !byId('rrAdvSource').hidden")
     assert "73%" in page.eval_js("byId('rrAdvMetrics').innerText")
     assert "17.00%" in page.eval_js("byId('rrAdvMetrics').innerText")
     assert "对空不足" in page.eval_js("byId('rrAdvRisk').textContent")
@@ -324,6 +326,11 @@ def test_main_log_shows_battle_advice_without_opening_the_dock(workbench, monkey
     assert page.click("#rrAdvFull")
     page.wait_for("byId('utilityDock').open && !byId('dpaneAdvisor').hidden")
     assert page.eval_js("byId('rrAdvList').textContent === byId('advisorList').textContent")
+    memory.update(ts=3, hand_advice=dict(round_num=14, engine_name="啊噗噜派 0.6", advices=[],
+                                         notice="未安装啊噗噜派 0.6。<img>"))
+    page.wait_for("byId('rrAdvNote').textContent.includes('未安装') && !byId('rrAdvNote').hidden")
+    assert page.eval_js("!byId('rrAdvList').childElementCount && !byId('advisorList').querySelector('img')")
+    assert "未安装" in page.eval_js("byId('advisorList').textContent")
     memory.update(ocr={"round": 15}, ts=4)
     page.wait_for("byId('rrAdvBody').hidden && !byId('rrAdvList').childElementCount")
     assert not page.eval_js("byId('rrAdvMetrics').textContent")

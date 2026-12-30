@@ -2003,6 +2003,10 @@ class LocalPlaintextBridgeSource(PacketSource):
             self._seq += 1
             self._plaintext_events += 1
             self._state = "active_plaintext"
+            # Another local frame can be supported after an unreadable one.
+            # Trust in its roster is checked separately by the live controller.
+            self._last_error = ""
+            self._fallback_recommended = False
             events.append(
                 PacketEvent(
                     seq=self._seq,

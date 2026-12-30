@@ -35,6 +35,7 @@
         <button id="tabPreset" role="tab" aria-selected="false" onclick="switchMainTab('preset')"><i data-icon="layers"></i>预设<span id="presetCountBadge">0</span></button>
         <button id="btnRoiEditor" role="tab" aria-selected="false" onclick="switchMainTab('calibration')"><i data-icon="scan"></i>校准</button>
         <button id="dtabEditor" role="tab" aria-selected="false" onclick="switchMainTab('editor')"><i data-icon="sliders"></i>纠错</button>
+        <button type="button" id="tabLeaderboard" role="tab" aria-selected="false" onclick="switchMainTab('leaderboard')"><i data-icon="medal"></i>榜单</button>
       </nav>
 
       <div class="top-right">
@@ -346,6 +347,7 @@
             <div class="rr-adv-head">
               <button id="rrAdvToggle" type="button" aria-expanded="true" title="收起或展开战斗建议">
                 <span class="rr-title"><i data-icon="radar"></i>战斗建议</span>
+                <span id="rrAdvSource" hidden></span>
                 <span id="rrAdvRound"></span>
                 <span id="rrAdvMetrics"></span>
                 <span id="rrAdvEmpty">进入对局后显示预测和建议</span>
@@ -354,6 +356,7 @@
               <button id="rrAdvFull" type="button" title="查看战斗预测、威胁与完整建议">详情 ›</button>
             </div>
             <div id="rrAdvBody" hidden>
+              <div id="rrAdvNote" hidden></div>
               <div id="rrAdvList" class="advisor-actions-grid" aria-label="当前排名前三的建议"></div>
               <div id="rrAdvRisk" hidden></div>
             </div>
@@ -764,12 +767,16 @@
     <p id="buildDetails"></p>
     <p id="buildHealth" role="status"></p>
     <dl>
+      <dt>战斗建议</dt>
+      <dd>含模型完整版由啊噗噜派 0.6 给出最多三条可执行建议。「决策顺序」显示当前托管模型的实际选择。</dd>
+      <dt>策略技能</dt>
+      <dd>单人 60 种策略已标明点击、滑动、被动或随机指令。主动技能按目标和可用次数操作，杜遥夜会额外检查刷新费用。</dd>
       <dt>AlphaArk 0.4.0</dt>
       <dd>在基础模型中选择已安装的 v0.4.0。单人和联机共用一套权重，按模式选择叠层表。兼容模型可选 GenRS5，选「跟随经济模型」恢复原配。</dd>
       <dt>显卡加速</dt>
       <dd>右上角「设备与偏好」展开「GPU 推理加速」，可先测速度再选模块。默认关闭，与窗口渲染设置分开。</dd>
       <dt>回执保护</dt>
-      <dd>左侧「操作偏好」默认开启「高危动作额外屏蔽」。抓包超时只用 OCR 复核原动作，等本人回执或下一回合再继续。期间不会改卖、下人、换目标穿装或点就绪。</dd>
+      <dd>卖出后紧跟相同的摆位回包时保留成交依据。手动操作后点「强制继续」会核对本人新库存，作废原卖出时本回合不再自动卖人。联机穿装后等镜头恢复再拖动。</dd>
       <dt>商店刷新</dt>
       <dd>先复核货架、余额和免费次数。只有确认漏点且按钮仍可用时才补点一次。刷新结果不清时暂停自动卖牌。</dd>
       <dt>对局恢复</dt>
@@ -1396,6 +1403,23 @@
         </section>
       </section>
     </dialog>
+  </div>
+
+  <div id="panelLeaderboard" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabLeaderboard" hidden="until-found">
+    <section class="leaderboard-shell" aria-label="模型模拟排行榜">
+      <div class="leaderboard-bar">
+        <div class="leaderboard-bar-title">
+          <i data-icon="medal"></i>
+          <strong>单人模拟排行榜</strong>
+          <small>同口径离线核验数据 · 展开模型行可查看逐局与新种子复测</small>
+        </div>
+        <div class="leaderboard-bar-actions">
+          <button type="button" class="btn btn-xs" onclick="reloadLeaderboardFrame()"><i data-icon="refresh"></i>刷新榜单</button>
+          <a class="btn btn-xs" href="/leaderboard" target="_blank" rel="noopener noreferrer">独立窗口打开</a>
+        </div>
+      </div>
+      <iframe id="leaderboardFrame" class="leaderboard-frame" title="卫戍协议单人模拟排行榜" data-src="/leaderboard?theme=dark" loading="lazy"></iframe>
+    </section>
   </div>
 
   <dialog class="config-modal" id="emoteDialog" aria-labelledby="emoteTitle" aria-describedby="emoteHint">

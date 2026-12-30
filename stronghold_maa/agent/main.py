@@ -2220,6 +2220,7 @@ class StrongholdAgentController:
         self._override_ocr_round: int | None = None
         self._ban_hit_once: bool = False
         self._match_settled: bool = False
+        self._initial_report_until = time.monotonic() + 45.
         # 仅当前工作台启动的自动托管读取热开关，跨局重置不清空。
         self.match_loop_id = ""
         self.single_opening = False
@@ -2614,7 +2615,7 @@ class StrongholdAgentController:
             try:
                 from agent.battle_advisor import BattleAdvisor
 
-                self._battle_advisor = BattleAdvisor()
+                self._battle_advisor = BattleAdvisor(use_reference=True)
             except Exception:
                 return None
         return self._battle_advisor
@@ -9857,10 +9858,10 @@ class StrongholdAgentController:
                             clicked_ready = bool(verified.get("ready_submitted"))
                         except _AutoInputStopped:
                             pass
-                    _safe_print(
-                        f"[强制继续] 已清理卡点状态并解除遮罩（清理={cleared or ['无']}，"
-                        f"{'已强制发送就绪' if clicked_ready else '交还 AI 继续执行'}）"
-                    )
+                    check_sale = getattr(getattr(self, "_packet_bridge", None), "review_manual_sale", None)
+                    review = check_sale() if not clicked_ready and callable(check_sale) else ""
+                    result = review or ("已强制发送就绪" if clicked_ready else "交还 AI 继续执行")
+                    _safe_print(f"[强制继续] 遮罩清理={cleared or ['无']}，{result}")
                     executed.append("force_continue_now")
 
         if cmds:
@@ -12298,7 +12299,25 @@ class StrongholdAgentController:
         if loop and self.match_loop_settings(current)["auto_next"] != auto_next:
             return "", None, "repeat_changed"
         if not self._match_settled:
-            self._record_settlement(result, mode, not auto_next)
+            repeated = False
+            if mode == PLAY_MODE_SOLO and loop and self.match_loop_id:
+                from agent.solo_report import repeat_report
+                repeated = repeat_report(
+                    self._preview_path.parent, image, result, self.match_loop_id, self._last_turn_round or 0,
+                    retain=not auto_next,
+                    startup=(not self._matches_finished and time.monotonic() < self._initial_report_until),
+                )
+            if repeated:
+                # An initial cache projection may already contain the previous R15.
+                # Do not carry its strategy or credit another game to this task.
+                self.reset_match_state(next_match=True)
+                self._match_settled = True
+                self.single_opening = False
+                self._next_opening_strategy = None
+                _safe_print(f"[战报复核] 识别到上次单人任务保留的「{result}」，本次不重复计数")
+                self._save_ai_memory_snapshot(phase="已核对上次单人战报", min_interval=0.0)
+            else:
+                self._record_settlement(result, mode, not auto_next)
         if not auto_next:
             self._next_opening_strategy = None
             return result, None, "report_kept"
@@ -15187,6 +15206,7 @@ class StrongholdAgentController:
     def _reset_match_flow_guards(self) -> None:
         """确认进入有效休整回合后，解除上局结算去重与开局流程重试计数。"""
         self._match_settled = False
+        self._initial_report_until = 0.
         self._next_opening_strategy = None
         self._strategy_attempts = 0
         self._flow_last_step = ""

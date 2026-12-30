@@ -227,6 +227,7 @@ const workspacePages = [
   ["preset", "tabPreset", "panelPreset"],
   ["calibration", "btnRoiEditor", "panelCalibration"],
   ["editor", "dtabEditor", "panelEditor"],
+  ["leaderboard", "tabLeaderboard", "panelLeaderboard"],
 ].filter(([, tab, panel]) => byId(tab) && byId(panel));
 const detailPages = [
   ["shadow", "dtabShadow", "dpaneShadow"],
@@ -251,6 +252,23 @@ function selectPage(pages, key, focusTab) {
   }
 }
 
+function ensureLeaderboardLoaded() {
+  const frame = byId("leaderboardFrame");
+  if (!frame) return;
+  const target = frame.dataset.src || "/leaderboard?theme=dark";
+  if (!frame.getAttribute("src")) {
+    frame.src = target;
+  }
+}
+
+function reloadLeaderboardFrame() {
+  const frame = byId("leaderboardFrame");
+  if (!frame) return;
+  const base = frame.dataset.src || "/leaderboard?theme=dark";
+  const sep = base.includes("?") ? "&" : "?";
+  frame.src = `${base}${sep}ts=${Date.now()}`;
+}
+
 function switchMainTab(tabKey, focusTab = false, push = true) {
   const next = workspacePages.some(([key]) => key === tabKey) ? tabKey : "main";
   const dock = byId("utilityDock");
@@ -265,6 +283,7 @@ function switchMainTab(tabKey, focusTab = false, push = true) {
   if (next === "preset") renderPresetAll();
   if (next === "calibration") openRoiEditor();
   if (next === "editor") renderEdAllVisual();
+  if (next === "leaderboard") ensureLeaderboardLoaded();
   updatePresetFloatTopBtn();
   syncControls();
 }

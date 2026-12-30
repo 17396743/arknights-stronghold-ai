@@ -170,7 +170,7 @@ def test_only_models_matching_real_open_cells_are_eligible(game, case):
     assert pf._open_equip_targets(seat, game.receipt) == {101, 105}
 
 
-def run_turn(g, case="normal"):
+def run_turn(g, case="normal", *, normal_shop_known=True):
     # Reassigning after a closed replacement is only available with extra protection off.
     g.control["block_risky_fallbacks"] = False
     pf, st = g.pf, g.pf.state
@@ -208,6 +208,8 @@ def run_turn(g, case="normal"):
         if choice.label == "first":
             return ok, rec
         next_data = raw()
+        if normal_shop_known:
+            next_data["in_promo_pick"] = False
         next_data["bench"].pop()
         next_data["money"] += 1
         if choice.label == "sale":
@@ -288,7 +290,7 @@ def test_close_and_wait_for_independent_inventory_before_redirecting_once(game, 
 
 
 @pytest.mark.parametrize("case", [
-    "other_item", "other_owner", "no_target_id", "not_personal", "full", "different_gear",
+    "other_item", "no_target_id", "not_personal",
     "force_full", "wrong_item", "ignore_hold", "revoke", "after_pause", "after_stop",
     "after_turn", "after_packet", "after_target", "after_cancel", "after_handoff", "after_gear", "after_review",
 ])
@@ -298,6 +300,24 @@ def test_unsafe_reassignment_is_ignored_even_for_a_forced_choice(game, case):
     assert game.actor.equip_to_board_cell.call_count == 1
     assert 2 in game.pf._held_equip_slots
     assert game.pf.brain.record.call_args_list == [call("sell", uid=105)]
+
+
+@pytest.mark.parametrize("case", ["other_owner", "full", "different_gear"])
+@pytest.mark.parametrize("normal_shop_known", [True, False])
+def test_simultaneous_owner_or_gear_change_is_not_credited_as_a_clean_sale(game, case, normal_shop_known):
+    run_turn(game, case, normal_shop_known=normal_shop_known)
+    assert game.actions == ["first", "sale"]
+    assert game.actor.equip_to_board_cell.call_count == 1
+    pf = game.pf
+    assert 2 in pf._held_equip_slots
+    assert pf._receipt_wait is not None and not pf._receipt_wait.confirmed
+    # Money rose and the sold UID vanished, but an unrelated operator or
+    # its gear also changed. Only a verified replacement can retire the sale.
+    assert pf.state.money == 8 and 781 not in pf.state.bench_entity_ids.values()
+    assert pf._receipt_wait.resynced is normal_shop_known
+    assert pf._still_waiting(None) is (not normal_shop_known)
+    assert pf._sale_hold == ((pf.state.match_epoch, 12) if normal_shop_known else None)
+    pf.brain.record.assert_not_called()
 
 
 def test_failed_redirection_is_never_repeated_or_recorded(game):
