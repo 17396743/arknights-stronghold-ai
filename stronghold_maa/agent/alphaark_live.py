@@ -72,6 +72,15 @@ class Step:
     recruited: str | None = None
     money: int | None = None
     promo_sale: tuple[int, str, int, int] | None = None
+    guard_reason: str = ""
+
+
+@dataclass
+class _GuardIdentity:
+    token: int | str | None
+    piece: dict
+    item: bool
+    retried: bool = False
 
 
 class _RosterReview:
@@ -991,6 +1000,45 @@ class AlphaArkTurn(ShopActionVerifier):
         self._reposition(seat, direct_only=movable)
         return True
 
+    def _guarded_identity(self, seat):
+        """Retry only the original identity on a fresh frame, once, including across pipeline re-entry."""
+        o = self.owner
+        pending = getattr(o, "_guard_identity", None)
+        if not isinstance(pending, _GuardIdentity):
+            return None
+        token = o._state_round_token(self.st)
+        if token is not None and pending.token != token:
+            o._guard_identity = None
+            return None
+        p = pending.piece
+        uid = p["uid"]
+        current = seat.pieces.get(uid)
+        wait = Step(guard_reason=f"「{p['name']}」身份未核实")
+        if (pending.retried or token is None or not current or self.st.in_promo_pick
+                or not self.st.is_rest_phase or self.st.is_ready or self.st.is_battle or not self.local_review
+                or uid in self._reviewed_slots or self._identity_signature(current) != self._identity_signature(p)
+                or current.get("slot") != p.get("slot") or current.get("cell") != p.get("cell")
+                or not o.read_manual_control().get("click_inspect_uncertain", True)):
+            return wait
+        area = "equip_bag" if pending.item else "board" if "cell" in p else "bench"
+        if area in self.locked or area in o._override_locked_fields:
+            return wait
+        pending.retried = True
+        self._verified_details.clear()
+        self._roster_details.clear()
+        try:
+            rd = self._read(p, item=pending.item)
+        except AlphaArkError:
+            return wait
+        if not self._trusted_title(rd, pending.item):
+            return wait
+        if not self._review_identity(_IdentityReview("局部复核", p, pending.item, rd)):
+            return wait
+        if o._guard_identity is not None:
+            return wait
+        self._unverified.pop(uid, None)
+        return Step()  # Rebuild from the verified identity. Never reuse the old choice.
+
     def _review_identity(self, exc):
         """Patch only a proven slot, then rank again. No pre-check failure authorizes the old drag."""
         o, brain, rd, p, item = self.owner, self.brain, exc.reading, exc.piece, exc.item
@@ -1024,9 +1072,16 @@ class AlphaArkTurn(ShopActionVerifier):
             self._unverified[uid] = self._identity_signature(p)
             if item:
                 self._unreadable.add(("unknown_bag", slot))
-            _safe_print(f"  [局部复核] {label}「{p['name']}」身份未核实，跳过涉及此格的操作，改选下一候选")
+            if o.read_manual_control().get("block_risky_fallbacks", True):
+                if not isinstance(getattr(o, "_guard_identity", None), _GuardIdentity):
+                    o._guard_identity = _GuardIdentity(o._state_round_token(self.st), dict(p), item)
+                _safe_print(f"  [高危动作额外屏蔽] {label}「{p['name']}」身份未核实，只复核原目标")
+            else:
+                _safe_print(f"  [局部复核] {label}「{p['name']}」身份未核实，跳过涉及此格的操作，改选下一候选")
             return True
         self._reviewed_slots.add(uid)
+        if isinstance(getattr(o, "_guard_identity", None), _GuardIdentity) and o._guard_identity.piece["uid"] == uid:
+            o._guard_identity = None
         if item:
             o._inspected_equip_cache[slot] = rd
             o._equip_inspect_status[slot] = "confirmed"
@@ -1056,6 +1111,21 @@ class AlphaArkTurn(ShopActionVerifier):
         self._snapshot("AlphaArk · 局部复核完成")
         return True
 
+    @staticmethod
+    def _same_promo_point(old, new, shape):
+        # 同一张卡的 OCR 字框和卡框边缘可能抖动。只接受两个卡框内的小幅像素偏移。
+        if old.tap_point == new.tap_point:
+            return True
+        if not old.tap_point or not new.tap_point or not old.norm_rect or not new.norm_rect:
+            return False
+        h, w = shape[:2]
+        tolerance = max(1, round(2 * min(w / 1280, h / 720)))
+        if max(abs(a - b) for a, b in zip(old.tap_point, new.tap_point)) > tolerance:
+            return False
+        return all(x <= px / w < x + width and y <= py / h < y + height
+                   for x, y, width, height in (old.norm_rect, new.norm_rect)
+                   for px, py in (old.tap_point, new.tap_point))
+
     def _promo_frame(self):
         """晋升腾位只认同一回合、同一批免费牌和实际满员的整备区。"""
         o, st = self.owner, self.st
@@ -1071,7 +1141,8 @@ class AlphaArkTurn(ShopActionVerifier):
                 or self._shop_sig(fresh) != self._shop_sig(st)
                 or not 1 <= len(fresh.shop_cards) <= 3
                 or any(c.kind != "operator" or c.bought or c.uncertain or c.price != 0
-                       or c.tap_point != st.shop_cards[i].tap_point for i, c in fresh.shop_cards.items())
+                       or not self._same_promo_point(st.shop_cards[i], c, img.shape)
+                       for i, c in fresh.shop_cards.items())
                 or o.vision.has_detail_panel(img) or o.vision.is_sell_overlay_visible(self.context, img)
                 or set(o.vision.detect_occupied_bench_slots(img, k=self.k)) != set(range(10))):
             raise _UnconfirmedShopAction("晋升牌面、回合或整备区已变化，未卖牌")
@@ -1263,6 +1334,12 @@ class AlphaArkTurn(ShopActionVerifier):
             # The caller's image and cached observations predate this receipt.
             return Step(money=self.st.money)
         brain, o = self.brain, self.owner
+        guarded = not preview and o.read_manual_control().get("block_risky_fallbacks", True)
+        if not preview and not guarded:
+            o._guard_identity = None
+        skip_refresh = self.refresh_held(st, preview=preview)
+        if guarded and (skip_refresh or ACT_REFRESH in blocked):
+            return Step(guard_reason="刷新结果未核实")
         if o._alpha_price_recheck is not None and not preview:
             recorded, slot, kind, name, expected = o._alpha_price_recheck
             card = st.shop_cards.get(slot)
@@ -1331,6 +1408,13 @@ class AlphaArkTurn(ShopActionVerifier):
         if skill_blocked and seat_round is not None:
             brain._strategy_skill_blocked_round = seat_round
         seat = brain.observe(o, st_for_observe, locked, map_id=map_id)
+        if guarded:
+            held = self._guarded_identity(seat)
+            if held is not None:
+                return held
+            if any(uid in seat.pieces and self._identity_signature(seat.pieces[uid]) == sig
+                   for uid, sig in self._unverified.items()):
+                return Step(guard_reason="上一步目标身份未核实")
         if not preview and self._resolve_unread(seat, img=img):
             return Step()
         if not preview and not st.in_promo_pick and "money" in locked:
@@ -1375,7 +1459,6 @@ class AlphaArkTurn(ShopActionVerifier):
                 item = seat.identity(row["uid"])
                 if (round_id, item["slot"], item["name"]) in o._alpha_uncertain_items:
                     effective_rejected.add((item["slot"], None))
-        skip_refresh = self.refresh_held(st, preview=preview)
         decision_blocked = set(blocked) | {ACT_REFRESH} if skip_refresh else blocked
         if skill_blocked or not band_gain_active or getattr(st_for_observe, "strategy_skill_ready", None) is not True:
             decision_blocked = set(decision_blocked) | {"strategy_skill"}

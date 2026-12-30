@@ -286,6 +286,37 @@ def test_closure_zero_price_rings_follow_ui90_without_mixing_slots(vision, width
     assert vision._has_free_pick_prices(img) is (missing is None)
 
 
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_closure_pager_matches_right_aligned_zero_tags_and_names(vision, count):
+    from agent.vision import OcrBox
+    img = closure(vision.geo, .9, height=540)
+    boxes = [OcrBox("收起", 874, 500, 31, 13), OcrBox("准备就绪", 880, 68, 53, 15),
+             OcrBox("升级", 117, 493, 30, 13), OcrBox("IV", 132, 442, 14, 18)]
+    names = {3: "霍尔海雅", 4: "卡达", 5: "伊桑"}
+    offer = {i: names[i] for i in range(6 - count, 6)}
+    for i, name in offer.items():
+        rect = vision.geo.shop_card_rect(i, 960, 540, .9, theme="closure")
+        center = round(rect.x + rect.w * .72), round(rect.y + rect.h * .05)
+        cv2.ellipse(img, center, (3, 5), 0, 0, 360, (245, 242, 24), 1)
+        boxes.append(OcrBox(name, 532 + (i - 3) * 109, 505, len(name) * 12, 13))
+    vision._custom_ocr_fn = lambda im, r: [
+        b for b in boxes if r.x <= b.cx < r.x + r.w and r.y <= b.cy < r.y + r.h]
+
+    def read(expected):
+        return vision.read_state(object(), img, k=.9, theme="closure", read_covenants=False,
+                                 packet_short_offer=expected)
+
+    result = read(offer if count < 3 else None)
+    assert result.in_promo_pick and not result.shop_layout_conflict
+    assert {i: c.name for i, c in result.shop_cards.items()} == offer
+    if count < 3:
+        assert not read(None).in_promo_pick
+        assert read({**offer, 5: "真理"}).shop_layout_conflict
+        assert read({3: "伊桑"}).shop_layout_conflict
+        boxes.append(OcrBox("3", 800, 405, 10, 12))
+        assert read(offer).shop_layout_conflict
+
+
 @pytest.mark.parametrize("labels", [("拖拽至此售出",), ("售", "出"), ("拖拽", "展开"), ("收起", "售出")])
 def test_visible_sell_zone_overrides_faded_level_tile(vision, labels):
     from agent.vision import OcrBox

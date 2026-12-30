@@ -238,6 +238,20 @@ def test_communicator_promotion_receipt(fault):
     assert receipt.matches(after, st) is (fault == "none")
 
 
+@pytest.mark.parametrize("bond", [None, "其他", "术师"])
+def test_communicator_promoting_another_pair_needs_matching_first_bond(bond):
+    before, after = _comm_promo_events()
+    brain = Obj(env=Obj(catalog=Obj(operators={
+        "拜松": Obj(tier=2, all_covenants=("术师", "其他")),
+        "艾雅法拉": Obj(tier=3, all_covenants=(bond,)),
+    }))) if bond else None
+    st = PacketMatchState()
+    st.apply_event(before)
+    receipt = PendingReceipt.for_equip(st, 1, 2, brain)
+    st.apply_event(after)
+    assert receipt.matches(after, st) is (bond == "术师")
+
+
 def test_solo_boss_equip_waits_but_solo_boss_refresh_does_not(monkeypatch):
     source = Obj(poll_events=lambda timeout=0.0: [], is_eof=lambda: False,
                  status=lambda: PacketIngestStatus(state="active_plaintext", source_kind="live"))

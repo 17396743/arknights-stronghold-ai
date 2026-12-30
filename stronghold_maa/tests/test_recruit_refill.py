@@ -131,6 +131,45 @@ def test_must_match_first_bond_level_and_actual_on_acquire_gift():
     assert not verify(pre, post)
 
 
+@pytest.mark.parametrize("fault", [
+    None, "ordinary", "wrong_gift", "wrong_wearer", "lost_other", "already_elite",
+    "same_item", "same_unit", "changed_board", "other_bag", "wrong_mode", "partial",
+])
+def test_communicator_gift_combines_with_one_worn_bench_item(fault):
+    pre, post = frame(), frame(after=True)
+    scope, other = "精准狙击镜", "变形同构体"
+    for p, names in ((pre, [scope, other]), (post, [other])):
+        p["equip_bag"][0]["entity_id"] = 301
+        p["bench"][0].update(name="塔露拉", elite=False, equips=names,
+                             equip_items=[dict(name=n, elite=False) for n in names])
+    post["bench"][-1]["name"] = "承曦格雷伊"
+    gift = post["equip_bag"][-1]
+    gift.update(name=scope, elite=True)
+    if fault == "ordinary":
+        gift["elite"] = False
+    elif fault == "wrong_gift":
+        gift["name"] = "灵巧涡轮手套"
+    elif fault == "wrong_wearer":
+        post["bench"][0]["entity_id"] = 102
+    elif fault == "lost_other":
+        post["bench"][0].update(equips=[], equip_items=[])
+    elif fault == "already_elite":
+        pre["bench"][0]["equip_items"][0]["elite"] = True
+    elif fault == "same_item":
+        gift["entity_id"] = 320
+    elif fault == "same_unit":
+        post["bench"][-1]["entity_id"] = 320
+    elif fault == "changed_board":
+        post["units"][0]["entity_id"] = 48
+    elif fault == "other_bag":
+        post["equip_bag"][0]["entity_id"] = 302
+    elif fault == "wrong_mode":
+        post["mode_id"] = "mode_multi_other"
+    elif fault == "partial":
+        post["inventory_observed"] = False
+    assert verify(pre, post) is (fault is None)
+
+
 def test_no_merge_sale_or_other_inventory_changes_and_normal_removal_still_works():
     pre, post = frame(), frame(after=True)
     pre["equip_bag"][-1]["elite"] = True

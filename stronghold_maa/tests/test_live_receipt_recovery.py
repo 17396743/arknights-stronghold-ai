@@ -78,6 +78,9 @@ def test_stalled_refresh_after_manual_handoff_skips_only_refresh(demo, monkeypat
     # The planner must see the same guard after reconstruction of AlphaArkTurn.
     runner.rows = [dict(kind="refresh"), dict(kind="freeze")]
     same = make_turn(demo, monkeypatch)
+    assert same.step(same.actor, current, None, set(), set(), "m10", same.same_rest).guard_reason
+    same.actor.toggle_freeze.assert_not_called()
+    owner._write_manual_control({**owner.read_manual_control(), "block_risky_fallbacks": False})
     same.step(same.actor, current, None, set(), set(), "m10", same.same_rest)
     same.actor.refresh_shop.assert_not_called()
     same.actor.toggle_freeze.assert_called_once()
@@ -101,7 +104,7 @@ def test_consistent_new_shelf_with_delayed_balance_cannot_repeat_refresh(demo, m
     runner.rows = [dict(kind="refresh"), dict(kind="freeze")]
     turn.step(turn.actor, current, None, set(), set(), "m10", turn.same_rest)
     turn.actor.refresh_shop.assert_called_once()
-    turn.actor.toggle_freeze.assert_called_once()
+    turn.actor.toggle_freeze.assert_not_called()
 
 
 @pytest.mark.parametrize("fault", [
@@ -508,9 +511,9 @@ def test_packet_resume_cannot_repeat_pending_refresh_but_next_round_can(reset):
     first = ctrl.execute_rest_turn_packet_fast(cfg)
     assert first["paused"]
     ctrl.trace.degraded_reason = ""  # BackgroundPacketBridge hands control back to the same controller.
-    assert ctrl.execute_rest_turn_packet_fast(cfg)["ok"]
+    assert ctrl.execute_rest_turn_packet_fast(cfg)["packet_wait"]
     ctrl.actor.refresh_shop.assert_called_once()
-    assert ACT_REFRESH in seen[-1]
+    assert len(seen) == 1  # The held refresh may not be ranked away on re-entry.
     if reset == "round":
         ctrl.state.round_num += 1
     else:

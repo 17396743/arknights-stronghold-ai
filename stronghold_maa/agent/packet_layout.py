@@ -197,7 +197,8 @@ class LayoutProbe:
             if not r.client_layout_seen:
                 return None
             for cell, unit in sorted(r.board.items()):
-                if cell not in (src, dst) and unit.get("facing") in DIRECTIONS:
+                if (cell not in (src, dst) and cell not in r.summons and unit.get("facing") in DIRECTIONS
+                        and not unit.get("is_summon") and not unit.get("uncertain") and unit.get("name")):
                     step = LayoutStep(cell, cell, unit["facing"])
                     break
         if step is None:

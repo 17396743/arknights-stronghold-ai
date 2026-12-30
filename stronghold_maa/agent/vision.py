@@ -3456,6 +3456,58 @@ class StrongholdVision:
         elite, _ = self._parse_detail_level_and_elite(context, image, op_name, existing_boxes)
         return elite
 
+    def _operator_title_boxes(self, boxes: list[OcrBox]) -> tuple[list[OcrBox], str | None, bool]:
+        """Only join adjacent pieces of one printed title, never a title and a trait."""
+        names = self.matcher.op_names
+        rows = sorted(boxes, key=lambda b: b.x)
+        merged: list[OcrBox] = []
+        joined = None
+        i = 0
+        while i < len(rows):
+            first = rows[i]
+            text = "".join(first.text.split())
+            best = None
+            partial_name = False
+            for j in range(i + 1, min(len(rows), i + 6)):
+                prev, cur = rows[j - 1], rows[j]
+                height = min(first.h, cur.h)
+                gap = cur.x - prev.x - prev.w
+                if (height <= 0 or max(first.h, cur.h) > 1.5 * height
+                        or abs(first.cy - cur.cy) > .32 * height or not -.15 * height <= gap <= .55 * height):
+                    break
+                suffix = "".join(cur.text.split())
+                text += suffix
+                if text in names:
+                    best = j, text
+                elif suffix in names and any(n != suffix and n.endswith(suffix) for n in names):
+                    partial_name = True
+            if best is None:
+                if partial_name:
+                    return boxes, None, True
+                merged.append(first)
+                i += 1
+                continue
+            j, joined = best
+            score = min(b.score for b in rows[i:j + 1])
+            # An uncertain prefix must not promote a real, shorter suffix (e.g. 拉普兰德).
+            if score < .90:
+                return boxes, None, True
+            merged.append(OcrBox(joined, first.x, first.y, rows[j].x + rows[j].w - first.x, first.h, score))
+            i = j + 1
+        exact = {"".join(b.text.split()) for b in merged if b.score >= .90} & names
+        return merged, joined, len(exact) > 1
+
+    def _reread_blank_title(self, context, image, roi) -> list[OcrBox]:
+        """One enlarged title crop from this frame. No new input or full-screen OCR."""
+        crop = self._crop_rect(image, roi)
+        if crop is None or not crop.size or int(crop.max()) - int(crop.min()) < 8:
+            return []
+        enlarged = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        height, width = enlarged.shape[:2]
+        boxes = self._run_ocr(context, enlarged, PixelRect(0, 0, width, height))
+        return [OcrBox(b.text, roi.x + b.x // 2, roi.y + b.y // 2, b.w // 2, b.h // 2, b.score)
+                for b in boxes if b.score >= .90 and 0 <= b.cx < width and 0 <= b.cy < height]
+
     def read_detail_panel(
         self,
         context: Any,
@@ -3481,6 +3533,7 @@ class StrongholdVision:
         boxes: list[OcrBox] = []
         seen_keys: set[tuple[str, int, int, int, int]] = set()
         title_keys: set[tuple[str, int, int, int, int]] = set()
+        joined_title, ambiguous_title = None, False
         trait_boxes: list[OcrBox] = []
 
         def _append_unique(src: list[OcrBox], *, mark_title: bool = False) -> None:
@@ -3524,6 +3577,11 @@ class StrongholdVision:
         if panel_open or not boxes:
             if panel_open or diff_roi is None:
                 t_res = self._run_ocr(context, img, title_roi)
+                if panel_open and eff_expected_kind == "operator":
+                    if not t_res:
+                        t_res = self._reread_blank_title(context, img, title_roi)
+                    if len(t_res) > 1:
+                        t_res, joined_title, ambiguous_title = self._operator_title_boxes(t_res)
                 _append_unique(t_res, mark_title=left_panel_confirmed)
                 tr_res = self._run_ocr(context, img, trait_roi)
                 trait_boxes.extend(tr_res)
@@ -3621,8 +3679,9 @@ class StrongholdVision:
         if _is_empty_terrain_platform(boxes, trait_boxes):
             return _make_terrain_platform_reading()
 
-        # 无论 diff_roi 是否命中非空框，只要尚未匹配到符合目标类型的有效卡牌/装备，必须触发左右+中部兜底扫描
-        if not _has_card_match(boxes, req_kind=eff_expected_kind):
+        # 已展开的干员详情只看标题。其他类型和非固定面板仍可使用左右及中部扫描。
+        if (not (panel_open and eff_expected_kind == "operator")
+                and not _has_card_match(boxes, req_kind=eff_expected_kind)):
             # 兜底扫描左侧 + 右侧详情栏（实机常见于右侧 x>=0.60w 或左侧 x<=0.40w，屏蔽底部商店 y>=0.68h）
             left_roi = PixelRect(0, int(h * 0.08), int(w * 0.40), int(h * 0.60))
             _append_unique(self._run_ocr(context, img, left_roi))
@@ -3681,6 +3740,14 @@ class StrongholdVision:
         detail_hint = has_operator_tab or _has_detail_label_hint(joined_all)
         candidates: list[tuple[float, str, str, float]] = []
         for b, cname, ckind, conf, is_title in raw_matches:
+            if panel_open and eff_expected_kind == "operator" and ckind == "operator":
+                title_text = _clean_text(b.text)
+                if (len(title_text) > len(cname) and title_text.endswith(cname)
+                        and any(n != cname and n.endswith(cname) for n in self.matcher.op_names)):
+                    continue
+                if (not is_title or ambiguous_title or (joined_title and cname != joined_title)
+                        or (b in trait_boxes and (b.text, b.x, b.y, b.w, b.h) not in title_keys)):
+                    continue
             if ckind == "operator" and len(_clean_text(cname)) <= 1:
                 # 无蓝血条详情栏且无任何详情面板关键词时，绝不接受单字干员名（防止棋盘/整备区阶数徽标 VI→「W」、III→「山」误识）
                 if (not panel_open) and (not detail_hint):
@@ -5656,6 +5723,7 @@ class StrongholdVision:
         read_covenants: bool = True,
         read_hp: bool = True,
         confirming_short_slot: int | None = None,
+        packet_short_offer: dict[int, str] | None = None,
     ) -> LiveScreenState:
         """controls_only 跳过经济和商品详情，保留商店条晋升判断。叠加 read_shop=False 时仅核验阶段。"""
         img = _normalize_bgr_uint8(image)
@@ -6028,6 +6096,13 @@ class StrongholdVision:
 
             if eff_theme == "closure":
                 free = self._closure_free_slots(img, k)
+                # 寻呼模块可能只剩一两名候选。须有本轮协议确认，不能凭折扣价签认定。
+                if packet_short_offer:
+                    if free not in ({5}, {4, 5}) or packet_short_offer.keys() != free:
+                        st.shop_layout_conflict = "寻呼模块的零价签与本轮候选槽位不符"
+                        return st
+                    st.short_free_slots = free
+                    st.in_promo_pick = True
                 if len(free) in (5, 6):
                     st.free_equipment_slots = free
                     st.in_promo_pick = True
@@ -6125,6 +6200,8 @@ class StrongholdVision:
                     # 强证据 D：同时显式读出 >=2 张同阶(>=2 阶)纯数字 0 金干员卡（严禁单张误检 0 把常规商店变成免费三选一！）
                     if (
                         above_level
+                        # 寻呼模块的三名干员可以不同阶。须同时读全卡名和右侧三个零价环。
+                        or (eff_theme == "closure" and free == {3, 4, 5} and len(deduped_cards) == 3)
                         or (has_left_no_more and len(deduped_cards) >= 2 and single_promo_tier >= 2
                             and (st.level is None or st.level >= 6))
                         or (zero_price_cnt >= 2 and len(deduped_cards) >= 2 and single_promo_tier >= 2)
@@ -6181,6 +6258,12 @@ class StrongholdVision:
                         or any(c[3] != "equipment" for c in deduped_cards)):
                     st.shop_layout_conflict = "促销券的装备名称与零价签不符"
                     return st
+            if st.short_free_slots and packet_short_offer and eff_theme == "closure" and (
+                    set(physical) != st.short_free_slots or any(
+                        c[3] != "operator" or c[2] != packet_short_offer[i] or c[5] < 0.85
+                        for i, c in zip(physical, deduped_cards))):
+                st.shop_layout_conflict = "寻呼模块的免费招募与本轮候选不符"
+                return st
             if st.short_free_slots and set(physical) != st.short_free_slots:
                 # 仅确认购买时允许目标列被按钮遮名。保留其它列给调用方逐一核对；
                 # 单列全被遮住时返回空表，绝不合成三张占位牌。

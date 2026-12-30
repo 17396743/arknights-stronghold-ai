@@ -125,6 +125,9 @@ def test_short_offer_rechecks_the_cards_after_opening_once(offer, count, fault):
     pf.actor.buy_shop_card.assert_not_called()
     assert vis.read_state.call_count >= 1
     assert all(c.kwargs["read_shop"] and not c.kwargs["read_covenants"] for c in vis.read_state.call_args_list)
+    assert vis.read_state.call_args.kwargs["packet_short_offer"] == {
+        i: card.name for i, card in screen.shop_cards.items()
+    }
     if not fault:
         assert vis.shop_toggle_expanded.call_count == 3
         vis.read_state.assert_called_once()
@@ -190,3 +193,41 @@ def test_sale_animation_only_accepts_same_camera_after_overlay(game, monkeypatch
     assert pf._probe_live_shop_expanded.call_count == len(samples)
     assert not pf.state.shop_expanded
     pf.actor.ensure_shop_closed.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["same_names_paid", "unknown", "wrong_kind", "spectator", "seat",
+                                   "mode", "bought", "other_round", "wrong_screen_kind"])
+def test_short_offer_requires_consistent_own_free_cards_after_read(offer, fault):
+    pf, screen, vis = offer
+    del pf.state.shop_cards[3], screen.shop_cards[3]
+    current = pf.state.to_live_screen_state(pf.owner.geo)
+    current.shop_expanded = True
+
+    def change_after_read(*args, **kwargs):
+        # Same text and same columns must not validate a different state.
+        if fault == "same_names_paid":
+            pf.state.shop_cards[4]["price"] = 1
+        elif fault == "unknown":
+            pf.state.shop_cards[4]["uncertain"] = True
+        elif fault == "wrong_kind":
+            pf.state.shop_cards[5]["kind"] = "equipment"
+        elif fault == "spectator":
+            pf.state.is_spectating = True
+        elif fault == "seat":
+            pf.state.my_seat = 7
+        elif fault == "mode":
+            pf.state.mode_id = "mode_multi_other"
+        elif fault == "bought":
+            current.shop_cards[4].bought = True
+        elif fault == "other_round":
+            pf.state.round_num += 1
+        elif fault == "wrong_screen_kind":
+            current.shop_cards[4].kind = "equipment"
+        return current
+
+    vis.shop_toggle_expanded.return_value = True
+    vis.read_state.side_effect = change_after_read
+    assert pf._ensure_live_shop_open_if_needed(screen) is None
+    assert vis.read_state.called
+    pf.actor.ensure_shop_open.assert_not_called()
+    pf.actor.buy_shop_card.assert_not_called()

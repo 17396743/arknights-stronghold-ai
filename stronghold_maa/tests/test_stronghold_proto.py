@@ -1215,7 +1215,9 @@ def test_flow_context_cache_restores_map_and_roster_on_same_tcp_flow_restart(tmp
     )
     assert dec2.map_id == "m03"
     assert dec2.round_num == 1
-    assert any(k == "ban_sync" and p.get("map_id") == "m03" and p.get("restored_from_cache") for k, p, _ in evs2)
+    restored = next(p for k, p, _ in evs2 if k == "ban_sync" and p.get("restored_from_cache"))
+    assert restored["map_id"] == "m03"
+    assert (restored["boss_id"], restored["hidden_boss_id"]) == ("boss_1", "boss_2")
     board_evs = [p for k, p, _ in evs2 if k == "board_sync"]
     assert board_evs and board_evs[-1]["roster_known"] is True
     assert board_evs[-1]["units"][0]["name"] == "折光"

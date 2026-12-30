@@ -21,7 +21,9 @@ def raw():
         bench=[dict(slot=0, name="陨星", equips=GEAR, entity_id=650),
                dict(slot=1, name="迷迭香", equips=[], entity_id=1134),
                dict(slot=5, name="缪尔赛思", equips=[], entity_id=781)],
-        shop_cards=[dict(slot=0, name="空弦", price=4)])
+        shop_capacity=6, frozen=False, free_refreshes=0,
+        shop_cards=[dict(slot=i, name=name, price=4) for i, name in enumerate(
+            ("空弦", "伊桑", "拜松", "角峰", "慕斯", "温蒂"))])
 
 
 def event(seq=592, data=None):
@@ -33,6 +35,12 @@ def event(seq=592, data=None):
 def game():
     g = modal_game()
     pf = g.pf
+    # Establish the same roster before the paid refresh. A roll cannot also
+    # add three operators to the bench or move an operator onto the board.
+    before = raw()
+    before["money"] = 8
+    before["shop_cards"][0]["name"] = "陨星"
+    pf.state.apply_event(event(591, before))
     g.events = [event()]
     pf.source.open = Mock()
     pf.source.poll_events = lambda timeout: [g.events.pop(0)] if g.events else []
@@ -163,6 +171,8 @@ def test_only_models_matching_real_open_cells_are_eligible(game, case):
 
 
 def run_turn(g, case="normal"):
+    # Reassigning after a closed replacement is only available with extra protection off.
+    g.control["block_risky_fallbacks"] = False
     pf, st = g.pf, g.pf.state
     pf.project_to_controller.side_effect = lambda **kw: Obj(
         is_rest_phase=True, is_ready=False, in_promo_pick=False, width=1280, height=720,

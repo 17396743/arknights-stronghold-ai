@@ -185,7 +185,9 @@ def test_late_packet_price_requires_new_decision_without_blind_payment(game, rep
 
 
 @pytest.mark.parametrize("action", ["buy", "refresh"])
-def test_unchanged_shop_is_blocked_without_consuming_a_shadow_action(game, action):
+@pytest.mark.parametrize("guard", [True, False])
+def test_unchanged_shop_is_blocked_without_consuming_a_shadow_action(game, action, guard):
+    game.control["block_risky_fallbacks"] = guard
     from agent.packet_fast import ACT_REFRESH
 
     pf = game.pf
@@ -212,7 +214,8 @@ def test_unchanged_shop_is_blocked_without_consuming_a_shadow_action(game, actio
     res = pf.execute_rest_turn_packet_fast({"mode": "auto", "auto_ready": False, "pause_on_ack_timeout": True,
                                             "max_actions_per_round": 4}, on_status=game.logs.append)
     assert res.get("ok") and not res.get("paused") and not res["observe_aborted"]
-    assert calls == [set(), {code}]
+    assert calls == ([set()] if guard else [set(), {code}])
+    assert bool(res.get("packet_wait")) is guard
     assert pf.trace.actions_executed == 1 and pf.trace.ocr_unchanged_skips == 1
     assert game.actor.buy_shop_card.call_count == int(action == "buy")
     assert game.actor.refresh_shop.call_count == int(action == "refresh")
