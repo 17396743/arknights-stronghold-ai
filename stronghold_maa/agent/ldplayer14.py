@@ -1,7 +1,9 @@
 """补齐 MaaToolkit 尚未识别的雷电 14 实例。只读取本机已在线的设备。"""
 from __future__ import annotations
 
+import json
 import os
+import re
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -117,6 +119,56 @@ def _stale_native(device: Any, root: Path, instances: _Inventory, owners: dict[i
     return current is None or current[0] != pid or (port in owners and owners[port] != {pid})
 
 
+def _nat_processes(system: Path) -> dict[int, dict]:
+    # Only query LDPlayer's VM and NAT executables, once per discovery.
+    shell = system / "WindowsPowerShell/v1.0/powershell.exe"
+    command = (
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+        "Get-CimInstance Win32_Process -Filter \"Name='Ld9BoxHeadless.exe' OR Name='VBoxNetNAT.exe'\" | "
+        "Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine,SessionId | ConvertTo-Json -Compress"
+    )
+    raw = _output(shell, "-NoProfile", "-NonInteractive", "-Command", command)
+    try:
+        rows = json.loads(raw)
+        return {row["ProcessId"]: row for row in rows} if isinstance(rows, list) else {}
+    except (ValueError, TypeError, KeyError):
+        return {}
+
+
+def _nat_matches(rows, index, vm_pid, nat_pid):
+    vm, nat = rows.get(vm_pid), rows.get(nat_pid)
+    if not vm or not nat or not vm.get("ParentProcessId") or vm.get("SessionId") is None:
+        return False
+    if vm["ParentProcessId"] != nat.get("ParentProcessId") or vm.get("SessionId") != nat.get("SessionId"):
+        return False
+    head = PureWindowsPath(vm.get("ExecutablePath") or "")
+    relay = PureWindowsPath(nat.get("ExecutablePath") or "")
+    if not head.is_absolute() or head.name.lower() != "ld9boxheadless.exe":
+        return False
+    if head.parent.name.lower() != "ldplayer9box" or relay != head.with_name("VBoxNetNAT.exe"):
+        return False
+    return bool(
+        re.search(rf'(?:^|\s)--comment\s+"?leidian{index}"?(?=\s|$)', vm.get("CommandLine") or "")
+        and re.search(rf'(?:^|\s)--network\s+"?LdNatNetwork{index}"?(?=\s|$)', nat.get("CommandLine") or "")
+    )
+
+
+def _resolve_nat_owners(system, instances, owners):
+    rows = None
+    resolved = owners.copy()
+    for index, info in instances.items():
+        port = 5555 + 2 * index
+        listeners = owners.get(port, set())
+        if info is None or len(listeners) != 1 or info[0] in listeners:
+            continue
+        if rows is None:
+            rows = _nat_processes(system)
+        if _nat_matches(rows, index, info[0], next(iter(listeners))):
+            # Enhanced capture needs the VM PID, never the NAT process PID.
+            resolved[port] = {info[0]}
+    return resolved
+
+
 def supplement(devices: list[Any]) -> list[Any]:
     """用 list2、端口所属进程和 ADB 在线状态交叉核对，不主动连接端口。"""
     if os.environ.get("STRONGHOLD_TEST_NO_DEVICES") == "1":
@@ -138,6 +190,7 @@ def supplement(devices: list[Any]) -> list[Any]:
 
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     owners = _listeners(_output(system / "netstat.exe", "-ano", "-p", "TCP"))
+    owners = _resolve_nat_owners(system, instances, owners)
     result = [d for d in result if not _stale_native(d, root, instances, owners)]
     adb = root / "adb.exe"
     states = None

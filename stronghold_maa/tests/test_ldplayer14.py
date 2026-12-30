@@ -1,4 +1,5 @@
 """雷电 14 本机实例补全、冲突处理与工作台路由。全程不连接真实设备。"""
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -29,7 +30,7 @@ def local(monkeypatch, tmp_path):
     monkeypatch.setattr(ldplayer14, "_output", lambda exe, *args: {
         ("ldconsole.exe", "list2"): mock.rows,
         ("netstat.exe", "-ano", "-p", "TCP"): mock.ports,
-    }[(exe.name, *args)])
+    }[(exe.name, *args)] if exe.name != "powershell.exe" else json.dumps(getattr(mock, "processes", [])))
 
     def adb(binary, *args):
         assert Path(binary) == root / "adb.exe"
@@ -289,3 +290,50 @@ def test_native_v9_keeps_existing_name_and_channel(local):
     nine, fourteen = ldplayer14.supplement([old])
     assert nine is old and ldplayer9.version(nine) == 9
     assert ldplayer9.version(fourteen) == 14
+
+
+@pytest.fixture
+def nat_pair(local):
+    local.ports = LISTEN.replace("61532", "8000")
+    common = dict(ParentProcessId=123, SessionId=1)
+    vm = dict(common, ProcessId=61532, ExecutablePath=r"C:\Program Files\ldplayer9box\Ld9BoxHeadless.exe",
+              CommandLine="vm --comment leidian0 --startvm abc")
+    nat = dict(common, ProcessId=8000, ExecutablePath=r"C:\Program Files\ldplayer9box\VBoxNetNAT.exe",
+               CommandLine="nat --network LdNatNetwork0 --trunk-type whatever")
+    local.processes = [vm, nat]
+    return vm, nat
+
+
+def test_nat_forwarding_keeps_vm_pid_for_capture(local, nat_pair):
+    device, = ldplayer14.supplement([])
+    assert device.address == "emulator-5554"
+    assert device.config["extras"]["ld"]["pid"] == 61532
+    assert ldplayer14.supplement([device]) == [device]
+    local.devices = "emulator-5554 offline"
+    assert not ldplayer14.supplement([])
+
+
+@pytest.mark.parametrize("which,field,value", [
+    (0, "CommandLine", "vm --comment leidian01"),
+    (1, "CommandLine", "nat --network LdNatNetwork01"),
+    (1, "ParentProcessId", 456),
+    (1, "SessionId", 2),
+    (1, "SessionId", None),
+    (1, "ExecutablePath", r"C:\other\VBoxNetNAT.exe"),
+    (0, "ExecutablePath", None),
+])
+def test_nat_requires_matching_instance_and_processes(local, nat_pair, which, field, value):
+    nat_pair[which][field] = value
+    assert not ldplayer14.supplement([])
+
+
+@pytest.mark.parametrize("case", ["stopped", "ambiguous", "direct"])
+def test_nat_skips_unnecessary_queries(local, monkeypatch, case):
+    probe = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ldplayer14, "_nat_processes", probe)
+    if case == "stopped":
+        local.rows = STOPPED
+    if case == "ambiguous":
+        local.ports += LISTEN.replace("61532", "8000")
+    assert bool(ldplayer14.supplement([])) == (case == "direct")
+    probe.assert_not_called()
