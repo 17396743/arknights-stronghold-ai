@@ -1,4 +1,4 @@
-"""AlphaArk Rain hs-iter5. The original runtime and the other model profiles stay isolated."""
+"""Rain uses the shared 0.4.0 preset when present and supports legacy HS5 installations."""
 from __future__ import annotations
 
 import atexit
@@ -53,8 +53,11 @@ def check_rain(*, force: bool = False, root: Path | None = None):
 
 
 def rain_status():
+    from . import rain040
     try:
-        return {"available": True, "error": "", **check_rain(), "variant": RAIN_ID}
+        app = RAIN_ROOT.parents[1]
+        status = rain040.check(app) if rain040.installed(app) else check_rain()
+        return {"available": True, "error": "", **status, "variant": RAIN_ID}
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"available": False, "error": str(exc)}
 

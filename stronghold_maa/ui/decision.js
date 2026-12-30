@@ -38,7 +38,7 @@ function setWeightOptions(id, entries, value, fallback) {
   syncCustomSelect(el);
 }
 function placementAvailable(entry, selected) {
-  if (entry.id.startsWith("local_")) return entry.base === selected;
+  if (entry.id.startsWith("local_")) return entry.base === (weightIndex.bases[selected]?.weight_base || selected);
   const info = weightIndex.bases[selected];
   return info?.compatible ? info.compatible.includes(entry.base) : info?.format === "GenRS4";
 }
@@ -62,9 +62,9 @@ function syncWeights() {
   const currentPlace = old?.placementWeight || byId("selPlacement").value;
   restoredWeights = null;
   weightModel = selected;
-  const econ = [["original", "模型原配"]];
+  const econ = [["original", info.economy_label || "模型原配"]];
   for (const entry of weightIndex.economy) {
-    if (entry.base === selected || entry.base === "*") econ.push([entry.id, entry.name]);
+    if (entry.base === (info.weight_base || selected) || entry.base === "*") econ.push([entry.id, entry.name]);
   }
   const preferred = autoPlacement(selected);
   const recommended = preferred?.format === "GenRS5" ? "AlphaArk 0.4.0" :
@@ -169,14 +169,15 @@ async function submitWeight() {
     const result = await r.json();
     if (!r.ok || !result.ok) throw new Error(result.error || "导入失败");
     await loadMeta();
-    if (byId("selModel").value === base) {
+    const preset = result.preset;
+    if (byId("selModel").value === base && (!preset || base === preset)) {
       const el = byId(kind === "economy" ? "selEconomy" : "selPlacement");
-      el.value = result.weight.id;
+      el.value = preset ? "original" : result.weight.id;
       syncCustomSelect(el);
       weightChoiceChanged();
     }
     byId("weightsDialog").close();
-    showToast("已导入并通过自检，下次启动生效");
+    showToast(preset === RAIN_ID ? "幻雨之秋 0.4.0 已就绪，可在模型列表中选择" : "已导入并通过自检，下次启动生效");
   } catch (error) {
     status.textContent = error.message;
   } finally {
