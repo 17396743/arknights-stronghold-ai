@@ -28,7 +28,8 @@ class GarrisonSP3:
     trust_tier = "trusted_pinned"
 
     def __init__(self, file: Path, data_dir: Path):
-        import onnxruntime as ort
+        from . import gpu_settings as gpu
+        ort = gpu.runtime()
         import numpy as np
 
         if file.stat().st_size > 64 * 1024 ** 2:
@@ -50,7 +51,7 @@ class GarrisonSP3:
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
-        self.model = ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+        self.model = gpu.session('policy', data, options)
         types = {"tensor(int64)": np.int64, "tensor(float)": np.float32, "tensor(bool)": bool}
         self.template = {node.name: np.full(node.shape, -1 if node.name in VOCAB_INPUTS else 0, types[node.type])
                          for node in self.model.get_inputs()}

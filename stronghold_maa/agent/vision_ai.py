@@ -166,12 +166,13 @@ def _softmax(logits: np.ndarray, axis: int = -1) -> np.ndarray:
 
 
 def _load_ort_session(model_path: Path, threads: int = 2) -> Any:
-    import onnxruntime as ort
+    from . import gpu_settings as gpu
+    ort = gpu.runtime()
 
     so = ort.SessionOptions()
     so.intra_op_num_threads = max(1, int(threads))
     so.inter_op_num_threads = 1
-    return ort.InferenceSession(str(model_path), sess_options=so, providers=["CPUExecutionProvider"])
+    return gpu.session('vision', str(model_path), sess_options=so)
 
 
 def _to_rgb_720(bgr_or_rgb: np.ndarray, *, is_bgr: bool = True) -> np.ndarray:

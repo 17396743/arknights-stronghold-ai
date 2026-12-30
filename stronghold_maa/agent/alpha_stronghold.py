@@ -117,7 +117,8 @@ class AlphaStronghold:
         return dict(mode_id=modes.get(diff), refresh_cost=getattr(screen, "refresh_cost", None))
 
     def __init__(self, app: Path, data_dir: Path):
-        import onnxruntime as ort
+        from . import gpu_settings as gpu
+        ort = gpu.runtime()
 
         check_files(app, force=True)
         self.root = app / ENGINE
@@ -128,8 +129,7 @@ class AlphaStronghold:
         session_options.inter_op_num_threads = 1
         session_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         session_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.model = ort.InferenceSession(str(app / BIN), sess_options=session_options,
-                                          providers=["CPUExecutionProvider"])
+        self.model = gpu.session('policy', str(app / BIN), sess_options=session_options)
 
     def _encoder(self):
         if hasattr(self.cache, "fn"):

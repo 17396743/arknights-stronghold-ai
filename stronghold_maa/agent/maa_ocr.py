@@ -9,12 +9,23 @@ from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
 
-def create_ocr_resource():
+def create_ocr_resource(*, force_cpu=False):
     from maa.resource import Resource
 
     # Select the provider before post_bundle. Automatic hardware setup can outlast
     # the calibration worker's whole time budget on a cold Windows profile.
     resource = Resource()
+    from . import gpu_settings as gpu
+    if not force_cpu and gpu.enabled("ocr"):
+        try:
+            idx = gpu.device()
+            if resource.use_directml(idx):
+                gpu.report("ocr", f"DirectML · GPU {idx} 已配置")
+                return resource
+        except Exception as exc:
+            print("[OCR] DirectML 初始化失败", exc, flush=True)
+        resource = Resource()
+    gpu.report("ocr", "CPU 回退" if gpu.enabled("ocr") else "CPU")
     choose_cpu = getattr(resource, "use_cpu", None) or getattr(resource, "set_cpu", None)
     if not choose_cpu or not choose_cpu():
         raise RuntimeError("Maa 无法启用 CPU 识别，请检查随包的 Maa 运行库")

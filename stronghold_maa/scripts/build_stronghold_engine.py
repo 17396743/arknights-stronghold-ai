@@ -304,6 +304,28 @@ def compile_engine(work: Path, tool: Path, gcc: Path, *, check_only: bool = Fals
     return work / "target/release" / OUT
 
 
+def add_gpu_bridge(work: Path) -> None:
+    """Offload only the trained economic encoder, preserving each native CPU path."""
+    # Release the stdin lock between requests so the encoder can read its binary reply.
+    main = work / "src/stronghold_engine_cpu.rs"
+    text = replace(main.read_text("utf-8"), "let mut input = io::stdin().lock();", "let input = io::stdin();")
+    emit(main, replace(text, "take(&mut input, MAX_LINE", "take(input.lock(), MAX_LINE"))
+    bridge = (SRC / "gpu_bridge.rs").read_text("utf-8")
+    for arch in INPUTS:
+        path = work / "crates" / arch / "src/econ/attn.rs"
+        text = path.read_text("utf-8")
+        start = text.index("        for l in &self.layers {")
+        end = text.index("        let h = room(" if arch == "ops15" else "        let mut h = Vec::new();", start)
+        arg = "x" if arch == "ops15" else "&mut x"
+        block = text[start:end]
+        # Standard and conditional use Vec ownership in their CPU loop.
+        if arch != "ops15":
+            block = block.replace(".apply(&x,", ".apply(x,")
+        wrapped = "        gpu_bridge::encode(" + arg + ", d, |x| {\n" + block + "        });\n"
+        emit(path, text[:start] + wrapped + text[end:] + "\nmod gpu_bridge;\n")
+        emit(path.parent / "attn/gpu_bridge.rs", bridge)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--work", required=True, type=Path)
@@ -312,12 +334,15 @@ def main() -> None:
     ap.add_argument("--gcc", required=True, type=Path)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--dist", type=Path)
+    ap.add_argument("--gpu-bridge", action="store_true", help="Build the opt-in parent-assisted encoder")
     args = ap.parse_args()
     work = args.work.resolve()
     if work.is_relative_to(MAA) or MAA.is_relative_to(work):
         raise ValueError("编译目录必须独立于实机源码")
     archives = {key: args.inputs / v[0] for key, v in INPUTS.items()}
     prepare(work, archives)
+    if args.gpu_bridge:
+        add_gpu_bridge(work)
     exe = compile_engine(work, args.toolchain.resolve(), args.gcc.resolve(), check_only=args.check)
     if args.check:
         return
@@ -327,10 +352,11 @@ def main() -> None:
         verify_binary_sanitized(exe, work, (args.toolchain, args.gcc.parent))
     dist = args.dist or work / "dist"
     dist.mkdir(exist_ok=True, parents=True)
-    shutil.copyfile(exe, dist / OUT)
-    info = {"schema": 1, "name": OUT, "sha256": digest(exe), "bytes": exe.stat().st_size,
+    name = "stronghold_engine_gpu.exe" if args.gpu_bridge else OUT
+    shutil.copyfile(exe, dist / name)
+    info = {"schema": 1, "name": name, "sha256": digest(exe), "bytes": exe.stat().st_size,
             "profiles_sha256": digest(work / "src/engine_profiles.json"), "source": {p.name: digest(p) for p in archives.values()}}
-    emit(dist / "manifest.json", json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    emit(dist / ("gpu-manifest.json" if args.gpu_bridge else "manifest.json"), json.dumps(info, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(info, ensure_ascii=False))
 
 
