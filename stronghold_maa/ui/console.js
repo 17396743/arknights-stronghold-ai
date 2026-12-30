@@ -210,7 +210,7 @@ function syncControls() {
     || (running && (!connected || !metadataReady || mode !== "auto" || !matchLoop));
   const farm = byId("chkFarmBadges");
   const model = running ? matchLoop?.model_path : currentOpeningModel();
-  const paired = Boolean(fixedOpenings[model]) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID;
+  const paired = Boolean(fixedOpenings[model]);
   if (farm) {
     const locked = running ? Boolean(matchLoop?.lock_strategy) : !stopping && isStrategyLockActive();
     if (locked || paired) farm.checked = false;
@@ -459,8 +459,7 @@ function launchSnapshot() {
     packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
     mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
     generalBond,
-    targetBond: selected === AUTO_ROUTE_ID ? "" : fixedOpenings[selected] ? generalBond : (bond?.value || ""),
-    routeFallbackModel: byId("selRouteFallbackModel")?.value || "",
+    targetBond: fixedOpenings[selected] ? generalBond : (bond?.value || ""),
     decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
     hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
     autoNext: byId("chkAutoNext").checked, farmBadges: Boolean(byId("chkFarmBadges")?.checked),
@@ -552,7 +551,7 @@ function watchLaunchChoices() {
   if (launchLoaded) return;
   launchLoaded = true;
   const fields = new Set(["selBrain", "selModel", "selRuleFocus", "selDecisionMode", "selStrategy",
-    "selMap", "selTargetBond", "selRouteFallbackModel", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
+    "selMap", "selTargetBond", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
     "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "chkModelHandoff"]);
   document.addEventListener("change", e => {
     if (lastTaskStatus === "running" && ["chkAutoNext", "chkFarmBadges"].includes(e.target.id)) return;
@@ -662,14 +661,6 @@ async function loadMeta() {
   availableModels = data.models || [];
   coreBondCatalog = Array.isArray(data.core_bonds) ? data.core_bonds : [];
   fixedOpenings = data.fixed_openings || {};
-  if (data.solo20 && typeof data.solo20 === "object") solo20Meta = data.solo20;
-  const solo20Summary = byId("solo20InstallSummary");
-  if (solo20Summary) {
-    const ready = solo20Meta.runtime_ready ? "运行库就绪" : "待导入运行库";
-    const layout = Object.values(data.weights?.bases || {}).some(m => m.format === "GenRS4")
-      ? "" : " · 待安装 GenRS4 摆位模型";
-    solo20Summary.textContent = "已装 " + solo20Meta.installed_count + "/7 · " + ready + layout;
-  }
   document.body.classList.toggle("models-on-demand", Boolean(data.models_on_demand));
   if (data.default_coop_fallbacks && typeof data.default_coop_fallbacks === "object") {
     defaultCoopFallbacks = { ...DEFAULT_COOP_FALLBACKS, ...data.default_coop_fallbacks };
@@ -726,6 +717,13 @@ async function loadMeta() {
   ) {
     lastModelId = ALPHAARK_MODEL_ID;
   }
+  // An explicitly retired pick can move to the new default. A missing
+  // custom install must stay visible as missing, so the user can repair it.
+  if (!initialModelSelectionApplied && !isValidModelId(lastModelId)
+      && data.retired_models?.includes(lastModelId)) {
+    lastModelId = "";
+    restoredWeights = null;
+  }
   if (!initialModelSelectionApplied && !lastModelId && isValidModelId(data.default_model_id)) {
     lastModelId = data.default_model_id;
   }
@@ -733,7 +731,7 @@ async function loadMeta() {
   setBrainZone(brainZone, lastModelId, { skipSave: true });
   if (typeof syncOpeningRouteUI === "function") syncOpeningRouteUI();
   if (!launchLoaded && data.launch_preferences) {
-    for (const [id, key] of [["selTargetBond", "targetBond"], ["selRouteFallbackModel", "routeFallbackModel"]]) {
+    for (const [id, key] of [["selTargetBond", "targetBond"]]) {
       const el = byId(id), value = data.launch_preferences[key];
       if (id === "selTargetBond" && el && el.dataset.routeScope !== "general") {
         const model = currentOpeningModel();

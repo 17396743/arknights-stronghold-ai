@@ -214,14 +214,11 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
     assert any(m.get("exists") for m in models), f"未发现任何存在的模型文件: {models}"
 
     aa_meta = meta.get("alphaark") or {}
-    from agent.model_registry import ARCHIVED_NATIVE_IDS, LAYOUT_PROFILES, NATIVE_PROFILES, ROUTE_FALLBACK_IDS
+    from agent.model_registry import ARCHIVED_NATIVE_IDS, NATIVE_PROFILES
     available = {vid for vid in UNIVERSAL_ALPHAARK_IDS if
                  aa_meta.get(("bloodwolf" if vid == "alphaark_bloodwolf" else vid) + "_available")}
     expected_virtual_ids = sorted(available, key=lambda key: (NATIVE_PROFILES[key].order, key))
-    if "siracusa_v23" in available and available.intersection(ROUTE_FALLBACK_IDS):
-        expected_virtual_ids.append("auto_route")
-    if meta["solo20"]["available"] and meta["solo20"]["runtime_ready"] and available.intersection(LAYOUT_PROFILES):
-        expected_virtual_ids.append("solo20")
+    assert {"solo20", "auto_route"} <= set(meta["retired_models"])
     virtual_items = [m for m in models if m.get("virtual")]
     assert [m["id"] for m in virtual_items] == expected_virtual_ids
     assert {m["id"] for m in models}.isdisjoint(ARCHIVED_NATIVE_IDS)

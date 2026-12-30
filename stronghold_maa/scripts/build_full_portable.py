@@ -25,6 +25,8 @@ from agent.model_registry import ARCHIVED_NATIVE_IDS, NATIVE_PROFILES, package_p
 from agent.portable_assets import package_files
 
 
+FULL_COMMUNITY = {k: v for k, v in COMMUNITY_NATIVE_PACK_MAP.items() if v not in ARCHIVED_NATIVE_IDS}
+
 # Pin the exact public manifests used for this release. Reproducible packaging
 # must not pick up new or unrelated entries from a working model directory.
 WEIGHTS_SHA = "b50bd35d7047bf9a791e1ce2caa9a94b8f02c6625af283e9734822fdf1050a1d"
@@ -38,7 +40,7 @@ def check_community(inputs: Path) -> tuple[bytes, dict]:
             hashlib.sha256(info).hexdigest() == RUNNERS_SHA, "社区目录与本次发布基准不一致")
     _, packs = parse_community_installable(raw)
     _, runners = parse_runners_manifest(info)
-    for key in COMMUNITY_NATIVE_PACK_MAP:
+    for key in FULL_COMMUNITY:
         pack = packs[key]
         require(pack["auto_download"] and pack["files"], "社区权重缺少发布许可或文件")
         for file in pack["files"]:
@@ -157,10 +159,16 @@ def stage(root: Path, assets: Path, doc: dict, community: Path | None = None,
         feeds._save("official", (assets / "catalog.json").read_bytes())
         feeds._save("community", raw)
         with community_inputs(community):
-            for pack in COMMUNITY_NATIVE_PACK_MAP:
+            for pack in FULL_COMMUNITY:
                 print(lib.community_install(pack), flush=True)
                 lib.community_verify(pack)
-        expected.update(COMMUNITY_NATIVE_PACK_MAP.values())
+        expected.update(FULL_COMMUNITY.values())
+        if alphaark_v040 is not None:
+            from agent.siracusa_placement import LEADERS
+            for rel, sha in LEADERS.items():
+                path = lib.models / "siracusa_v23" / rel
+                require(path.is_file() and digest(path) == sha,
+                        f"叙拉古缺少首领摆位 {rel}，请补全离线构建目录")
         require(feeds.acknowledge("community", feeds.snapshot()["tokens"]["community"]),
                 "无法登记社区清单基准")
         files.update(community_sources(community, runners, root.parent))
@@ -193,12 +201,12 @@ def guide(version: str, doc: dict, *, community: bool = False) -> str:
     official = len(models)
     if community:
         models.update({key: {"name": NATIVE_PROFILES[key].display_name, "adapter": "alphaark"}
-                       for key in COMMUNITY_NATIVE_PACK_MAP.values()})
+                       for key in FULL_COMMUNITY.values()})
     ids = [profile["id"] for key, m in models.items() for profile in package_profiles(key, m["adapter"])]
     count = len(ids)
     entries = "\n".join(f"  · {item['name']}" for item in models.values())
     detail = (f"\n其中 {official} 个正式包、{len(models) - official} 个社区包。所有配置单人、联机通用。"
-              "\n叙拉古 V23 优先铃兰，维多利亚 V1 优先变形者集群。维多利亚以模拟评测为主，请留意实机表现。"
+              "\n叙拉古 V23 固定铃兰并按回合切换摆位，维多利亚 V1 固定变形者集群。维多利亚以模拟评测为主，请留意实机表现。"
               "\n社区页还会列出非决策类及需独立引擎的项目。启动时自动检查公开模型清单，离线可直接使用已装模型。"
               if community else "")
     return f"""卫戍协议助手 {version} 测试版  |  含模型完整版  |  Windows 64 位  |  游戏 {GAME}

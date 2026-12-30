@@ -298,15 +298,8 @@
             <div class="row-2 rail-row-2" id="openingRouteRow">
               <div class="field" id="fieldTargetBond">
                 <label for="selTargetBond">目标主盟约</label>
-                <select id="selTargetBond" onchange="onTargetBondChange()" title="出现 1/3 盟约组时优先保留目标。Solo20 会加载对应权重。">
+                <select id="selTargetBond" onchange="onTargetBondChange()" title="出现 1/3 盟约组时优先保留目标。">
                   <option value="">自动（模型决定）</option>
-                </select>
-              </div>
-              <div class="field" id="fieldRouteFallback" hidden>
-                <label for="selRouteFallbackModel">被禁备选模型</label>
-                <select id="selRouteFallbackModel" onchange="onRouteFallbackChange()" title="未确认叙拉古可用时使用此备选模型。">
-                  <option value="metav3_split_d2">MetaV3-Split D2</option>
-
                 </select>
               </div>
             </div>
@@ -549,18 +542,6 @@
               </div>
             </div>
           </div>
-          <details class="library-import" id="solo20ImportPanel">
-            <summary>Solo20 盟约专属模型 · <span id="solo20InstallSummary">检查本地文件</span></summary>
-            <p>首次导入前请安装一个兼容 GenRS4 的摆位模型（推荐 MetaV3-Split D2），再选择
-              <a href="https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">ArkHarness v0.7.0</a>
-              的 Windows x64 便携 ZIP。工作台只提取已校验的运行库、数据和七份权重。</p>
-            <label for="solo20File">也可选择一份 Solo20 ONNX 更新对应的盟约。文件仅在本机处理。</label>
-            <input type="file" id="solo20File" accept=".zip,.onnx" />
-            <div class="library-bar">
-              <span id="solo20Feedback" role="status" aria-live="polite"></span>
-              <button type="button" class="btn btn-sm btn-primary" id="solo20Import" disabled>校验并导入</button>
-            </div>
-          </details>
           <div class="library-tools" id="libraryTools" hidden>
             <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
             <div id="libraryFilters" role="group" aria-label="筛选模型">
@@ -793,8 +774,10 @@
       <dd>在左下角战斗偏好区点「自动表情」，为开场、战斗胜利、战斗失利分别选 1 到 6 号。默认全关，只在本人联机托管时生效。</dd>
       <dt>铃兰与抓包</dt>
       <dd>「御守之力」按本人回合核对技能次数，识图时复核图标冷却。修复新抓包会话状态文件可能无法读取的问题。</dd>
+      <dt>叙拉古首领摆位</dt>
+      <dd>第 1～13 回合用 gen3，第 14 回合和已知核心的第 15 回合用 told1。核心未知时用 lead2。可在「查看与导入权重」中核对。</dd>
       <dt>开局搭配</dt>
-      <dd>叙拉古 V23 固定用铃兰，维多利亚 V1 固定用变形者集群。Solo20 按阵营列出兼容指挥官，萨尔贡固定用娜仁图亚。</dd>
+      <dd>叙拉古 V23 固定用铃兰，维多利亚 V1 固定用变形者集群。</dd>
       <dt>共用模型和策略</dt>
       <dd>个人和联合模拟共用偏好。固定搭配被禁或被队友选走时，可按顺位临时换模。切回通用模型后恢复手选策略。</dd>
       <dt>经济和摆位权重</dt>

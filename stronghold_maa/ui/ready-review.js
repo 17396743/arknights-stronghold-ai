@@ -32,7 +32,7 @@
     const engine = task ? task.brain : el("selBrain").value;
     const model = task ? task.model_path : el("selModel").value;
     const next = (mode === "single" || mode === "auto") && engine === "onnx"
-      && (isAlphaArkModelId(model) || model === SOLO20_MODEL_ID || model === AUTO_ROUTE_ID);
+      && isAlphaArkModelId(model);
     if (next === applicable) return;
     applicable = next;
     reflect();

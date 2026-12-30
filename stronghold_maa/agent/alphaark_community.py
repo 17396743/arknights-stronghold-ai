@@ -270,6 +270,13 @@ def check_community_native(
         raise AlphaArkError(f"{variant} 清单格式不符")
     if hashes.get("alphaark_cpu.exe") != RUNNERS[variant]:
         raise AlphaArkError(f"{variant} 运行器未通过 SHA-256 信任校验")
+    if variant == SIRACUSA_V23_ID:
+        from .siracusa_placement import LEADERS
+        # Existing Gen3-only installations remain readable. Never accept
+        # an unregistered leader file or mix half of the pair with Gen3.
+        if any(k in hashes or (target_root / k).exists() for k in LEADERS):
+            if not all(hashes.get(k) == v for k, v in LEADERS.items()):
+                raise AlphaArkError("叙拉古首领摆位不完整，请重新安装叙拉古 V23")
     missing = spec["required_files"] - set(hashes)
     if missing:
         raise AlphaArkError(f"{variant} 清单缺少必需文件：{', '.join(sorted(missing)[:4])}")

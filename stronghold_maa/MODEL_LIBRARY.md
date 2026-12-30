@@ -9,7 +9,7 @@
 公开目录保留历史版本的安装记录。新版从 `v5/catalog.json` 获取受信任的组件，只展示当前可用的配置。旧版本文件保留在磁盘上，便于回退。若旧预设的 ID 已下架，请重新选模型。
 
 1. 打开模型选择框右侧的 **模型库**，也可以从 **局内详情 → 模型库** 进入。
-2. 0.8.39 作战台启动时自动检查 GitHub，窗口可见时每 30 分钟检查一次。点 **检查更新** 可立即刷新。已发布的 0.8.37 原包仍需手动检查正式目录。
+2. 0.8.40 作战台启动时自动检查 GitHub，窗口可见时每 30 分钟检查一次。点 **检查更新** 可立即刷新。已发布的 0.8.37 原包仍需手动检查正式目录。
 3. 按名称、引擎或 ID 搜索。点击 **安装** 后，程序复用已校验的组件，下载剩余文件。遇到网络中断可以重试，已缓存的完整组件会保留。
 4. 点 **选用**。单人和联机共用同一选择。切换大厅不会再加载另一套偏好。已启用自动换模型时，偏好均不可用可临时切换，下局优先回到原选择。
 5. **校验** 检查本机模型和配套文件。安装过多个版本后，可切换至保留在本机的版本。运行中请先停止实机任务。
@@ -45,29 +45,29 @@
 
 本地模型统一使用 `local_` 前缀，不占用公开模型的 ID。不同作者请选用不同 ID，例如 `teamname_demo`。相同 ID、不同版本可以离线切换。相同版本若文件内容不同会中止。工作台将本机模型作为单人、联机通用选项。请先核实作者使用的规则和动作语义，特别是用单人数据训练的模型在联机下的表现。
 
-### Solo20 盟约专属模型（源码版）
+### 叙拉古 V23 的首领摆位
 
-Solo20 是以单人规程 20 为训练背景的盟约专属经济模型。当前适配器可接收单人和联机的局面。使用时需要 Windows x64、GenRS4 摆位器、主盟约权重和配套 Core 编码运行库。联机对局效果仍需实测。
+在基础模型里选 **叙拉古 V23**，点击「查看与导入权重」。[上游实机配置](https://github.com/JayziLi/siracusa-ai/blob/e2fac1ba31b8ca6428cb7bc213f12292f289c4b4/live/model.json)声明了三套权重。[上游切换逻辑](https://github.com/JayziLi/siracusa-ai/blob/e2fac1ba31b8ca6428cb7bc213f12292f289c4b4/live/scripts/ops15/live/places.mjs)会区分已知和未知核心。
 
-1. 停止正在运行的实机任务，先安装 **MetaV3-Split D2** 或下方列出的其他兼容 GenRS4 模型。已装好摆位器、七份权重和运行库时可跳到第 4 步。
-2. 在 [ArkHarness v0.7.0 发布页](https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.7.0) 获取 `ArkHarness-v0.7.0-windows-x64-portable.zip`。本次适配的原包 SHA-256 为 `b9800b2a9901540f1d62d0283e8405af500ffeaf02605ef245ed159f610424ef`。
-3. 打开 **模型库 → Solo20 盟约专属模型**，选择原版 ZIP，按 **校验并导入**。程序只提取清单中的运行库、数据、许可文件和七份权重，校验通过后才替换本地文件。编码和 CPU 推理在单独的进程中运行。
-4. 回到对局设置选择 **Solo20**，选择目标主盟约和兼容指挥官。请按界面提示在游戏内自选编队中放入莫菲丝和赤刃明霄陈，顺序以该盟约提示为准。萨尔贡固定使用「沙洲梦魇（娜仁图亚）」，其余六份权重各支持 4 至 10 位指挥官。
-5. 以后可以在同一面板选择单份 `solo20-*.onnx` 更新对应盟约。单份权重不含编码运行库。文件位于 `stronghold_maa/models/solo20/`，与普通本地 ONNX 的注册记录分开。要改回原来的模型，直接在对局设置中选择该模型即可。
+| 回合 | 自动摆位 | 传入网络的信息 |
+| --- | --- | --- |
+| 1～13 | gen3 | 普通回合 |
+| 14 | told1 | 使用已确认的当回合首领 |
+| 15，已确认隐藏核心 | told1 | 使用当前核心和对应敌人波次 |
+| 15，核心未知或编号不属于该回合 | lead2 | 仅为摆位输入使用上游占位编号 boss_15，不改对局记录 |
 
-支持叙拉古、炎、乌萨斯、谢拉格、维多利亚、萨尔贡和莱塔尼亚。缺少依赖、目标盟约已禁用或指挥官不兼容时，先处理界面提示。上游权重仅供非商业使用，详见[许可与署名](../NOTICE.md)。
-
+三份运行权重放在 `models/siracusa_v23/placement/`。程序按需切换解码器。若旧安装只有 gen3，重新安装社区包可补齐另外两份。手动导入并选择独立摆位权重时，整场使用玩家选择。
 ## 经济和摆位权重
 
 在「对局设置 → 模型与权重」先选基础模型，再选经济权重和摆位权重。点击「查看与导入权重」查看正在使用的文件。导入的单份文件上限为 24 MiB，必须匹配基础模型的格式、张量、词表和顺序。经济导入使用单独导出的 float32 文件，摆位使用 `.genrs`。工作台会先试跑两类决策，再以内容摘要登记到 `weights/economy` 或 `weights/placement`，保留原装文件。
 
 | 基础模型 | 摆位选项 |
 | --- | --- |
-| MetaV3-Split D2、MetaV3 上限、AlphaArk 兜底 V2、幻雨、通用条件版 | GenRS4。自动档优先选已验证的 D2，可选择原配、已装兼容摆位或自行导入。 |
-| 叙拉古 V23、维多利亚 V1、AlphaArk 血狼电表倒转版 | 保留各自的原配架构，可导入匹配的同架构权重。 |
-| Solo20 | 主盟约决定经济网络，可选兼容的 GenRS4 摆位器。 |
+| AlphaArk 0.4.0 | 原配 GenRS5。 |
+| MetaV3-Split D2、幻雨之秋 | 自动档优先使用已安装并通过校验的 AlphaArk 0.4.0 摆位，选择「跟随经济模型」可用原配。 |
+| 叙拉古 V23、维多利亚 V1 | 各自的专用架构，可导入匹配的同架构权重。 |
 
-上述 8 个原生配置使用程序目录内同一个 `bin/stronghold_engine_cpu.exe`。叙拉古 V23 的铃兰参数 `suzuran.*` 位于 `models/siracusa_v23/siracusa-v23.bin`。Solo20 的 `solo20-siracusa.onnx` 是另一套网络。
+上述五个原生配置共用 `bin/stronghold_engine_cpu.exe`。叙拉古 V23 的铃兰参数 `suzuran.*` 位于 `models/siracusa_v23/siracusa-v23.bin`。
 
 ### 可选的经济重排器
 
@@ -177,7 +177,7 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 
 ```powershell
 python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand --engine-sources D:\EngineSources
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.39-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.40-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 第二步可选，使用 NSIS 3 生成当前用户的安装程序。按需版独立命名，安装目录、开始菜单和卸载记录与同版本的完整版分开。安装程序只列出随包交付的文件，用户后来下载的模型和数据库不会加入卸载文件表。原有 `--full-experience` 构建继续提供内置模型版。
@@ -186,10 +186,10 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 ## 程序发布约定
 
-程序版本由 stronghold_maa/VERSION 提供。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 需要手动选择程序版本。0.8.39 的发布标签为 v0.8.39-2.8.01。正式 Release 使用下列两个名称及同名 .sha256 文件，工作台可以识别这两种包。
+程序版本由 stronghold_maa/VERSION 提供。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 需要手动选择程序版本。0.8.40 的发布标签为 v0.8.40-2.8.01。正式 Release 使用下列两个名称及同名 .sha256 文件，工作台可以识别这两种包。
 
-- StrongholdAI-V0.8.39-OnDemand-Setup-win64.exe
-- StrongholdAI-V0.8.39-FullExperience-Portable-win64.zip
+- StrongholdAI-V0.8.40-OnDemand-Setup-win64.exe
+- StrongholdAI-V0.8.40-FullExperience-Portable-win64.zip
 
 以上为命名示例，实际文件以正式发布页为准。发布新程序版本时请使用新的版本号和标签，保留历史文件。发布者应核对构建产物、校验文件与 GitHub 记录的 SHA-256。内置更新器只接受主仓库中带有效摘要的已知程序文件，不运行发布说明里的链接。模型更新仍在独立仓库发布。
 
@@ -201,17 +201,18 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 - 选择 0.8.37 按需版时，直接向该目录安装选中的模型。若同名文件被手动修改，安装器会停止，保留已有内容。各模型包独立校验和登记。中途发生错误后，先前已完成的包仍可使用。
 - 安装完成后进入 0.8.37 目录运行「离线自检」和「启动桌面端控制台」，从模型库选择想用的配置。默认使用兼容渲染，也可用「启动桌面端控制台(硬件加速).bat」切换。
 
-## 0.8.39 完整便携包
+## 0.8.40 完整便携包
 
-当前完整版只预装 5 个正式原生包和 3 个社区原生包，单人联机通用。首次打开会校验并恢复权重路径。在支持硬链接的磁盘上让相同内容共用磁盘空间，其他磁盘使用复制。请勿在资源管理器中直接改写既有权重文件。历史发行版的清单可能不同。
+当前完整版只预装 3 个正式原生包和 2 个社区原生包，单人联机通用。首次打开会校验并恢复权重路径。在支持硬链接的磁盘上让相同内容共用磁盘空间，其他磁盘使用复制。请勿在资源管理器中直接改写既有权重文件。历史发行版的清单可能不同。
 
 1. 按前文生成干净的按需 ZIP 与同名校验文件。将内置校验对应的 `v5/catalog.json` 和所需组件存入 `release-v5`，包括 `metav3_split_d2.zip`。准备正式模型仓库的 LICENSE 和 NOTICE.md。
 2. 从[社区清单快照](https://github.com/bluenight258/arknights-stronghold-models/tree/6c11ee00f9a1c5801adcb371b9b2334bb12b1bce/community)保存原始 weights_manifest.json 和 runners_manifest.json 到 community-inputs。从[运行器发布页](https://github.com/bluenight258/arknights-stronghold-models/releases/tag/community-runners-v1)下载两个运行器和两份对应源码 ZIP 到同一目录。
-3. 按清单中的下载地址和相对路径把 jiyideshenke_alphaark_cond_v031、jayzili_siracusa_v23、jayzili_victoria_v1 的文件放到 community-inputs 下各自同名子目录。保留所有许可和署名，权重仅供非商业使用。
+3. 按清单保留 jayzili_siracusa_v23 和 jayzili_victoria_v1 两个同名子目录。将[上游目录](https://github.com/JayziLi/siracusa-ai/tree/e2fac1ba31b8ca6428cb7bc213f12292f289c4b4/model/placement)的 told1.genrs 与 lead2.pt 放在前者的 placement 子目录中。构建器验证源文件、95 个张量的顺序和大小及导出摘要，无需加载 PyTorch。保留所有许可和署名，权重仅供非商业使用。
+4. 参照[统一引擎说明](alphaark/README.md)准备 0.4.0 的数据目录和新引擎。构建完成后可执行 `python stronghold_maa/scripts/verify_stronghold_engine.py --engine <引擎路径> --models <已展开的模型目录> --siracusa-only --output siracusa.json`。
 4. 脚本校验清单和文件，创建新的登记库，验证运行器和已安装配置。运行器源码归档中仅将构建工具的本机默认路径和代理改为通用设置。上游原始摘要见包内「模型许可/社区/upstream-runners.json」。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.39-OnDemand-Portable-win64.zip --assets release-v5 --notices D:\ModelRepo --community community-inputs --out dist/full
+python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.40-OnDemand-Portable-win64.zip --assets release-v5 --notices D:\ModelRepo --community community-inputs --alphaark-v040 models/alphaark_v040 --out dist/full
 ```
 
 请先在新目录完整解压，断网运行「离线自检.bat」。从「模型库 → 本机」选用模型，切换单人和联机确认模型与权重保持一致。可选运行库和经济重排器须另外准备。发布时请保留旧版和校验文件。

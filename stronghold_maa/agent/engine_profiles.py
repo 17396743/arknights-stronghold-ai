@@ -13,7 +13,7 @@ from .model_registry import NATIVE_PROFILES, UNIFIED_CARRY_ID, UNIFIED_METAV3_ID
 APP = Path(__file__).resolve().parents[1]
 ENGINE = APP / "bin" / "stronghold_engine_cpu.exe"
 REGISTRY = APP / "alphaark" / "engine_profiles.json"
-ENGINE_SHA256 = "023ce993b84510d8e786f9677c0609df4f59a7c084355e7462f39b2f0afe715c"
+ENGINE_SHA256 = "4197c38aad686da858062db99be8ae1f6f9d5e77942a2a603a4ef85b3f03f2a9"
 REGISTRY_SHA256 = "795003968a71ee50f2cdaccf9c86bf8fc99b0b2618163114c416718fbd092968"
 DAMAZTIC_SHA256 = "af229e7814ff4aab0a48d4a7f293a69a59e31b89dcc817a98322cb35c5ab6ea8"
 PROFILE = "engine_profile.json"

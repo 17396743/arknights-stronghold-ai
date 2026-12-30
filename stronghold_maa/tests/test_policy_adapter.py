@@ -26,9 +26,11 @@ def test_native_catalog_profiles_are_complete_and_stay_code_owned():
     assert sorted(profile_ids) == sorted(UNIVERSAL_ALPHAARK_IDS)
     assert {"siracusa_v23", "victoria_v1"} <= set(profile_ids)
     assert set(profile_ids) - set(ROUTE_FALLBACK_IDS) == {"siracusa_v23"}
-    assert "alphaark_cond_v031" in UNIVERSAL_ALPHAARK_IDS
+    assert set(UNIVERSAL_ALPHAARK_IDS) == {
+        "alphaark_v040", "alphaark_rain_hs5", "metav3_split_d2", "siracusa_v23", "victoria_v1",
+    }
     assert set(NATIVE_IDS) - set(profile_ids) == ARCHIVED_NATIVE_IDS | {"alphaark_damaztic"}
-    assert [row["id"] for row in package_profiles("unified_metav3", "alphaark")] == ["unified_metav3"]
+    assert not package_profiles("unified_metav3", "alphaark")
     assert not package_profiles("invented", "alphaark")
     assert not package_profiles("alphaark", "invented")
     for key in NATIVE_PROFILES:

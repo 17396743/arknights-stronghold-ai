@@ -23,7 +23,7 @@ from .model_registry import (
     ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
-    COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS, SIRACUSA_V23_ID,
     CARRY_V4_PREFERRED, NATIVE_PROFILES, BUNDLED_POLICIES,
 )
 from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
@@ -2009,11 +2009,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  cap=int(e.deploy_cap), bans=sorted(self._match_banned_core | self._match_banned_add),
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
-        if self.variant == ALPHAARK_V040_ID:
-            if boss_id:
-                q["boss"] = boss_id
-            if wave_key:
-                q["wave_enemy_key"] = wave_key
+        if boss_id and self.variant in (ALPHAARK_V040_ID, SIRACUSA_V23_ID):
+            q["boss"] = boss_id
+        if wave_key and self.variant == ALPHAARK_V040_ID:
+            q["wave_enemy_key"] = wave_key
         seat = Seat(q)
         seat.layout_control = LayoutControl(
             read_control=getattr(owner, "read_manual_control", None),

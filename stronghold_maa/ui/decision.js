@@ -37,29 +37,26 @@ function setWeightOptions(id, entries, value, fallback) {
   el.value = entries.some(row => row[0] === value) ? value : fallback;
   syncCustomSelect(el);
 }
-function placementAvailable(entry, selected, solo) {
-  const source = weightIndex.bases[entry.base];
-  if (solo) return source?.format === "GenRS4" && (!entry.format || entry.format === "GenRS4");
+function placementAvailable(entry, selected) {
   if (entry.id.startsWith("local_")) return entry.base === selected;
   const info = weightIndex.bases[selected];
   return info?.compatible ? info.compatible.includes(entry.base) : info?.format === "GenRS4";
 }
-function autoPlacement(selected, solo = false) {
+function autoPlacement(selected) {
   return weightIndex.placement.find(row => !row.id.startsWith("local_")
-    && placementAvailable(row, selected, solo)
-    && (solo || weightIndex.bases[selected]?.format === "GenRS4" || row.format === "GenRS5"));
+    && placementAvailable(row, selected)
+    && (weightIndex.bases[selected]?.format === "GenRS4" || row.format === "GenRS5"));
 }
 function syncWeights() {
   const selected = byId("selBrain").value === "onnx" ? byId("selModel").value : "";
   const info = weightIndex.bases[selected];
   const model = availableModels.find(row => row.id === selected);
-  const solo = selected === SOLO20_MODEL_ID;
   byId("fieldEconomy").hidden = !info;
-  byId("fieldPlacement").hidden = !info && !solo;
+  byId("fieldPlacement").hidden = !info;
   byId("btnWeights").hidden = !info && !model?.files;
   byId("btnWeights").textContent = info ? "查看与导入权重 ›" : "查看权重文件 ›";
   syncBondTrigger(model);
-  if (!info && !solo) return;
+  if (!info) return;
   const old = restoredWeights;
   const currentEcon = old?.economyWeight || (weightModel === selected ? byId("selEconomy").value : "");
   const currentPlace = old?.placementWeight || byId("selPlacement").value;
@@ -69,13 +66,17 @@ function syncWeights() {
   for (const entry of weightIndex.economy) {
     if (entry.base === selected || entry.base === "*") econ.push([entry.id, entry.name]);
   }
-  const preferred = autoPlacement(selected, solo);
+  const preferred = autoPlacement(selected);
   const recommended = preferred?.format === "GenRS5" ? "AlphaArk 0.4.0" :
     preferred?.name?.replace(/（.*?）/g, "").split(" · ")[0];
-  const place = [["auto", recommended ? "自动 · " + recommended : "自动 · 模型原配"]];
-  if (!solo) place.push(["original", "跟随经济模型"]);
+  const siracusa = selected === SIRACUSA_V23_ID;
+  const automaticLabel = siracusa
+    ? (info?.leader_pair ? "自动 · 按回合切换摆位" : "自动 · gen3（缺首领权重）")
+    : recommended ? "自动 · " + recommended : "自动 · 模型原配";
+  const place = [["auto", automaticLabel]];
+  if (!siracusa) place.push(["original", "跟随经济模型"]);
   for (const entry of weightIndex.placement) {
-    if (placementAvailable(entry, selected, solo) && (solo || entry.id !== selected || currentPlace === selected)) {
+    if (placementAvailable(entry, selected) && (entry.id !== selected || currentPlace === selected)) {
       place.push([entry.id, entry.name.replace(/（单人\/联机通用）/g, "")]);
     }
   }
@@ -87,9 +88,9 @@ function weightChoiceChanged() {
   saveLaunchChoices();
 }
 function selectedWeights(id) {
-  if (!weightIndex.bases[id] && id !== SOLO20_MODEL_ID) return {};
+  if (!weightIndex.bases[id]) return {};
   return {
-    economy_weight: id === SOLO20_MODEL_ID ? "original" : byId("selEconomy").value || "original",
+    economy_weight: byId("selEconomy").value || "original",
     placement_weight: byId("selPlacement").value || "auto"
   };
 }
@@ -130,8 +131,18 @@ function openWeights() {
       row("经济重排", reranker.path);
       row("重排引擎", "ONNX Runtime · CPU，仅对基础模型的合法经济候选评分");
     }
-    row("摆位", place.startsWith("local_") ? "weights/placement/" + place + "/data.bin" :
-        weightIndex.bases[sel]?.placement || meta.placement);
+    if (entry.id === SIRACUSA_V23_ID && !place.startsWith("local_")) {
+      row(meta.leader_pair ? "1～13 回合" : "全局摆位", meta.placement);
+      if (meta.leader_pair) {
+        row("14 回合及已知核心", "models/siracusa_v23/placement/told1.genrs");
+        row("15 回合核心未知", "models/siracusa_v23/placement/lead2.genrs");
+      } else {
+        row("首领摆位", "当前仅有 gen3，请重新安装叙拉古 V23 补齐两份首领权重。");
+      }
+    } else {
+      row("摆位", place.startsWith("local_") ? "weights/placement/" + place + "/data.bin" :
+          weightIndex.bases[sel]?.placement || meta.placement);
+    }
     row("引擎", weightIndex.engine);
     if (entry.id === "siracusa_v23") row("铃兰主动技", "包含在 siracusa-v23.bin 的 suzuran 参数中");
   } else if (entry.files) {

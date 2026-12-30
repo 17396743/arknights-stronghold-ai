@@ -232,6 +232,18 @@ def verify_engine_assets(names, read):
         if name not in names or hashlib.sha256(read(name)).hexdigest() != digest:
             raise ValueError(f"程序包组件缺失或已改变 {name}")
 
+    from agent.siracusa_placement import LEADERS
+    from agent.model_registry import DELISTED_040
+    if f"models/{aa.ID}/manifest.json" in names:
+        for name in names:
+            if name.startswith(tuple(f"{base}/{key}/" for base in ("models", "weights/placement", "weights/economy")
+                                     for key in (*DELISTED_040, "solo20"))):
+                raise ValueError(f"新版程序包混入已下架模型 {name}")
+        if "models/siracusa_v23/manifest.json" in names:
+            for rel, expected in LEADERS.items():
+                full = "models/siracusa_v23/" + rel
+                packed = "weights/placement/siracusa_v23/" + rel.rsplit("/", 1)[1]
+                verify(packed if "model_library/packed-v1" in names else full, expected)
     binary = "bin/stronghold_engine_cpu.exe"
     if "gpu/stronghold_engine_gpu.exe" in names:
         raise ValueError("混入旧版独立 GPU 引擎")

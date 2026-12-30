@@ -1167,6 +1167,14 @@ def assemble_community_native_pack(
             require(_plain(obj_path) and obj_path.is_file(), "社区权重对象缺失")
             _copy_verified_to_path(obj_path, prof_dir / rel, sha)
 
+        if profile_id == "siracusa_v23":
+            from . import siracusa_placement as roles
+            caches = [p / pack_id / "placement" for p in community_cache_roots(store.root)
+                      if _plain(p / pack_id)]
+            roles.prepare(prof_dir, caches, objects=store.objects,
+                          offline=bool(os.environ.get("STRONGHOLD_COMMUNITY_CACHE_DIR", "").strip()),
+                          report=report)
+
         # 写入 runner_profile.json
         profile_bytes = json.dumps(spec["profile_data"], ensure_ascii=False, indent=2).encode("utf-8")
         (prof_dir / "runner_profile.json").write_bytes(profile_bytes)

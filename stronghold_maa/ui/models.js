@@ -27,8 +27,6 @@ const modelFamilies = [
   ["MetaV3", /^(?:unified[_-])?meta[\s_-]*v?3(?=$|[^0-9])/i],
   ["UABQ-GF", /^uabq[\s_-]*gf(?=$|[^a-z])/i],
   ["Siracusa AI", /^(?:siracusa(?:[\s_-]*ai)?|victoria[_-]v\d+)(?=$|[^a-z])/i],
-  ["Solo20", /^solo[\s_-]*20(?=$|[^0-9])/i],
-  ["智能路由", /^(?:auto_route|智能自动路由|智能路由)/i],
   ["AlphaStronghold", /^alpha[\s_-]*stronghold(?=$|[^a-z])/i],
 ];
 
@@ -91,10 +89,6 @@ function currentOpeningModel() {
 
 function fixedOpeningStrategy() {
   const id = currentOpeningModel();
-  if (id === SOLO20_MODEL_ID) {
-    const spec = (solo20Meta.bonds || []).find(b => b.bond_id === byId("selTargetBond")?.value);
-    return spec?.commanders?.length === 1 ? spec.commanders[0] : "";
-  }
   return fixedOpenings[id]?.strategy_id || "";
 }
 
@@ -508,7 +502,6 @@ function supportsDecisionMode() {
   const selBrain = byId("selBrain");
   const brain = selBrain ? selBrain.value : "onnx";
   if (isRuleEngine(brain) || isMcpEngine(brain)) return false;
-  if ([AUTO_ROUTE_ID, SOLO20_MODEL_ID].includes(byId("selModel")?.value)) return false;
   if (isAlphaArkSelected() || document.body.classList.contains("alphaark-only")) return false;
   return true;
 }
@@ -642,14 +635,11 @@ function renderStrategyOptions(prefNames) {
   const selModel = byId("selModel");
   const curModelId = selModel ? selModel.value : "";
   const prefList = Array.isArray(prefNames) ? prefNames : [];
-  const useFallbacks = byId("selBrain").value === "onnx" && !manualLockStrategy && curModelId !== SOLO20_MODEL_ID;
+  const useFallbacks = byId("selBrain").value === "onnx" && !manualLockStrategy;
   const enabled = useFallbacks ? new Set(activeCoopFallbacks(curModelId)) : null;
   const defaults = new Set(defaultFallbacksForModelId(curModelId));
   const canSelect = sid => !enabled || enabled.has(sid) || !defaults.has(sid);
-  const soloSpec = curModelId === SOLO20_MODEL_ID && byId("selBrain")?.value === "onnx"
-    ? (solo20Meta.bonds || []).find(item => item.bond_id === byId("selTargetBond")?.value) : null;
-  const visibleStrategies = allStrategies.filter(s => s && s.id && canSelect(s.id)
-    && (!soloSpec || soloSpec.commanders.includes(s.id)));
+  const visibleStrategies = allStrategies.filter(s => s && s.id && canSelect(s.id));
   const autoLabel = enabled ? "按备选顺位选策" : "自动识图选策";
   populateGroupedStrategySelect(selStrat, visibleStrategies, {
     placeholder: autoLabel,
@@ -879,16 +869,10 @@ function onTargetBondChange() {
   setTimeout(saveLaunchChoices, 0);
 }
 
-function onRouteFallbackChange() {
-  setTimeout(saveLaunchChoices, 0);
-}
-
 function syncOpeningRouteUI() {
   const row = byId("openingRouteRow");
   const fieldBond = byId("fieldTargetBond");
   const selBond = byId("selTargetBond");
-  const fieldFb = byId("fieldRouteFallback");
-  const selFb = byId("selRouteFallbackModel");
   const hint = byId("routeHintBanner");
   const brain = byId("selBrain")?.value || "onnx";
   const modelId = byId("selModel")?.value || "";
@@ -899,53 +883,20 @@ function syncOpeningRouteUI() {
     return;
   }
 
-  const isAuto = modelId === AUTO_ROUTE_ID;
-  const isSolo20 = modelId === SOLO20_MODEL_ID;
   const fixed = fixedOpenings[modelId];
   const bondName = fixed && (coreBondCatalog.find(b => b.id === fixed.bond_id)?.name || fixed.bond_id);
 
-  if (fieldFb) fieldFb.hidden = !isAuto;
-  if (fieldBond) fieldBond.hidden = isAuto;
-
-  if (selFb && isAuto) {
-    const prevFb = selFb.value;
-    const candidates = (availableModels || []).filter(m =>
-      m && m.id && m.route_fallback === true
-    );
-    selFb.replaceChildren(...modelOptionGroups(candidates));
-    if (candidates.length) {
-      if (prevFb && candidates.some(m => m.id === prevFb)) selFb.value = prevFb;
-      else if (candidates.some(m => m.id === "metav3_split_d2")) selFb.value = "metav3_split_d2";
-    }
-    syncCustomSelect(selFb);
-  }
-
+  if (fieldBond) fieldBond.hidden = false;
   if (selBond) {
     // A specialist's forced bond is not a manual preference for general weights.
-    const scope = (isAuto || isSolo20 || fixed) ? modelId : "general";
+    const scope = fixed ? modelId : "general";
     if (selBond.dataset.routeScope === "general") selBond.dataset.generalBond = selBond.value;
     const prev = selBond.dataset.routeScope === scope ? selBond.value
       : scope === "general" ? selBond.dataset.generalBond || "" : "";
     selBond.disabled = Boolean(fixed);
     selBond.dataset.routeScope = scope;
     selBond.innerHTML = "";
-    if (isSolo20) {
-      const installed = (solo20Meta.bonds || []).filter(b => b.installed);
-      if (!installed.length) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = "尚未导入 Solo20 权重";
-        selBond.appendChild(opt);
-      } else {
-        installed.forEach(b => {
-          const opt = document.createElement("option");
-          opt.value = b.bond_id;
-          opt.textContent = `${b.bond_name}（Solo20）`;
-          selBond.appendChild(opt);
-        });
-        selBond.value = installed.some(b => b.bond_id === prev) ? prev : installed[0].bond_id;
-      }
-    } else if (fixed) {
+    if (fixed) {
       selBond.appendChild(new Option("固定保留 · " + bondName, fixed.bond_id));
     } else {
       const autoOpt = document.createElement("option");
@@ -964,22 +915,10 @@ function syncOpeningRouteUI() {
   }
 
   if (hint) {
-    if (isAuto) {
-      hint.textContent = brainZone === "coop"
-        ? "确认叙拉古可用时优先选 V23 和铃兰。被禁或信息不足时使用备选模型。"
-        : "1/3 简报优先保留叙拉古，选 V23 和铃兰。两组均被禁时使用备选模型。";
-      hint.hidden = false;
-    } else if (fixed) {
+    if (fixed) {
       hint.textContent = activeCoopFallbacks(modelId).includes(fixed.strategy_id)
         ? "固定搭配被禁或被队友选走时，按换模设置处理。"
         : "固定策略已停用，请在备选中重新启用，或切换模型。";
-      hint.hidden = false;
-    } else if (isSolo20) {
-      const curBond = selBond?.value || "";
-      const info = (solo20Meta.bonds || []).find(b => b.bond_id === curBond);
-      hint.textContent = info
-        ? `Solo20 · ${info.bond_name}：${brainZone === "coop" ? "请确认本局可用该盟约" : "开局自动保留该主盟约"}，自选编队建议携带 ${info.squad_picks.join(" / ")}。`
-        : "Solo20：请在模型库导入至少一份 solo20-*.onnx 权重后再启动。";
       hint.hidden = false;
     } else {
       hint.hidden = true;
@@ -993,8 +932,8 @@ function renderCoopInlineCard(activeModel) {
   if (!card) return;
   const selBrain = byId("selBrain");
   const modelId = activeModel?.id || byId("selModel")?.value || "";
-  const show = selBrain?.value === "onnx" && modelId !== SOLO20_MODEL_ID;
-  byId("handoffWrap").hidden = !show || (modelId !== AUTO_ROUTE_ID && !weightIndex.bases[modelId]);
+  const show = selBrain?.value === "onnx";
+  byId("handoffWrap").hidden = !show || !weightIndex.bases[modelId];
   byId("chkModelHandoff").disabled = isStrategyLockActive();
   card.style.display = show ? "" : "none";
   if (!show) return;
@@ -1073,16 +1012,6 @@ function renderSelectedModelInfo() {
       <div>阵营策略：<b>${escHtml(modeLabel)}</b></div>
       <div>推荐策略：<b>${escHtml(rulePref.slice(0, 5).join(" / "))}</b></div>
       <div class="model-info-status is-ok">● ${escHtml(hint)}</div>`;
-    return;
-  }
-
-  if (selVal === AUTO_ROUTE_ID || selVal === SOLO20_MODEL_ID) {
-    renderCoopInlineCard(null);
-    renderAlphaArkInlineCard();
-    renderStrategyOptions([]);
-    const selected = (availableModels || []).find(m => m.id === selVal);
-    box.innerHTML = '<div><b>' + escHtml(selected?.display_name || selVal) + '</b></div>'
-      + '<div class="model-info-status is-ok">' + escHtml(selected?.desc || "") + '</div>';
     return;
   }
 
@@ -1234,8 +1163,7 @@ function renderCoopModels() {
 
   const card = m => {
     const selected = curId === m.id;
-    const tagTxt = m.id === SOLO20_MODEL_ID ? "盟约专属" : m.id === AUTO_ROUTE_ID ? "智能路由"
-      : m.bundled ? m.display_name : CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
+    const tagTxt = m.bundled ? m.display_name : CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
       : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
@@ -1243,8 +1171,6 @@ function renderCoopModels() {
     const bond = fixed && coreBondCatalog.find(b => b.id === fixed.bond_id);
     const preferred = m.preferred_strategies?.length ? m.preferred_strategies : fbIds.map(strategyLabelById);
     const stratTxt = fixed ? `固定搭配 · ${bond?.name || fixed.bond_id} + ${strategyLabelById(fixed.strategy_id)}`
-      : m.id === SOLO20_MODEL_ID ? "按阵营选权重 · 仅显示兼容指挥官"
-      : m.id === AUTO_ROUTE_ID ? "自动选模 · 叙拉古可用时优先铃兰"
       : preferred.length ? "优先策略 · " + preferred.slice(0, 4).join(" / ") : "自由选策";
     return `<article class="coop-card${selected ? " is-selected" : ""}" data-model-id="${escHtml(m.id)}">
       <div class="coop-card-head">
@@ -1284,10 +1210,7 @@ function selectedBrainConfig() {
     };
   }
   const modelPath = byId("selModel").value;
-  const targetBond = modelPath !== AUTO_ROUTE_ID
-    ? String(byId("selTargetBond")?.value || "").trim() : "";
-  const routeFallbackModel = modelPath === AUTO_ROUTE_ID
-    ? String(byId("selRouteFallbackModel")?.value || "").trim() : "";
+    const targetBond = String(byId("selTargetBond")?.value || "").trim();
   const explicit = String(byId("selStrategy")?.value || "").trim();
   const lockStrategy = isStrategyLockActive();
   let fallbacks = activeCoopFallbacks(modelPath);
@@ -1297,22 +1220,6 @@ function selectedBrainConfig() {
     } else if (fallbacks.includes(explicit)) {
       fallbacks = [explicit, ...fallbacks.filter(sid => sid !== explicit)];
     }
-  }
-  if (modelPath === AUTO_ROUTE_ID || modelPath === SOLO20_MODEL_ID) {
-    return {
-      brain,
-      play_mode: playMode,
-      zone: playMode,
-      coop: playMode === "coop",
-      model_path: modelPath,
-      ...selectedWeights(modelPath),
-      focus_faction: "",
-      lock_strategy: lockStrategy,
-      ...(targetBond ? { target_bond: targetBond } : {}),
-      ...(routeFallbackModel ? { route_fallback_model: routeFallbackModel } : {}),
-      ...(modelPath === AUTO_ROUTE_ID && coopCustomFallbacks[modelPath]?.length ? {strategy_fallbacks: fallbacks} : {}),
-      decision_mode: "assisted",
-    };
   }
   if (isAlphaArkModelId(modelPath)) {
     return {
