@@ -332,7 +332,7 @@ class AlphaArkTurn(ShopActionVerifier):
         target = choose_drag_target(
             spec, seat=seat, st=st, catalog=getattr(self.brain.env, "catalog", None), tracker=tracker,
             kind=choice.kind, hand_free=self._skill_hand_free(seat, st),
-            sale_uid=choice.raw.get("uid"), blocked=blocked,
+            sale_uid=choice.raw.get("uid"), blocked=blocked, packet=packet,
         )
         if not target:
             return False

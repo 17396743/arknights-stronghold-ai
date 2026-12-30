@@ -638,3 +638,39 @@ def test_installed_active_filters_and_charges():
             assert expected == cmd["availCount"]
             found.add(cid)
     assert found == set(BY_COMMAND)
+
+
+@pytest.mark.parametrize("sid", ["band_pudd", "band_treasure", "band_evolve"])
+def test_last_coin_skill_only_uses_a_confirmed_paid_refresh(sid, scene, catalog):
+    from agent.packet_fast import PacketFastController
+    from test_packet_fast import _ScriptedPacketSource
+
+    seat, st = scene
+    turn, p = _live_turn(sid, catalog, scene)
+    pf = PacketFastController(_ScriptedPacketSource([]), owner=turn.owner, brain=turn.brain)
+    pf.state = p
+    def review(kind):
+        return pf._needs_command_review(st, kind, seat, Choice(kind, kind, {"uid": 100}))
+    def send(kind):
+        return turn._try_drag_skill(seat, st, None, Choice(kind, kind, {"uid": 100}), set())
+    assert not review("refresh") and not send("refresh")  # 还有多余的资金时不替代
+    seat.state["money"] = p.money = st.money = 1
+    st.refresh_cost = p.refresh_cost = 1
+    for kind in ("buy", "sell", "equip", "field", "level"):
+        assert not review(kind) and not send(kind)
+    for view, key, value in ((st, "money", 2), (p, "money", 2), (p, "free_refreshes", 1),
+                             (st, "refresh_cost", 0), (p, "refresh_cost", 2), (st, "frozen", True),
+                             (p, "strategy_command_cost", 2), (p, "strategy_command_left", 0)):
+        orig = getattr(view, key)
+        setattr(view, key, value)
+        assert not review("refresh") and not send("refresh"), key
+        setattr(view, key, orig)
+    p.refresh_cost = st.refresh_cost = None
+    assert not review("refresh") and not send("refresh")
+    p.refresh_cost = st.refresh_cost = 1
+    assert not turn.actor.method_calls
+    assert review("refresh") and send("refresh")
+    assert not review("refresh") and not send("refresh")
+    assert sum(c[0].startswith("drag_active_strategy") for c in turn.actor.method_calls) == 1
+    turn.actor.refresh_shop.assert_not_called()
+    turn.brain.record.assert_not_called()

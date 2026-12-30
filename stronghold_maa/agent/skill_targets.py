@@ -6,12 +6,15 @@ from functools import lru_cache
 import json
 from pathlib import Path
 
+from .commander_skills import paid_refresh_requested
 from .strategy_skills import StrategySkillSpec, perform
 
 
 # 这三条指令会移除原干员。只替代模型已经批准、目标完全一致的出售。
 REPLACES_SALE = frozenset({"band_sell", "band_yan2", "band_mess"})
 SHOP_CHANGES = frozenset({"band_transfer", "band_iberia", "band_pudd"})
+# 模型可能用完最后一金才结束采购。这三种指令可以占用该次刷新预算。
+_LAST_COIN = frozenset({"band_pudd", "band_evolve", "band_treasure"})
 
 
 def drag_window(sid: str, kind: str) -> bool:
@@ -19,8 +22,20 @@ def drag_window(sid: str, kind: str) -> bool:
         return kind == "sell"
     if sid in ("band_transfer", "band_iberia"):
         return kind in ("refresh", "end")
-    # 采购和上场结束后再选择本轮战斗目标，不能覆盖买入、装备和上场决策。
-    return kind == "end"
+    return kind == "end" or (kind == "refresh" and sid in _LAST_COIN)
+
+
+def _can_use_last_coin(st, ledger, packet) -> bool:
+    """只替代确定要花掉最后一金的普通刷新，不动免费机会、冻结商店或未核清的余额。"""
+    if (getattr(st, "money", None) != 1 or ledger.get("money") != 1
+            or getattr(packet, "money", None) not in (None, 1)
+            or ledger.get("frozen") or getattr(packet, "frozen", False)
+            or not paid_refresh_requested(st, "refresh", ledger, packet)):
+        return False
+    if getattr(packet, "strategy_command_cost_known", False) and packet.strategy_command_cost != 1:
+        return False
+    prices = {getattr(v, "refresh_cost", None) for v in (st, packet)} - {None}
+    return prices == {1}
 
 
 @lru_cache(maxsize=4)
@@ -220,11 +235,14 @@ def _unit_target(spec, seat, catalog, traits, sale_uid, hand_free, blocked):
 
 
 def choose_drag_target(spec: StrategySkillSpec, *, seat, st, catalog, tracker, kind: str,
-                       hand_free: int, sale_uid=None, blocked=()):
+                       hand_free: int, sale_uid=None, blocked=(), packet=None):
     """按真实显示账本返回唯一的落点。未确定的卡位、单位和地图保持原样。"""
     if (not catalog or not seat or spec.interaction != "drag_target" or not drag_window(spec.strategy_id, kind)
             or "strategy_skill" in blocked or getattr(st, "in_promo_pick", False)
             or replaced_by_bond(spec.strategy_id, seat.state, catalog)):
+        return None
+    if (kind == "refresh" and spec.strategy_id in _LAST_COIN
+            and (spec.cost != 1 or not _can_use_last_coin(st, seat.state, packet))):
         return None
     if spec.target_scope in ("ground", "path"):
         target = _tile_target(spec, seat.state, catalog, tracker)

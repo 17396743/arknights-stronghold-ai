@@ -3276,7 +3276,7 @@ class PacketFastController:
                 return False
             return choose_drag_target(
                 spec, seat=seat, st=st, catalog=catalog, tracker=tracker, kind=kind,
-                hand_free=free, sale_uid=(getattr(choice, "raw", None) or {}).get("uid"), blocked=blocked,
+                hand_free=free, sale_uid=(getattr(choice, "raw", None) or {}).get("uid"), blocked=blocked, packet=p,
             ) is not None
         return evaluate_no_target_command(
             sid, round_num=st.round_num, round_token=token, tracker=tracker,
