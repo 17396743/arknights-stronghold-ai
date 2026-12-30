@@ -352,6 +352,8 @@ def verify_archive(path: Path, head: str, repo: Path = ROOT, *, staged: Path | N
             mandatory.update({"mcp_server.py", "model_library.py", "slim_workbench.py"})
             if "alphaark/engine_profiles.json" in names or "desktop_app.py" in expected:
                 mandatory.add("alphaark/engine_profiles.json")
+            if "bin/stronghold_engine_cpu.exe" in names:
+                mandatory.update({"alphaark/README.md", "alphaark/NOTICE.md", "alphaark/upstream-NOTICE.md"})
         for name in sorted(mandatory):
             if name not in names:
                 raise ValueError(f"程序缺少 {name}")

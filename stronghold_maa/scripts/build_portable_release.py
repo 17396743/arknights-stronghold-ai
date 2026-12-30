@@ -1732,7 +1732,8 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
     else:
         from build_stronghold_engine import ADAPTERS, INPUTS, RELEASE_SOURCES, digest
     src = repo / "stronghold_maa"
-    for name in ("stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", "gpu_bridge.rs",
+    for name in ("README.md", "NOTICE.md", "upstream-NOTICE.md",
+                 "stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", "gpu_bridge.rs",
                  "prepfin_bridge.rs", *ADAPTERS.values()):
         _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
     for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py", "prepare_alphaark040.py",

@@ -477,7 +477,7 @@
         <div id="manualModeNote" class="context-note is-passive" hidden></div>
         <div class="manual-actions">
           <button type="button" id="btnPauseToggle" class="btn btn-warn" onclick="toggleManualPause()">暂停接管（我来手操）</button>
-          <button type="button" id="btnForceContinueNow" class="btn btn-ok" onclick="sendManualCmd('force_continue_now')" title="立刻解除暂停、清除残留遮罩并强制继续当前回合">强制继续（跳过卡点）</button>
+          <button type="button" id="btnForceContinueNow" class="btn btn-ok" onclick="sendManualCmd('force_continue_now')" title="解除暂停并清理遮罩。卖人后若手动改过阵容，会复核本人新库存。作废旧请求后，本回合不再自动卖人。">强制继续（跳过卡点）</button>
           <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">确认就绪 · 立刻开打</button>
           <button type="button" class="btn" onclick="sendManualCmd('equip_now')">立刻穿装备</button>
           <button type="button" class="btn" onclick="sendManualCmd('inspect_equips')">查清装备名称</button>

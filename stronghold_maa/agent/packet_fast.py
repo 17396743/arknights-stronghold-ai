@@ -5383,8 +5383,10 @@ class PacketFastController:
                 if on_status:
                     on_status(f"[回执保护] R{self.state.round_num} 本人新库存已取代原拖动，下一步重新决策")
             elif on_status:
+                detail = self._receipt_wait.sale_wait_detail(self._inventory_trail, self.state)
+                hint = f"。{detail}。手动调过阵容可点「强制继续」复核，不会重卖原槽位" if detail else ""
                 on_status(f"[回执保护] R{self.state.round_num} {reason}，仅等待本人回执，不改选或自动就绪。"
-                          "3 秒未同步将尝试重连直连抓包通道")
+                          f"3 秒未同步将尝试重连直连抓包通道{hint}")
         if self.trace.degraded_reason not in ("ack_timeout", "ocr_confirmed_waiting_sync"):
             self.trace.degraded_reason = "waiting_for_packet"
 
@@ -5429,6 +5431,9 @@ class PacketFastController:
             pending.resync_after = None
             message = f"未重连（{reason}），继续等待本人回执"
         if on_status:
+            detail = pending.sale_wait_detail(self._inventory_trail, state)
+            if detail:
+                message += f"。{detail}"
             on_status(f"[回执保护] R{state.round_num} {message}")
 
     def _still_waiting(self, on_status):
@@ -9971,7 +9976,8 @@ class BackgroundPacketBridge:
             if w.resynced or w.accept_superseded_drag(
                     pf._inventory_trail.snapshot, pf.state, trail=pf._inventory_trail):
                 return "已核对本人新库存，放弃原卖出请求，本回合不再自动卖人"
-            return "卖出结果仍不明确，尚未收到操作后有变化的本人完整库存。收到后会重新决策，不会重复卖人"
+            detail = w.sale_wait_detail(pf._inventory_trail, pf.state)
+            return f"{detail}。尚未收到足以作废旧请求的本人完整库存，核实后重新决策，不重复卖人"
 
     def is_rest_turn_ready(self) -> tuple[bool, str]:
         with self._lock:

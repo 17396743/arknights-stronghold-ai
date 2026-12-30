@@ -490,6 +490,25 @@ class ReceiptWait:
         self.resynced = True
         return True
 
+    def sale_wait_detail(self, trail: InventoryTrail, state: PacketMatchState) -> str:
+        """Explain what is still missing without claiming a sale succeeded or failed."""
+        r = self.receipt
+        if not r or r.kind != "sell" or self.confirmed or self.resynced:
+            return ""
+        if trail.snapshot is None or trail.snapshot.seq <= r.before_seq:
+            return "还没收到这次卖出后的完整库存"
+        if trail.preview:
+            return "只看到拖动预览，等待服务器确认站位"
+        if trail.validated_through != state.last_seq:
+            return "后续状态与最近一次完整库存无法核对"
+        if not _inventory(trail.snapshot, state) or r.interrupted(state):
+            return "当前报文无法确认本回合的本人库存"
+        uid = r.board_entity_ids.get(r.origin) if r.origin is not None else r.bench_entity_ids.get(r.slot)
+        if uid and uid in (*state.board_entity_ids.values(), *state.bench_entity_ids.values(),
+                           *state.overflow_entity_ids):
+            return "最近的本人库存里仍有原干员编号"
+        return "尚不能同时核实原干员去向、余额和名册变化"
+
     def expired(self, state: PacketMatchState) -> bool:
         # A transient ready flag may be withdrawn in the same round.
         return self.turn[:2] != (state.match_epoch, state.round_num)

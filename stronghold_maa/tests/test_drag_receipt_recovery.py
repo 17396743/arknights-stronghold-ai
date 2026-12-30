@@ -343,6 +343,23 @@ def test_force_continue_does_not_discard_disputed_state(case):
     pf.brain.record.assert_not_called()
 
 
+def test_sale_wait_log_explains_server_evidence_and_manual_recheck():
+    bridge, pf, _, r = pending(start=False)
+    logs = []
+    pf._guard_wait("卖出未同步", logs.append, receipt=r)
+    assert "卖出后的完整库存" in logs[-1] and "强制继续" in logs[-1]
+    same = solo(11, bench=solo(10).payload["bench"], units=solo(10).payload["units"], balance=3)
+    pf._consume_events([same])
+    assert "仍有原干员编号" in bridge.review_manual_sale()
+    *previews, server_move = move_sequence(same, 3)
+    pf._consume_events(previews)
+    assert "拖动预览" in bridge.review_manual_sale() and pf._still_waiting(None)
+    pf._consume_events([server_move])
+    assert not pf._still_waiting(logs.append)
+    assert "不重放" in logs[-1] and "本回合不再自动卖人" in logs[-1]
+    pf.brain.record.assert_not_called()
+
+
 def test_policy_sale_hold_applies_to_every_sale_but_still_allows_rolls():
     brain = Mock()
     brain._candidate.return_value = "checked"
