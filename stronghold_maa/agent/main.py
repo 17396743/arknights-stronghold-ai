@@ -12074,6 +12074,7 @@ class StrongholdAgentController:
         self._alpha_price_recheck = None
         self._alpha_offer_sale_round = None
         self._alpha_promo_unverified.clear()
+        self._coop_fc_state = None
         self._alpha_promo_reviewed.clear()
         self._alpha_uncertain_items.clear()
         self._alpha_same_exc_msg = ""
@@ -15501,7 +15502,19 @@ class StrongholdAgentController:
         if self._resolve_play_mode(cfg) == PLAY_MODE_COOP:
             # A visible Ready button proves that we can prepare, not that we
             # have finished. The match clock still advances if inputs fail.
-            _safe_print(f"[强制继续] R{expected} 跳过异常操作（{reason}），重新核对整备状态，不代点准备")
+            now = time.monotonic()
+            key = (expected, str(reason or ""))
+            prev = getattr(self, "_coop_fc_state", None)
+            if prev is not None and prev[0] == key and (now - prev[1]) <= 15.0:
+                hits = prev[2] + 1
+            else:
+                hits = 1
+            self._coop_fc_state = (key, now, hits)
+            if hits <= 2 or hits % 5 == 0:
+                _safe_print(f"[强制继续] R{expected} 跳过异常操作（{reason}，第 {hits} 次），重新核对整备状态，不代点准备")
+            # Avoid tight 10ms spin loops when the underlying fault persists.
+            backoff_ms = min(3500, 1200 + 600 * min(hits - 1, 4))
+            actor._sleep(backoff_ms)
             result.update(actions=["强制继续·等待重新决策"], gestures=len(actor.history),
                           clicked=bool(cleared), ready_clicked=False)
             return result

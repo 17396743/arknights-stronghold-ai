@@ -3409,6 +3409,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if kind == "freeze":
             if ACT_FREEZE in blocked or st.frozen is not False or "frozen" in locked:
                 return "冻结状态未确认或已冻结"
+            if (q.get("round") or 0) >= 15:
+                return "R15 终局回合无需冻结商店"
             return Choice(kind, "冻结商店", row)
         if kind in ("sell", "bench", "field"):
             p = seat.identity(row["uid"])

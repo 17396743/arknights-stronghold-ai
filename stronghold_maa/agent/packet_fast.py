@@ -3957,11 +3957,15 @@ class PacketFastController:
     def _record_boss_animation(self, receipt: PendingReceipt) -> None:
         """Allow only the unelapsed part of a boss animation after its packet arrives."""
         self._boss_animation = None
-        if (not receipt.boss_rest
-                or receipt.kind not in ("equip", "refresh") or receipt.interrupted(self.state)):
+        if receipt.kind not in ("equip", "refresh") or receipt.interrupted(self.state):
             return
-        # Real co-op captures: the previous roll is still sliding in after 0.3 s.
-        # Dragging equipment also zooms the camera and briefly shows a detail panel.
+        if receipt.kind == "refresh":
+            if not receipt.boss_rest:
+                return
+        elif not (receipt.boss_rest or (receipt.round or 0) >= 14):
+            return
+        # Real captures: the previous co-op roll is still sliding in after 0.3 s.
+        # Dragging equipment in R14/R15 (solo or co-op) also zooms the camera and briefly shows a detail panel.
         seconds = .40 if receipt.kind == "refresh" else .55
         self._boss_animation = (receipt.epoch, receipt.round, receipt.kind, time.monotonic() + seconds)
 
@@ -4022,7 +4026,7 @@ class PacketFastController:
         if not current():
             return False
         animation = self._boss_animation if poll else None
-        if (animation and self.state.is_coop_mode
+        if (animation and (animation[2] == "equip" or self.state.is_coop_mode)
                 and animation[:2] == (self.state.match_epoch, self.state.round_num)
                 and (animation[2] == "refresh") == shop):
             # Check again *before* touching the drawer. A delayed roster update
@@ -4505,6 +4509,48 @@ class PacketFastController:
         time.sleep(.25)
         return True
 
+    def _dismiss_non_modal_equip_detail(
+        self, img, receipt: PendingReceipt, *, still_current: Callable[[], bool],
+        on_status: Callable[[str], None] | None,
+    ) -> bool:
+        """Dismiss a normal left detail panel left by a missed equip drag so OCR can re-check."""
+        vis, ctx = self.owner.vision, self._receipt_context
+        if receipt.kind != "equip" or ctx is None or not self._force_continue_enabled():
+            return False
+        self.trace.ocr_calls += 1
+        with vis.same_frame_ocr(ctx, img):
+            if isinstance(vis.read_equip_replace_cancel(ctx, img), PixelPoint):
+                return False
+            screen = vis.read_state(ctx, img, read_shop=False, controls_only=True,
+                                    k=self.actor.k, preserve_camera=True)
+            facing_open = bool(vis.has_facing_prompt(ctx, img, include_sell=True))
+        if (not screen.is_rest_phase or screen.is_battle or screen.is_ready
+                or screen.in_promo_pick or screen.round_num != receipt.round
+                or facing_open or not still_current()):
+            return False
+        st = self.state
+        control = self._read_manual_control_safe()
+        if (not control.get("force_continue") or control.get("control_unavailable")
+                or control.get("paused") or control.get("pending_commands") or control.get("pause_before_ready")
+                or not control.get("auto_equip", True) or not control.get("click_inspect_uncertain", True)
+                or getattr(self.actor, "dry_run", False) or self._check_source_unreadable() is not None
+                or st.is_spectating or st.decision_active or st.is_question_round
+                or (st.is_coop_mode and st.my_seat is None) or receipt.seat != st.my_seat
+                or not receipt.can_retry(st)):
+            return False
+        self.owner._check_auto_input("click_inspect_uncertain")
+        geo = getattr(self.owner, "geo", None) or getattr(self.actor, "geo", None)
+        if hasattr(self.actor, "dismiss_detail_safe"):
+            occ = set(st.board_units.keys()) | set(st.summon_board_cells.keys())
+            self.actor.dismiss_detail_safe(occ, geo, shop_expanded=bool(st.shop_expanded))
+        else:
+            self.actor.dismiss_detail()
+        self.trace.confirm_view_clicks += 1
+        if on_status:
+            on_status(f"[抓包复核] 装备 #{receipt.slot} 超时后检测到普通左侧详情面板（非满装替换弹窗），先关闭详情再复核")
+        time.sleep(0.30)
+        return True
+
     def _review_timeout(
         self, prev_seq: int, receipt: PendingReceipt, *,
         can_repeat: bool, stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
@@ -4551,11 +4597,34 @@ class PacketFastController:
         try:
             if target.retry_equip_slot is not None:
                 item = (receipt.bag.get(target.retry_equip_slot) or {}).get("name")
+                detail_dismissed = False
+
+                def _on_equip_detail(img) -> bool:
+                    nonlocal detail_dismissed
+                    if self._cancel_equip_replacement(
+                        img, receipt, still_current=still_current, on_status=on_status
+                    ):
+                        return True
+                    if self._dismiss_non_modal_equip_detail(
+                        img, receipt, still_current=still_current, on_status=on_status
+                    ):
+                        detail_dismissed = True
+                        return True
+                    return False
+
+                orig_target = target
                 target = check_equip_source(
                     target, item, owner=self.owner, actor=self.actor, boss_rest=receipt.boss_rest,
-                    on_detail=lambda img: self._cancel_equip_replacement(
-                        img, receipt, still_current=still_current, on_status=on_status),
+                    on_detail=_on_equip_detail,
                 )
+                if target is None and detail_dismissed:
+                    if not still_current():
+                        return late_ack
+                    target = check_equip_source(
+                        orig_target, item, owner=self.owner, actor=self.actor, boss_rest=receipt.boss_rest,
+                        on_detail=lambda img: self._cancel_equip_replacement(
+                            img, receipt, still_current=still_current, on_status=on_status),
+                    )
                 if target is None:
                     return late_ack
             if not target.completed and not can_repeat:
@@ -5068,9 +5137,9 @@ class PacketFastController:
                 if on_status is not None:
                     on_status("[抓包摆位] 推演期间局面已变化，取消当前计划并重新读盘")
                 return st, False, False
-        seen.add(board_sig)
         plan = list(layout.get("plan") or ())
         if not plan:
+            seen.add(board_sig)
             return st, True, False
 
         targets: dict[int, tuple[tuple[int, int], str]] = {
@@ -5095,6 +5164,7 @@ class PacketFastController:
             if uid in pos and (pos[uid] != t_cell or cur_dir.get(uid) != t_dir)
         }
         if not pending:
+            seen.add(board_sig)
             if on_status is not None:
                 on_status(f"[抓包摆位] {format_layout_source(layout)}，沿用当前站位")
             return st, True, False
@@ -5215,6 +5285,7 @@ class PacketFastController:
             st = self.project_to_controller(phase="抓包终局换位同步", save_snapshot=True, refresh_advisor=True)
 
         # 记录本次换位/转向完成后的棋盘（含未能完成的部分），同一回合相同棋盘不要重规划。
+        seen.add(board_sig)
         seen.add((self._alphaark_board_signature(seat, pos, cur_dir), *preferences))
         return st, True, False
 
@@ -6402,6 +6473,14 @@ class PacketFastController:
                     fresh = vis.locate_decision_card_by_meta(context, cur_img, [target], coop_mode=is_coop)
                     if fresh and fresh.get("confirm_point"):
                         confirm_pt = tuple(fresh["confirm_point"])
+                    elif not is_coop and fresh:
+                        exact = next(
+                            (m for m in (fresh.get("all_matches") or ())
+                             if int(m.get("opt_idx", -1)) == int(chosen_card["opt_idx"])),
+                            None,
+                        )
+                        if exact and exact.get("tap_point"):
+                            tap_pt = (int(exact["tap_point"][0]), int(exact["tap_point"][1]))
                 except Exception:
                     pass
             # 联机卡面点击只负责选中；部分奖励单点即生效。确认键未出现时，
@@ -6635,6 +6714,49 @@ class PacketFastController:
 
         return self.owner._choose_action_via_mcp(self.brain, st, blocked, check_current=check_current)
 
+    def _try_recover_missing_map(self, *, on_status: Callable[[str], None] | None = None) -> str | None:
+        """抓包缺失开局 s2c:300（如局中重连换端口）时，优先采用工作台已锁地图，否则尝试实机画面自动识图。"""
+        mid = str(getattr(self.owner, "match_map_id", "") or "").strip() if self.owner is not None else ""
+        if not mid and self.owner is not None and callable(getattr(self.owner, "_observe_board_map", None)):
+            ctrl = getattr(self.actor, "ctrl", None) if self.actor is not None else None
+            if ctrl is not None and hasattr(ctrl, "post_screencap"):
+                vis = getattr(self.owner, "vision", None)
+                ctx = self._receipt_context
+                for attempt in range(2):
+                    if attempt:
+                        time.sleep(0.16)
+                    try:
+                        frame = ctrl.post_screencap().wait().get()
+                    except Exception:
+                        break
+                    if frame is None or not getattr(frame, "size", 0):
+                        break
+                    shop_exp = True
+                    if ctx is not None and vis is not None and callable(getattr(vis, "is_shop_expanded", None)):
+                        try:
+                            shop_exp = bool(vis.is_shop_expanded(ctx, frame, 1.0))
+                        except Exception:
+                            shop_exp = True
+                    try:
+                        if self.owner._observe_board_map(frame, shop_exp, self.brain):
+                            break
+                    except Exception:
+                        break
+                mid = str(getattr(self.owner, "match_map_id", "") or "").strip()
+        if not mid:
+            return None
+        if not self.state.map_id:
+            self.state.map_id = mid
+        dec = getattr(self.source, "_decoder", None)
+        if dec is not None and not getattr(dec, "map_id", ""):
+            try:
+                dec.map_id = mid
+            except Exception:
+                pass
+        if on_status is not None:
+            on_status(f"[抓包地图恢复] 已自动锁定本局地图 {mid}，继续本回合决策")
+        return mid
+
     def execute_rest_turn_packet_fast(
         self,
         cfg: dict[str, Any] | None = None,
@@ -6672,6 +6794,7 @@ class PacketFastController:
         observe_aborted = False
         price_retried = False
         price_finish: tuple[int, int] | None = None
+        map_recovered = False
         announced = self._announced_status
 
         entry_turn = (self.state.match_epoch, self.state.round_num)
@@ -6838,6 +6961,13 @@ class PacketFastController:
                 try:
                     seat = self.brain.observe(self.owner, self._state_for_alphaark_observe(st))
                 except Exception as exc:
+                    if not map_recovered and "地图尚未确认" in str(exc):
+                        map_recovered = True
+                        if self._try_recover_missing_map(on_status=on_status):
+                            st = self.project_to_controller(
+                                phase="抓包地图已同步", save_snapshot=True, refresh_advisor=False
+                            )
+                            continue
                     if _is_unsupported_version_error(exc):
                         paused = self._handle_unsupported_version_entry(
                             exc,
@@ -6977,6 +7107,13 @@ class PacketFastController:
                         on_status(f"[抓包卡价复核] 「{exc.name}」未通过复核或未满足强制继续条件，未购买或就绪")
                     break
                 except Exception as exc:
+                    if not map_recovered and "地图尚未确认" in str(exc):
+                        map_recovered = True
+                        if self._try_recover_missing_map(on_status=on_status):
+                            st = self.project_to_controller(
+                                phase="抓包地图已同步", save_snapshot=True, refresh_advisor=False
+                            )
+                            continue
                     if _is_unsupported_version_error(exc):
                         paused = self._handle_unsupported_version_entry(
                             exc,

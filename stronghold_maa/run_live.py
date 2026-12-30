@@ -24,6 +24,7 @@ import atexit
 import json
 import os
 import signal
+import struct
 import threading
 import time
 from functools import wraps
@@ -111,6 +112,109 @@ def _is_mumu_adb_target(target_obj: Any) -> bool:
     return "mumu" in adb_path
 
 
+_MUMU_REQUIRED_IPC_EXPORTS: frozenset[str] = frozenset(
+    {
+        "nemu_connect",
+        "nemu_capture_display",
+        "nemu_input_event_touch_down",
+        "nemu_input_event_touch_up",
+    }
+)
+
+
+def _pe_exports_contain(dll_path: Path, required: frozenset[str]) -> bool:
+    """只读解析 PE32/PE32+ 导出表，绝不加载 DLL，用于确认定制版 MuMu IPC 是否含增强触控接口。"""
+    try:
+        data = dll_path.read_bytes()
+        if len(data) < 0x40 or data[:2] != b"MZ":
+            return False
+        pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+        if pe_off + 24 > len(data) or data[pe_off : pe_off + 4] != b"PE\x00\x00":
+            return False
+        num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+        opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+        opt_off = pe_off + 24
+        if opt_off + opt_sz > len(data) or opt_sz < 2:
+            return False
+        magic = struct.unpack_from("<H", data, opt_off)[0]
+        if magic == 0x20B:
+            exp_dir_off = pe_off + 136
+        elif magic == 0x10B:
+            exp_dir_off = pe_off + 120
+        else:
+            return False
+        if exp_dir_off + 8 > len(data):
+            return False
+        exp_rva = struct.unpack_from("<I", data, exp_dir_off)[0]
+        if exp_rva == 0:
+            return False
+        sec_off = opt_off + opt_sz
+        if sec_off + num_sec * 40 > len(data):
+            return False
+        secs: list[tuple[int, int, int]] = []
+        for i in range(num_sec):
+            s = sec_off + i * 40
+            vsz, vrva, rsz, roff = struct.unpack_from("<IIII", data, s + 8)
+            secs.append((vrva, max(vsz, rsz), roff))
+
+        def rva2off(rva: int) -> int | None:
+            for vrva, sz, roff in secs:
+                if vrva <= rva < vrva + sz:
+                    off = roff + (rva - vrva)
+                    return off if 0 <= off < len(data) else None
+            return None
+
+        eo = rva2off(exp_rva)
+        if eo is None or eo + 40 > len(data):
+            return False
+        num_names = struct.unpack_from("<I", data, eo + 24)[0]
+        names_rva = struct.unpack_from("<I", data, eo + 32)[0]
+        names_off = rva2off(names_rva)
+        if names_off is None or names_off + num_names * 4 > len(data):
+            return False
+        found: set[str] = set()
+        for i in range(num_names):
+            nrva = struct.unpack_from("<I", data, names_off + i * 4)[0]
+            noff = rva2off(nrva)
+            if noff is None:
+                continue
+            end = data.find(b"\x00", noff)
+            if end < 0:
+                continue
+            found.add(data[noff:end].decode("ascii", "ignore"))
+            if required.issubset(found):
+                return True
+        return required.issubset(found)
+    except (OSError, struct.error, ValueError):
+        return False
+
+
+def _mumu_ipc_supports_touch(target_obj: Any) -> bool:
+    """检查 MuMu 安装目录下的 external_renderer_ipc.dll 是否完整导出截图与触控接口。"""
+    cfg = getattr(target_obj, "config", None)
+    if not isinstance(cfg, dict):
+        return False
+    extras = cfg.get("extras")
+    if not isinstance(extras, dict):
+        return False
+    mumu = extras.get("mumu")
+    if not isinstance(mumu, dict) or mumu.get("enable") is not True:
+        return False
+    base_raw = str(mumu.get("path") or "").strip()
+    if not base_raw:
+        return False
+    base = Path(base_raw)
+    for rel in (
+        "shell/sdk/external_renderer_ipc.dll",
+        "nx_device/12.0/shell/sdk/external_renderer_ipc.dll",
+        "nx_main/sdk/external_renderer_ipc.dll",
+    ):
+        dll = base / rel
+        if dll.is_file():
+            return _pe_exports_contain(dll, _MUMU_REQUIRED_IPC_EXPORTS)
+    return False
+
+
 def _resolve_adb_input_methods(target_obj: Any) -> Any:
     """MuMu 只允许成对的增强通道或原生 ADB。其他设备保留框架探测结果。"""
     raw = getattr(target_obj, "input_methods", None)
@@ -119,7 +223,9 @@ def _resolve_adb_input_methods(target_obj: Any) -> Any:
     from maa.controller import MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Shot
 
     shots = getattr(target_obj, "screencap_methods", None)
-    if (raw or 0) & Input.EmulatorExtras and (shots or 0) & Shot.EmulatorExtras:
+    if (shots or 0) & Shot.EmulatorExtras and (
+        (raw or 0) & Input.EmulatorExtras or _mumu_ipc_supports_touch(target_obj)
+    ):
         return Input.EmulatorExtras
     return Input.AdbShell
 
