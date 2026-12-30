@@ -114,3 +114,20 @@ def test_preinstalled_edition_in_program_updates(workbench):
     page.wait_for("byId('updateCurrent').textContent.includes('完整便携版')")
     assert not page.eval_js("byId('updateCurrent').textContent.includes('按需版')")
     assert not ctrl.program_updates.releases and not ctrl._proc
+
+
+def test_github_mirror_switch_is_explicit_persistent_and_local(workbench, monkeypatch):
+    page, ctrl = workbench
+    monkeypatch.delenv("STRONGHOLD_GH_PROXY", raising=False)
+    assert page.click("#openProgramUpdates")
+    page.wait_for("byId('programUpdates').open && !byId('updateGitHubMirror').disabled")
+    assert not page.eval_js("byId('updateGitHubMirror').checked")
+    assert page.eval_js("byId('updateMirrorHint').textContent.includes('gh-proxy.com')")
+    assert page.click("#updateGitHubMirror")
+    page.wait_for("byId('updateMessage').textContent.includes('已启用 GitHub 镜像')")
+    assert ctrl.program_updates.snapshot()["github_mirror"]
+    assert page.click("#closeProgramUpdates") and page.click("#openProgramUpdates")
+    page.wait_for("byId('updateGitHubMirror').checked && !byId('updateGitHubMirror').disabled")
+    assert page.click("#updateGitHubMirror")
+    page.wait_for("byId('updateMessage').textContent.includes('已恢复 GitHub 原址')")
+    assert not ctrl.program_updates.snapshot()["github_mirror"] and ctrl.program_updates.worker is None

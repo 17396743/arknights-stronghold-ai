@@ -1,18 +1,20 @@
 """Fixed-origin model catalog and bounded, hash-checked release downloads."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 from http.client import HTTPException
 import json
-import os
 from pathlib import Path
 import re
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import zipfile
+import zlib
 
 from . import engine_profiles as profiles
+from .update_network import mirror_enabled as _mirror_enabled
 from .model_registry import (
     ALPHAARK_COND_V031_ID,
     LEGACY_SOLO_NATIVE_IDS,
@@ -28,6 +30,8 @@ REPOSITORY = "bluenight258/arknights-stronghold-models"
 # The older client rejects an entire catalog containing an unknown native ID.
 # Its original catalog.json stays independently usable on the same branch.
 CATALOG_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/v5/catalog.json"
+COMMUNITY_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/community/weights_manifest.json"
+RUNNERS_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/main/community/runners_manifest.json"
 BOOTSTRAP_SHA256 = "85795c8497b106ed974b2eda2368a274204aec3d05c3be654b8573b06e76fc46"
 R3_SHA256 = "666634508b7f6a06b5fcdec063098110649906f9c17d049803dd68d0cc394dc2"
 R2_SHA256 = "33ce75b0572bb05f0710bd6a32ba4232a6e56dba975e500ff427ee6cd3e4fb35"
@@ -163,29 +167,44 @@ def parse_catalog(raw: bytes) -> dict:
 class _GitHubRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         p = urlsplit(newurl)
-        require(p.scheme == "https" and p.hostname in {
+        require(p.scheme == "https" and p.username is None and p.password is None and p.hostname in {
             "github.com", "release-assets.githubusercontent.com",
             "objects.githubusercontent.com", "raw.githubusercontent.com",
         }, "拒绝来自未知站点的模型下载")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _mirror_enabled():
-    # Opt in explicitly: the mirror also serves the expected download hashes.
-    return os.environ.get("STRONGHOLD_GH_PROXY") == "1"
+_MIRROR = "https://gh-proxy.com/"
+_REPO = r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+
+
+def _public_github_request(request: Request) -> bool:
+    # Never redirect credentials, signed URLs, private API calls or POST bodies.
+    if (request.get_method() != "GET" or request.data is not None
+            or any(k.lower() not in {"user-agent", "accept", "accept-encoding"}
+                   for k, _ in request.header_items())):
+        return False
+    p = urlsplit(request.full_url)
+    if (p.scheme != "https" or p.fragment or "\\" in p.path
+            or any(part in (".", "..") for part in p.path.split("/"))):
+        return False
+    if p.netloc == "api.github.com":
+        return p.query == "per_page=100" and bool(re.fullmatch("/repos" + _REPO + "/releases", p.path))
+    if p.query:
+        return False
+    if p.netloc == "github.com":
+        return bool(re.fullmatch(_REPO + r"/releases/download/[^/]+/[^/]+", p.path))
+    return p.netloc == "raw.githubusercontent.com" and bool(re.fullmatch(_REPO + r"/[^/]+/.+", p.path))
+
+
+def _mirror_response(response) -> bool:
+    return getattr(response, "geturl", lambda: "")().startswith(_MIRROR)
 
 
 def _open_update(request, redirect, *, direct=False):
     """Use the mirror only for public GitHub update endpoints."""
-    url = request.full_url
-    p = urlsplit(url)
-    if not direct and _mirror_enabled() and p.scheme == "https" and not p.fragment and (
-        (p.netloc == "github.com" and "/releases/download/" in p.path and not p.query)
-        or (p.netloc == "raw.githubusercontent.com" and not p.query)
-        or (p.netloc == "api.github.com" and p.path.endswith("/releases")
-            and p.query == "per_page=100")
-    ):
-        mirror = Request("https://gh-proxy.com/" + url, headers=dict(request.header_items()))
+    if not direct and _mirror_enabled() and _public_github_request(request):
+        mirror = Request(_MIRROR + request.full_url, headers=dict(request.header_items()))
         try:
             # Reach the mirror directly even when the local proxy is offline.
             response = build_opener(ProxyHandler({}), redirect).open(mirror, timeout=35)
@@ -194,21 +213,58 @@ def _open_update(request, redirect, *, direct=False):
         except (OSError, HTTPException, ModelError):
             pass
         else:
-            if response.status == 200 and response.headers.get_content_type() != "text/html":
+            content_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+            if response.status == 200 and content_type not in ("text/html", "application/xhtml+xml"):
                 return response
             response.close()
     return build_opener(redirect).open(request, timeout=35)
 
 
+def _read_index(response, limit: int) -> bytes:
+    if getattr(response, "headers", {}).get("Content-Encoding", "").lower() == "gzip":
+        with gzip.GzipFile(fileobj=response) as stream:
+            return stream.read(limit + 1)
+    return response.read(limit + 1)
+
+
+def _download_index(request, limit: int) -> bytes:
+    # Indexes are small. Retry one broken mirror response at the original URL,
+    # with the same schema and size limits. Never replay a partial weight download.
+    with _open_update(request, _GitHubRedirect) as response:
+        try:
+            body = _read_index(response, limit)
+            require(len(body) <= limit, "下载超出声明大小")
+            if _mirror_response(response):
+                if request.full_url == CATALOG_URL:
+                    parse_catalog(body)
+                else:
+                    from .model_feeds import parse_community, parse_runners_manifest
+                    parse = parse_runners_manifest if request.full_url == RUNNERS_URL else parse_community
+                    parse(body)
+            return body
+        except (OSError, EOFError, HTTPException, zlib.error, ModelError):
+            if not _mirror_response(response):
+                raise
+    with _open_update(request, _GitHubRedirect, direct=True) as response:
+        body = _read_index(response, limit)
+        require(len(body) <= limit, "下载超出声明大小")
+        return body
+
+
 def download(url: str, dest: Path, limit: int, report) -> None:
     request = Request(url, headers={"User-Agent": "StrongholdMAA-ModelLibrary/1"})
     try:
+        if url in (CATALOG_URL, COMMUNITY_URL, RUNNERS_URL):
+            body = _download_index(request, min(limit, MAX_CATALOG))
+            dest.write_bytes(body)
+            report(len(body))
+            return
         with _open_update(request, _GitHubRedirect) as src, dest.open("wb") as out:
             while chunk := src.read(256 * 1024):
                 require(out.tell() + len(chunk) <= limit, "下载超出声明大小")
                 out.write(chunk)
                 report(out.tell())
-    except OSError as exc:
+    except (OSError, HTTPException, EOFError, zlib.error) as exc:
         code = getattr(exc, "code", None)
         detail = f"HTTP {code}" if code else type(exc).__name__
         raise ModelError(f"无法下载模型资源（{detail}），请检查网络或使用离线导入") from exc

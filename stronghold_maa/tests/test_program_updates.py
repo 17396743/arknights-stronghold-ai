@@ -284,3 +284,98 @@ def test_mirror_gzip_and_read_fallback(monkeypatch):
     assert updates.fetch_releases() == updates.parse_releases(raw)
     assert updates.fetch_releases() == updates.parse_releases(raw)
     assert calls == ["https://gh-proxy.com/" + updates.RELEASES_URL] * 2 + [updates.RELEASES_URL]
+
+
+def test_mirror_local_setting_keeps_installs_and_other_workbenches_isolated(tmp_path, monkeypatch):
+    from agent import update_network
+
+    monkeypatch.delenv("STRONGHOLD_GH_PROXY", raising=False)
+    service = updates.ProgramUpdates(tmp_path)
+    other = updates.ProgramUpdates(tmp_path / "other")
+    assert not service.snapshot()["github_mirror"] and not service.snapshot()["mirror_locked"]
+    for payload in ({"action": "mirror"}, {"action": "mirror", "enabled": 1},
+                    {"action": "mirror", "enabled": True, "url": "https://example.invalid"}):
+        assert not service.submit(payload)[0]
+    setting = {"action": "mirror", "enabled": True}
+    service.job["busy"] = True
+    assert not service.submit(setting)[0]
+    service.job["busy"] = False
+    assert service.submit(setting)[0] and service.worker is None
+    assert updates.ProgramUpdates(tmp_path).snapshot()["github_mirror"]
+    assert not other.snapshot()["github_mirror"]
+    calls = []
+
+    def source():
+        calls.append(update_network.mirror_enabled())
+        return index(release("8.3"))
+
+    monkeypatch.setattr(updates, "fetch_releases", source)
+    entry = finish(service, "check")["releases"][0]
+    finish(other, "check")
+    assert calls == [True, False] and not update_network.mirror_enabled()
+    sha = entry["packages"][0]["sha256"]
+    service.job.update(ready=sha, extracted=True)
+    with update_network.update_route(tmp_path):
+        assert service.submit({"action": "mirror", "enabled": False})[0]
+        assert update_network.mirror_enabled()
+    assert not service.snapshot()["github_mirror"] and not service.snapshot()["ready"]
+    assert not service.submit({"action": "install", "sha256": sha})[0]
+    for value in ("0", "1"):
+        monkeypatch.setenv("STRONGHOLD_GH_PROXY", value)
+        assert service.snapshot()["mirror_locked"]
+        assert service.snapshot()["github_mirror"] == (value == "1")
+        assert not service.submit(setting)[0]
+
+
+def test_mirror_rejects_sensitive_requests_and_retries_html_only_once(monkeypatch):
+    from email.message import Message
+    from urllib.request import Request
+
+    from agent import model_catalog as catalog
+
+    monkeypatch.setenv("STRONGHOLD_GH_PROXY", "1")
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            response = io.BytesIO(b"<html>Error</html>")
+            response.geturl = lambda: request.full_url
+            response.status = 200
+            response.headers = Message()
+            response.headers["Content-Type"] = "text/html; charset=UTF-8"
+            return response
+
+    monkeypatch.setattr(catalog, "build_opener", lambda *args: Opener())
+    for req in (Request(updates.RELEASES_URL, headers={"Authorization": "example"}),
+                Request(catalog.CATALOG_URL, headers={"Cookie": "example"}),
+                Request(catalog.CATALOG_URL, data=b"post"),
+                Request("https://raw.githubusercontent.com/a/b/main/x?token=example"),
+                Request("https://api.github.com/private/releases?per_page=100"),
+                Request("https://github.com/a/b/releases/download/tag/app.zip#extra")):
+        calls.clear()
+        catalog._open_update(req, catalog._GitHubRedirect).close()
+        assert calls == [req.full_url]
+    calls.clear()
+    with pytest.raises(updates.UpdateError):
+        updates.fetch_releases()
+    assert calls == ["https://gh-proxy.com/" + updates.RELEASES_URL, updates.RELEASES_URL]
+
+
+def test_mirror_oversize_gzip_does_not_remove_index_limits(monkeypatch):
+    import gzip
+
+    monkeypatch.setattr(updates, "MAX_INDEX", 512)
+    calls = []
+
+    def source(url, *, direct=False):
+        calls.append(direct)
+        response = io.BytesIO(gzip.compress(b" " * 100_000 + b"[]"))
+        response.headers = {"Content-Encoding": "gzip"}
+        response.geturl = lambda: url if direct else "https://gh-proxy.com/" + url
+        return response
+
+    monkeypatch.setattr(updates, "_get", source)
+    with pytest.raises(updates.UpdateError, match="过大"):
+        updates.fetch_releases()
+    assert calls == [False, True]

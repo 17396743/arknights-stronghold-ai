@@ -13,6 +13,7 @@ from . import engine_profiles as profiles, model_adapters
 from .model_catalog import ModelError, check_model, digest, parse_catalog, require, same_version_data
 from .model_registry import ARCHIVED_NATIVE_IDS, RETIRED_PACKAGE_IDS
 from .runtime import LockBusy, debug_dir, file_lock
+from .update_network import update_route
 
 
 def _plain(path: Path) -> bool:
@@ -114,7 +115,7 @@ class ModelStore:
 
     @contextmanager
     def writing(self):
-        with self.connect() as db:
+        with update_route(self.root), self.connect() as db:
             try:
                 with file_lock(self.home / "writer.lock", timeout=0):
                     if self.swap.exists() or db.execute("SELECT 1 FROM pending").fetchone():

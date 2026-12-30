@@ -1,7 +1,6 @@
 """Opt-in GitHub release picker. Never replace the running application in place."""
 from __future__ import annotations
 
-import gzip
 import hashlib
 from http.client import HTTPException
 import json
@@ -17,7 +16,8 @@ from urllib.request import Request
 import zipfile
 import zlib
 
-from .model_catalog import GAME, _GitHubRedirect, _mirror_enabled, _open_update
+from . import update_network
+from .model_catalog import GAME, _GitHubRedirect, _mirror_response, _open_update, _read_index
 from .model_store import _plain
 
 REPOSITORY = "bluenight258/arknights-stronghold-ai"
@@ -121,16 +121,13 @@ def parse_releases(raw: bytes) -> list[dict]:
 def _get(url, *, direct=False):
     request = Request(url, headers={"User-Agent": "StrongholdMAA-Updates/" + APP_VERSION,
                                     "Accept": "application/vnd.github+json" if url == RELEASES_URL else "*/*"})
-    if url == RELEASES_URL and _mirror_enabled():
+    if url == RELEASES_URL and update_network.mirror_enabled():
         request.add_header("Accept-Encoding", "gzip")
     return _open_update(request, _GitHubRedirect, direct=direct)
 
 
 def _read_releases(response):
-    if getattr(response, "headers", {}).get("Content-Encoding", "").lower() == "gzip":
-        with gzip.GzipFile(fileobj=response) as stream:
-            return parse_releases(stream.read(MAX_INDEX + 1))
-    return parse_releases(response.read(MAX_INDEX + 1))
+    return parse_releases(_read_index(response, MAX_INDEX))
 
 
 def fetch_releases():
@@ -138,7 +135,7 @@ def fetch_releases():
         try:
             return _read_releases(response)
         except (OSError, EOFError, HTTPException, zlib.error, UpdateError):
-            if response.geturl() == RELEASES_URL:
+            if not _mirror_response(response):
                 raise
     with _get(RELEASES_URL, direct=True) as response:
         return _read_releases(response)
@@ -264,6 +261,8 @@ class ProgramUpdates:
         with self.lock:
             entries = [dict(r, direction=_direction(r["version"])) for r in self.releases]
             return dict(self.job, current=APP_VERSION, game=GAME, releases=entries,
+                        github_mirror=update_network.preference(self.root),
+                        mirror_locked=update_network.controlled_by_environment(),
                         demand=(self.root / "models.on-demand").is_file(),
                         preinstalled=(self.root / "models.preinstalled").is_file(),
                         windows=os.name == "nt")
@@ -329,7 +328,8 @@ class ProgramUpdates:
     def _work(self, action, tag, package):
         failed = False
         try:
-            message = self._run(action, tag, package)
+            with update_network.update_route(self.root):
+                message = self._run(action, tag, package)
         except UpdateError as exc:
             failed, message = not self.cancel.is_set(), str(exc)
         except HTTPError as exc:
@@ -347,6 +347,24 @@ class ProgramUpdates:
 
     def submit(self, payload: dict) -> tuple[bool, str]:
         action = payload.get("action")
+        if action == "mirror":
+            if set(payload) != {"action", "enabled"} or type(payload["enabled"]) is not bool:
+                return False, "镜像选项无效"
+            with self.lock:
+                if self.job["busy"]:
+                    return False, "请等待当前更新操作完成"
+                if update_network.controlled_by_environment():
+                    return False, "已由环境变量 STRONGHOLD_GH_PROXY 指定下载方式"
+                try:
+                    update_network.save_preference(self.root, payload["enabled"])
+                except (OSError, ValueError):
+                    return False, "无法保存下载设置，请检查本地目录权限"
+                # Do not carry a previous source's digest or install permission across a switch.
+                self.releases.clear()
+                source = "已启用 GitHub 镜像" if payload["enabled"] else "已恢复 GitHub 原址"
+                message = source + "，请重新检查更新"
+                self.job.update(message=message, failed=False, done=0, total=0, target="", ready="", extracted=False)
+                return True, message
         if action not in ("check", "download", "cancel", "install", "folder"):
             return False, "未知更新请求"
         simple = action in ("check", "cancel")

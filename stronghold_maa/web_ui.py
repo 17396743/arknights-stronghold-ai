@@ -2365,6 +2365,8 @@ class StrongholdWebController:
 
     def request_program_update(self, payload: dict[str, Any]) -> tuple[bool, str]:
         with self._lock:
+            if payload.get("action") == "mirror" and self._model_job["busy"]:
+                return False, "请等待模型库操作完成后再切换下载方式"
             if payload.get("action") == "install" and (
                 self._model_job["busy"] or self._attached_controller is not None
                 or self._proc is not None and self._proc.poll() is None

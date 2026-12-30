@@ -804,6 +804,12 @@
       </div>
       <button class="btn btn-sm btn-primary" type="button" id="checkProgramUpdates">检查更新</button>
     </div>
+    <label class="repeat-row update-mirror" for="updateGitHubMirror">
+      <span>GitHub 镜像</span>
+      <small id="updateMirrorScope">程序和模型更新</small>
+      <input type="checkbox" role="switch" id="updateGitHubMirror" disabled aria-describedby="updateMirrorHint" />
+    </label>
+    <p id="updateMirrorHint">仅在信任 gh-proxy.com 时开启。镜像可提供下载文件和校验值，连接失败时会重试原址。</p>
     <p id="updateMessage" role="status" aria-live="polite">点击「检查更新」获取可选版本。不会自动下载或安装。</p>
     <div id="updateChoices" hidden>
       <div class="update-selects">

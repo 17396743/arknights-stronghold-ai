@@ -20,6 +20,9 @@
   color:var(--ink-dim); font-size:12px;
 }
 #programUpdates .update-source strong { font-size:15px; font-variant-numeric:tabular-nums; }
+#programUpdates .update-mirror { margin:14px 0 3px; }
+#programUpdates .update-mirror small { min-width:0; }
+#programUpdates #updateMirrorHint { color:var(--ink-dim); font-size:12px; }
 #programUpdates #updateMessage { margin:12px 0 0; color:var(--ink-dim); min-height:20px; }
 #programUpdates #updateMessage.failed { color:#ff9090; }
 #programUpdates #updateMessage.success { color:#46d6a0; }
