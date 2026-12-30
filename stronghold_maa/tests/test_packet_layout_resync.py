@@ -39,8 +39,10 @@ def snapshot(seq=404, *, first=True, second=True, **data):
     return PacketEvent(seq=seq, ts=11., kind="action_ack", payload=fields)
 
 
-def start(monkeypatch, *, plan=True):
+def start(monkeypatch, *, plan=True, guard=False):
+    # Exercise the optional legacy next-move probe. The guarded variant may only repeat a pose.
     g = purchase(monkeypatch, promo=False)
+    g.control["block_risky_fallbacks"] = guard
     pf = g.pf
     st = pf.state
     st.prep_budget = CoopPrepBudget(14, 10., st.match_epoch, 4)

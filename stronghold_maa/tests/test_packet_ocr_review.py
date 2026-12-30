@@ -604,6 +604,7 @@ def test_actual_detail_reader_rechecks_the_middle_frame_and_avoids_stray_dismiss
 @pytest.mark.parametrize("reason", ["ack_timeout", "unsupported_version_entry", "observe_aborted",
                                     "input_channel_error", "ocr_confirmed_waiting_sync"])
 def test_force_recovers_once_per_turn_without_replaying_or_writing_pause(game, reason):
+    game.control["block_risky_fallbacks"] = False
     game.control["force_continue"] = True
     src = game.pf.source
     game.batches.clear()
@@ -624,6 +625,12 @@ def test_force_recovers_once_per_turn_without_replaying_or_writing_pause(game, r
         assert "recover_turn" not in step()
         assert "recover_turn" not in step()
     result = step()
+    if reason in ("ack_timeout", "ocr_confirmed_waiting_sync"):
+        assert result["packet_wait"] and step()["packet_wait"] and not result.get("ocr_turn")
+        assert not result.get("recover_turn") and not result["ready_clicked"]
+        run.assert_called_once()
+        game.owner._pause_control.assert_not_called()
+        return
     turn = result["recover_turn"]
     assert turn == (b.pf.state.match_epoch, 15)
     assert result["ok"] and not result["paused"]
@@ -831,7 +838,7 @@ def test_equipment_without_new_packet_needs_both_detail_and_empty_source(game, b
     game.retry.assert_not_called()
 
 
-def test_no_board_on_ambiguous_first_buy_preserves_block_on_ocr_handoff(game):
+def test_no_board_on_ambiguous_first_buy_waits_for_packets_without_ocr_handoff(game):
     game.batches.clear()
     game.control["force_continue"] = True
     b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
@@ -839,7 +846,8 @@ def test_no_board_on_ambiguous_first_buy_preserves_block_on_ocr_handoff(game):
     b.pf._held_shop_actions[4] = (b.pf.state.match_epoch, 15)
     b.pf.execute_rest_turn_packet_fast = Mock(return_value={"degraded_reason": "ack_timeout", "actions": []})
     s = b.execute_rest_turn(game.actor.ctrl, {"mode": "auto"}, actor=game.actor, ocr_context=object())
-    assert s["ocr_turn"] and s["blocked_shop"] == (4,)
+    assert s["packet_wait"] and not s.get("ocr_turn") and not s.get("recover_turn")
+    assert b.pf._held_for_turn()[0] == {4}
     assert not s["paused"] and not game.owner._pause_control.called
 
 
@@ -1337,7 +1345,9 @@ def test_r14_hold_only_unconfirmed_item_without_replaying(game, fault):
     game.owner._pause_control.assert_not_called()
 
 
-def test_r14_confirm_next_economy_action_instead_of_forcing_ready(game):
+@pytest.mark.parametrize("guard", [True, False])
+def test_r14_confirm_next_economy_action_instead_of_forcing_ready(game, guard):
+    game.control["block_risky_fallbacks"] = guard
     pf = game.pf
     pf.source.open = Mock()
     s = pf.state
@@ -1368,6 +1378,10 @@ def test_r14_confirm_next_economy_action_instead_of_forcing_ready(game):
     pf._wait_ack_with_retry = Mock(side_effect=wait)
     result = pf.execute_rest_turn_packet_fast({"mode": "auto", "auto_ready": False,
                                                "max_actions_per_round": 4}, stop_event=game.stop)
+    if guard:
+        assert steps == [(6, set())] and result["packet_wait"] and not result["ready_clicked"]
+        assert pf._execute_alphaark_choice.call_count == 1
+        return
     assert steps == [(6, set()), (6, {(0, None)}), (5, {(0, None)})]
     assert result["ok"] and not result["ready_clicked"] and result["waiting_for_ready"]
     assert pf._execute_alphaark_choice.call_count == 2

@@ -1246,6 +1246,7 @@ function applyManualPreferences(mc) {
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
   setC("chkAutoCommanderSkill", mc.auto_commander_skill !== false);
+  setC("chkBlockRiskyFallbacks", mc.block_risky_fallbacks !== false);
   setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);

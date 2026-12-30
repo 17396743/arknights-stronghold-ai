@@ -287,11 +287,11 @@ def test_only_matched_local_progress_breaks_observation_streak(clock, case):
         assert "recover_turn" not in result and b._observe_abort_count == 1
         b.pf.execute_rest_turn_packet_fast.side_effect = None
         assert "recover_turn" not in step()
-        assert step()["degraded_reason"] == "observe_aborted"
+        assert step()["packet_wait"]
     else:
         assert b.pf._last_confirmed_step is None
         if case != "wrong_round":
-            assert result["degraded_reason"] == "observe_aborted"
+            assert result["packet_wait"]
     actor.click_ready.assert_not_called()
 
 

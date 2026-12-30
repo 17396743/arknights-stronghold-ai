@@ -12,7 +12,7 @@ from test_local_review import live_turn, reading, step
 
 
 def partial(demo, monkeypatch):
-    t = live_turn(demo, monkeypatch)
+    t = live_turn(demo, monkeypatch, guard=False)
     o, b, runner = demo[:3]
     runner.rows = [dict(kind="end")]
     for cell, name in o.board_unit_records.items():

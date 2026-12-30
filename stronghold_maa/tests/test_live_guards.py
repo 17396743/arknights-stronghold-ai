@@ -2822,7 +2822,8 @@ def test_alphaark_max_actions_raises_28_to_96_and_preserves_explicit_limit(game,
     assert "尚未给出结束指令" in res_5.get("reason", "")
 
 
-def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, monkeypatch):
+@pytest.mark.parametrize("guard", [True, False])
+def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, monkeypatch, guard):
     """#7 P1-1：ONNX model_only 同名同阶无差异副本确定性卖最左槽，混入 None/装备不等仍拒卖；干员 receipt.full 同步 st.hand_full。"""
     from agent.decision import MODEL
     from agent.main import _PurchaseReceipt, _ShopPurchase
@@ -2830,6 +2831,7 @@ def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, 
     from env import UnitInst
 
     ctrl, _, fake = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "block_risky_fallbacks": guard})
     # 构造带真实 env 的 model_only 伪大脑
     real_brain = ctrl._get_brain("rule", "rule:auto")
     real_brain.brain_mode = "onnx"
@@ -2887,13 +2889,18 @@ def test_model_only_duplicate_normal_bench_sell_and_operator_receipt_full(game, 
             return ACT_SELL_START, 0.5
 
         real_brain.predict_live_action = Mock(side_effect=_pred_bad)
-        ctrl.execute_rest_turn(
+        result = ctrl.execute_rest_turn(
             None,
             fake,
             {**CFG, "brain": "onnx", "model_path": "models/best.onnx", "decision_mode": MODEL, "auto_ready": False, "max_actions_per_round": 4},
         )
         assert sold_slots == []
-        assert any(ACT_SELL_START in b for b in seen_blocked)
+        if guard:
+            assert len(seen_blocked) == 1
+            assert result["guard_reason"] == "没有唯一、可信的出售目标"
+            assert result["ready_clicked"] is False
+        else:
+            assert any(ACT_SELL_START in b for b in seen_blocked)
 
     # 3) model_only 买干员遇到 receipt.full -> 必须同步置 st.hand_full = True
     st_buy = screen(

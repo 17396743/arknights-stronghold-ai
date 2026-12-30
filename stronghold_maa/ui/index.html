@@ -129,6 +129,11 @@
               <small id="muelsyseHint">含免费领取</small>
               <input type="checkbox" role="switch" id="chkAutoSellMuelsyse" checked aria-label="缪尔赛思买后即卖" aria-describedby="muelsyseHint" onchange="updateManualSetting({auto_sell_muelsyse: this.checked})" />
             </label>
+            <label class="repeat-row" for="chkBlockRiskyFallbacks" title="识别或刷新异常时，只复核原动作，不改卖其他干员、不下人、不换穿装备。抓包超时只用 OCR 局部核对。正常决策不受影响。">
+              <span><i data-icon="scan"></i>高危动作额外屏蔽</span>
+              <small id="riskyFallbackHint">异常时生效</small>
+              <input type="checkbox" role="switch" id="chkBlockRiskyFallbacks" checked aria-label="高危动作额外屏蔽" aria-describedby="riskyFallbackHint" onchange="updateManualSetting({block_risky_fallbacks: this.checked})" />
+            </label>
             <label class="repeat-row sim-toggle" for="chkBattleSimRerank" title="开启后使用战斗推演重排候选站位。思考等级在设置中调整。">
               <span><i data-icon="sliders"></i>摆位深度思考</span>
               <input type="checkbox" role="switch" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />
@@ -471,7 +476,7 @@
         </div>
         <div class="toggles inline">
           <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停，等我确认</label>
-          <label title="开启后，抓包和 OCR 遇到异常均不会自动暂停。无法确认的交易会跳过，待画面恢复后继续。手动暂停、停止和就绪前暂停仍有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
+          <label title="开启后，遇到异常先自动复核。抓包回执不明时不让 OCR 接管整轮，高危动作额外屏蔽仍生效。手动暂停、停止和就绪前暂停仍有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
           <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
           <label title="自动判断费用、冷却与整备区空位，点击施放天空盒、小贾斯汀、雅拉、渡桥、Mechanist、琳琅诗怀雅、拜松、焰尾、怒潮凛冬共 9 位无目标主动指令。"><input type="checkbox" id="chkAutoCommanderSkill" checked onchange="updateManualSetting({auto_commander_skill: this.checked})" /> 自动施放无目标指挥官主动技 (9位)</label>
           <label><input type="checkbox" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" /> 自动选奖励与悬赏</label>

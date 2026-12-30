@@ -41,6 +41,7 @@ from .alphaark_sim_rerank import format_layout_rerank_note, format_layout_source
 from .battle_calibration import BattleCalibrationLedger, calibration_state_digest
 from .geometry import PixelPoint, shop_upgrade_center
 from .packet_receipts import PendingReceipt, sale_entity
+from .packet_wait import ReceiptWait, complete_shelf
 from . import muelsyse
 from .packet_layout import LayoutProbe, independent_step, late_layout_matches
 from .stronghold_proto import is_coupon_offer, resolve_room_bans
@@ -1403,6 +1404,7 @@ class PacketFastController:
         self._receipt_context: Any = None
         self._verified_move: _VerifiedMove | None = None
         self._unconfirmed_deploy: PendingReceipt | None = None
+        self._receipt_wait: ReceiptWait | None = None
         self._pending_move: PendingReceipt | None = None
         self._pending_move_choice = None
         self._layout_probe_turn: tuple[int, int, int] | None = None
@@ -1512,12 +1514,18 @@ class PacketFastController:
             data = ev.payload or {}
             # Keep previews available to passive listeners. A live action or a pending
             # handoff must never publish the client request as an authoritative board.
-            live_wait = self._receipt_context is not None or self._pending_move is not None
+            waiting = self._receipt_wait
+            live_wait = self._receipt_context is not None or self._pending_move is not None or waiting is not None
+            if (waiting is not None and not waiting.expired(self.state)
+                    and (ev.seq <= self.state.last_seq or waiting.ignores(ev))):
+                self.state.last_seq = max(self.state.last_seq, ev.seq)
+                continue
             preview = data.get("source_msg") == 327
             invalid_layout = (data.get("source_msg") == 328 and (
                 data.get("layout_observed") is False or data.get("error")
                 or data.get("ok") is False or data.get("success") is False
-                or (self.state.my_seat is not None and data.get("seat", self.state.my_seat) != self.state.my_seat)
+                or (self.state.my_seat is not None and any(
+                    data.get(k, self.state.my_seat) != self.state.my_seat for k in ("seat", "my_seat")))
             ))
             if live_wait and (preview or invalid_layout):
                 self.state.last_seq = max(self.state.last_seq, ev.seq)
@@ -1525,6 +1533,8 @@ class PacketFastController:
                 self.state.apply_event(ev, briefing_core=self._confirmed_briefing_core())
             else:
                 self.state.apply_event(ev)
+            if waiting is not None:
+                waiting.observe(ev, self.state)
             # 同一批可能包含开战、战报和多份血量同步。逐条处理才能保留中间状态。
             ledger = getattr(self, "_calibration_ledger", None)
             if ledger is not None:
@@ -2616,7 +2626,12 @@ class PacketFastController:
 
         if not allowed():
             return False
-        probe = LayoutProbe.prepare(receipt, self.state, receipt.next_layout_step)
+        def prepare_probe():
+            # With protection on, never borrow an actual move from the next model step.
+            guarded = self._read_manual_control_safe().get("block_risky_fallbacks", True)
+            return LayoutProbe.prepare(receipt, self.state, None if guarded else receipt.next_layout_step)
+
+        probe = prepare_probe()
         seq = self.state.last_seq
         if probe is None:
             # A short drag can open the source's detail panel without sending any 327.
@@ -2662,7 +2677,7 @@ class PacketFastController:
             return False
         if arrived():
             return True
-        if not allowed() or probe != LayoutProbe.prepare(receipt, self.state, receipt.next_layout_step):
+        if not allowed() or probe != prepare_probe():
             return False
         step = probe.step
         name = receipt.board[step.origin]["name"]
@@ -3332,7 +3347,7 @@ class PacketFastController:
             on_status(f"[抓包动作] R{st.round_num} {label}")
         actions.append(label)
         self.trace.actions_executed += 1
-        ok, paused = self._wait_ack_with_retry(
+        ok, paused = self._settle_action(
             prev_seq, label, None, retries=0, pause_on_timeout=pause_on_timeout,
             on_status=on_status, stop_event=stop_event, live_state=st, receipt=receipt,
         )
@@ -3584,7 +3599,7 @@ class PacketFastController:
             # the same live visual review as the AlphaArk deployment path.
             if self._receipt_context is None:
                 return self._wait_for_ack_or_delta(seq, receipt, stop_event=stop_event)
-            ok, _ = self._wait_ack_with_retry(
+            ok, _ = self._settle_action(
                 seq, actions_log[-1], None, retries=0, pause_on_timeout=False,
                 on_status=on_status, stop_event=stop_event, receipt=receipt,
             )
@@ -4429,7 +4444,7 @@ class PacketFastController:
                 self.trace.degraded_reason = ""
                 self.trace.ocr_unchanged_skips += 1
                 if on_status:
-                    on_status(f"[抓包复核] 两帧商店与余额 {seen.money} 金均未变，跳过此次操作，继续抓包托管")
+                    on_status(f"[抓包复核] 两帧商店与余额 {seen.money} 金均未变，未将本步记为成功")
             return False
 
         if seen.target is not None and verified and seen.target.name in (muelsyse.MUELSYSE, muelsyse.STAND_IN):
@@ -4438,7 +4453,7 @@ class PacketFastController:
         self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
         if on_status:
             label = f"{seen.target.label}「{seen.target.name}」" if seen.target else action
-            on_status(f"[抓包复核] 已核实{label}和余额 {seen.money} 金，等待抓包同步，本回合由 OCR 继续")
+            on_status(f"[抓包复核] 已核实{label}和余额 {seen.money} 金，本步等待本人抓包回执")
         return False
 
     def _review_missing_move(
@@ -4524,7 +4539,7 @@ class PacketFastController:
         self.trace.ocr_receipts_confirmed += 1
         self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
         if on_status:
-            on_status(f"[抓包复核] 已核实「{target.name}」移至{target.label}，等待抓包同步，本回合由 OCR 继续")
+            on_status(f"[抓包复核] 已核实「{target.name}」移至{target.label}，本步等待本人抓包回执")
         return False
 
     def _cancel_equip_replacement(
@@ -4734,13 +4749,76 @@ class PacketFastController:
         if target.empty_equip_slot is not None:
             self.trace.degraded_reason = "ocr_confirmed_waiting_sync"
             if on_status:
-                on_status(f"[抓包复核] 已核实「{target.name}」新增装备，等待抓包同步，本回合由 OCR 继续")
+                on_status(f"[抓包复核] 已核实「{target.name}」新增装备，本步等待本人抓包回执")
             return False
         self.trace.degraded_reason = ""
         if on_status:
             on_status(f"[抓包复核] {target.label}「{target.name}」、{target.money} 金与抓包一致，"
                       "确认动作已完成，继续抓包托管")
         return True
+
+    def _guard_wait(self, reason, on_status, *, receipt=None, choice=None):
+        """Hold the same step across pipeline re-entry. Never synthesize an ACK from a screenshot."""
+        if self._receipt_wait is None:
+            self._receipt_wait = ReceiptWait.begin(self.state, receipt, choice)
+            if on_status:
+                on_status(f"[回执保护] R{self.state.round_num} {reason}，仅等待本人回执，不改选或自动就绪。"
+                          "长时间无更新可人工接管")
+        if self.trace.degraded_reason not in ("ack_timeout", "ocr_confirmed_waiting_sync"):
+            self.trace.degraded_reason = "waiting_for_packet"
+
+    def _waiting_result(self, actions):
+        pending = self._receipt_wait
+        reason = self.trace.degraded_reason or "waiting_for_packet"
+        return {"ok": reason != "ack_timeout", "paused": False, "degraded": True, "degraded_reason": reason,
+                "observe_aborted": bool(pending and pending.receipt is None), "waiting_for_ready": False,
+                "packet_wait": True, "round": self.state.round_num, "ready_clicked": False,
+                "failed_kind": pending.receipt.kind if pending and pending.receipt else "",
+                "actions": actions, "packet_status": asdict(self.source.status()), "trace": asdict(self.trace)}
+
+    def _still_waiting(self, on_status):
+        """Commit the original action on the decision thread, never on the capture thread."""
+        pending = self._receipt_wait
+        if pending is None:
+            return False
+        if not pending.expired(self.state):
+            mc = self._read_manual_control_safe()
+            if (not pending.confirmed or self.state.my_seat != pending.turn[2] or self.state.is_spectating
+                    or pending.mode != self.state.mode_id
+                    or self.state.decision_active or not self.state.roster_known
+                    or mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable")
+                    or self._check_source_unreadable() is not None):
+                return True
+            receipt = pending.receipt
+            if receipt:
+                if pending.choice is not None:
+                    self._record_alphaark_receipt(pending.choice, receipt)
+                if receipt.kind == "refresh":
+                    for slot in range(SHOP_SLOTS):
+                        self._held_shop_actions.pop(ACT_BUY_START + slot, None)
+                self._record_boss_animation(receipt)
+            if on_status:
+                on_status(f"[回执保护] R{self.state.round_num} 已收到本人完整回执，按抓包状态重新决策")
+        self._receipt_wait = None
+        self._pending_move = self._pending_move_choice = self._verified_move = self._unconfirmed_deploy = None
+        if self.trace.degraded_reason in ("waiting_for_packet", "ack_timeout", "ocr_confirmed_waiting_sync"):
+            self.trace.degraded_reason = ""
+        return False
+
+    def _settle_action(self, prev_seq, label, retry, *, receipt, on_status, choice=None, **kwargs):
+        """First finish/repair the original gesture. A timeout never hands an entire turn to OCR."""
+        ok, paused = self._wait_ack_with_retry(
+            prev_seq, label, retry, receipt=receipt, on_status=on_status, **kwargs)
+        if not ok and not paused and not receipt.interrupted(self.state):
+            guarded = self._read_manual_control_safe().get("block_risky_fallbacks", True)
+            # The optional legacy equip path can wait for an independent inventory in packet mode.
+            can_skip_equip = not guarded and receipt.kind == "equip" and choice is not None
+            if (getattr(self.brain, "brain_mode", "") != "mcp"
+                    and (self.trace.degraded_reason == "ocr_confirmed_waiting_sync"
+                         or self.trace.degraded_reason == "ack_timeout" and not can_skip_equip
+                         or guarded and receipt.verified_unchanged)):
+                self._guard_wait(f"「{label}」未同步", on_status, receipt=receipt, choice=choice)
+        return ok, paused
 
     def _wait_ack_with_retry(
         self,
@@ -4991,7 +5069,7 @@ class PacketFastController:
             if self._receipt_context is not None and receipt.kind in ("layout", "bench"):
                 self._pending_move = receipt
             if on_status is not None:
-                on_status(f"[强制继续] 「{action_label}」结果不明，不重复操作，交给回合恢复")
+                on_status(f"[强制继续] 「{action_label}」结果不明，不重复操作，等待对应回执")
             if (receipt.kind == "layout" and receipt.origin is None and receipt.target is not None
                     and receipt.slot is not None and self.state.is_coop_mode and self._force_continue_enabled()
                     and self._read_manual_control_safe().get("click_inspect_uncertain", True)):
@@ -5324,7 +5402,7 @@ class PacketFastController:
                     receipt, pos, targets, pending, legal,
                     lambda u, cell: self._operator_tile_allowed_safe(model_names.get(u, ""), cell), pinned=(),
                 )
-            ack_ok, paused = self._wait_ack_with_retry(
+            ack_ok, paused = self._settle_action(
                 prev_seq,
                 move_label,
                 _do_reposition,
@@ -5560,7 +5638,7 @@ class PacketFastController:
                     receipt, pos, targets, pending, legal_tiles,
                     lambda u, cell: self._operator_tile_allowed_safe(unit_names[u], cell), pinned=pinned_units,
                 )
-            ack_ok, paused = self._wait_ack_with_retry(
+            ack_ok, paused = self._settle_action(
                 prev_seq,
                 move_label,
                 _do_boss_reposition,
@@ -6885,6 +6963,8 @@ class PacketFastController:
             self._emit_first_packet_if_needed(on_status, announced, init_events)
         self._emit_capturer_ready_if_needed(on_status, announced)
 
+        if not dry_run and self._still_waiting(on_status):
+            return self._waiting_result(actions_log)
         if wait_for_rest_phase and not self.state.is_spectating and not self.source.is_eof():
             standby_published = False
             while not (
@@ -7020,6 +7100,11 @@ class PacketFastController:
             # A handoff rebuilds the local decision loop. Do not allow an
             # unconfirmed roll/toggle to be replayed on that same round.
             held, held_equips = self._held_for_turn()
+            guard_fallback = not dry_run and mc.get("block_risky_fallbacks", True)
+            if guard_fallback and (ACT_REFRESH in held or held_equips):
+                self._guard_wait("上一动作仍未核实", on_status)
+                self._receipt_wait.require_next_turn = True
+                return self._waiting_result(actions_log)
             blocked.update(held)
             aa_blocked.update(held)
             redirected = False
@@ -7307,6 +7392,9 @@ class PacketFastController:
                         _c, _st, _seat, dry_run=False
                     )
                     if not executed:
+                        if guard_fallback:
+                            self._guard_wait(f"「{action_label}」的执行条件未通过复核", on_status)
+                            return self._waiting_result(actions_log)
                         self._block_alphaark_failed_choice(choice, aa_blocked, aa_rejected_equips)
                         sig = (c_kind, getattr(choice, "slot", None), str(getattr(choice, "raw", "")))
                         if sig == last_failed_sig:
@@ -7364,6 +7452,9 @@ class PacketFastController:
                     executed = dry_run or receipt is not None
                     retry_action_fn = lambda _a=int(act), _st=st: self._execute_onnx_action(_a, _st, dry_run=False)
                     if not executed:
+                        if guard_fallback and (allowed or int(act) == ACT_REFRESH):
+                            self._guard_wait(f"「{action_label}」的执行条件未通过复核", on_status)
+                            return self._waiting_result(actions_log)
                         if int(act) in blocked:
                             break
                         blocked.add(int(act))
@@ -7392,7 +7483,7 @@ class PacketFastController:
                 if not dry_run and receipt is not None:
                     if receipt.target is not None:
                         facing_target = (*receipt.target, receipt.facing)
-                    ack_ok, paused_manual = self._wait_ack_with_retry(
+                    ack_ok, paused_manual = self._settle_action(
                         prev_seq,
                         action_label,
                         retry_action_fn,
@@ -7405,8 +7496,11 @@ class PacketFastController:
                         live_state=st,
                         facing_target=facing_target,
                         receipt=receipt,
+                        choice=choice if getattr(self.brain, "is_alphaark", False) else None,
                     )
                     if not ack_ok:
+                        if self._receipt_wait is not None:
+                            return self._waiting_result(actions_log)
                         if (not paused_manual and receipt.ocr_arrival is not None
                                 and self.trace.degraded_reason == "ocr_confirmed_waiting_sync"):
                             self._sell_reviewed_muelsyse(
@@ -7431,6 +7525,12 @@ class PacketFastController:
                             st = self.project_to_controller(phase="抓包复核 · 继续整备", save_snapshot=True,
                                                             refresh_advisor=True)
                             continue
+                        if (not paused_manual and self.trace.degraded_reason == "ack_timeout"
+                                and getattr(self.brain, "brain_mode", "") != "mcp"
+                                and not receipt.interrupted(self.state)):
+                            self._guard_wait(f"「{action_label}」未同步", on_status, receipt=receipt,
+                                             choice=choice if getattr(self.brain, "is_alphaark", False) else None)
+                            return self._waiting_result(actions_log)
                         code = self._shop_action_code(receipt.kind, receipt.slot)
                         if code is not None and not receipt.promo and (
                             receipt.kind in ("refresh", "freeze") or receipt.verified_unchanged
@@ -7740,8 +7840,9 @@ class PacketFastController:
                         break
                     continue
 
+                waiting = self._still_waiting(on_status)
                 can_run_turn = (
-                    (self.state.is_rest_phase or self.state.in_promo_pick)
+                    not waiting and (self.state.is_rest_phase or self.state.in_promo_pick)
                     and not self.state.decision_active
                     and not self.state.is_question_round
                     and self.state.round_num is not None
@@ -7758,6 +7859,10 @@ class PacketFastController:
                         # 暂停纠正期间主人可能已手动调整站位；恢复后只补点就绪，绝不重新规划覆盖。
                         turn_cfg["ready_only"] = True
                     res = self.execute_rest_turn_packet_fast(turn_cfg, stop_event=stop_event, on_status=on_status)
+                    if res.get("packet_wait"):
+                        # One interrupted step is still part of the current turn. Even
+                        # max_rounds=1 must be able to consume the delayed receipt.
+                        continue
                     turns.append(res)
                     if not res.get("ok") or res.get("degraded_reason") == _UNSUPPORTED_VERSION_REASON_CODE:
                         break
@@ -7783,7 +7888,7 @@ class PacketFastController:
                         "或在控制台关闭「每回合摆完暂停等我纠正」后由 AI 继续。"
                     )
 
-                if self.source.is_eof() and not self.state.is_rest_phase:
+                if self.source.is_eof() and (waiting or not self.state.is_rest_phase):
                     break
                 if stop_event is not None:
                     if stop_event.wait(self.poll_interval_sec):
@@ -8325,26 +8430,7 @@ class BackgroundPacketBridge:
                 and st.bench_units == {i: p for i, p in before.bench.items() if i != slot})
 
     def _complete_refresh_inventory(self, payload: dict) -> bool:
-        """确认本次完整货架。归一化后的字典已无法区分缺格、重复格和未识别的原始卡位。"""
-        st = self.pf.state
-        capacity = payload.get("shop_capacity")
-        cards = payload["shop_cards"]
-        # 原生 306 未单独上报免费次数。仅兼容两侧均为 0，不能沿用上次的正数。
-        free = payload.get("free_refreshes", 0)
-        if (type(capacity) is not int or capacity not in (4, 5, 6) or capacity != st.shop_capacity
-                or len(cards) != capacity or payload.get("shop_expanded") is False
-                or type(free) is not int or free < 0 or free != st.free_refreshes
-                or type(payload.get("frozen")) is not bool or payload["frozen"] != st.frozen):
-            return False
-        slots = set(range(SHOP_SLOTS - capacity, SHOP_SLOTS))
-        for card in cards:
-            if (not isinstance(card, dict) or type(card.get("slot")) is not int
-                    or card["slot"] not in slots or card.get("uncertain") or card.get("bought")
-                    or not card.get("name") or type(card.get("price")) is not int
-                    or card["price"] < 0):
-                return False
-            slots.remove(card["slot"])
-        return True
+        return complete_shelf(payload, self.pf.state)
 
     def _refresh_matches_ocr(self, screen: LiveScreenState) -> bool:
         """恢复刷新资格还须确认消费条件。普通商店同步允许的信息缺口在这里不能放行。"""
@@ -8838,6 +8924,11 @@ class BackgroundPacketBridge:
     def is_spectating(self) -> bool:
         return self.pf.state.is_spectating
 
+    def waiting_for_packet(self) -> bool:
+        with self._lock:
+            pending = self.pf._receipt_wait
+            return pending is not None and not pending.expired(self.pf.state)
+
     def is_rest_turn_ready(self) -> tuple[bool, str]:
         with self._lock:
             if self.is_spectating:
@@ -9042,6 +9133,8 @@ class BackgroundPacketBridge:
                 st.round_num is not None and self._last_ready_round == st.round_num
             ):
                 return {"ok": True, "actions": [], "ready_clicked": False, "round": st.round_num}
+            if not cfg.get("dry_run") and self.pf._still_waiting(self.on_status):
+                return self.pf._waiting_result([])
             if self._recovery_turn is not None:
                 if self._recovery_turn == turn:
                     return self._recover_turn(turn, self._recovery_reason, {"actions": []})
@@ -9112,16 +9205,29 @@ class BackgroundPacketBridge:
             except InputChannelError as exc:
                 if not live_input or not self.pf._force_continue_enabled():
                     raise
+                if (getattr(self.pf.brain, "brain_mode", "") != "mcp"
+                        and self.pf._read_manual_control_safe().get("block_risky_fallbacks", True)):
+                    self.pf._guard_wait("输入通道异常", self.on_status)
+                    return self.pf._waiting_result([])
                 return self._recover_turn(turn, "input_channel_error", {"actions": [], "error": str(exc)})
             finally:
                 self.pf._receipt_context = None
             reason = res.get("degraded_reason")
-            if not run_cfg.get("dry_run") and not res.get("paused") and (
-                reason in ("ocr_confirmed_waiting_sync", "commander_review")
-                or (reason in ("ack_timeout", "promo_full", _UNSUPPORTED_VERSION_REASON_CODE)
-                    and self.pf._force_continue_enabled())
-            ):
-                return self._recover_turn(turn, reason, res)
+            if not run_cfg.get("dry_run") and not res.get("paused"):
+                if self.pf._receipt_wait is not None:
+                    return self.pf._waiting_result(res.get("actions", []))
+                if reason in ("ack_timeout", "ocr_confirmed_waiting_sync"):
+                    if getattr(self.pf.brain, "brain_mode", "") == "mcp":
+                        return self._recover_turn(turn, reason, res)
+                    if not res.get("ready_clicked") and not st.is_ready:
+                        # An interrupted backend without a correlatable receipt must not
+                        # escalate into full-turn OCR or a forced Ready on pipeline re-entry.
+                        self.pf._guard_wait("缺少可关联的回执", self.on_status)
+                        self.pf._receipt_wait.require_next_turn = True
+                        return self.pf._waiting_result(res.get("actions", []))
+                elif (reason == "commander_review" or (reason in ("promo_full", _UNSUPPORTED_VERSION_REASON_CODE)
+                                                       and self.pf._force_continue_enabled())):
+                    return self._recover_turn(turn, reason, res)
             if res.get("ready_clicked") or self.pf.state.is_ready:
                 self._held_rest_turn = None
                 self._last_ready_round = turn[1]
@@ -9150,6 +9256,10 @@ class BackgroundPacketBridge:
                     self._observe_abort_round = rd_cur
                     self._observe_abort_count = 1
                 if self._observe_abort_count >= 3 and not run_cfg.get("dry_run"):
+                    if (self.pf._force_continue_enabled() and getattr(self.pf.brain, "brain_mode", "") != "mcp"
+                            and self.pf._read_manual_control_safe().get("block_risky_fallbacks", True)):
+                        self.pf._guard_wait("连续三次无法核实当前状态", self.on_status)
+                        return self.pf._waiting_result(res.get("actions", []))
                     if self.pf._force_continue_enabled():
                         return self._recover_turn(turn, "observe_aborted", res)
                     if not run_cfg.get("pause_on_ack_timeout", True):

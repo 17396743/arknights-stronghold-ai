@@ -219,6 +219,36 @@ class PendingReceipt:
         remaining = operator_ids(state.bench_units, state.bench_entity_ids, state.board_units, board_ids)
         return remaining is not None and uid not in remaining
 
+    def _purchased_card_changed(self, state: PacketMatchState) -> bool:
+        """A full personal inventory must identify this purchase, not any other card of the same cost."""
+        card = self.shop.get(self.slot)
+        if not card or card.get("bought") or not card.get("name") or card.get("uncertain"):
+            return False
+        if not self.promo and not state.in_promo_pick:
+            # During ordinary shopping exactly one slot is consumed. An increased bench
+            # count and a lower balance alone do not tell us which slot it was.
+            remaining = {slot for slot, entry in state.shop_cards.items() if not entry.get("bought")}
+            prior = {slot for slot, entry in self.shop.items() if not entry.get("bought")}
+            if prior - remaining != {self.slot} or not remaining <= prior:
+                return False
+            return all(self.shop[i].get("name") == state.shop_cards[i].get("name") for i in remaining)
+
+        # A promotion replaces the whole shelf, possibly with a second free offer.
+        # Check a gain of the actual operator/item, including merges into an elite.
+        if sum(c.get("name") == card["name"] and not c.get("bought") for c in self.shop.values()) != 1:
+            return False
+
+        def copies(rows):
+            return sum(3 if row.get("elite") else 1 for row in rows
+                       if not row.get("is_summon") and row.get("name") == card["name"]
+                       and _same_slot_identity(card, row))
+
+        if card.get("kind") == "equipment":
+            return copies(state.equip_bag.values()) > copies(self.bag.values())
+        before = [*self.bench.values(), *self.board.values(), *self.overflow_before.values()]
+        after = [*state.bench_units.values(), *state.board_units.values(), *state.overflow_bench]
+        return copies(after) > copies(before)
+
     def matches(self, event: PacketEvent, state: PacketMatchState) -> bool:
         p = event.payload or {}
         ack = event.kind == "action_ack"
@@ -344,6 +374,11 @@ class PendingReceipt:
         if self.kind == "buy":
             before = self.shop.get(self.slot)
             after = state.shop_cards.get(self.slot)
+            if ((p.get("source_msg") == 306 or p.get("source_msg") == 354 and p.get("replace_shop") is True)
+                    and p.get("inventory_observed") is True
+                    and not p.get("incremental") and "shop_cards" in p
+                    and not self._purchased_card_changed(state)):
+                return False
             received = self.bench != state.bench_units or self.bag != state.equip_bag
             paid = self.money is not None and state.money is not None and state.money < self.money
             if (self.promo and len(self.shop) in (5, 6) and before

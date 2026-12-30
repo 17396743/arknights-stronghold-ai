@@ -64,10 +64,10 @@ def test_packet_recovery_only_reads_covenants_for_ocr_decisions(demo, monkeypatc
     assert o.vision.read_state.call_count == 1 + int(case == "late-round")
 
 
-def live_turn(demo, monkeypatch):
+def live_turn(demo, monkeypatch, *, guard=True):
     t = make_turn(demo, monkeypatch)
     o, _, runner, _, _ = demo
-    o._write_manual_control({**o.read_manual_control(), "force_continue": True})
+    o._write_manual_control({**o.read_manual_control(), "force_continue": True, "block_risky_fallbacks": guard})
     t._snapshot = Mock()
     t._resolve_unread = Mock(return_value=False)
     runner.rows = [dict(kind="sell", uid=109), dict(kind="freeze")]
@@ -111,7 +111,7 @@ def test_single_slot_fix_is_seen_by_next_rank_before_any_sale(demo, monkeypatch,
     reading(kind="equipment"), reading(kind="summon"), reading(equips=["未知装备"]),
 ])
 def test_unreadable_identity_skips_only_affected_actions(demo, monkeypatch, rd):
-    t = live_turn(demo, monkeypatch)
+    t = live_turn(demo, monkeypatch, guard=False)
     t._read = Mock(return_value=rd)
     step(t)
     assert t.actions == [] and not t.ended and t.owner.live_bench_slots == [(9, "慕斯")]
@@ -125,7 +125,7 @@ def test_unreadable_identity_skips_only_affected_actions(demo, monkeypatch, rd):
 
 
 def test_never_sell_a_corrected_replacement_on_a_second_contradiction(demo, monkeypatch):
-    t = live_turn(demo, monkeypatch)
+    t = live_turn(demo, monkeypatch, guard=False)
     t._read = Mock(side_effect=[reading(), reading("慕斯")])
     step(t)
     step(t)
@@ -136,7 +136,7 @@ def test_never_sell_a_corrected_replacement_on_a_second_contradiction(demo, monk
 
 
 def test_unverified_bench_sale_never_substitutes_a_board_sale(demo, monkeypatch):
-    t = live_turn(demo, monkeypatch)
+    t = live_turn(demo, monkeypatch, guard=False)
     runner = demo[2]
     field_uid = t.brain.board_uid((3, 3))
     runner.rows = [dict(kind="sell", uid=109), dict(kind="sell", uid=field_uid), dict(kind="freeze")]

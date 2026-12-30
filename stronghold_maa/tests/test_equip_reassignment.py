@@ -163,6 +163,8 @@ def test_only_models_matching_real_open_cells_are_eligible(game, case):
 
 
 def run_turn(g, case="normal"):
+    # Reassigning after a closed replacement is only available with extra protection off.
+    g.control["block_risky_fallbacks"] = False
     pf, st = g.pf, g.pf.state
     pf.project_to_controller.side_effect = lambda **kw: Obj(
         is_rest_phase=True, is_ready=False, in_promo_pick=False, width=1280, height=720,

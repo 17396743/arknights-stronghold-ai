@@ -1024,6 +1024,10 @@ class StrongholdWebController:
                     st["coop_emotes"] = emote_settings(patch["coop_emotes"], strict=True)
                 except ValueError as exc:
                     return False, str(exc), self.get_manual_control()
+            if "block_risky_fallbacks" in patch:
+                if type(patch["block_risky_fallbacks"]) is not bool:
+                    return False, "高危动作额外屏蔽开关需要布尔值", self.get_manual_control()
+                st["block_risky_fallbacks"] = patch["block_risky_fallbacks"]
             if "auto_sell_muelsyse" in patch:
                 if type(patch["auto_sell_muelsyse"]) is not bool:
                     return False, "缪尔赛思买后即卖开关需要布尔值", self.get_manual_control()
@@ -1064,6 +1068,9 @@ class StrongholdWebController:
             slots = st["coop_emotes"]
             active = "、".join(f"{label} {slots[k]} 号" for k, label in EMOTE_EVENTS.items() if slots[k])
             self.append_log("info", f"联机自动表情 · {active or '全部关闭'}")
+        elif "block_risky_fallbacks" in patch:
+            self.append_log("info", "高危动作额外屏蔽已开启，异常时先核对原动作"
+                            if st["block_risky_fallbacks"] else "高危动作额外屏蔽已关闭，仍会核对抓包回执")
         elif "auto_sell_muelsyse" in patch:
             self.append_log("info", "缪尔赛思买后即卖已开启，含免费领取和已确认的补位"
                             if st["auto_sell_muelsyse"] else "缪尔赛思买后即卖已关闭，按原策略决策")
