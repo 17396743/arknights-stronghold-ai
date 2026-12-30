@@ -162,27 +162,23 @@ def test_controller_launches_only_valid_routes(tmp_path, monkeypatch):
                    {"model_path": "solo20", "target_bond": "sargonShip", "strategy_id": "band_bonus"}):
         assert not web.start_task(dict(cfg, **change))[0]
         assert not starts
-    for model, additional in (("auto_route", {"target_bond": "sargonShip"}), ("solo20", {"target_bond": "sargonShip"}),
-                              ("auto_route", {"play_mode": "coop"}),
-                              ("solo20", {"target_bond": "sargonShip", "play_mode": "coop"}),
-                              ("mcp:agent", {"brain": "mcp"})):
-        ok, reason = web.start_task(dict(cfg, **additional, model_path=model))
+    for mode in ("solo", "coop"):
+        previous_starts = len(starts)
+        for model in ("auto_route", "solo20"):
+            ok, reason = web.start_task(dict(cfg, model_path=model, play_mode=mode, target_bond="sargonShip"))
+            assert not ok and "已下架" in reason
+            assert len(starts) == previous_starts
+
+        ok, reason = web.start_task(dict(cfg, play_mode=mode, brain="mcp", model_path="mcp:agent"))
         assert ok, reason
         cmd, env = starts[-1]
-        if additional.get("play_mode") == "coop":
+        if mode == "coop":
             assert cmd[cmd.index("--play-mode") + 1] == "coop"
-        assert cmd[cmd.index("--model") + 1] == model
+        assert cmd[cmd.index("--model") + 1] == "mcp:agent"
         assert cmd[cmd.index("--win32-input") + 1] == "window_pos"
-        if model == "auto_route":
-            assert "--target-bond" not in cmd
-            assert cmd[cmd.index("--route-fallback-model") + 1] == "metav3_split_d2"
-        elif model == "solo20":
-            assert cmd[cmd.index("--target-bond") + 1] == "sargonShip"
-            assert "band_sargon" in cmd and "--lock-strategy" in cmd
-        else:
-            assert cmd[cmd.index("--brain") + 1] == "mcp" and env["STRONGHOLD_MCP_SESSION"]
-            web._mcp_bridge.close()
-    assert len(starts) == 5
+        assert cmd[cmd.index("--brain") + 1] == "mcp" and env["STRONGHOLD_MCP_SESSION"]
+        web._mcp_bridge.close()
+    assert len(starts) == 2
 
 
 def test_runtime_check_rejects_extra_importable_files(tmp_path, monkeypatch):
