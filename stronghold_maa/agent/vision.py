@@ -241,7 +241,8 @@ class LiveScreenState:
     stand_in_map: dict[str, str] | None = None
     stand_in_variants: dict[str, tuple[str, ...]] | None = None
     free_equipment_slots: frozenset[int] = frozenset()  # 促销券可选槽位，独立于被确认按钮遮住的卡名
-    strategy_skill_ready: bool | None = None  # 主动策略技（如铃兰「御守之力」）就绪态：None 表示未确认/模糊
+    strategy_skill_ready: bool | None = None  # 模型的铃兰目标动作头专用
+    strategy_skill_state: dict | None = None  # 本席位当前指令的手势、次数与费用
     short_free_slots: frozenset[int] = frozenset()  # 寻呼模块不足三人，右侧有独立零价签的物理槽
     local_diy_slots: LocalDiySlots | None = None  # 只来自本局本人配置，识图帧不继承上一帧
 

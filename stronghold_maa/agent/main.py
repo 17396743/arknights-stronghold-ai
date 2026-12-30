@@ -894,6 +894,9 @@ class _ShopPurchase:
                     self.recorded_equip_slot = rec_slot
         brain.apply_shadow_action(act)
         self.committed = True
+        if self.live and self.operator and self.paid and getattr(self.owner, "match_strategy_id", None) == "band_ursus":
+            from .commander_skills import record_ursus_purchase
+            record_ursus_purchase(self.owner, brain, expected)
         # 仿真买卡会自动重选上场名单，实机必须等拖拽落地后才改变站位。
         if self.live and self.operator and not self.roster_locked:
             self.owner._realign_live_shop_roster(brain, self.state)
@@ -12660,7 +12663,7 @@ class StrongholdAgentController:
             money >= _closeout_cost 且商店剩余未买干员 >= 3；
           - 动作：点击右上角主动策略图标（若有二次确认按钮一并确认），重新截图同步商店与备战席，消耗重置为 9。
         """
-        if eff_strategy != "band_closeout":
+        if eff_strategy != "band_closeout" or not self.read_manual_control().get("auto_commander_skill", True):
             return False, ""
         cur_round = int(st.round_num or self._last_turn_round or 1)
         if self._closeout_used_round == cur_round:

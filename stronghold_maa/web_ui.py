@@ -1077,7 +1077,7 @@ class StrongholdWebController:
         elif "auto_equip" in patch:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
         elif "auto_commander_skill" in patch:
-            self.append_log("info", f"⚡ 自动施放无目标指挥官主动技（9位）：{'已开启' if st['auto_commander_skill'] else '已关闭'}")
+            self.append_log("info", f"⚡ 自动施放策略技能（点击和滑动） {'已开启' if st['auto_commander_skill'] else '已关闭'}")
         elif "auto_pick_reward" in patch:
             self.append_log("info", f"🎁 自动选择奖励道具与悬赏：{'已开启' if st['auto_pick_reward'] else '已关闭（改为手选）'}")
         elif "auto_pick_strategy" in patch:
@@ -1397,6 +1397,8 @@ class StrongholdWebController:
                 "initiator": entry.initiator,
                 "hp": int(entry.hp),
                 "type": entry.strategy_type,
+                "description": entry.description,
+                **entry.skill_tags,
                 "linked_cov": entry.linked_cov or "",
                 "inactive_modes": list(entry.inactive_modes),
                 "coop_only": bool(entry.coop_only),

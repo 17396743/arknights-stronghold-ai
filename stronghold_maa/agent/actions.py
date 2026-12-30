@@ -953,8 +953,21 @@ class NativeMaaActions:
         )
         self._sleep(260)
 
+    def drag_active_strategy_to_shop_slot(
+        self, slot: int, *, shop_expanded: bool, label: str, theme: str = "terminal",
+    ) -> None:
+        """商店技能需要保持展开，按当前主题的物理卡位落点拖动，不触发选卡和购买。"""
+        if type(slot) is not int or not 0 <= slot < 6:
+            raise ValueError("商店技能的目标卡位无效")
+        self.ensure_shop_open(shop_expanded)
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        dst = self.geo.shop_card_tap(slot, self.w, self.h, self.k, theme=theme)
+        self.drag_with_hold(origin, dst, hold_start_ms=110, move_ms=340, hold_end_ms=110, steps=12,
+                            label=f"{label}->商店#{slot}")
+        self._sleep(260)
+
     def click_active_strategy(self, *, label: str = "主动指令") -> None:
-        """点击右上角无目标主动策略图标施放指令（无需收起商店，支持 9 位无目标点击型指挥官）。"""
+        """点一次右上角主动策略图标，不改变商店展开状态。"""
         origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
         self.click(origin, f"点击{label}")
         self._sleep(420)

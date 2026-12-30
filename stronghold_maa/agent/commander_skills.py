@@ -1,12 +1,4 @@
-"""九位无目标点击型指挥官主动指令的纯规则评估与状态跟踪模块。
-
-覆盖以下 9 位无目标主动指令指挥官（数据优先从本地 models/alphaark/data/bands.json 读取，
-离线精简测试环境缺失该文件时回退至内置等价规则元数据）：
-  - 增益/经济/刷店类：band_price(天空盒)、band_fund(小贾斯汀)、band_support(雅拉)、
-    band_high(渡桥)、band_equipment(Mechanist)
-  - 赠卡入整备区类：band_rich(琳琅诗怀雅)、band_closeout(拜松)、band_kazimier(焰尾)、
-    band_ursus(怒潮凛冬)
-"""
+"""点击型指令的施放条件，以及本局点击和滑动共用的次数、冷却与防重记录。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,31 +8,14 @@ from pathlib import Path
 from typing import Any
 
 
-GRANT_NO_TARGET_BANDS: tuple[str, ...] = (
-    "band_rich",
-    "band_closeout",
-    "band_kazimier",
-    "band_ursus",
+from .model_catalog import shared_data
+from .strategy_skills import SKILLS
+
+GRANT_NO_TARGET_BANDS = (
+    "band_rich", "band_closeout", "band_kazimier", "band_ursus", "band_egir", "band_lethania",
 )
-CLICK_NO_TARGET_BANDS: tuple[str, ...] = (
-    "band_price",
-    "band_fund",
-    "band_support",
-    "band_high",
-    "band_equipment",
-    *GRANT_NO_TARGET_BANDS,
-)
-CLICK_NO_TARGET_LABELS: dict[str, str] = {
-    "band_price": "天空盒",
-    "band_fund": "小贾斯汀",
-    "band_support": "雅拉",
-    "band_high": "渡桥",
-    "band_equipment": "Mechanist",
-    "band_rich": "琳琅诗怀雅",
-    "band_closeout": "拜松",
-    "band_kazimier": "焰尾",
-    "band_ursus": "怒潮凛冬",
-}
+CLICK_NO_TARGET_LABELS = {sid: s.commander for sid, s in SKILLS.items() if s.interaction == "click"}
+CLICK_NO_TARGET_BANDS = tuple(CLICK_NO_TARGET_LABELS)
 
 # 各商店本数对应的物理总槽位数（干员槽 + 装备槽）
 SHOP_TOTAL_SLOTS_BY_LEVEL: dict[int, int] = {
@@ -52,95 +27,27 @@ SHOP_TOTAL_SLOTS_BY_LEVEL: dict[int, int] = {
     6: 6,
 }
 
-# 离线单测无 bands.json 时的内置等价兜底表（与官方 bands.json 保持一致）
-_FALLBACK_NO_TARGET_SPECS: dict[str, dict[str, Any]] = {
-    "band_price": {
-        "name": "天空盒",
-        "availType": "ROUND_RESET",
-        "availCount": 1,
-        "cost": 0,
-        "buffs": [{"key": "skill_next_equip_buy_discount", "bb": {}}],
-    },
-    "band_fund": {
-        "name": "小贾斯汀",
-        "availType": "COOLDOWN",
-        "availCount": 0,
-        "cost": 0,
-        "buffs": [{"key": "skill_gain_gold_cd_by_gold", "bb": {}}],
-    },
-    "band_support": {
-        "name": "雅拉",
-        "availType": "ROUND_RESET",
-        "availCount": 3,
-        "cost": 1,
-        "buffs": [{"key": "skill_refresh_shop_high_tier", "bb": {}}],
-    },
-    "band_high": {
-        "name": "渡桥",
-        "availType": "ALL_LIMIT",
-        "availCount": 1,
-        "cost": 3,
-        "buffs": [{"key": "skill_refresh_shop_board_char", "bb": {}}],
-    },
-    "band_equipment": {
-        "name": "Mechanist",
-        "availType": "ROUND_RESET",
-        "availCount": 2,
-        "cost": 0,
-        "buffs": [{"key": "skill_change_shop_equip", "bb": {}}],
-    },
-    "band_rich": {
-        "name": "琳琅诗怀雅",
-        "availType": "ROUND_RESET",
-        "availCount": 1,
-        "cost": 0,
-        "buffs": [{"key": "skill_take_shop_char", "bb": {"count": 2}}],
-        "max_take_count": 2,
-    },
-    "band_closeout": {
-        "name": "拜松",
-        "availType": "DEFAULT",
-        "availCount": 0,
-        "cost": 9,
-        "buffs": [
-            {"key": "skill_cost_round_grow_reset_on_use", "bb": {"delta": 1}},
-            {"key": "skill_gain_all_shop_char", "bb": {}},
-        ],
-    },
-    "band_kazimier": {
-        "name": "焰尾",
-        "availType": "DEFAULT",
-        "availCount": 0,
-        "cost": 6,
-        "buffs": [
-            {"key": "skill_cost_round_grow_reset_on_use", "bb": {"delta": 2}},
-            {"key": "skill_gain_bond_char", "bb": {}},
-        ],
-    },
-    "band_ursus": {
-        "name": "怒潮凛冬",
-        "availType": "DEFAULT",
-        "availCount": 0,
-        "cost": 5,
-        "buffs": [
-            {"key": "skill_gain_bond_char", "bb": {}},
-            {"key": "skill_cost_reduce_on_buy_bond", "bb": {"delta": 1}},
-        ],
-    },
+# 模型未安装时仍可从手势表计算费用和次数。只有以下几种费用在局内变化。
+_COST_EFFECTS = {
+    "band_closeout": ("skill_cost_round_grow_reset_on_use", 1),
+    "band_kazimier": ("skill_cost_round_grow_reset_on_use", 2),
+    "band_ursus": ("skill_cost_reduce_on_buy_bond", 1),
+    "band_lethania": ("skill_cost_grow_per_use", 1),
 }
-
-_MAX_ATTEMPTS_PER_ROUND = 2
 
 
 @lru_cache(maxsize=4)
 def load_no_target_specs(bands_json_path: str = "") -> dict[str, dict[str, Any]]:
-    """从本地 bands.json 解析 9 位无目标主动指令规格，缺文件时使用内置兜底表。"""
-    specs = {k: dict(v) for k, v in _FALLBACK_NO_TARGET_SPECS.items()}
-    cand_paths: list[Path] = []
-    if bands_json_path:
-        cand_paths.append(Path(bands_json_path))
+    """从任一已安装模型读取同版本的费用规则，手势和允许的指令编号由注册表限定。"""
+    specs = {}
+    for bid in CLICK_NO_TARGET_BANDS:
+        skill = SKILLS[bid]
+        key, delta = _COST_EFFECTS.get(bid, ("", 0))
+        specs[bid] = dict(name=skill.commander, cost=skill.cost, availType=skill.availability,
+                          availCount=skill.count, buffs=[{"key": key, "bb": {"delta": delta}}] if key else [])
     root = Path(__file__).resolve().parents[1]
-    cand_paths.append(root / "models" / "alphaark" / "data" / "bands.json")
+    cand_paths = [Path(bands_json_path)] if bands_json_path else []
+    cand_paths.append(shared_data(root / "models", "bands.json") / "bands.json")
     for path in cand_paths:
         if not path.is_file():
             continue
@@ -157,6 +64,7 @@ def load_no_target_specs(bands_json_path: str = "") -> dict[str, dict[str, Any]]
             skills = [
                 s for s in (entry.get("skills") or ())
                 if isinstance(s, dict) and s.get("type") == "ACTIVE" and s.get("targetType") == "NO_TARGET"
+                and s.get("effectId") in SKILLS[bid].command_ids
             ]
             if not skills:
                 continue
@@ -181,7 +89,7 @@ def load_no_target_specs(bands_json_path: str = "") -> dict[str, dict[str, Any]]
 
 @dataclass
 class NoTargetSkillTracker:
-    """跨回合追踪单局内无目标主动技的使用次数、冷却回合、尝试预算与减费累计。"""
+    """跨回合追踪本局主动技，切换随机指令时不继承另一指令的次数。"""
 
     round_token: Any = None
     round_uses: int = 0
@@ -193,18 +101,17 @@ class NoTargetSkillTracker:
     command_swapped: bool = False
     last_packet_left: int | None = None
     last_observation: tuple | None = None
+    strategy_id: str = ""
+    acted_tiles: tuple[tuple[int, int], ...] = ()
+    treasures: tuple[tuple[int, int], ...] = ()
 
     def reset(self) -> None:
-        self.round_token = None
-        self.round_uses = 0
-        self.round_attempts = 0
-        self.last_used_round = None
-        self.total_uses = 0
-        self.skipped_round = None
-        self.command_discount = 0
-        self.command_swapped = False
-        self.last_packet_left = None
-        self.last_observation = None
+        self.__init__()
+
+    def bind(self, sid: str) -> None:
+        if self.strategy_id and self.strategy_id != sid:
+            self.reset()
+        self.strategy_id = sid
 
     def sync_round(self, round_token: Any) -> None:
         if self.round_token != round_token:
@@ -213,6 +120,7 @@ class NoTargetSkillTracker:
             self.round_attempts = 0
             self.last_packet_left = None
             self.last_observation = None
+            self.acted_tiles = ()
             if self.skipped_round != round_token:
                 self.skipped_round = None
 
@@ -231,6 +139,18 @@ class NoTargetSkillTracker:
             self.last_used_round = int(round_num)
         self.command_discount = 0
 
+    def drag_available(self, skill, rnd: int, command_id: str, left: int | None) -> bool:
+        if (self.command_swapped or self.skipped_round == self.round_token or rnd < skill.first_round
+                or self.round_attempts >= skill.charges(rnd, command_id)
+                or (left is not None and left <= 0)
+                or (self.last_packet_left is not None and (left is None or left >= self.last_packet_left))):
+            return False
+        if skill.availability == "ALL_LIMIT" and self.total_uses >= skill.count:
+            return False
+        if skill.availability == "COOLDOWN" and self.last_used_round is not None:
+            return rnd - self.last_used_round >= skill.count
+        return True
+
     def mark_skipped(self, round_token: Any) -> None:
         self.sync_round(round_token)
         self.skipped_round = round_token
@@ -238,6 +158,22 @@ class NoTargetSkillTracker:
     def add_bond_discount(self, delta: int = 1) -> None:
         if delta > 0:
             self.command_discount += int(delta)
+
+
+def record_ursus_purchase(owner, brain, name: str) -> None:
+    """仅在成交入账时累计乌萨斯折扣，识图与抓包切换后沿用同一份记录。"""
+    if getattr(owner, "match_strategy_id", None) != "band_ursus" or not name:
+        return
+    env = getattr(brain, "env", None)
+    catalog = getattr(env, "catalog", None)
+    op = getattr(catalog, "operators", {}).get(name)
+    if not op or "乌萨斯" not in op.core_covenants:
+        return
+    tracker = getattr(owner, "_no_target_skill_tracker", None)
+    if not isinstance(tracker, NoTargetSkillTracker):
+        tracker = owner._no_target_skill_tracker = NoTargetSkillTracker()
+    tracker.bind("band_ursus")
+    tracker.add_bond_discount()
 
 
 @dataclass(frozen=True)
@@ -271,10 +207,25 @@ def compute_effective_cost(
             delta = int(bb.get("delta") or 1)
             base_round = tracker.last_used_round if tracker.last_used_round is not None else 1
             cost = max(0, cost - max(0, round_num - base_round) * delta)
+        elif key == "skill_cost_grow_per_use":
+            cost += max(0, tracker.total_uses) * int(bb.get("count") or bb.get("delta") or 1)
         elif key == "skill_cost_reduce_on_buy_bond":
             delta = int(bb.get("delta") or 1)
             cost = max(0, cost - max(0, tracker.command_discount) * delta)
     return max(0, cost)
+
+
+def paid_refresh_requested(st, kind: str, ledger=None, packet=None) -> bool:
+    """与 AlphaArk 的 refresh 选择一致。任一来源显示免费次数或零价都保留普通刷新。"""
+    if kind != "refresh" or (ledger or {}).get("free") or getattr(st, "frozen", False):
+        return False
+    for view in (st, packet):
+        if view is None:
+            continue
+        cost = getattr(view, "refresh_cost", None)
+        if getattr(view, "free_refreshes", 0) or (cost is not None and (type(cost) is not int or cost <= 0)):
+            return False
+    return True
 
 
 def evaluate_no_target_command(
@@ -294,6 +245,8 @@ def evaluate_no_target_command(
     in_promo_pick: bool = False,
     level_preview: bool = False,
     want_refresh: bool = False,
+    paid_refresh: bool = False,
+    command_id: str = "",
     specs: dict[str, dict[str, Any]] | None = None,
 ) -> NoTargetSkillDecision:
     """评估当前局面是否应点击施放无目标指挥官主动技，并给出透明判定依据。"""
@@ -302,17 +255,26 @@ def evaluate_no_target_command(
     if bid not in CLICK_NO_TARGET_BANDS:
         return NoTargetSkillDecision(False, bid, label, 0, "非无目标点击型主动指令")
 
+    skill = SKILLS[bid]
+    if command_id and command_id not in skill.command_ids:
+        return NoTargetSkillDecision(False, bid, label, 0, "当前指令未解锁或编号不匹配")
+    tracker.bind(bid)
     tracker.sync_round(round_token)
     if tracker.command_swapped:
         return NoTargetSkillDecision(False, bid, label, 0, "本局指令已被替换")
     if tracker.skipped_round == round_token:
         return NoTargetSkillDecision(False, bid, label, 0, "本回合已跳过主动指令")
-    if tracker.round_attempts >= _MAX_ATTEMPTS_PER_ROUND:
+    if tracker.round_attempts >= max(2, skill.charges(round_num or 0, command_id)):
         return NoTargetSkillDecision(False, bid, label, 0, "本回合主动指令尝试已达上限")
     if in_promo_pick or level_preview:
         return NoTargetSkillDecision(False, bid, label, 0, "奖励选择或升本预览期间暂不施放")
     if round_num is None or round_num < 1:
         return NoTargetSkillDecision(False, bid, label, 0, "回合号未就绪")
+
+    if round_num < skill.first_round or (skill.shop_level > 1 and (shop_level or 0) < skill.shop_level):
+        return NoTargetSkillDecision(False, bid, label, 0, "尚未达到指令解锁条件")
+    if bid == "band_protect":
+        return NoTargetSkillDecision(False, bid, label, 0, "联机献身护卫会扣除生命，留给玩家决定")
 
     table = specs if specs is not None else load_no_target_specs()
     spec = table.get(bid)
@@ -380,7 +342,7 @@ def evaluate_no_target_command(
         if unbought_ops <= 0:
             return NoTargetSkillDecision(False, bid, label, cost, "商店当前无未购干员")
         if bid == "band_rich":
-            max_take = int(spec.get("max_take_count") or 2)
+            max_take = 1 if command_id == "aceffect_band_54" else int(spec.get("max_take_count") or 2)
             expected_grants = min(unbought_ops, max_take)
         else:
             expected_grants = unbought_ops
@@ -395,7 +357,7 @@ def evaluate_no_target_command(
             expected_grants=expected_grants,
         )
 
-    if bid in ("band_kazimier", "band_ursus"):
+    if bid in GRANT_NO_TARGET_BANDS:
         if hand_free < 1:
             return NoTargetSkillDecision(False, bid, label, cost, "整备区已满，暂缓领取阵营干员")
         return NoTargetSkillDecision(
@@ -419,6 +381,12 @@ def evaluate_no_target_command(
             True, bid, label, cost, f"施放 Mechanist 装备变换（本回合第 {tracker.round_uses + 1} 次）",
             refreshes_shop=True,
         )
+
+    if bid == "band_yan":
+        if not paid_refresh:
+            return NoTargetSkillDecision(False, bid, label, cost, "等待模型选择付费刷新，优先使用免费刷新")
+        return NoTargetSkillDecision(True, bid, label, cost, "用广交豪杰替代本次付费刷新，优先出现炎干员",
+                                     refreshes_shop=True)
 
     if bid == "band_support":
         if not want_refresh:

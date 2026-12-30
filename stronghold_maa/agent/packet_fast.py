@@ -263,6 +263,7 @@ class PacketMatchState:
     prep_budget: CoopPrepBudget | None = field(default=None, repr=False, compare=False)
     is_spectating: bool = False
     strategy_command_id: str = ""
+    strategy_command_choices: tuple[str, ...] = ()
     strategy_command_strategy_id: str = ""
     strategy_command_left: int | None = None
     strategy_command_used: int | None = None
@@ -276,6 +277,7 @@ class PacketMatchState:
 
     def _clear_strategy_command(self) -> None:
         self.strategy_command_id = ""
+        self.strategy_command_choices = ()
         self.strategy_command_strategy_id = ""
         self.strategy_command_left = None
         self.strategy_command_used = None
@@ -288,12 +290,9 @@ class PacketMatchState:
         self.strategy_skill_ready = None
 
     def _is_draggable_band_gain_command(self) -> bool:
-        """仅放行铃兰『御守之力』可拖拽主动技，防止误拖拜松等点击型主动策略。"""
-        cmd_sid = self.strategy_command_strategy_id
-        cmd_id = self.strategy_command_id
-        if any(sid and sid != "band_gain" for sid in (self.strategy_id, cmd_sid)):
-            return False
-        return cmd_id == "aceffect_band_97" if cmd_id else (cmd_sid or self.strategy_id) == "band_gain"
+        """模型的 target_uid 动作只表示铃兰。其他手势统一交给实机指令分发。"""
+        from .strategy_skills import GAIN, registered_command
+        return registered_command(self) == GAIN
 
     def own_command(self) -> bool:
         return not self.is_coop_mode or (
@@ -844,18 +843,29 @@ class PacketMatchState:
                 and self.round_num < self.strategy_command_round
             )
             cmd_limit = _safe_int(raw_cmd.get("limit"))
-            if not is_stale_cmd_round and cmd_limit is not None and cmd_limit > 0:
+            # DEFAULT 和 COOLDOWN 的表值不代表充能，保留指令身份并交给画面查就绪。
+            from .strategy_skills import BY_COMMAND
+            cmd_id = str(raw_cmd.get("id") or "").strip()
+            spec = BY_COMMAND.get(cmd_id)
+            hud_only = bool(spec and spec.availability in ("DEFAULT", "COOLDOWN")
+                            and (not cmd_limit or (spec.availability == "COOLDOWN" and cmd_limit == spec.count)))
+            if not is_stale_cmd_round and (hud_only or (cmd_limit is not None and cmd_limit > 0)
+                                            or cmd_id or raw_cmd.get("choices")):
                 cmd_used = _safe_int(raw_cmd.get("used"))
                 cmd_left = _safe_int(raw_cmd.get("left"))
-                if cmd_left is None and cmd_used is not None:
+                if cmd_limit is None or cmd_limit <= 0 or hud_only:
+                    cmd_limit = cmd_left = cmd_used = None
+                elif cmd_left is None and cmd_used is not None:
                     cmd_left = max(0, cmd_limit - cmd_used)
                 cmd_cost = _safe_int(raw_cmd.get("cost"))
                 cost_val = max(0, cmd_cost) if cmd_cost is not None else 0
-                self.strategy_command_id = str(raw_cmd.get("id") or "").strip()
+                self.strategy_command_id = cmd_id
+                self.strategy_command_choices = tuple(raw_cmd.get("choices") or ())
                 self.strategy_command_strategy_id = str(raw_cmd.get("strategy_id") or "").strip()
                 self.strategy_command_limit = cmd_limit
                 self.strategy_command_used = max(0, cmd_used) if cmd_used is not None else None
-                self.strategy_command_left = cmd_left if cmd_left is not None and 0 <= cmd_left <= cmd_limit else None
+                self.strategy_command_left = (cmd_left if cmd_limit and cmd_left is not None
+                                              and 0 <= cmd_left <= cmd_limit else None)
                 self.strategy_command_cost = cost_val
                 self.strategy_command_cost_known = cmd_cost is not None and cmd_cost >= 0
                 self.strategy_command_round = self.round_num
@@ -1216,6 +1226,7 @@ class PacketMatchState:
             self.shop_capacity = 4 if self.level == 1 else (5 if self.level < 4 else 6)
 
     def to_live_screen_state(self, geo: Any = None, *, ui_scale: float | None = None) -> LiveScreenState:
+        from .strategy_skills import describe
         if ui_scale is None:
             ui_scale = self.ui_scale
         w, h = self.width, self.height
@@ -1331,6 +1342,7 @@ class PacketMatchState:
             freeze_button_center=freeze_center,
             shop_capacity=self.shop_capacity,
             strategy_skill_ready=self.strategy_skill_ready,
+            strategy_skill_state=describe(self, self.round_num) if self.own_command() else None,
         )
 
 
@@ -3206,42 +3218,72 @@ class PacketFastController:
         return None
 
     def _can_review_command(self, st, cfg, control) -> bool:
-        """Re-evaluate in OCR only for this player's live preparation turn."""
+        """仅本人的自动休整期允许交给识图通道复核。此处从不发触控。"""
+        from .strategy_skills import SKILLS, selected_strategy, usable
+
         p = self.state
         if (self._receipt_context is None or cfg.get("mode", "auto") != "auto" or cfg.get("dry_run")
                 or not p.own_command() or not p.roster_known or not p.is_rest_phase or p.is_spectating
                 or p.is_ready or p.is_battle or p.decision_active or p.is_question_round or p.in_promo_pick
-                or not p.round_num or p.round_num != st.round_num or p.strategy_command_round != p.round_num
-                or not p.strategy_command_left or control.get("paused") or control.get("pending_commands")
+                or not p.round_num or p.round_num != st.round_num or p.strategy_command_round not in (None, p.round_num)
+                or control.get("paused") or control.get("pending_commands") or not control.get("auto_commander_skill", True)
                 or control.get("control_unavailable") or any(self._held_for_turn())
                 or getattr(self.owner, "_override_locked_fields", None)
                 or getattr(self.brain, "_override_locked_fields", None)):
             return False
-        sid = p.strategy_command_strategy_id or p.strategy_id
-        if not sid or (p.strategy_id and sid != p.strategy_id):
-            return False
         match = getattr(self.owner, "match_strategy_id", "")
-        if match and match != sid:
+        sid = selected_strategy(match, p)
+        spec = SKILLS.get(sid)
+        if not spec or sid == "band_protect" or p.round_num < spec.first_round:
+            return False
+        if p.strategy_command_round is None:
+            # 单人仅收到策略编号时，必须再由 OCR 确认图标；不能继承旧指令。
+            return bool(not p.is_coop_mode and match == p.strategy_id == sid and not p.strategy_command_id)
+        if p.strategy_command_left is None:
+            return not p.strategy_command_limit and spec.availability in ("COOLDOWN", "DEFAULT")
+        if p.strategy_command_left <= 0:
             return False
         if sid == "band_gain":
-            from .strategy_skills import usable
             return p.strategy_skill_ready is True and usable(p)
-        from .commander_skills import CLICK_NO_TARGET_BANDS
-        return bool(sid in CLICK_NO_TARGET_BANDS and control.get("auto_commander_skill", True))
+        return True
 
-    def _needs_command_review(self, st, kind: str) -> bool:
+    def _needs_command_review(self, st, kind: str, seat=None, choice=None, blocked=()) -> bool:
+        from .commander_skills import NoTargetSkillTracker, evaluate_no_target_command, paid_refresh_requested
+        from .skill_targets import choose_drag_target, drag_window, replaced_by_bond
+        from .strategy_skills import SKILLS, selected_strategy
+
         p = self.state
-        sid = p.strategy_command_strategy_id or p.strategy_id
-        if sid == "band_gain":
-            return kind == "strategy_skill"
-        from .commander_skills import NoTargetSkillTracker, evaluate_no_target_command
-        tracker = getattr(self.owner, "_no_target_skill_tracker", None) or NoTargetSkillTracker()
+        sid = selected_strategy(getattr(self.owner, "match_strategy_id", ""), p)
+        spec = SKILLS.get(sid)
+        if not spec:
+            return False
+        if sid == "band_gain" and kind == "strategy_skill":
+            return True
+        q = getattr(seat, "state", {}) or {}
+        catalog = getattr(getattr(self.brain, "env", None), "catalog", None)
+        if replaced_by_bond(sid, q, catalog):
+            return False
+        # 只预判是否需要切换通道，不能消耗次数，也不向识图传递旧目标。
+        tracker = copy(getattr(self.owner, "_no_target_skill_tracker", None)) or NoTargetSkillTracker()
+        token = self.owner._state_round_token(st)
+        tracker.bind(sid)
+        tracker.sync_round(token)
+        free = 0 if st.hand_full else max(0, 10 - len(p.bench_units))
+        cost = p.strategy_command_cost if p.strategy_command_cost_known else None
+        if spec.interaction == "drag_target":
+            if (not drag_window(sid, kind) or st.money is None or st.money < (spec.cost if cost is None else cost)
+                    or not tracker.drag_available(spec, st.round_num, p.strategy_command_id, p.strategy_command_left)):
+                return False
+            return choose_drag_target(
+                spec, seat=seat, st=st, catalog=catalog, tracker=tracker, kind=kind,
+                hand_free=free, sale_uid=(getattr(choice, "raw", None) or {}).get("uid"), blocked=blocked,
+            ) is not None
         return evaluate_no_target_command(
-            sid, round_num=st.round_num, round_token=self.owner._state_round_token(st), tracker=tracker,
+            sid, round_num=st.round_num, round_token=token, tracker=tracker,
             funds=st.money, shop_level=st.level, shop_cards=st.shop_cards,
-            hand_free=0 if st.hand_full else max(0, 10 - len(p.bench_units)), board_count=len(p.board_units),
-            packet_left=p.strategy_command_left, packet_cost=p.strategy_command_cost if p.strategy_command_cost_known else None,
-            want_refresh=kind in ("end", "refresh"),
+            hand_free=free, board_count=len(p.board_units), command_id=p.strategy_command_id,
+            packet_left=p.strategy_command_left, packet_cost=cost, hud_ready=True,
+            want_refresh=kind in ("end", "refresh"), paid_refresh=paid_refresh_requested(st, kind, q, p),
         ).should_use
 
     def _execute_alphaark_choice(
@@ -3491,6 +3533,12 @@ class PacketFastController:
         if receipt.kind == "buy":
             if hasattr(self.brain, "apply_shadow_action"):
                 self.brain.apply_shadow_action(ACT_BUY_START + receipt.slot)
+            if getattr(self.owner, "match_strategy_id", None) == "band_ursus" and not receipt.promo:
+                from .commander_skills import record_ursus_purchase
+                card = receipt.shop.get(receipt.slot) or {}
+                if (card.get("kind") == "operator" and not card.get("uncertain") and not card.get("bought")
+                        and card.get("price") != 0):
+                    record_ursus_purchase(self.owner, self.brain, card.get("canonical_name") or card.get("name"))
             return
         if not hasattr(self.brain, "record"):
             return
@@ -7806,7 +7854,7 @@ class PacketFastController:
                 if disputed and c_kind != "buy":
                     self._guard_wait("多个装备列，首选不是可核实的干员购买", on_status)
                     return self._waiting_result(actions_log)
-                if review_command and self._needs_command_review(st, c_kind):
+                if review_command and self._needs_command_review(st, c_kind, seat, choice, decision_blocks):
                     # The OCR turn re-reads the shop, target and controls before
                     # any input. Never replay a packet choice across this handoff.
                     return {"ok": True, "degraded": True, "degraded_reason": "commander_review",

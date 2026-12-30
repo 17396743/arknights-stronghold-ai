@@ -577,6 +577,7 @@ class CommandToken:
     cost: int
     used: int
     limit: int
+    complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -3591,6 +3592,7 @@ def parse_command_tokens(payload: bytes) -> list[CommandToken]:
                 cost=payload[end + 1] if end + 1 < len(payload) else 0,
                 used=payload[end + 2] if end + 2 < len(payload) else 0,
                 limit=payload[end + 3] if end + 3 < len(payload) else 0,
+                complete=end + 3 < len(payload),
             )
         )
     return out
@@ -4824,8 +4826,12 @@ class StrongholdBinaryDecoder:
         sinfo = self.catalog.skill_info(cur.id) or {}
         limit = cur.limit if cur.limit else int(sinfo.get("k") or 0)
         used = cur.used
-        cost = cur.cost if cur.cost else int(sinfo.get("c") or 0)
         bid = str(sinfo.get("bid") or "")
+        # 递减价格能降到零。截断指令只用于辨认归属，不得把缺字段补成满次数或免费。
+        discount = bid in ("band_closeout", "band_kazimier", "band_ursus")
+        cost = cur.cost if cur.cost or discount else int(sinfo.get("c") or 0)
+        if not cur.complete:
+            cost, limit = None, 0
         if bid and not self.strategy_id:
             self.strategy_id = self._norm_strategy(bid)
         cmd = {

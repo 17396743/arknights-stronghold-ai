@@ -1,4 +1,4 @@
-"""Phase 2 回归测试：九位无目标点击型指挥官主动指令规则、手牌保护、减费计算与热开关集成。"""
+"""Phase 2 回归测试：点击型指挥官主动指令规则、手牌保护、减费计算与热开关集成。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,9 +28,9 @@ def _shop(level: int, ops: int, items: int) -> dict[int, SimpleNamespace]:
     return out
 
 
-def test_load_no_target_specs_covers_all_9_commanders():
+def test_load_no_target_specs_covers_click_commanders():
     specs = load_no_target_specs()
-    assert len(CLICK_NO_TARGET_BANDS) == 9
+    assert len(CLICK_NO_TARGET_BANDS) == 13  # 含联机专属献身护卫
     for bid in CLICK_NO_TARGET_BANDS:
         assert bid in specs
         assert specs[bid]["name"]

@@ -106,6 +106,25 @@ function syncLockStrategyUI() {
   const sid = sel ? String(sel.value || "").trim() : "";
   const paired = Boolean(fixedOpeningStrategy());
   const wrap = byId("lockStrategyWrap");
+  const skillInfo = byId("strategySkillInfo");
+  if (skillInfo) {
+    const s = allStrategies.find(row => row.id === sid);
+    skillInfo.hidden = !s?.gesture;
+    if (s?.gesture) {
+      const badge = byId("strategySkillBadge");
+      const style = {click: "is-ok", drag_target: "is-amber", random: "is-accent"};
+      badge.className = "info-pill " + (style[s.interaction] || "");
+      badge.textContent = s.gesture;
+      byId("strategySkillName").textContent = s.strategy_name;
+      const tip = s.target ? "从技能图标拖到" + s.target : {
+        click: "点一下技能图标", passive: "自动生效", random: "按本回合选定的指令操作",
+      }[s.interaction] || "";
+      byId("strategySkillTip").textContent = s.id === "band_protect" ? "扣除生命，仅手动点击" : tip;
+      byId("strategySkillDescription").textContent = s.description || "";
+    } else {
+      skillInfo.open = false;
+    }
+  }
   if (wrap) wrap.hidden = paired;
   const hasExplicit = Boolean(!paired && sid && sid !== "auto" && sid !== "default");
   if (chk) {
@@ -381,12 +400,17 @@ function strategySortKey(s, fallbackIdx) {
   return 10000 + fallbackIdx;
 }
 
+function strategyGesture(s) {
+  if (!s?.gesture) return "";
+  return " · " + s.gesture + (s.id === "band_protect" ? "（手动）" : "");
+}
+
 function strategyOptionText(s, opts) {
   const isPref = Boolean(opts && opts.isPref);
   const markCoopOnly = Boolean(opts && opts.markCoopOnly);
   const baseName = String((s && s.name) || strategyLabelById(s && s.id));
   const coopSuffix = (markCoopOnly && s && s.coop_only) ? " · 仅联机" : "";
-  return `${isPref ? "⭐ " : ""}${baseName}${coopSuffix}`;
+  return `${isPref ? "⭐ " : ""}${baseName}${strategyGesture(s)}${coopSuffix}`;
 }
 
 function populateGroupedStrategySelect(sel, strategies, opts) {
@@ -456,6 +480,7 @@ function populateGroupedStrategySelect(sel, strategies, opts) {
       const opt = document.createElement("option");
       opt.value = s.id;
       opt.textContent = strategyOptionText(s, { isPref: g.isPref, markCoopOnly });
+      opt.title = [s.target ? "滑动至" + s.target : s.gesture, s.description].filter(Boolean).join("  ");
       og.appendChild(opt);
     });
     sel.appendChild(og);
@@ -477,20 +502,19 @@ function renderCoopFallbackChips(modelId) {
   for (const sid of base) {
     const s = labels.get(sid);
     const label = strategyLabelById(sid);
-    if (filter && ![sid, label, s?.initiator].join(" ").toLowerCase().includes(filter)) continue;
+    if (filter && ![sid, label, s?.initiator, s?.gesture, s?.target].join(" ").toLowerCase().includes(filter)) continue;
     const btn = document.createElement("button");
     btn.type = "button";
     const rank = active.indexOf(sid);
-    const manual = ["active", "hybrid"].includes(s?.type) && sid !== "band_closeout" &&
-        !(sid === "band_gain" && modelId === SIRACUSA_V23_ID);
+    btn.dataset.gesture = s?.interaction || "";
     btn.className = "chip" + (rank < 0 ? "" : " active");
     const required = fixedOpenings[modelId]?.strategy_id === sid;
     btn.disabled = locked || (required && rank >= 0);
     btn.dataset.strategy = sid;
     btn.setAttribute("aria-pressed", String(rank >= 0));
-    btn.textContent = (required ? "固定 · " : rank === 0 ? "首选 · " : "") + label + (manual ? " · 手动" : "") +
+    btn.textContent = (required ? "固定 · " : rank === 0 ? "首选 · " : "") + label + strategyGesture(s) +
         (s?.coop_only ? " · 仅联机" : "");
-    btn.title = [sid, rank < 0 ? "已停用" : "顺位 " + (rank + 1), s?.description].filter(Boolean).join("  ");
+    btn.title = [sid, rank < 0 ? "已停用" : "顺位 " + (rank + 1), s?.target, s?.description].filter(Boolean).join("  ");
     btn.onclick = () => toggleCoopFallbackStrategy(sid);
     frag.appendChild(btn);
   }
@@ -626,7 +650,7 @@ function renderStrategyOptions(prefNames) {
   selStrat.disabled = Boolean(pinned);
   if (pinned) {
     selStrat.dataset.pinned = pinned;
-    selStrat.replaceChildren(new Option("固定 · " + strategyLabelById(pinned), pinned));
+    selStrat.replaceChildren(new Option("固定 · " + strategyLabelById(pinned) + strategyGesture(allStrategies.find(s => s.id === pinned)), pinned));
     syncLockStrategyUI();
     syncCustomSelect(selStrat);
     return;
@@ -1122,7 +1146,7 @@ function renderSelectedModelInfo() {
 
   const onnxPref = (m.preferred_strategies && m.preferred_strategies.length)
     ? m.preferred_strategies
-    : (brainZone === "coop" ? activeCoopFallbacks(m.id).slice(0, 5).map(strategyLabelById) : []);
+    : activeCoopFallbacks(m.id).slice(0, 5).map(strategyLabelById);
   renderStrategyOptions(onnxPref);
   renderCoopInlineCard(m);
   renderAlphaArkInlineCard();

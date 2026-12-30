@@ -1,8 +1,15 @@
-"""策略主动技白名单和两条实机通道共用的手势与回执规则。"""
+"""实机主动指令的手势、目标类型和回执。无主动指令的策略不生成手势。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Literal
+
+
+Scope = Literal["none", "board", "bench", "any_unit", "shop_char", "shop_equip", "path", "ground"]
+_SCOPE_LABEL = {
+    "none": "", "any_unit": "我方干员", "board": "场上干员", "bench": "整备区干员",
+    "shop_char": "商店干员", "shop_equip": "商店装备", "path": "通行地块", "ground": "可通行的空地",
+}
 
 
 @dataclass(frozen=True)
@@ -11,16 +18,96 @@ class StrategySkillSpec:
     display_name: str
     command_ids: tuple[str, ...]
     interaction: Literal["click", "drag_target"]
-    target_scope: Literal["none", "board", "bench", "any_unit"]
+    target_scope: Scope
     collapse_shop_before_act: bool
     max_retries_per_round: int = 2
     allow_ocr_dim_receipt: bool = False
+    commander: str = ""
+    cost: int = 0
+    availability: str = "ROUND_RESET"
+    count: int = 1
+    first_round: int = 1
+    shop_level: int = 1
+
+    @property
+    def tag(self) -> str:
+        return "点击" if self.interaction == "click" else "滑动"
+
+    @property
+    def target_label(self) -> str:
+        return _SCOPE_LABEL[self.target_scope]
+
+    def charges(self, rnd: int, command_id: str = "") -> int:
+        """冷却回合数不是剩余次数。阶段信息明确时采用当前指令。"""
+        if self.strategy_id == "band_dance":
+            if command_id in self.command_ids:
+                return self.command_ids.index(command_id) + 1
+            return 1 + sum(rnd >= n for n in (4, 8, 12))
+        return self.count if self.availability == "ROUND_RESET" else 1
 
 
-GAIN = StrategySkillSpec("band_gain", "御守之力", ("aceffect_band_97",), "drag_target", "any_unit", True,
-                         allow_ocr_dim_receipt=True)
-CLOSEOUT = StrategySkillSpec("band_closeout", "打包速递", ("aceffect_band_75",), "click", "none", False, max_retries_per_round=1)
-SKILLS = {s.strategy_id: s for s in (GAIN, CLOSEOUT)}
+def _skill(sid: str, commander: str, name: str, ids: tuple[int, ...], scope: Scope = "none",
+           *, cost=0, availability="ROUND_RESET", count=1, first_round=1, shop_level=1):
+    return StrategySkillSpec(
+        sid, name, tuple(f"aceffect_band_{n}" for n in ids),
+        "click" if scope == "none" else "drag_target", scope,
+        scope not in ("none", "shop_char", "shop_equip"),
+        max_retries_per_round=1 if sid == "band_closeout" else 2,
+        allow_ocr_dim_receipt=sid == "band_gain", commander=commander, cost=cost,
+        availability=availability, count=count, first_round=first_round, shop_level=shop_level,
+    )
+
+
+# 与 V3_1_1 的 skills[].targetType / targetFilterType 对齐。锁定占位（NONE）绝不注册。
+# 随程序提供完整手势表，拆分模型、未下载模型和纯识图模式使用同一套编号。
+_SPECS = (
+    _skill("band_price", "天空盒", "内部货源", (73,)),
+    _skill("band_fund", "小贾斯汀", "私募基金", (80,), availability="COOLDOWN", count=0),
+    _skill("band_support", "雅拉", "人才锁定", (74,), cost=1, count=3),
+    _skill("band_high", "渡桥", "专享情报", (106,), cost=3, availability="ALL_LIMIT"),
+    _skill("band_equipment", "Mechanist", "精巧设计", (78,), count=2),
+    _skill("band_rich", "琳琅诗怀雅", "最佳品味", (54, 55)),
+    _skill("band_closeout", "拜松", "打包速递", (75,), cost=9, availability="DEFAULT", count=0),
+    _skill("band_kazimier", "焰尾", "骑士团长", (62,), cost=6, availability="DEFAULT", count=0),
+    _skill("band_ursus", "怒潮凛冬", "无惧风雪", (71,), cost=5, availability="DEFAULT", count=0),
+    _skill("band_yan", "杜遥夜", "广交豪杰", (79,), cost=1, count=2),
+    _skill("band_egir", "歌蕾蒂娅", "猎人战法", (68,), cost=1, shop_level=4),
+    _skill("band_lethania", "车尔尼", "流动乐章", (70,), cost=1),
+    _skill("band_protect", "信仰搅拌机", "献身护卫", (94,), first_round=4),
+    _skill("band_gain", "铃兰", "御守之力", (97,), "any_unit"),
+    _skill("band_survive", "百炼嘉维尔", "意志鼓舞", (101,), "any_unit"),
+    _skill("band_copy", "夕", "幻画为真", (96,), "any_unit", availability="ALL_LIMIT"),
+    _skill("band_jenga", "但书", "条文修正", (89,), "any_unit", availability="COOLDOWN", count=3, first_round=4),
+    _skill("band_evolve", "大嘴莫布", "全场聚焦", (102,), "any_unit", cost=1),
+    _skill("band_shield", "桑葚", "药枚实验", (37, 38), "any_unit"),
+    _skill("band_upgrade", "缪尔赛思", "至纯凝结", (99,), "any_unit", availability="ALL_LIMIT"),
+    _skill("band_breakaway", "Misery", "消解空间", (91,), "any_unit"),
+    _skill("band_prepfin", "苏苏洛", "强制休整", (90,), "any_unit"),
+    _skill("band_mess", "昆图斯", "不稳定要素", (112,), "any_unit", first_round=4),
+    _skill("band_sell", "三船光平", "东之极道", (105,), "any_unit"),
+    _skill("band_limit", "坚雷", "正直教官", (87,), "any_unit"),
+    _skill("band_yan2", "望", "黑白相易", (83,), "any_unit", cost=1),
+    _skill("band_transfer", "风丸", "纸片替身", (92,), "shop_char", count=2),
+    _skill("band_iberia", "引星棘刺", "出航时刻", (84,), "shop_char", cost=1, count=2),
+    _skill("band_pudd", "布丁", "电气化！", (86,), "shop_equip", cost=1),
+    _skill("band_dance", "妮芙", "溃心领域", (107, 108, 109, 110), "path"),
+    _skill("band_treasure", "寻宝人", "宝藏探机", (100,), "ground", cost=1, availability="COOLDOWN", count=3),
+)
+SKILLS = {s.strategy_id: s for s in _SPECS}
+BY_COMMAND = {cid: s for s in _SPECS for cid in s.command_ids}
+GAIN = SKILLS["band_gain"]
+CLOSEOUT = SKILLS["band_closeout"]
+
+
+def skill_tags(sid: str, strategy_type: str) -> dict[str, str]:
+    spec = SKILLS.get(sid)
+    if spec:
+        return dict(interaction=spec.interaction, gesture=spec.tag, target=spec.target_label)
+    if sid == "band_random":
+        return dict(interaction="random", gesture="随机指令", target="")
+    if strategy_type == "passive":
+        return dict(interaction="passive", gesture="被动", target="")
+    return dict(interaction="unknown", gesture="待核对", target="")
 
 
 def _get(state, key, default=None):
@@ -32,14 +119,41 @@ def registered_command(state) -> StrategySkillSpec | None:
     sid = _get(state, "strategy_id") or ""
     owner = _get(state, "strategy_command_strategy_id") or ""
     command = _get(state, "strategy_command_id") or ""
+    if _get(state, "strategy_command_choices"):
+        return None
+    if sid == "band_random":
+        # 只有本回合已选定的明确指令能覆盖“追随者们”的手势。
+        spec = BY_COMMAND.get(command)
+        return spec if spec and owner in ("", sid, spec.strategy_id) else None
     if sid and owner and owner != sid:
         return None
-    spec = SKILLS.get(owner or sid)
-    if not spec and not (owner or sid):
-        spec = next((s for s in SKILLS.values() if command in s.command_ids), None)
-    if not spec or (command and spec.command_ids and command not in spec.command_ids):
+    spec = SKILLS.get(owner or sid) if owner or sid else BY_COMMAND.get(command)
+    if not spec or (command and command not in spec.command_ids):
         return None
-    return spec if owner or command or not spec.command_ids else None
+    return spec if owner or command else None
+
+
+def selected_strategy(match_id: str, packet, fallback: str = "") -> str:
+    """仅允许同一席位上已选的策略。识图时没有指令包，仍可核对高亮。"""
+    sid = _get(packet, "strategy_id") or ""
+    owner = _get(packet, "strategy_command_strategy_id") or ""
+    cmd = _get(packet, "strategy_command_id") or ""
+    if match_id and sid and sid != match_id:
+        return ""
+    if _get(packet, "strategy_command_choices"):
+        return ""
+    base = match_id or sid
+    if base == "band_random":
+        chosen = BY_COMMAND.get(cmd)
+        return chosen.strategy_id if chosen and owner in ("", base, chosen.strategy_id) else ""
+    if cmd:
+        spec = BY_COMMAND.get(cmd)
+        if not spec or any(value and value != spec.strategy_id for value in (base, owner)):
+            return ""
+        return spec.strategy_id
+    if base and owner and base != owner:
+        return ""
+    return base or owner or fallback
 
 
 def positive(n: Any) -> bool:
@@ -55,10 +169,13 @@ def command_present(state, current: int | None) -> bool:
 def usable(state) -> bool:
     left = _get(state, "strategy_command_left")
     limit = _get(state, "strategy_command_limit")
-    cost = _get(state, "strategy_command_cost", 0)
+    spec = registered_command(state)
+    if not spec:
+        return False
+    cost = _get(state, "strategy_command_cost", spec.cost) if _get(state, "strategy_command_cost_known", True) else spec.cost
     money = _get(state, "money")
     used = _get(state, "strategy_command_used")
-    return bool(registered_command(state) and positive(limit) and positive(left) and left <= limit
+    return bool(positive(limit) and positive(left) and left <= limit
                 and (used is None or (type(used) is int and 0 <= used == limit - left))
                 and type(cost) is int and cost >= 0 and (cost == 0 or (money is not None and money >= cost)))
 
@@ -169,12 +286,14 @@ class GainIcon:
 def describe(state, current: int | None) -> dict | None:
     """仅暴露本回合、本人策略的技能状态，未知值保持为空。"""
     token = CommandToken.read(state, current)
-    if not token or _get(state, "is_spectating", False):
+    if not token or any(_get(state, flag, False) for flag in ("is_spectating", "is_battle", "is_ready", "decision_active")):
         return None
     spec = SKILLS[token.strategy]
     return dict(strategy_id=token.strategy, command_id=token.cmd_id or None,
-                interaction=spec.interaction, ready=usable(state), left=token.left,
-                limit=token.limit, used=token.used, cost=_get(state, "strategy_command_cost"))
+                interaction=spec.interaction, gesture=spec.tag, target=spec.target_label,
+                ready=usable(state), left=token.left,
+                limit=token.limit, used=token.used,
+                cost=_get(state, "strategy_command_cost") if _get(state, "strategy_command_cost_known", True) else None)
 
 
 def closeout_allowed(st, *, has_fengxu: bool, cost: int, used_round: int | None) -> bool:
@@ -192,22 +311,36 @@ def perform(actor, spec: StrategySkillSpec, target: dict | None, *, expanded: bo
         if target is not None or spec.target_scope != "none":
             return False
         if not preview:
-            actor.use_active_strategy(label=spec.display_name)
+            actor.click_active_strategy(label=spec.display_name)
         return True
-    if not target or ("cell" in target) == ("slot" in target):
+    if not isinstance(target, dict) or spec.interaction != "drag_target":
         return False
-    if "cell" in target:
-        cell = target["cell"]
-        if (spec.target_scope not in ("board", "any_unit") or not isinstance(cell, (tuple, list))
+    keys = target.keys() & {"cell", "slot", "shop_slot", "tile"}
+    if len(keys) != 1:
+        return False
+    kind = next(iter(keys))
+    if kind in ("cell", "tile"):
+        valid_scopes = ("board", "any_unit") if kind == "cell" else ("path", "ground")
+        cell = target[kind]
+        if (spec.target_scope not in valid_scopes or not isinstance(cell, (tuple, list))
                 or len(cell) != 2 or any(type(x) is not int for x in cell)
                 or not 0 <= cell[0] < 7 or not 0 <= cell[1] < 4):
             return False
         if not preview:
             actor.drag_active_strategy_to_board_cell(*cell, shop_expanded=expanded, label=spec.display_name)
-    else:
+    elif kind == "slot":
         slot = target["slot"]
         if spec.target_scope not in ("bench", "any_unit") or type(slot) is not int or not 0 <= slot < 10:
             return False
         if not preview:
             actor.drag_active_strategy_to_bench_slot(slot, shop_expanded=expanded, label=spec.display_name)
+    else:
+        slot = target["shop_slot"]
+        expected = {"shop_char": "operator", "shop_equip": "equipment"}.get(spec.target_scope)
+        if (not expected or target.get("kind") != expected or type(slot) is not int or not 0 <= slot < 6
+                or target.get("theme", "terminal") not in ("terminal", "closure", "ursus")):
+            return False
+        if not preview:
+            actor.drag_active_strategy_to_shop_slot(slot, shop_expanded=expanded, label=spec.display_name,
+                                                    theme=target.get("theme", "terminal"))
     return True

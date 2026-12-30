@@ -148,9 +148,15 @@ class GameSnapshot:
         spec = SKILLS.get(band)
         skill = getattr(screen, "strategy_skill_state", None) or {}
         active = None
+        if band == "band_random":
+            spec = SKILLS.get(_get(skill, "strategy_id"))
         if spec:
-            active = dict(ready=q.get("strategy_skill_ready"), command_id=_get(skill, "command_id"),
-                          left=_get(skill, "left"), limit=_get(skill, "limit"), interaction=spec.interaction)
+            if _get(skill, "strategy_id") != spec.strategy_id:
+                skill = {}
+            ready = _get(skill, "ready") if skill else (q.get("strategy_skill_ready") if band == "band_gain" else None)
+            active = dict(ready=ready, command_id=_get(skill, "command_id"), cost=_get(skill, "cost"),
+                          left=_get(skill, "left"), limit=_get(skill, "limit"), interaction=spec.interaction,
+                          gesture=spec.tag, target=spec.target_label)
         blocked = getattr(seat, "unknown_board", ()) or ()
         unknown = [{"area": "board", "col": c, "row": r} for c, r in sorted(blocked)]
         for key, area in (("unknown_bench", "bench"), ("unknown_bag", "equip_bag")):

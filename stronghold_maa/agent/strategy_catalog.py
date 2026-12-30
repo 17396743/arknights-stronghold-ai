@@ -23,6 +23,7 @@ import sys
 from typing import Any
 
 from .model_catalog import shared_data
+from .strategy_skills import skill_tags
 
 _AGENT_DIR = Path(__file__).resolve().parent
 _MAA_ROOT = _AGENT_DIR.parent
@@ -72,27 +73,65 @@ _EXTRA_TRAIT_FLAGS: dict[str, tuple[bool, bool]] = {
 _BUILTIN_FALLBACK_SPECS: tuple[tuple[str, str, str, int, str, str | None, bool, bool], ...] = (
     ("band_amiya", "众志合一", "阿米娅", 25, "passive", None, False, True),
     ("band_sarkazb", "坚不可摧", "歌利亚", 40, "passive", None, False, True),
+    ("band_emperor", "加急调派", "大帝", 26, "passive", None, False, False),
+    ("band_qalaisa", "食腐之蝶", "卡莱莎", 26, "passive", None, False, False),
     ("band_ioleta", "统御号令", "伊奥莱塔·罗素", 29, "passive", None, False, True),
+    ("band_survive", "意志鼓舞", "百炼嘉维尔", 27, "active", None, False, False),
+    ("band_price", "内部货源", "天空盒", 28, "active", None, False, False),
+    ("band_transfer", "纸片替身", "风丸", 25, "active", None, False, False),
+    ("band_dance", "溃心领域", "妮芙", 28, "active", None, False, False),
+    ("band_copy", "幻画为真", "夕", 28, "active", None, False, False),
+    ("band_jenga", "条文修正", "但书", 26, "active", None, False, False),
+    ("band_evolve", "全场聚焦", "大嘴莫布", 26, "active", None, False, False),
     ("band_jesica", "集结指示", "杰西卡", 22, "passive", None, True, False),
+    ("band_takecare", "重点监护", "华法琳", 24, "passive", None, False, False),
+    ("band_shield", "药枚实验", "桑葚", 24, "active", None, False, False),
     ("band_smith", "全力熔铸", "奥达", 26, "passive", None, True, True),
     ("band_weakness", "以己之长", "陈", 26, "passive", None, False, True),
     ("band_lmlee", "得闲饮茶", "老鲤", 27, "passive", None, True, False),
+    ("band_fang", "协力共进", "芬", 24, "passive", None, False, False),
     ("band_amedic", "外勤医疗", "Touch", 28, "passive", None, False, True),
+    ("band_mech", "暴躁铁皮", "森蚺", 29, "passive", None, False, False),
+    ("band_treasure", "宝藏探机", "寻宝人", 22, "active", None, False, False),
+    ("band_upgrade", "至纯凝结", "缪尔赛思", 28, "active", None, False, False),
+    ("band_breakaway", "消解空间", "Misery", 27, "active", None, False, False),
     ("band_damaztic", "变形同构", "“变形者集群”", 22, "passive", None, True, True),
+    ("band_fund", "私募基金", "小贾斯汀", 23, "active", None, False, False),
+    ("band_gain", "御守之力", "铃兰", 20, "active", None, False, False),
+    ("band_prepfin", "强制休整", "苏苏洛", 21, "active", None, False, False),
+    ("band_mess", "不稳定要素", "昆图斯", 24, "active", None, False, False),
+    ("band_protect", "献身护卫", "信仰搅拌机", 27, "active", None, False, False),
+    ("band_random", "好多委托！", "“追随者们”", 21, "passive", None, False, False),
     ("band_cannot", "利滚利", "坎诺特", 27, "passive", None, True, False),
+    ("band_ducklord", "“神秘顾客”", "鸭爵", 29, "passive", None, False, False),
+    ("band_rich", "最佳品味", "琳琅诗怀雅", 24, "active", None, False, False),
+    ("band_substitute", "替身娃娃", "巫恋", 25, "passive", None, False, False),
+    ("band_sell", "东之极道", "三船光平", 22, "active", None, False, False),
+    ("band_support", "人才锁定", "雅拉", 24, "active", None, False, False),
+    ("band_high", "专享情报", "渡桥", 30, "active", None, False, False),
+    ("band_equipment", "精巧设计", "Mechanist", 29, "hybrid", None, False, False),
+    ("band_pudd", "电气化！", "布丁", 23, "active", None, False, False),
     ("band_closeout", "打包速递", "拜松", 23, "active", None, True, False),
     ("band_pith", "优等生", "Pith", 24, "passive", None, False, True),
+    ("band_limit", "正直教官", "坚雷", 25, "active", None, False, False),
     ("band_bonus", "二重奏", "复奏", 18, "passive", None, True, True),
+    ("band_yan2", "黑白相易", "望", 23, "active", "炎", False, False),
+    ("band_yan", "广交豪杰", "杜遥夜", 26, "active", "炎", False, False),
     ("band_sargon", "沙洲梦魇", "娜仁图亚", 24, "passive", "萨尔贡", True, True),
     ("band_pepe", "博学多通", "佩佩", 23, "passive", "萨尔贡", True, False),
     ("band_victoria", "自发制造", "洛洛", 25, "passive", "维多利亚", True, True),
     ("band_harold", "人才盲盒", "哈洛德", 23, "passive", "维多利亚", True, False),
+    ("band_egir", "猎人战法", "歌蕾蒂娅", 23, "active", "阿戈尔", False, False),
     ("band_clementia", "崇高牺牲", "克莱门莎", 26, "passive", "阿戈尔", False, True),
+    ("band_kazimier", "骑士团长", "焰尾", 25, "active", "卡西米尔", False, False),
     ("band_mlynar", "业务指标", "玛恩纳", 28, "passive", "卡西米尔", True, False),
     ("band_kjerag2", "不融信念", "耶拉", 23, "passive", "谢拉格", True, True),
     ("band_kjerag", "雪域礼赠", "休露丝", 23, "passive", "谢拉格", True, False),
     ("band_siracusa", "量体裁衣", "裁度", 26, "passive", "叙拉古", True, True),
     ("band_bond", "团伙行动", "贾维", 24, "passive", "叙拉古", True, False),
+    ("band_lethania", "流动乐章", "车尔尼", 24, "active", "莱塔尼亚", False, False),
+    ("band_ursus", "无惧风雪", "怒潮凛冬", 26, "active", "乌萨斯", False, False),
+    ("band_iberia", "出航时刻", "引星棘刺", 23, "active", "伊比利亚", False, False),
 )
 
 _OCR_STRIP_RE = re.compile(
@@ -124,6 +163,10 @@ class StrategyEntry:
     is_cbt: bool = False
     description: str = ""
     unlock_requirement: str = ""
+
+    @property
+    def skill_tags(self) -> dict[str, str]:
+        return skill_tags(self.id, self.strategy_type)
 
 
 def normalize_strategy_ocr_text(text: str) -> str:
@@ -285,8 +328,8 @@ def _build_fallback_entries() -> tuple[StrategyEntry, ...]:
                 hp=hp,
                 strategy_type=stype,
                 linked_cov=cov,
-                inactive_modes=(),
-                coop_only=False,
+                inactive_modes=tuple(sorted(_SOLO_STANDARD_MODES)) if sid == "band_protect" else (),
+                coop_only=sid == "band_protect",
                 modeled_in_onnx=sid in _ENV_STRAT_META,
                 aliases=_build_aliases(sid, name, initiator),
                 sort_id=sort_idx,
