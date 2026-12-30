@@ -478,6 +478,171 @@ class TestSiracusaFrontAdjustment(unittest.TestCase):
         self.assertEqual(info["steps"], [])
         self.assertEqual(adj, plan)
 
+    def test_bench_investors_activate_invest_ship_and_scale_suzuran_worth(self):
+        tables = _build_synthetic_tables()
+        allowed = {(c, r) for c in range(7) for r in range(4)}
+        plan = [
+            {"uid": 101, "cell": [2, 1], "dir": "left"},
+            {"uid": 102, "cell": [3, 1], "dir": "right"},
+        ]
+
+        # 1) 1 board 锡人 + 1 bench 帕拉斯 activates investShip (2x at <100 layers)
+        seat_2x = {
+            "round": 6,
+            "level": 3,
+            "bans": [],
+            "layers": {"investShip": 20},
+            "board": [
+                {"uid": 101, "name": "铃兰", "elite": False},
+                {"uid": 102, "name": "锡人", "elite": False},
+            ],
+            "bench": [
+                {"uid": 201, "name": "帕拉斯", "elite": False},
+            ],
+        }
+        _, info_2x = adjust_siracusa_front(tables, seat_2x, plan, allowed, lambda _u, _c: True)
+        self.assertIsNotNone(info_2x)
+        self.assertTrue(info_2x["moved"])
+        self.assertEqual(info_2x["next"]["other"], 8.0)
+        self.assertEqual(info_2x["worth"][1], 8.0)
+
+        # 2) At >=100 investShip layers, repeat scales to 3x
+        seat_3x = {**seat_2x, "layers": {"investShip": 100}}
+        _, info_3x = adjust_siracusa_front(tables, seat_3x, plan, allowed, lambda _u, _c: True)
+        self.assertIsNotNone(info_3x)
+        self.assertTrue(info_3x["moved"])
+        self.assertEqual(info_3x["next"]["other"], 12.0)
+        self.assertEqual(info_3x["worth"][1], 12.0)
+
+        # 3) Duplicate copy of the same Investor (baseId) on board + bench must NOT double-count
+        seat_dup = {
+            **seat_2x,
+            "bench": [{"uid": 202, "name": "锡人", "elite": False}],
+        }
+        _, info_dup = adjust_siracusa_front(tables, seat_dup, plan, allowed, lambda _u, _c: True)
+        self.assertIsNotNone(info_dup)
+        self.assertTrue(info_dup["moved"])
+        self.assertEqual(info_dup["next"]["other"], 4.0)
+        self.assertEqual(info_dup["worth"][1], 2.0)
+
+        # 4) Tradeoff: at 100 layers, 3x gain (12.0) outweighs losing Pallas's 1-active-bond buff (9.0)
+        tradeoff_allowed = {(1, 1), (2, 1), (4, 1), (5, 1)}
+        tradeoff_plan = [
+            {"uid": 104, "cell": [1, 1], "dir": "right"},
+            {"uid": 101, "cell": [2, 1], "dir": "right"},
+            {"uid": 102, "cell": [5, 1], "dir": "right"},
+        ]
+        # Only 1 siracusaShip on board? 104 (siracusaShip, investShip) + 101 (siracusaShip) = siracusaShip active
+        # Add bench investor? We put 104+102 on board so investShip active -> Pallas sees 101's 1 active bond = 9
+        # Actually use a synthetic second unit with non-siracusa active bond; here Pallas is fixed at (1,1).
+        # With bench 帕拉斯 already on board, check direct board/bench separation with numeric thresholds too.
+        num_tables = SiracusaFrontTables.from_tables(
+            chess=tables.chess,
+            garrisons=tables.garrisons,
+            bonds={
+                **tables.bonds,
+                "investShip": {
+                    "bondId": "investShip",
+                    "name": "投资人",
+                    "activeType": "ALL",
+                    "thresholds": [3],
+                    "bb": {"count": 2, "layer": 0},
+                    "layerMilestones": [{"layer": 100}],
+                },
+            },
+            items={},
+        )
+        # Need 3 distinct investors with numeric threshold [3]; 2 on board + 0 on bench -> inactive (1x)
+        seat_need3_miss = {
+            "round": 6,
+            "level": 3,
+            "bans": [],
+            "layers": {"investShip": 100},
+            "board": [
+                {"uid": 101, "name": "铃兰", "elite": False},
+                {"uid": 102, "name": "锡人", "elite": False},
+            ],
+            "bench": [
+                {"uid": 201, "name": "帕拉斯", "elite": False},
+            ],
+        }
+        _, info_miss = adjust_siracusa_front(num_tables, seat_need3_miss, plan, allowed, lambda _u, _c: True)
+        self.assertEqual(info_miss["worth"][1], 2.0)
+
+        # Verify the tradeoff case explicitly where moving Suzuran away from Pallas loses 9 < 12 (3x)
+        # Keep 104 fixed at (1,1); use a custom 3x scenario with only 1 bench investor activating 3x:
+        seat_tradeoff = {
+            "round": 8,
+            "level": 4,
+            "bans": [],
+            "layers": {"investShip": 100},
+            "board": [
+                {"uid": 101, "name": "铃兰", "elite": False},
+                {"uid": 102, "name": "锡人", "elite": False},
+                {"uid": 104, "name": "帕拉斯", "elite": False},
+            ],
+            "bench": [],
+        }
+        adj_t, info_t = adjust_siracusa_front(
+            tables, seat_tradeoff, tradeoff_plan, tradeoff_allowed, lambda u, c: (u != 104 or c == (1, 1))
+        )
+        self.assertIsNotNone(info_t)
+        self.assertTrue(info_t["moved"])
+        self.assertEqual(info_t["worth"][1], 12.0)
+        self.assertEqual(adj_t[1]["cell"], [4, 1])
+
+    def test_non_deck_bond_on_bench_does_not_activate(self):
+        tables = _build_synthetic_tables()
+        allowed = {(c, r) for c in range(7) for r in range(4)}
+        seat_state = {
+            "round": 6,
+            "level": 3,
+            "bans": [],
+            "layers": {},
+            "board": [
+                {"uid": 101, "name": "铃兰", "elite": False},
+                {"uid": 102, "name": "拉普兰德", "elite": False},
+            ],
+            "bench": [],
+        }
+        # Only 101 (siracusaShip) and 102 (siracusaShip) on board -> active (6.0).
+        # Move 102 to a non-siracusa gain unit? Replace 102 with 锡人 (investShip) and put 拉普兰德 on bench:
+        # 101 has siracusaShip on board, bench has 帕拉斯 (siracusaShip, investShip).
+        # siracusaShip must remain INACTIVE (only 1 on board), while investShip activates (102+bench 帕拉斯).
+        seat_bench_sr = {
+            "round": 6,
+            "level": 3,
+            "bans": [],
+            "layers": {},
+            "board": [
+                {"uid": 101, "name": "铃兰", "elite": False},
+                {"uid": 102, "name": "拉普兰德", "elite": False},
+            ],
+            "bench": [],
+        }
+        # Remove siracusaShip from 101 via custom chess table to isolate 拉普兰德 on board + 帕拉斯 on bench
+        custom_chess = {
+            **tables.chess,
+            "c_suz_a": {**tables.chess["c_suz_a"], "bonds": []},
+        }
+        custom_tables = SiracusaFrontTables.from_tables(
+            chess=custom_chess,
+            garrisons=tables.garrisons,
+            bonds=tables.bonds,
+            items={},
+        )
+        seat_bench_sr["bench"] = [{"uid": 201, "name": "帕拉斯", "elite": False}]
+        plan = [
+            {"uid": 101, "cell": [2, 1], "dir": "left"},
+            {"uid": 102, "cell": [3, 1], "dir": "right"},
+        ]
+        _, info = adjust_siracusa_front(custom_tables, seat_bench_sr, plan, allowed, lambda _u, _c: True)
+        self.assertIsNotNone(info)
+        self.assertTrue(info["moved"])
+        # 拉普兰德 gives 6 siracusaShip, which is INACTIVE (bench 帕拉斯 must NOT activate siracusaShip) -> worth 3.0
+        self.assertEqual(info["next"]["siracusa"], 6.0)
+        self.assertEqual(info["worth"][1], 3.0)
+
     def test_brain_layout_applies_front_adjustment_only_when_eligible(self):
         tables = _build_synthetic_tables()
         tiles_list = [[c, r, False] for c in range(7) for r in range(4)]

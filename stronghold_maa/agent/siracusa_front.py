@@ -141,6 +141,7 @@ class SiracusaFrontTables:
         self._bond_to_id: dict[str, str] = {}
         self._bond_min_cnt: dict[str, int] = {}
         self._no_layers_bonds: set[str] = set()
+        self._deck_bonds: set[str] = set()
         for bid, rec in self.bonds.items():
             self._bond_to_id[bid] = bid
             bname = str(rec.get("name") or "").strip()
@@ -150,8 +151,10 @@ class SiracusaFrontTables:
             for t in rec.get("thresholds") or ():
                 if isinstance(t, dict):
                     cnt = int(_bnum(t.get("count"), 0.0))
-                    if cnt > 0:
-                        ths.append(cnt)
+                else:
+                    cnt = int(_bnum(t, 0.0))
+                if cnt > 0:
+                    ths.append(cnt)
             if not ths:
                 raw_th = rec.get("threshold")
                 if raw_th is None:
@@ -165,6 +168,12 @@ class SiracusaFrontTables:
                 "layerCap" in rec and rec.get("layerCap") is not None and _bnum(rec.get("layerCap"), 1.0) == 0.0
             ):
                 self._no_layers_bonds.add(bid)
+            if str(rec.get("activeType") or "").upper() == "ALL" or bid in (
+                "investShip",
+                "visiShip",
+                "miraShip",
+            ):
+                self._deck_bonds.add(bid)
 
     @classmethod
     def from_tables(
@@ -288,6 +297,7 @@ def _active_bonds(
     uid_to_cid: Mapping[int, str],
     plan_uids: Iterable[int],
     bans: Iterable[str] = (),
+    bench_pieces: Iterable[Mapping[str, Any]] = (),
 ) -> set[str]:
     banned = {tables.normalize_bond_id(b) for b in bans if str(b or "").strip()}
     counts: dict[str, set[str]] = {}
@@ -300,6 +310,17 @@ def _active_bonds(
             if bid in banned:
                 continue
             counts.setdefault(bid, set()).add(base_id)
+    for piece in bench_pieces:
+        if not isinstance(piece, Mapping):
+            continue
+        name = str(piece.get("canonical_name") or piece.get("name") or "").strip()
+        cid = tables.resolve_chess_id(name, bool(piece.get("elite")))
+        if not cid:
+            continue
+        base_id = tables.base_chess_id(cid)
+        for bid in tables.piece_bonds(cid):
+            if bid in tables._deck_bonds and bid not in banned:
+                counts.setdefault(bid, set()).add(base_id)
     active: set[str] = set()
     for bid, bases in counts.items():
         need = tables._bond_min_cnt.get(bid)
@@ -669,7 +690,13 @@ def adjust_siracusa_front(
     rows.sort(key=lambda x: (x[1][1], x[1][0]))
 
     allowed = {(int(c[0]), int(c[1])) for c in allowed_cells}
-    active = _active_bonds(tables, uid_to_cid, (u for u, _, _ in start), seat_state.get("bans") or ())
+    active = _active_bonds(
+        tables,
+        uid_to_cid,
+        (u for u, _, _ in start),
+        seat_state.get("bans") or (),
+        bench_pieces=seat_state.get("bench") or (),
+    )
     layers = {
         tables.normalize_bond_id(str(k)): _bnum(v, 0.0)
         for k, v in (seat_state.get("layers") or {}).items()
