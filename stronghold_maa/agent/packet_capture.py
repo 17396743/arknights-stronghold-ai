@@ -3641,6 +3641,11 @@ class PassiveSocketSnifferSource(PacketSource):
 
         try:
             direct_mode = is_admin or (standard_npcap and backend == "npcap")
+            if not direct_mode and not self._allow_elevate:
+                self._state = "permission_denied_admin_required"
+                self._last_error = "当前通道需要重新授权，已跳过自动重连"
+                self._fallback_recommended = True
+                return
             cmd = self._build_capture_command(cap_exe, backend, iface_arg, direct_mode)
         except ValueError as exc:
             self._state = "error"
@@ -3689,6 +3694,48 @@ class PassiveSocketSnifferSource(PacketSource):
         self._last_error = ""
         # 快速检查是否立即 UAC 取消或报错退出
         self._refresh_capturer_health()
+
+    def restart_stream(self) -> tuple[bool, str]:
+        """Rotate a direct native reader, retaining the event cursor and the same-match cache.
+
+        Called by the polling owner only. Never reopen an explicit stop or a fixed
+        replay directory, and never ask for elevation during an automatic recovery.
+        """
+        if not self._direct_mode or self._custom_session_dir is not None:
+            return False, "仅直接启动的临时抓包会话支持自动重连"
+        if (not self._opened or self._closing or self._state == "stopped"
+                or self._has_session_stop_request()):
+            return False, "抓包已停止或正在停止"
+        if not self._is_admin_fn() and not (
+                self._scheme == "live" and self._mode == "npcap" and npcap_allows_standard_access()):
+            return False, "重新打开需要授权，保留原通道"
+        proc, policy = self._proc, self._allow_elevate
+        try:
+            self.close()
+            if proc is not None and proc.poll() is None:
+                self._proc = proc
+                return False, "旧抓包进程尚未退出"
+            self._allow_elevate = False
+            self._session_dir = self._pcap_path = self._status_path = None
+            self._stop_path = self._stop_request_path = self._log_path = None
+            self._session_token = self._last_error = ""
+            self._last_cap_status = {}
+            self._state = "idle"
+            self._direct_mode = self._closing = self._fallback_recommended = False
+            self._elevated_ready_mono = 0.0
+            # open() creates a new decoder and file, but never resets self._seq.
+            self.open()
+            if (self._direct_mode and self._state in ("listening", "active_plaintext")
+                    and self._proc is not None and self._proc.poll() is None):
+                return True, ""
+            return False, self._last_error or self._state
+        except Exception as exc:
+            self._state = "error"
+            self._last_error = f"自动重连失败（{type(exc).__name__}）"
+            self._fallback_recommended = True
+            return False, self._last_error
+        finally:
+            self._allow_elevate = policy
 
     def roster_diagnostics(self) -> dict[str, int]:
         """Payload segments on the active direct battle connection. Never expose addresses or data."""
@@ -3820,6 +3867,13 @@ class PassiveSocketSnifferSource(PacketSource):
         self._proc = None
         if proc is not None:
             rc_before = proc.poll()
+            if rc_before is None and self._direct_mode and self._status_path is not None and was_opened:
+                # The writer can report stopped just before it returns. Give the
+                # native process a chance to finish flushing the last block.
+                try:
+                    rc_before = proc.wait(timeout=0.25)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             if rc_before is None:
                 try:
                     proc.terminate()
