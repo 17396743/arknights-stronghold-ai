@@ -151,7 +151,7 @@ def roster(mode, outcome):
         data["units"][1].update(col=4, row=2)
         for uid, (name, col, row) in enumerate([
             ("荒芜拉普兰德", 3, 0), ("慕斯", 2, 1), ("伊桑", 4, 1),
-            ("霜叶", 5, 1), ("卡达", 1, 2), ("芙蓉", 2, 2),
+            ("霜叶", 5, 1), ("卡达", 1, 2), ("陨星", 2, 2),
         ], start=700):
             data["units"].append(dict(name=name, col=col, row=row, entity_id=uid, elite=False,
                                       facing="right", equip_items=[], equips=[]))
@@ -315,3 +315,39 @@ def test_proven_communicator_promotion_returns_gear_and_opens_free_selection(mod
     st.apply_event(after)
     wait.observe(after, st)
     assert (receipt.matches(after, st), wait.confirmed) == (not bad, not bad)
+
+
+@pytest.mark.parametrize("mode", ["mode_single_20", "mode_multi_abyss"])
+def test_actual_communicator_rule_upgrades_talulah_before_automatic_placement(mode, monkeypatch):
+    """Fix only the two draws. Use the project's own recruitment and combination rules."""
+    from env import EquipInst, StrongholdRLEnv, UnitInst
+
+    before, after = roster(mode, "worn")
+    sim = StrongholdRLEnv(data_dir=DATA, seed=13, difficulty_mode=mode)
+    sim.reset()
+    sim.round_num, sim.level, sim.money = before["round_num"], before["level"], before["money"]
+    ops, gear = sim.catalog.operators, sim.catalog.equipments
+    sim.board = [UnitInst(spec=ops[u["name"]]) for u in before["units"]]
+    sim.bench = [UnitInst(spec=ops[u["name"]]) for u in before["bench"]]
+    sim.board[1].equips = [EquipInst(spec=gear[SCOPE])]
+    sim.equip_bag = [EquipInst(spec=gear["维式重锤"])]
+    greyy = "承曦格雷伊"
+
+    def draw(pool, **kwargs):
+        return next(spec for spec in pool if spec.name == greyy)
+
+    monkeypatch.setattr(sim, "_weighted_draw_op", draw)
+    monkeypatch.setattr(sim._equipment_rng, "choice", lambda pool: next(eq for eq in pool if eq.name == SCOPE))
+    # The offline trainer immediately rearranges the roster, a separate action in live play.
+    monkeypatch.setattr(sim, "_auto_select_roster", lambda: None)
+    assert sim.use_recruitment_item("简易通讯机", sim.board[0])
+    assert sim.total_equip_merged == 1 and sim.money == after["money"]
+    assert [eq.spec.name for eq in sim.equip_bag] == ["维式重锤"]
+    for rows, units in ((after["units"], sim.board), (after["bench"], sim.bench)):
+        assert [u.spec.name for u in units] == [row["name"] for row in rows]
+        for row, unit in zip(rows, units):
+            assert unit.elite == row.get("elite", False)
+            assert [(eq.spec.name, eq.elite) for eq in unit.equips] == [
+                (eq["name"], eq["elite"]) for eq in row.get("equip_items", [])
+            ]
+    assert settle(before, after, "communicator") == (True, True)
