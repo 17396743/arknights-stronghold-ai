@@ -106,6 +106,29 @@ def test_upload_and_live_endpoint(live_server_url):
     assert got["kpis"]["total_steps"] == 1
 
 
+def test_upload_malformed_memory_snapshot_degrades_instead_of_500(live_server_url):
+    snapshot = {
+        "board": {"cells": [{"col": None, "row": [], "live_occupied": True, "live_unit": "烈夏"}]},
+        "bench_slots": [{"slot": [], "occupied": True, "tracked_name": "慕斯"}],
+        "shop": [{"slot": "一", "name": "深靛"}],
+        "match": {"round": 3},
+    }
+    payload = json.dumps({
+        "filename": "broken_snapshot.json",
+        "content": json.dumps(snapshot, ensure_ascii=False),
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{live_server_url}/api/upload",
+        data=payload,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    with _opener().open(req, timeout=10) as resp:
+        assert resp.status == 200
+        res = json.loads(resp.read().decode("utf-8"))
+    assert len(res["sessions"]) == 1
+
+
 def test_windows_launcher_bat_is_ascii_crlf_and_runs_under_cmd():
     import subprocess
 

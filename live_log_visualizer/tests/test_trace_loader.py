@@ -1,5 +1,6 @@
 """测试 QA Trace 实机截图包加载、实机实时快照标准化与数据源发现管理。"""
 
+import json
 from pathlib import Path
 import sys
 
@@ -52,6 +53,29 @@ def test_normalize_live_ai_memory_snapshot():
         assert len(snap["shop"]) == 6
         assert isinstance(snap["board"], list)
         assert isinstance(snap["covenants"], list)
+
+
+def test_normalize_malformed_memory_snapshot_degrades_safely():
+    cat = LiveCatalog.load(ROOT)
+    # 标量字段类型错误时使用安全默认值，不再抛 TypeError/ValueError
+    malformed_fields = {
+        "board": {"cells": [{"col": None, "row": [], "live_occupied": True, "live_unit": "烈夏",
+                             "live_tier": "三阶"}]},
+        "bench_slots": [{"slot": [], "occupied": True, "tracked_name": "慕斯", "tier": "x"}],
+        "shop": [{"slot": "一", "name": "深靛", "synced_tier": {}, "cost": 2}],
+        "shadow": {"covenants": [1, {"name": "维多利亚", "count": None, "threshold": [],
+                                     "stage": {}, "layers": "x"}]},
+        "match": {"round": 3},
+    }
+    snap = normalize_memory_snapshot(json.dumps(malformed_fields, ensure_ascii=False), cat)
+    assert snap is not None
+    assert (snap["board"][0]["col"], snap["board"][0]["row"], snap["board"][0]["tier"]) == (0, 0, 0)
+    assert snap["bench"][0]["slot"] == 0 and snap["bench"][0]["tier"] == 0
+    assert snap["shop"][0]["slot"] == 0
+    assert snap["covenants"][0]["count"] == 0 and snap["covenants"][0]["threshold"] == 3
+
+    # 结构本身非法（cells 不是列表）时整份快照降级为 None，而不是抛异常
+    assert normalize_memory_snapshot('{"board":{"cells":5},"match":{}}', cat) is None
 
 
 def test_source_manager_discovers_all_sources_and_supports_upload():

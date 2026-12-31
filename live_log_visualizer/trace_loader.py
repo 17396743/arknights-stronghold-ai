@@ -37,6 +37,16 @@ def _fmt_trace_ts(tag: str) -> str:
     return s
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    """Best-effort integer conversion for untrusted memory JSON snapshots."""
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _memory_dict_to_state(mem: dict[str, Any], catalog: LiveCatalog) -> dict[str, Any]:
     """将 ai_memory_state.json / *_memory.json 标准化为前端统一 state 结构。"""
     match = mem.get("match") if isinstance(mem.get("match"), dict) else {}
@@ -56,15 +66,15 @@ def _memory_dict_to_state(mem: dict[str, Any], catalog: LiveCatalog) -> dict[str
         meta = catalog.lookup_card_meta(nm)
         board_units.append(
             {
-                "col": int(cell.get("col", 0)),
-                "row": int(cell.get("row", 0)),
+                "col": _safe_int(cell.get("col"), 0),
+                "row": _safe_int(cell.get("row"), 0),
                 "name": nm,
                 "elite": bool(cell.get("elite", False)),
                 "facing": str(cell.get("facing") or "right"),
-                "tier": int(cell.get("live_tier") or meta["tier"]),
-                "role": str(cell.get("live_role") or meta["role"]),
-                "profession": meta["profession"],
-                "core_covenants": meta["core_covenants"],
+                "tier": _safe_int(cell.get("live_tier") or meta.get("tier"), 0),
+                "role": str(cell.get("live_role") or meta.get("role", "")),
+                "profession": meta.get("profession", ""),
+                "core_covenants": meta.get("core_covenants", []),
                 "equips": list(cell.get("equips") or []),
                 "verify_status": str(cell.get("inspect_status") or "confirmed"),
                 "source": str(cell.get("source") or "memory"),
@@ -79,13 +89,13 @@ def _memory_dict_to_state(mem: dict[str, Any], catalog: LiveCatalog) -> dict[str
         meta = catalog.lookup_card_meta(nm)
         bench_units.append(
             {
-                "slot": int(b.get("slot", 0)),
+                "slot": _safe_int(b.get("slot"), 0),
                 "name": nm,
                 "elite": bool(b.get("elite", False)),
-                "tier": int(b.get("tier") or meta["tier"]),
-                "role": str(b.get("role") or meta["role"]),
-                "core_covenants": meta["core_covenants"],
-                "kind": meta["kind"],
+                "tier": _safe_int(b.get("tier") or meta.get("tier"), 0),
+                "role": str(b.get("role") or meta.get("role", "")),
+                "core_covenants": meta.get("core_covenants", []),
+                "kind": meta.get("kind", "unknown"),
             }
         )
 
@@ -97,11 +107,11 @@ def _memory_dict_to_state(mem: dict[str, Any], catalog: LiveCatalog) -> dict[str
         meta = catalog.lookup_card_meta(nm) if nm else {"kind": "empty", "tier": 0, "role": "", "core_covenants": []}
         shop_cards.append(
             {
-                "slot": int(item.get("slot", len(shop_cards))),
+                "slot": _safe_int(item.get("slot"), len(shop_cards)),
                 "name": nm,
                 "price": item.get("cost") if item.get("cost") is not None else item.get("synced_price"),
                 "kind": str(item.get("kind") or meta["kind"]) if nm else "empty",
-                "tier": int(item.get("synced_tier") or meta["tier"]),
+                "tier": _safe_int(item.get("synced_tier") or meta.get("tier"), 0),
                 "role": meta["role"],
                 "core_covenants": list(item.get("covenants") or meta["core_covenants"]),
                 "bought": bool(item.get("bought", not nm)),
@@ -118,15 +128,17 @@ def _memory_dict_to_state(mem: dict[str, Any], catalog: LiveCatalog) -> dict[str
     if shadow_covs:
         covenants = []
         for sc in shadow_covs:
+            if not isinstance(sc, dict):
+                continue
             nm = str(sc.get("name", ""))
             cm = catalog.covenants.get(nm, {})
             covenants.append(
                 {
                     "name": nm,
-                    "count": int(sc.get("count", 0) or 0),
-                    "threshold": int(sc.get("threshold", cm.get("threshold", 3)) or 3),
-                    "stage": int(sc.get("stage", 0) or 0),
-                    "layers": int(sc.get("layers", layers.get(nm, 0)) or 0),
+                    "count": _safe_int(sc.get("count") or 0, 0),
+                    "threshold": _safe_int(sc.get("threshold", cm.get("threshold", 3)) or 3, 3),
+                    "stage": _safe_int(sc.get("stage", 0) or 0, 0),
+                    "layers": _safe_int(sc.get("layers", layers.get(nm, 0)) or 0, 0),
                     "is_core": bool(sc.get("is_core", cm.get("is_core", False))),
                     "color": cm.get("color", "#7DA2C8"),
                 }
@@ -175,7 +187,10 @@ def normalize_memory_snapshot(raw_json_text: str, catalog: LiveCatalog) -> dict[
         return None
     if not isinstance(mem, dict):
         return None
-    return _memory_dict_to_state(mem, catalog)
+    try:
+        return _memory_dict_to_state(mem, catalog)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
 
 
 def _classify_trace_phase(phase: str) -> tuple[str, str, str, bool]:
