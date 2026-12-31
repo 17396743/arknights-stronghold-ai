@@ -60,6 +60,20 @@ def manual_settings(raw: dict, *, board_default: str) -> dict:
     }
 
 
+def unavailable_control(exc: Exception, previous: dict, *, board_default: str) -> dict:
+    # A failed read cannot replay a command or confirm an unobserved pause.
+    if isinstance(exc, PermissionError):
+        reason = ("当前账户权限不足，无法读取操作偏好，原设置已保留。"
+                  "请完全退出作战台，用上次保存时的账户和启动方式重新打开，或检查设置文件的读写权限。")
+    elif isinstance(exc, ValueError):
+        reason = "操作偏好文件格式有误，原文件已保留。请退出作战台后检查或恢复 debug/manual_control.json。"
+    else:
+        reason = "暂时无法读取操作偏好，请稍后重试。"
+    return {**manual_settings({}, board_default=board_default), **previous,
+            "pending_commands": [], "control_unavailable": True, "control_error": reason,
+            "pause_confirmed": False}
+
+
 def read_control(path: Path, previous: dict, *, board_default: str) -> dict:
     try:
         try:
@@ -72,7 +86,5 @@ def read_control(path: Path, previous: dict, *, board_default: str) -> dict:
         if not isinstance(raw, dict):
             raise ValueError("控制设置必须是对象")
         return manual_settings(raw, board_default=board_default)
-    except (OSError, ValueError):
-        # A failed read cannot replay a command or confirm an unobserved pause.
-        return {**manual_settings({}, board_default=board_default), **previous,
-                "pending_commands": [], "control_unavailable": True, "pause_confirmed": False}
+    except (OSError, ValueError) as exc:
+        return unavailable_control(exc, previous, board_default=board_default)

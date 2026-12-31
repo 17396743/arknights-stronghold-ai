@@ -69,7 +69,9 @@ def _single_instance(fn):
     @wraps(fn)
     def guarded(*args, **kwargs):
         lock = file_lock(debug_dir(_ROOT) / "run_live.lock", timeout=0)
-        if (_ROOT / "model_library" / "activation").exists():
+        from agent.portable_assets import MARKER
+        library = _ROOT / "model_library"
+        if (library / "activation").exists() or (library / MARKER).exists():
             from agent.model_store import ModelStore
             try:
                 ModelStore(_ROOT).recover_before_start()

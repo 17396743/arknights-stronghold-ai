@@ -450,7 +450,7 @@ from agent.launch_policy import (  # noqa: E402
     resolve_data_dir,
 )
 from agent.coop_emotes import EVENTS as EMOTE_EVENTS, emote_settings
-from agent.manual_control import manual_settings, pause_automation, read_control
+from agent.manual_control import manual_settings, pause_automation, read_control, unavailable_control
 from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch
 from agent.alphaark_sim_rerank import (
     LEVEL_LABELS,
@@ -775,7 +775,7 @@ class StrongholdWebController:
         self.external = external_llm.ExternalSession(self.root_dir)
         self._vision_ai_job_lock = threading.Lock()
         self._vision_ai_job: dict[str, Any] = {"running": False, "pack": "", "message": "", "error": ""}
-        self._ensure_manual_control_file()
+        self._control_initialized = self._ensure_manual_control_file()
         init_clean = cleanup_debug_cache(self.debug_dir)
         if init_clean["freed_mb"] >= 0.5:
             self.append_log(
@@ -923,12 +923,23 @@ class StrongholdWebController:
     def _default_manual_control(self) -> dict[str, Any]:
         return manual_settings({}, board_default=WORKBENCH_BOARD_DEFAULT)
 
-    def _ensure_manual_control_file(self) -> None:
-        with control_lock(self.control_file):
-            if not self.control_file.is_file():
-                self._write_manual_control(self._default_manual_control())
+    def _ensure_manual_control_file(self) -> bool:
+        try:
+            with control_lock(self.control_file):
+                # is_file() can return False on access denied. Never assume
+                # that an unreadable file is missing and replace it with defaults.
+                try:
+                    self.control_file.lstat()
+                except FileNotFoundError:
+                    self._write_manual_control(self._default_manual_control())
+            return True
+        except PermissionError:
+            return False
 
     def get_manual_control(self) -> dict[str, Any]:
+        if not self._control_initialized:
+            return unavailable_control(PermissionError(), self._last_control_preferences,
+                                       board_default=WORKBENCH_BOARD_DEFAULT)
         state = read_control(self.control_file, self._last_control_preferences, board_default=WORKBENCH_BOARD_DEFAULT)
         if not state.get("control_unavailable"):
             self._last_control_preferences = control_preferences(state)
@@ -1004,7 +1015,7 @@ class StrongholdWebController:
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             if st.get("control_unavailable"):
-                return False, "暂时无法读取操作偏好，未写入。请重试或直接停止任务。", st
+                return False, st.get("control_error") or "暂时无法读取操作偏好，未写入。请重试或直接停止任务。", st
             for key in (
                 "paused",
                 "pause_before_ready",
@@ -1148,7 +1159,7 @@ class StrongholdWebController:
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             if st.get("control_unavailable"):
-                return False, "暂时无法读取操作偏好，未下发指令。请稍后重试。", st
+                return False, st.get("control_error") or "暂时无法读取操作偏好，未下发指令。请稍后重试。", st
             cmds = list(st.get("pending_commands") or [])
             if cmd_name == "force_continue_now":
                 st.update(paused=False, pause_confirmed=False)
@@ -3037,6 +3048,9 @@ class StrongholdWebController:
             return 0
 
     def get_status(self, since_seq: int = 0) -> dict[str, Any]:
+        # Retry a previously inaccessible lock outside any control_lock.
+        if not self._control_initialized:
+            self._control_initialized = self._ensure_manual_control_file()
         snap = self.get_ai_memory_state()
         with self._lock:
             alive = self._proc is not None and self._proc.poll() is None
@@ -3410,8 +3424,9 @@ class StrongholdWebController:
             if packet_engine == "node":
                 cmd.extend(["--packet-engine", "node"])
 
-            if self.get_manual_control().get("control_unavailable"):
-                return False, "暂时无法读取操作偏好，未启动任务。请稍后重试。"
+            manual = self.get_manual_control()
+            if manual.get("control_unavailable"):
+                return False, manual.get("control_error") or "暂时无法读取操作偏好，未启动任务。请稍后重试。"
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
             cleanup_debug_cache(self.debug_dir)
@@ -3447,7 +3462,7 @@ class StrongholdWebController:
                 with control_lock(self.control_file):
                     mc_reset = self.get_manual_control()
                     if mc_reset.get("control_unavailable"):
-                        return False, "暂时无法读取操作偏好，未启动任务。请稍后重试。"
+                        return False, mc_reset.get("control_error") or "暂时无法读取操作偏好，未启动任务。请稍后重试。"
                     mc_reset.update(paused=False, pause_confirmed=False, pending_commands=[])
                     mc_reset.pop("match_loop", None)
                     if loop_id:
@@ -5945,7 +5960,8 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     ).encode("utf-8")
                     self._send_bytes(missing_html, "text/html; charset=utf-8", HTTPStatus.NOT_FOUND)
                     return
-                self._send_bytes(lb_path.read_bytes(), "text/html; charset=utf-8")
+                from agent.leaderboard import workbench_page
+                self._send_bytes(workbench_page(lb_path.read_bytes(), ctrl), "text/html; charset=utf-8")
                 return
             # Only bundled top-level assets are public. A custom UI root may
             # override a bundled module, but cannot publish arbitrary files.
@@ -6555,7 +6571,11 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             except OSError as exc:
                 if path not in ("/api/manual/settings", "/api/manual/command"):
                     raise
-                msg = f"手动控制未保存，请重试：{exc}"
+                if isinstance(exc, PermissionError):
+                    msg = ("手动控制未保存，原设置已保留。请检查操作偏好文件和所在目录的写入权限，"
+                           "或关闭占用该文件的程序后重试。")
+                else:
+                    msg = f"手动控制未保存，请重试：{exc}"
                 ctrl.append_log("error", msg)
                 self._send_json({"ok": False, "message": msg, "manual": ctrl.get_manual_control()},
                                 HTTPStatus.SERVICE_UNAVAILABLE)

@@ -74,7 +74,9 @@ def test_six_model_manifests_and_advice_are_pinned():
                 "uabq_gf_split", "siracusa_v23", "victoria_v1",
             }
     assert {"stronghold_maa/agent/uabq_gf_runtime.py", "模型自检.cmd", featured.INVENTORY} <= pins.keys()
-    assert "啊噗噜派 0.6" in featured.guide(featured.portable.FULL_EXPERIENCE_VERSION)
+    guide = featured.guide(featured.portable.FULL_EXPERIENCE_VERSION)
+    for item in ("啊噗噜派 0.6", "模型自检.cmd", "联机自动托管", "偏好不可用", "只看本次补测"):
+        assert item in guide
 
 
 @pytest.mark.parametrize("fault", ["none", "modified", "renamed"])

@@ -6,7 +6,7 @@
   const open = el("openEmotes");
   const error = el("emoteError");
   const events = {opening: "开场", win: "战斗胜利", loss: "战斗失利"};
-  let current, busy = false, available = false;
+  let current, busy = false, available = false, hasDraft = false;
 
   for (const [event, title] of Object.entries(events)) {
     const group = document.createElement("fieldset");
@@ -35,10 +35,11 @@
   }
 
   function updateButtons() {
-    open.disabled = !current || busy;
+    open.disabled = busy;
     el("saveEmotes").disabled = busy || !available;
-    el("cancelEmotes").disabled = el("clearEmotes").disabled = busy;
-    for (const group of form.querySelectorAll("fieldset")) group.disabled = busy;
+    el("cancelEmotes").disabled = busy;
+    el("clearEmotes").disabled = busy || !available;
+    for (const group of form.querySelectorAll("fieldset")) group.disabled = busy || !available;
   }
 
   function sync(mc) {
@@ -46,26 +47,40 @@
     available = Boolean(mc?.coop_emotes && !mc.control_unavailable);
     if (available) {
       current = mc.coop_emotes;
+      if (dialog.open && !hasDraft) {
+        fill(current);
+        hasDraft = true;
+      }
       const active = Object.keys(events).filter(k => current[k]);
       open.classList.toggle("configured", active.length > 0);
       el("emoteCaption").textContent = "自动表情" + (active.length ? " · " + active.length + " 项" : "");
       el("emoteState").dataset.summary = active.length
         ? Object.keys(events).map((k, i) => ["开", "胜", "负"][i] + (current[k] || "–")).join("  ") : "联机 · 关闭";
       open.title = active.map(k => events[k] + " " + current[k] + " 号").join("、") || "联机自动表情已关闭";
-      open.setAttribute("aria-label", "自动表情，" + open.title);
+    } else {
+      open.classList.remove("configured");
+      el("emoteCaption").textContent = "自动表情";
+      el("emoteState").dataset.summary = "偏好不可用";
+      open.title = mc?.control_error || "暂时无法读取操作偏好，请稍后再保存。";
     }
+    open.setAttribute("aria-label", "自动表情，" + open.title);
     // The status poll can update the summary, never the open form's draft.
     if (!available || error.dataset.offline) {
       error.dataset.offline = available ? "" : "1";
       error.hidden = available;
-      error.textContent = available ? "" : "暂时无法读取操作偏好，请稍后再保存。";
+      error.textContent = available ? "" : open.title;
     }
     updateButtons();
   }
 
   open.addEventListener("click", () => {
-    fill(current);
-    if (available) error.hidden = true;
+    hasDraft = available;
+    if (available) {
+      fill(current);
+      error.hidden = true;
+    } else {
+      for (const input of form.querySelectorAll("input")) input.checked = false;
+    }
     dialog.showModal();
   });
   el("clearEmotes").addEventListener("click", () => fill(null));
@@ -80,7 +95,7 @@
     error.hidden = true;
     try {
       const data = await saveManualSettings({coop_emotes: slots});
-      if (!data.manual.coop_emotes) {
+      if (data.manual.control_unavailable || !data.manual.coop_emotes) {
         throw new Error(data.message || "未能保存自动表情");
       }
       busy = false;
