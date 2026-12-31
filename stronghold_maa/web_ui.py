@@ -6209,9 +6209,22 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             finally:
                 upload_lock.release()
 
+        # Upload routes validate the origin themselves and drain rejected request
+        # bodies before closing; every other POST is guarded here so a cross-site
+        # form or no-cors fetch cannot trigger side effects without an Origin check.
+        _SELF_GUARDED_POSTS = (
+            "/api/model-library/preview", "/api/model-library/import",
+            "/api/solo20/import", "/api/weights/import",
+        )
+
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
+                if path not in self._SELF_GUARDED_POSTS:
+                    valid, message = self._check_local_origin()
+                    if not valid:
+                        self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
+                        return
                 if path in ("/api/model-library/preview", "/api/model-library/import"):
                     self._model_upload(preview=path.endswith("/preview"))
                     return

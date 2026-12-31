@@ -1014,6 +1014,84 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_state_changing_post_endpoints_reject_cross_site_requests(self) -> None:
+        """跨站网页向状态改变 POST 端点发请求必须 403，且不得触发控制器写操作。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td, with_onnx=False)
+            wctrl = StrongholdWebController(root_dir=root)
+            server = create_server("127.0.0.1", 0, controller=wctrl)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _post(path: str, headers: dict[str, str]) -> tuple[int, dict]:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", **headers},
+                    method="POST",
+                )
+                try:
+                    with opener.open(req, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as err:
+                    return err.code, json.loads(err.read().decode("utf-8"))
+
+            protected_calls = {
+                "start_task": (True, "ok"),
+                "capture_frame": (True, "ok"),
+                "stop_task": (True, "ok"),
+                "clear_logs": None,
+                "clean_cache": (True, "ok", {}),
+                "reset_session_memory": {"ok": True},
+                "apply_ai_memory_patch": (True, 200, {"ok": True}),
+                "save_preset": (True, 200, {"ok": True}),
+                "activate_preset": (True, 200, {"ok": True}),
+                "delete_preset": (True, 200, {"ok": True}),
+                "preview_roi_draft": {"ok": True},
+                "save_roi_config": (True, 200, {"ok": True}),
+                "reset_roi_config": (True, 200, {"ok": True}),
+            }
+            spies = {name: mock.Mock(return_value=value) for name, value in protected_calls.items()}
+            for name, spy in spies.items():
+                setattr(wctrl, name, spy)
+            wctrl.screenshot_timestamp = mock.Mock(return_value=0)
+            read_draft = mock.Mock(return_value={"ok": True})
+            wctrl._roi_preview.read_draft = read_draft
+
+            routes = (
+                "/api/start", "/api/capture-frame", "/api/stop", "/api/clear-logs",
+                "/api/clean-cache", "/api/reset-memory", "/api/ai-memory",
+                "/api/presets/save", "/api/presets/activate", "/api/presets/delete",
+                "/api/roi-config/preview", "/api/roi-config/read", "/api/roi-config",
+                "/api/roi-config/reset",
+            )
+            try:
+                for path in routes:
+                    for bad_headers in (
+                        {"Origin": "https://evil.example"},
+                        {"Sec-Fetch-Site": "cross-site"},
+                        {"Referer": "https://evil.example/page"},
+                    ):
+                        code, body = _post(path, bad_headers)
+                        self.assertEqual(code, 403, f"{path} 非法来源 {bad_headers!r} 应返回 403：{code} {body}")
+                for spy in spies.values():
+                    spy.assert_not_called()
+                wctrl.screenshot_timestamp.assert_not_called()
+                read_draft.assert_not_called()
+
+                # 本机无 Origin（命令行/脚本）与同源 Origin 保持可用
+                code_stop, body_stop = _post("/api/stop", {})
+                self.assertEqual(code_stop, 200, body_stop)
+                spies["stop_task"].assert_called_once_with()
+                code_clear, body_clear = _post("/api/clear-logs", {"Origin": f"http://127.0.0.1:{port}"})
+                self.assertEqual(code_clear, 200, body_clear)
+                spies["clear_logs"].assert_called_once_with()
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_battle_sim_toggle_is_persistent_and_default_on(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = _prepare_temp_root(td)
