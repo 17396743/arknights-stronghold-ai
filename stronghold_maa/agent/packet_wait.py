@@ -216,16 +216,18 @@ def _known_cards(p, state) -> bool:
     return True
 
 
-def _superseded_shop_request(r, event, state) -> bool:
+def _superseded_shop_request(r, event, state, *, trail=None) -> bool:
     """A new personal ledger can invalidate an old request without proving its success."""
     p = event.payload
+    validated_through = trail.validated_through if trail is not None and event is trail.snapshot else 0
     if (r is None or r.kind not in ("buy", "refresh", "upgrade", "freeze") or r.promo
             or not r.mode_id or p.get("mode_id") != r.mode_id or state.in_promo_pick
             or p.get("in_promo_pick") is not False or state.is_question_round
             # 306 carries the inventory but omits the client drawer position.
             or p.get("shop_expanded") is False or p.get("frozen") is not state.frozen
             or type(state.frozen) is not bool or not (0 <= state.money and 1 <= state.level <= 6)
-            or event.seq != state.last_seq or p.get("shop_capacity") != state.shop_capacity
+            or max(event.seq, validated_through) != state.last_seq
+            or p.get("shop_capacity") != state.shop_capacity
             or state.shop_capacity not in (4, 5, 6) or state.overflow_bench or state.summon_board_cells):
         return False
     # Purchased cards may be absent. Validate every remaining slot and every entity,
@@ -459,16 +461,18 @@ class ReceiptWait:
         return cls((state.match_epoch, state.round_num, state.my_seat), state.mode_id,
                    state.last_seq, receipt, choice, ack_floor=getattr(state, "shop_ack_seq", 0))
 
-    def accept_exhausted_wallet(self, event, state) -> bool:
+    def accept_exhausted_wallet(self, event, state, *, trail=None) -> bool:
         """A complete post-input inventory may have arrived before the timeout.
 
         Do not wait for a second packet from an idle game if the previous paid
         purchase is now impossible. This never counts a successful purchase.
         """
         r = self.receipt
+        validated_through = trail.validated_through if trail is not None and event is trail.snapshot else 0
         if (not r or r.kind != "buy" or r.promo or r.rejected or r.interrupted(state)
                 or state.money != 0 or type(r.money) is not int or r.money <= 0
-                or not event or event.seq <= r.before_seq or event.seq != self.after_seq
+                or not event or event.seq <= r.before_seq
+                or max(event.seq, validated_through) != state.last_seq
                 or r.stale_shop_ack(event) or not _inventory(event, state)):
             return False
         p = event.payload
@@ -478,7 +482,7 @@ class ReceiptWait:
                 or any(p.get(k) for k in ("restored_from_cache", "unknown_ids", "error", "is_spectating",
                                           "is_ready", "is_battle", "is_decision_phase"))):
             return False
-        self.resynced = _superseded_shop_request(r, event, state)
+        self.resynced = _superseded_shop_request(r, event, state, trail=trail)
         return self.resynced
 
     def accept_superseded_drag(self, event, state, *, trail=None) -> bool:

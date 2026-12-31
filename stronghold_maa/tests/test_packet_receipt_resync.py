@@ -307,6 +307,21 @@ def test_native_inventory_at_zero_gold_does_not_need_a_drawer_flag(msg):
     assert not pf._still_waiting(None) and pf.state.money == 0
 
 
+def test_zero_gold_complete_inventory_followed_by_status_settles_early():
+    _, pf, _ = stalled()
+    r = pf._receipt_wait.receipt
+    pf._receipt_wait = None
+    pf._consume_events([
+        r4(11),
+        local_status(12, round_num=4, level=2, shop_capacity=5, mode_id="mode_single_20"),
+    ])
+    assert (pf.state.money, pf.state.last_seq) == (0, 12)
+    pf._guard_wait("R4", None, receipt=r)
+    assert pf._receipt_wait.resynced and not pf._receipt_wait.confirmed
+    assert not pf._still_waiting(None)
+    pf.brain.record.assert_not_called()
+
+
 @pytest.mark.parametrize("case", ["current", "cache", "old", "different_seat", "partial", "mismatched_mode"])
 def test_zero_gold_complete_inventory_received_during_the_click(case):
     _, pf, _ = stalled()

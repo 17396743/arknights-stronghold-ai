@@ -5375,7 +5375,8 @@ class PacketFastController:
         """Hold the same step across pipeline re-entry. Never synthesize an ACK from a screenshot."""
         if self._receipt_wait is None:
             self._receipt_wait = ReceiptWait.begin(self.state, receipt, choice)
-            if self._receipt_wait.accept_exhausted_wallet(self._inventory_trail.snapshot, self.state):
+            if self._receipt_wait.accept_exhausted_wallet(
+                    self._inventory_trail.snapshot, self.state, trail=self._inventory_trail):
                 if on_status:
                     on_status(f"[回执保护] R{self.state.round_num} 本人库存已确认 0 金，原购买失效，不重复购买")
             elif self._receipt_wait.accept_superseded_drag(
