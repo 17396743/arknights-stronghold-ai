@@ -1,6 +1,7 @@
 """阶段 4 集成测试：外部大模型 MCP stdio 服务、本地桥接、BM25 攻略检索与前端接口。"""
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -220,12 +221,71 @@ def test_stdio_mcp_server_subprocess_protocol(tmp_path: Path) -> None:
         })
         idle_payload = json.loads(r_idle["result"]["content"][0]["text"])
         assert idle_payload["status"] == "idle"
+
+        # 工具参数错误只能返回 isError 结果，不能终止 stdio 进程；后续请求仍可响应
+        r_bad = _send({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "guide_context", "arguments": {"round": "not-a-number"}},
+        })
+        assert r_bad["result"]["isError"] is True
+        bad_payload = json.loads(r_bad["result"]["content"][0]["text"])
+        assert bad_payload["ok"] is False and "ValueError" in bad_payload["error"]
+        r_after = _send({"jsonrpc": "2.0", "id": 6, "method": "ping"})
+        assert r_after["result"] == {}
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_stdio_mcp_tool_exception_and_non_object_result_isolated(tmp_path: Path, monkeypatch) -> None:
+    srv = StdioMcpServer(session_file=tmp_path / "no_session.json")
+    request = {"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+               "params": {"name": "inspect_operator", "arguments": {"query": "拉普兰德"}}}
+
+    monkeypatch.setattr(srv, "_call_tool", lambda name, args: ["not", "a", "dict"])
+    reply = srv.handle_message(request)
+    payload = json.loads(reply["result"]["content"][0]["text"])
+    assert reply["result"]["isError"] is True
+    assert payload["ok"] is False and "list" in payload["error"]
+
+    def _boom(name, args):
+        raise RuntimeError("index broken")
+
+    monkeypatch.setattr(srv, "_call_tool", _boom)
+    reply = srv.handle_message(request)
+    payload = json.loads(reply["result"]["content"][0]["text"])
+    assert reply["result"]["isError"] is True
+    assert payload["ok"] is False and "RuntimeError" in payload["error"] and "index broken" in payload["error"]
+
+
+def test_stdio_mcp_main_isolates_per_message_failures(monkeypatch, capsys) -> None:
+    import mcp_server
+
+    def fake_handle(self, req):
+        if req.get("id") == "boom":
+            raise RuntimeError("unexpected")
+        return {"jsonrpc": "2.0", "id": req.get("id"), "result": {"echo": req.get("method")}}
+
+    monkeypatch.setattr(StdioMcpServer, "handle_message", fake_handle)
+    lines = [
+        "{not json",
+        "[]",
+        json.dumps({"jsonrpc": "2.0", "id": "boom", "method": "tools/call"}),
+        json.dumps({"jsonrpc": "2.0", "id": "after", "method": "ping"}),
+    ]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(lines) + "\n"))
+    assert mcp_server.main() == 0
+    replies = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert [r["id"] for r in replies] == [None, None, "boom", "after"]
+    assert replies[0]["error"]["code"] == -32700
+    assert replies[1]["error"]["code"] == -32600
+    assert replies[2]["error"]["code"] == -32603
+    assert replies[3]["result"] == {"echo": "ping"}
 
 
 def test_mcp_launch_prefs_web_controller_and_ui(tmp_path: Path) -> None:

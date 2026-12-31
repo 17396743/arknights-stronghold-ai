@@ -289,12 +289,19 @@ class StdioMcpServer:
             params = req.get("params") or {}
             name = str(params.get("name") or "")
             args = params.get("arguments") or {}
-            out = self._call_tool(name, args if isinstance(args, dict) else {})
+            try:
+                out = self._call_tool(name, args if isinstance(args, dict) else {})
+                if not isinstance(out, dict):
+                    out = {"ok": False, "error": f"工具返回了非对象结果：{type(out).__name__}"}
+                text = json.dumps(out, ensure_ascii=False)
+            except Exception as exc:
+                out = {"ok": False, "error": f"工具执行异常：{type(exc).__name__}: {exc}"}
+                text = json.dumps(out, ensure_ascii=False)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}],
+                    "content": [{"type": "text", "text": text}],
                     "isError": bool(out.get("ok") is False),
                 },
             }
@@ -307,6 +314,11 @@ class StdioMcpServer:
         }
 
 
+def _write_reply(reply: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
 def main() -> int:
     srv = StdioMcpServer()
     for raw in sys.stdin:
@@ -316,13 +328,28 @@ def main() -> int:
         try:
             req = json.loads(line)
         except ValueError:
+            _write_reply({"jsonrpc": "2.0", "id": None,
+                          "error": {"code": -32700, "message": "Parse error"}})
             continue
         if not isinstance(req, dict):
+            _write_reply({"jsonrpc": "2.0", "id": None,
+                          "error": {"code": -32600, "message": "Invalid Request"}})
             continue
-        reply = srv.handle_message(req)
+        try:
+            reply = srv.handle_message(req)
+        except Exception as exc:
+            print(f"[stronghold-mcp] 处理消息失败: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            req_id = req.get("id")
+            reply = None if req_id is None else {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32603, "message": f"Internal error: {type(exc).__name__}"},
+            }
         if reply is not None:
-            sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            try:
+                _write_reply(reply)
+            except (TypeError, ValueError) as exc:
+                print(f"[stronghold-mcp] 响应序列化失败: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     return 0
 
 
