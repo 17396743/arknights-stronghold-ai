@@ -8,7 +8,11 @@
 
 ### 找到新版功能
 
-以下入口适用于本次合并后的源码及据此重建的便携包。旧下载包请先在「本版改动」核对提交。
+以下入口适用于 0.8.42。旧下载包请先在「本版改动」核对提交。
+
+- **工作台可用**　打开「榜单」先看本机可选模型的原配成绩。程序核对经济和站位两份权重，匹配后单独排名。通用模型都有复测时，可按首轮 8 局或合计 16 局排名。叙拉古和维多利亚按各自的固定开局列分。安装或更新模型后点「刷新榜单」。直接打开离线 HTML 时显示[完整版预装的六套模型](MODEL_LIBRARY.md)作为参考。
+- **历史全榜**　保留旧版模型和实验快照。勾选「只看本次补测」，点模型名看首轮 8 局和新种子复测 8 局。两张榜分别排名，均可切换敌人数值表、导出 CSV。经济和站位对照分别固定另一份权重，整套成绩请看「整套模型」。
+- **偏好不可用**　点击「自动表情」可查看原因。遇到权限不足，请完全退出作战台，用上次保存设置时的 Windows 账户和启动方式重新打开。保留原来的 `debug/manual_control.json`。权限恢复后会重新读取，未保存的表情选择不会被轮询覆盖。
 
 - **战斗偏好**　在左下角点「自动表情」，为联机开场、胜利和失利各选 1 至 6，默认关闭。使用啊噗噜派等支持指定盟约的模型时，同一区域出现「盟约偏好」下拉框，支持搜索和多选，清空后交给模型。
 - **刷新恢复**　刷新条件过期时重新识别。点击后先查货架和扣款，只有确认仍在原回合、货架和余额均未变化且刷新按钮可用时，才允许补点一次。扣款未确认期间暂缓自动卖牌。遇到遮挡、跳回合或人工接管会停止补点。
@@ -35,13 +39,15 @@
 
 ### 模型与开局设置
 
-当前版本 0.8.41 适用于游戏 2.8.01，包含上一开发版的模型更新和首领摆位切换。
+当前版本 0.8.42 适用于游戏 2.8.01。完整版首次从命令行启动时会先准备预装文件，确保预测能读取波次与敌人数据。
 
-[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.41-2.8.01/StrongholdAI-V0.8.41-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.41-2.8.01/StrongholdAI-V0.8.41-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.41-2.8.01)
+[完整版便携 ZIP（含模型）](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.42-2.8.01/StrongholdAI-V0.8.42-FullExperience-Portable-win64.zip) · [按需安装 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.42-2.8.01/StrongholdAI-V0.8.42-OnDemand-Setup-win64.exe) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.42-2.8.01)
 
-0.8.41 完整版预装啊噗噜派 0.6、AlphaArk 0.4.0、幻雨之秋、MetaV3-Split D2、叙拉古 V23 和维多利亚 V1。详见[模型管理指南](MODEL_LIBRARY.md)。
+0.8.42 完整版预装啊噗噜派 0.6、AlphaArk 0.4.0、幻雨之秋、MetaV3-Split D2、叙拉古 V23 和维多利亚 V1。详见[模型管理指南](MODEL_LIBRARY.md)。
 
 - **战斗建议**　完整版使用啊噗噜派 0.6 的 IT24 经济网和 V8-DeID IT20 摆位网，展示当前局面的前三项可执行候选。有些局面可执行项不足三项。「决策顺序」单独展示所选托管模型的实际选择。按需版缺少建议模型时会显示提示，仍保留战斗预测。
+- **自动表情**　在「操作偏好」中为开场、战斗胜利、战斗失利分别选择当前交流页 1 至 6 号或关闭，点「保存设置」。仅在联机自动托管中发送。读不到设置时仍可打开面板查看原因，恢复前不会保存。建议解压到个人可写的新目录，平时用同一账户普通启动。旧设置若仅管理员可读，请先保留原目录，用上次的启动方式保存一次后再试。
+- **单人模拟榜**　榜内可按完整搭配、单换经济、单换站位查看。实验权重只列成绩，预装模型仍为上述六个。每组初测 8 局，请结合异种子复测和单局记录判断。
 - **卖出卡住时**　先看日志里的余额、原位编号和干员是否仍在。售出后再挪人，若服务器确认干员身份和装备都没变，会保留上一份库存证据。你手动调整后可点「强制继续」复核。本人新库存足以作废原卖出请求时，按现状重新决策，本回合不再自动卖人。库存不全时继续等，避免误卖或重卖。
 - **穿装和技能**　联机穿装后会等镜头恢复再拖动。本人库存确认物品换了归属时，重新规划。单人 60 项中有 12 项点击、18 项滑动、29 项被动和 1 项随机指令，联机专属另列。详见[策略技能表](docs/策略技能表.md)。
 
@@ -203,13 +209,13 @@ python -B -X utf8 stronghold_maa/scripts/release_check.py --report "$env:TEMP/st
 
 ### 生成 Windows 发行文件
 
-0.8.41 发布包使用[按需版构建指南](MODEL_LIBRARY.md#构建按需版)及同页的完整便携包步骤。以下命令供另外构建带实验性 Node.js 后端的历史版本使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
+0.8.42 发布包使用[按需版构建指南](MODEL_LIBRARY.md#构建按需版)及同页的完整便携包步骤。以下命令供另外构建带实验性 Node.js 后端的历史版本使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
 
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/legacy/StrongholdAI-V0.8.41-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/legacy/StrongholdAI-V0.8.41-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/legacy/StrongholdAI-V0.8.42-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/legacy/StrongholdAI-V0.8.42-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

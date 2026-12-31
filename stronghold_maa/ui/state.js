@@ -251,6 +251,7 @@ let manualPaused = false;
 let manualPauseConfirmed = false;
 let pauseSaving = false;
 let manualControlUnavailable = false;
+let manualControlIssue = "";
 let manualWritesPending = 0;
 let manualWriteQueue = Promise.resolve();
 let lastTaskStatus = "idle";

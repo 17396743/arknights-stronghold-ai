@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import secrets
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +11,27 @@ from typing import Iterator
 
 _PROJECT = Path(__file__).resolve().parents[1]
 DEFAULT_FORCE_CONTINUE = True
+_TRANSIENT_CONTROL = {"control_unavailable", "control_error"}
+
+
+def _exclusive(path: str, flags: int) -> int:
+    if os.name == "nt":
+        from .windows_owner import open_exclusive
+        return open_exclusive(path, flags)
+    return os.open(path, flags, 0o600)
+
+
+def _lock_stream(path: Path):
+    if os.name == "nt" and path.name in {"manual_control.lock", "run_live.lock"}:
+        try:
+            return path.open("r+b")
+        except FileNotFoundError:
+            try:
+                return open(path, "x+b", opener=_exclusive)
+            except FileExistsError:
+                # Another process created the lock in between. Keep its inode.
+                return path.open("r+b")
+    return path.open("a+b")
 
 
 def debug_dir(root: Path = _PROJECT) -> Path:
@@ -29,9 +50,10 @@ class LockBusy(TimeoutError):
 def file_lock(path: Path, timeout: float = 2.0) -> Iterator[None]:
     """锁定独立文件，避免 os.replace 更换被锁定文件。进程退出即自动释放。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
+    with _lock_stream(path) as handle:
         if os.name == "nt":
             import msvcrt
+            handle.seek(0, os.SEEK_END)
             if not handle.tell():
                 handle.write(b"0")
                 handle.flush()
@@ -76,23 +98,18 @@ def control_lock(path: Path):
 
 def control_preferences(state: dict) -> dict:
     """Remember preferences and the last explicit pause, never a consumable command."""
-    return {key: value for key, value in state.items() if key not in ("pending_commands", "control_unavailable")}
+    return {key: value for key, value in state.items() if key != "pending_commands" and key not in _TRANSIENT_CONTROL}
 
 
 def write_control(path: Path, state: dict) -> None:
     """调用者负责在整个读改写操作期间持锁，写入失败必须向上传播。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix="control-", suffix=".part",
-                                     delete=False, mode="w", encoding="utf-8") as stream:
-        tmp = Path(stream.name)
-        try:
-            json.dump({k: v for k, v in state.items() if k != "control_unavailable"},
-                      stream, ensure_ascii=False, indent=2)
-        except Exception:
-            stream.close()
-            tmp.unlink(missing_ok=True)
-            raise
+    tmp = path.parent / f"control-{secrets.token_hex(12)}.part"
+    stream = open(tmp, "x", encoding="utf-8", opener=_exclusive)
     try:
+        with stream:
+            json.dump({k: v for k, v in state.items() if k not in _TRANSIENT_CONTROL},
+                      stream, ensure_ascii=False, indent=2)
         for attempt in range(3):
             try:
                 os.replace(tmp, path)

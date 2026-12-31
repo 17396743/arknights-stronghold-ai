@@ -287,6 +287,7 @@ async function submitTask(kind, payload) {
 
 function startIssue() {
   if (manualWritesPending || pauseSaving) return "正在保存操作偏好…";
+  if (manualControlUnavailable) return manualControlIssue || "暂时无法读取操作偏好";
   if (byId("selDevice").value === "ldplayer9" && lastLdAddress && !onlineLdAddresses.has(lastLdAddress)) {
     return "请核对雷电实例 " + lastLdAddress + " 是否在线，或重新选择雷电实例";
   }
@@ -1240,6 +1241,7 @@ function applyPauseState(mc) {
 
 function applyManualPreferences(mc) {
   manualControlUnavailable = Boolean(mc.control_unavailable);
+  manualControlIssue = mc.control_error || "";
   const setC = (id, val) => { const el = byId(id); if (el) el.checked = val; };
   setC("chkPauseBeforeReady", Boolean(mc.pause_before_ready));
   setC("chkForceContinue", mc.force_continue !== false);

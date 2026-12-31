@@ -9,7 +9,7 @@
 公开目录保留历史版本的安装记录。新版从 `v5/catalog.json` 获取受信任的组件，只展示当前可用的配置。旧版本文件保留在磁盘上，便于回退。若旧预设的 ID 已下架，请重新选模型。
 
 1. 打开模型选择框右侧的 **模型库**，也可以从 **局内详情 → 模型库** 进入。
-2. 0.8.41 作战台启动时自动检查 GitHub，窗口可见时每 30 分钟检查一次。点 **检查更新** 可立即刷新。已发布的 0.8.37 原包仍需手动检查正式目录。
+2. 0.8.42 作战台启动时自动检查 GitHub，窗口可见时每 30 分钟检查一次。点 **检查更新** 可立即刷新。已发布的 0.8.37 原包仍需手动检查正式目录。
 3. 按名称、引擎或 ID 搜索。点击 **安装** 后，程序复用已校验的组件，下载剩余文件。遇到网络中断可以重试，已缓存的完整组件会保留。
 4. 点 **选用**。单人和联机共用同一选择。切换大厅不会再加载另一套偏好。已启用自动换模型时，偏好均不可用可临时切换，下局优先回到原选择。
 5. **校验** 检查本机模型和配套文件。安装过多个版本后，可切换至保留在本机的版本。运行中请先停止实机任务。
@@ -177,7 +177,7 @@ python -X utf8 stronghold_maa/model_library.py import-package D:\AI\demo.shmodel
 
 ```powershell
 python -X utf8 stronghold_maa/scripts/build_portable_release.py --on-demand --engine-sources D:\EngineSources
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.41-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.42-OnDemand-Portable-win64.zip --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 第二步可选，使用 NSIS 3 生成当前用户的安装程序。按需版独立命名，安装目录、开始菜单和卸载记录与同版本的完整版分开。安装程序只列出随包交付的文件，用户后来下载的模型和数据库不会加入卸载文件表。原有 `--full-experience` 构建继续提供内置模型版。
@@ -186,10 +186,10 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 
 ## 程序发布约定
 
-程序版本由 stronghold_maa/VERSION 提供。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 需要手动选择程序版本。0.8.41 的发布标签为 v0.8.41-2.8.01。正式 Release 使用下列两个名称及同名 .sha256 文件，工作台可以识别这两种包。
+程序版本由 stronghold_maa/VERSION 提供。0.8.37 及后续测试版排在旧 8.x 系列前面。旧版 8.3.6.0 需要手动选择程序版本。0.8.42 的发布标签为 v0.8.42-2.8.01。正式 Release 使用下列两个名称及同名 .sha256 文件，工作台可以识别这两种包。
 
-- StrongholdAI-V0.8.41-OnDemand-Setup-win64.exe
-- StrongholdAI-V0.8.41-FullExperience-Portable-win64.zip
+- StrongholdAI-V0.8.42-OnDemand-Setup-win64.exe
+- StrongholdAI-V0.8.42-FullExperience-Portable-win64.zip
 
 以上为命名示例，实际文件以正式发布页为准。发布新程序版本时请使用新的版本号和标签，保留历史文件。发布者应核对构建产物、校验文件与 GitHub 记录的 SHA-256。内置更新器只接受主仓库中带有效摘要的已知程序文件，不运行发布说明里的链接。模型更新仍在独立仓库发布。
 
@@ -201,14 +201,14 @@ python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/Stronghold
 - 选择 0.8.37 按需版时，直接向该目录安装选中的模型。若同名文件被手动修改，安装器会停止，保留已有内容。各模型包独立校验和登记。中途发生错误后，先前已完成的包仍可使用。
 - 安装完成后进入 0.8.37 目录运行「离线自检」和「启动桌面端控制台」，从模型库选择想用的配置。默认使用兼容渲染，也可用「启动桌面端控制台(硬件加速).bat」切换。
 
-## 0.8.41 完整便携包
+## 0.8.42 完整便携包
 
-0.8.41 完整版在 3 个正式原生包和 2 个社区原生包之外，还附带啊噗噜派 0.6 双网、视觉识别与离线校验。默认托管模型为 AlphaArk 0.4.0，战斗建议使用啊噗噜派。按需安装程序不含这些预装模型。
+0.8.42 完整版在 3 个正式原生包和 2 个社区原生包之外，还附带啊噗噜派 0.6 双网、视觉识别与离线校验。默认托管模型为 AlphaArk 0.4.0，战斗建议使用啊噗噜派。按需安装程序不含这些预装模型。
 
 在已经生成干净按需 ZIP 后，可使用同版完整包作为经过校验的模型输入重建。打包器只会复制固定清单中逐文件匹配的组件，源码、构建指纹和说明取自本次构建。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_featured_portable.py --program dist/StrongholdAI-V0.8.41-OnDemand-Portable-win64.zip --models inputs/StrongholdAI-V0.8.41-FullExperience-Portable-win64.zip --out dist/full
+python -X utf8 stronghold_maa/scripts/build_featured_portable.py --program dist/StrongholdAI-V0.8.42-OnDemand-Portable-win64.zip --models inputs/StrongholdAI-V0.8.42-FullExperience-Portable-win64.zip --out dist/full
 ```
 
 以下流程可单独构建含 5 个基础模型的标准便携包。首次打开会校验并恢复权重路径。在支持硬链接的磁盘上让相同内容共用磁盘空间，其他磁盘使用复制。请勿在资源管理器中直接改写既有权重文件。历史发行版的清单可能不同。
@@ -220,7 +220,7 @@ python -X utf8 stronghold_maa/scripts/build_featured_portable.py --program dist/
 4. 脚本校验清单和文件，创建新的登记库，验证运行器和已安装配置。运行器源码归档中仅将构建工具的本机默认路径和代理改为通用设置。上游原始摘要见包内「模型许可/社区/upstream-runners.json」。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.41-OnDemand-Portable-win64.zip --assets release-v5 --notices D:\ModelRepo --community community-inputs --alphaark-v040 models/alphaark_v040 --out dist/full
+python -X utf8 stronghold_maa/scripts/build_full_portable.py --program dist/StrongholdAI-V0.8.42-OnDemand-Portable-win64.zip --assets release-v5 --notices D:\ModelRepo --community community-inputs --alphaark-v040 models/alphaark_v040 --out dist/full
 ```
 
 请先在新目录完整解压，断网运行「离线自检.bat」。从「模型库 → 本机」选用模型，切换单人和联机确认模型与权重保持一致。可选运行库和经济重排器须另外准备。发布时请保留旧版和校验文件。
