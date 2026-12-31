@@ -1,7 +1,10 @@
 """Offline tests for launching and importing split weights without modifying catalog files."""
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -96,6 +99,83 @@ def test_real_installed_defaults_and_split_import(installed, monkeypatch):
     (installed / "weights/economy" / local["id"] / "data.bin").write_bytes(b"bad")
     with pytest.raises(ValueError, match="摘要"):
         bank.selection(installed, RAIN, local["id"])
+
+
+def test_mount_shutdown_cleans_locked_view_without_traceback(tmp_path):
+    """TemporaryDirectory exit cleanup must tolerate an engine child still holding cwd.
+
+    alphaark_v040 registers runtime.close() before mount() creates its TemporaryDirectory.
+    During interpreter shutdown the TemporaryDirectory weakref finalizer therefore runs while
+    the engine child still has the temp view as cwd; on Windows rmtree raises WinError 32.
+    runtime.close() then stops the child and retries cleanup, which must stay silent and leave
+    no stronghold-weight-* directory behind.
+    """
+    script = tmp_path / "shutdown_probe.py"
+    script.write_text(r'''import atexit
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ["SH_PR_WEIGHT_BANK_ROOT"])
+from agent import weight_bank as bank
+
+scratch = Path(os.environ["SH_PR_PROBE_SCRATCH"])
+model = scratch / "models" / "metav3_split_d2"
+model.mkdir(parents=True)
+econ, placement = bank.paths("metav3_split_d2")
+files = {econ: b"econ", placement: b"placement", "config.json": b"{}"}
+for name, raw in files.items():
+    (model / name).write_bytes(raw)
+(model / "manifest.json").write_text(
+    json.dumps({"sha256": {name: "x" for name in files}}), encoding="utf-8")
+candidate = scratch / "candidate.bin"
+candidate.write_bytes(b"candidate")
+
+
+def main():
+    stack = ExitStack()
+    holder = {}
+
+    def close():
+        child = holder.get("child")
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+        stack.close()
+
+    # Same ordering as alphaark_v040: runtime.close() is registered before the view exists.
+    atexit.register(close)
+    view = stack.enter_context(
+        bank.mount(model, None, candidate=("economy", candidate)))
+    holder["child"] = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], cwd=str(view))
+
+
+if __name__ == "__main__":
+    main()
+''', encoding="utf-8")
+    probe_temp = tmp_path / "temp"
+    probe_temp.mkdir()
+    env = {
+        **os.environ,
+        "SH_PR_WEIGHT_BANK_ROOT": str(ROOT),
+        "SH_PR_PROBE_SCRATCH": str(tmp_path / "probe"),
+        "TEMP": str(probe_temp),
+        "TMP": str(probe_temp),
+        "TMPDIR": str(probe_temp),
+        "PYTHONPATH": "",
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(script)],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PermissionError" not in result.stderr, result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    assert not list(probe_temp.glob("stronghold-weight-*")), result.stderr
 
 
 @pytest.mark.parametrize("version", range(1, 6))

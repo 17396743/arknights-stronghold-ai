@@ -392,7 +392,11 @@ def mount(root: Path, spec: dict | None, *, candidate: tuple[str, Path] | None =
     if not swaps:
         yield root
         return
-    with tempfile.TemporaryDirectory(prefix="stronghold-weight-") as tmp:
+    # The engine runs with this temporary view as its cwd. At interpreter shutdown the
+    # TemporaryDirectory finalizer can run before runtime.close(); on Windows the still-running
+    # engine then makes rmtree fail with WinError 32. Runtime.close() retries cleanup after
+    # stopping the child, so cleanup errors here must not print a bogus exit traceback.
+    with tempfile.TemporaryDirectory(prefix="stronghold-weight-", ignore_cleanup_errors=True) as tmp:
         view = Path(tmp)
         # Restrict the view to the data actually consumed by the built-in adapters.
         manifest = json.loads((root / "manifest.json").read_bytes())["sha256"]
