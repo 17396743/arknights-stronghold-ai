@@ -33,6 +33,23 @@ def test_only_pinned_files_are_staged(tmp_path):
             for p in tmp_path.rglob("*") if p.is_file()} == pins
 
 
+@pytest.mark.parametrize("name", ["runtime/check_apupai.py", "模型许可/附加模型说明.md"])
+def test_model_version_labels_require_exact_input_and_output(tmp_path, monkeypatch, name):
+    legacy, before, after = featured._OLD_LABELS[name]
+    assert legacy != featured.read_pins()[name]
+    source, updated = before.encode(), after.encode()
+    monkeypatch.setitem(featured._OLD_LABELS, name, (sha(source), before, after))
+    pins = {name: sha(updated)}
+    for case, raw in (("prior", source), ("current", updated)):
+        with models([("input/" + name, raw)]) as archive:
+            featured.stage_models(archive, tmp_path / case, pins)
+        assert (tmp_path / case / name).read_bytes() == updated
+    with models([("input/" + name, source + b" ")]) as archive, pytest.raises(ValueError):
+        featured.stage_models(archive, tmp_path / "unknown", pins)
+    with models([("input/" + name, source)]) as archive, pytest.raises(ValueError):
+        featured.stage_models(archive, tmp_path / "wrong-pin", {name: legacy})
+
+
 @pytest.mark.parametrize("case", ["renamed", "changed", "missing", "collision", "duplicate", "mixed"])
 def test_incomplete_or_ambiguous_input_is_rejected(tmp_path, case):
     pins = {"a": sha(b"one"), "b": sha(b"two")}

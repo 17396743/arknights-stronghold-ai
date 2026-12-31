@@ -23,6 +23,22 @@ from agent.model_catalog import digest, require
 INVENTORY = "模型许可/预装模型校验.json"
 MARKER = "stronghold_maa/models.preinstalled"
 
+# The 0.8.41 supply archive has two hardcoded version labels. Accept only those
+# exact originals for conversion, and always verify the final pinned bytes.
+_OLD_LABELS = {
+    "runtime/check_apupai.py": (
+        "ad48d6208e2ad6a566dff2e155d83d136dd9e170ea297d1693d9bf625f3671af",
+        '    print("啊噗噜派 0.6  |  0.8.41 含模型完整版',
+        '    version = (ROOT / "stronghold_maa" / "VERSION").read_text(encoding="utf-8-sig").strip()\n'
+        '    print(f"啊噗噜派 0.6  |  {version} 含模型完整版',
+    ),
+    "模型许可/附加模型说明.md": (
+        "80d309dcae7cc70c4665cf9c8f84638cd73bc38afe919261cbdb7bb02b879797",
+        "0.8.41 的预装资源",
+        "本版预装资源",
+    ),
+}
+
 
 def read_pins() -> dict[str, str]:
     return json.loads(Path(__file__).with_name("featured_files.json").read_bytes())
@@ -52,6 +68,12 @@ def stage_models(archive: zipfile.ZipFile, stage: Path, pins: dict[str, str]) ->
         target.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(entry) as src, target.open("xb") as dst:
             shutil.copyfileobj(src, dst, 1024 * 1024)
+        if name in _OLD_LABELS:
+            legacy, old, new = _OLD_LABELS[name]
+            if digest(target) == legacy:
+                raw = target.read_bytes()
+                require(raw.count(old.encode()) == 1, f"版本标签与原包不符 {name}")
+                target.write_bytes(raw.replace(old.encode(), new.encode()))
         require(digest(target) == pins[name], f"预装资源校验失败 {name}")
 
 
